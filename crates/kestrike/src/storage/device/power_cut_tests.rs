@@ -1017,37 +1017,94 @@ fn a_device_whose_facts_report_no_cache_refuses_to_show_one() {
 #[test]
 fn a_cut_after_a_substitute_keeps_the_substitute_s_bytes_over_an_uncovered_write() {
     use super::sim::substitute;
-    let mut undone = false;
+    let mut undone = [false; 2];
     for seed in 0..32 {
-        for named in [true, false] {
+        for (named, cuts) in [
+            (true, [true, true]),
+            (false, [true, false]),
+            (false, [false, true]),
+        ] {
             let arena = arena();
             let store = media(CAPACITY);
-            let mut run = Run::over(
+            let mut runs = [0, 1].map(|_| {
+                Run::over(
+                    &arena,
+                    Kind::Early,
+                    REPORTED.cost,
+                    REPORTED.journal_bytes,
+                    Rc::clone(&store),
+                )
+            });
+            for (at, run) in runs.iter_mut().enumerate() {
+                run.write(1, block(at as u64));
+                run.control.post(token(1));
+                run.pick();
+                assert_eq!(
+                    (
+                        run.delivered.len(),
+                        run.early.len(),
+                        run.control.pending(),
+                        run.control.deliverable()
+                    ),
+                    (1, 1, 0, 0),
+                    "premise: device {at} delivered its write ahead of any cover"
+                );
+            }
+            let with = media(CAPACITY);
+            with.borrow_mut().fill(0x5a);
+            match named {
+                true => substitute(&store, &with, &[&runs[0].control, &runs[1].control]),
+                false => store.borrow_mut().copy_from_slice(&with.borrow()),
+            }
+            for (run, cut) in runs.iter().zip(cuts) {
+                if cut {
+                    run.control.cut(seed);
+                }
+            }
+            let kept = *store.borrow() == *with.borrow();
+            match (named, cuts) {
+                (true, _) => assert!(
+                    kept,
+                    "seed {seed}: the cut of each named device keeps the substitute"
+                ),
+                (false, [first, _]) => undone[usize::from(!first)] |= !kept,
+            }
+        }
+    }
+    assert_eq!(
+        undone, [true; 2],
+        "control: a copy a device's cache never saw is undone by some cut of that device"
+    );
+}
+
+#[test]
+fn a_cut_after_a_reattach_keeps_a_write_the_earlier_device_s_cache_held() {
+    let mut undone = false;
+    for seed in 0..SEEDS {
+        for reattached in [true, false] {
+            let arena = arena();
+            let mut run = Run::new(
                 &arena,
                 Kind::Reporting,
                 REPORTED.cost,
                 REPORTED.journal_bytes,
-                Rc::clone(&store),
             );
             run.write(1, block(0));
             run.control.post(token(1));
-            let with = media(CAPACITY);
-            with.borrow_mut().fill(0x5a);
-            match named {
-                true => substitute(&store, &with, &[&run.control]),
-                false => store.borrow_mut().copy_from_slice(&with.borrow()),
-            }
+            let written = run.control.device(0, CAPACITY as usize);
+            let next = reattached.then(|| run.control.reattach(config(StatusForm::Nvme, MODELED)));
             run.control.cut(seed);
-            let kept = run.control.device(0, CAPACITY as usize) == *with.borrow();
-            match named {
-                true => assert!(kept, "seed {seed}: the cut keeps the substitute"),
+            let kept = run.control.device(0, CAPACITY as usize) == written;
+            match reattached {
+                true => assert!(kept, "seed {seed}: the reattach wrote the cache back"),
                 false => undone |= !kept,
             }
+            drop(next);
         }
     }
     assert!(
         undone,
-        "control: a copy the device's cache never saw is undone by some cut"
+        "control: with no reattach some cut undoes the cached write"
     );
 }
 

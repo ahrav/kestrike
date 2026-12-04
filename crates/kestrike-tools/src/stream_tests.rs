@@ -511,10 +511,12 @@ fn role_past_the_file_size_limit() {
 
 type Run = fn(&Path, &[OsString]) -> u8;
 
-/// The four commands whose `run` writes the process's descriptors 1 and 2, each under its program name.
-const COMMANDS: [(&str, Run); 4] = [
+/// The six commands whose `run` writes the process's descriptors 1 and 2, each under its program name.
+const COMMANDS: [(&str, Run); 6] = [
+    ("acceptance", crate::acceptance::run),
     ("hit-gate", crate::hit_gate::run),
     ("measurement-frame", crate::measurement_frame::run),
+    ("readiness", crate::readiness::run),
     ("recovery-packages", crate::recovery_packages::run),
     ("sizing-worksheet", crate::sizing_worksheet::run),
 ];
@@ -602,4 +604,166 @@ fn role_of_the_commands_on_two_files() {
     result
         .write_all(found.join("\n").as_bytes())
         .expect("the result is written");
+}
+
+type Entered = fn(&Path) -> u8;
+
+fn refused() -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EINVAL))
+}
+
+const ENTRIES: [(&str, Entered, &str); 2] = [
+    (
+        "pre-push-checks",
+        |top| crate::tools::pre_push_checks::entered(top, &[], refused),
+        "pre-push-checks: the signal handlers: Invalid argument (os error 22)\n",
+    ),
+    (
+        "scan-weakened-tests",
+        |_| crate::tools::scan_weakened_tests::entered(&[], refused),
+        "scan-weakened-tests: the SIGXFSZ handler: Invalid argument (os error 22)\n",
+    ),
+];
+
+/// The variable that names the tool and the arm of [`role_of_an_uncaught_file_size_signal`].
+const ARM: &str = "KESTRIKE_STREAM_UNCAUGHT_ARM";
+
+/// The bytes the role's standard error file holds at its start, and the soft file size limit of the
+/// arms `blocked` and `default`.
+const FULL: usize = 512;
+
+/// `uncaught_by` starts the role for `tool` and `arm` and returns the role's exit status, the bytes it
+/// added to its standard error file, and the result it noted.
+fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Option<String>) {
+    let scratch = Scratch::new("stream");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args(role_args("role_of_an_uncaught_file_size_signal"))
+        .env(ROLE, &scratch.0)
+        .env(ARM, format!("{tool} {arm}"));
+    let output = crate::restart::bounded(command, Duration::from_secs(120));
+    let bytes = fs::read(scratch.0.join("errors")).expect("the role made its standard error file");
+    let (kept, added) = bytes.split_at(FULL.min(bytes.len()));
+    assert_eq!(kept, [b'x'; FULL], "{tool} {arm}: the file keeps its bytes");
+    let added = String::from_utf8(added.to_vec()).expect("the added bytes are UTF-8");
+    let result = match fs::read_to_string(scratch.0.join("result")) {
+        Ok(result) => Some(result),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{tool} {arm}: the result reads: {error}"),
+    };
+    (output.status, added, result)
+}
+
+/// With its standard error at the soft file size limit, each tool's entry returns 120, adds no byte
+/// and leaves SIGXFSZ pending in its thread. Without the limit it returns 2 and writes its
+/// diagnostic. In both arms SIGTERM retains its default action after the entry returns. The control
+/// attempts the same write at the limit with SIGXFSZ unblocked at its default action, and that
+/// write ends the role by SIGXFSZ.
+#[test]
+fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_blocked() {
+    use std::os::unix::process::ExitStatusExt;
+
+    for (tool, _, line) in ENTRIES {
+        let (status, added, result) = uncaught_by(tool, "blocked");
+        assert!(status.success(), "{tool}: {status}");
+        assert_eq!(
+            (added.as_str(), result.as_deref()),
+            ("", Some("120 true false")),
+            "{tool}"
+        );
+        let (status, added, result) = uncaught_by(tool, "unlimited");
+        assert!(status.success(), "{tool}: {status}");
+        assert_eq!(
+            (added.as_str(), result.as_deref()),
+            (line, Some("2 false false")),
+            "{tool}"
+        );
+        let (status, added, result) = uncaught_by(tool, "default");
+        assert_eq!(status.signal(), Some(libc::SIGXFSZ), "{tool}: {status}");
+        assert_eq!((added.as_str(), result), ("", None), "{tool}");
+    }
+}
+
+/// The role sets SIGXFSZ to its default action, unblocks it and sets its core file limit to 0. It
+/// puts a file of [`FULL`] bytes, opened for appending, on descriptor 2. Under the arms `blocked` and
+/// `default` it lowers the soft file size limit to [`FULL`]. The arms `blocked` and `unlimited` call
+/// the tool's entry with [`refused`] as its installation step; the arm `default` attempts to write
+/// the tool's diagnostic through [`emit`]. The role restores the soft file size limit in `blocked`.
+/// Both `blocked` and `unlimited` restore descriptor 2 and record the entry's return code, whether
+/// SIGXFSZ is pending and whether SIGTERM has a handler. In `default`, SIGXFSZ terminates the role
+/// during `emit`.
+#[test]
+fn role_of_an_uncaught_file_size_signal() {
+    let Some(scratch) = playing("role_of_an_uncaught_file_size_signal") else {
+        return;
+    };
+    let named = std::env::var(ARM).expect("the role is given its tool and arm");
+    let (tool, arm) = named.split_once(' ').expect("a tool and an arm");
+    let (_, entered, line) = ENTRIES
+        .iter()
+        .find(|(name, _, _)| *name == tool)
+        .expect("the tool is listed");
+    // SAFETY: all-zero bytes are a valid `sigset_t`. `sigemptyset` initializes the set before
+    // `sigaddset` and `pthread_sigmask` read it, and a null old set makes `pthread_sigmask` write
+    // nothing back. `signal` takes its two arguments by value and sets the default action for the
+    // role's whole process, which runs this one case. `setrlimit` reads one initialized `rlimit`.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGXFSZ);
+        assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()),
+            0
+        );
+        let core = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &core), 0);
+    }
+    let path = scratch.join("errors");
+    created(&path)
+        .write_all(&[b'x'; FULL])
+        .expect("the file is filled");
+    let errors = OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("the file opens for appending");
+    let kept = io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("the descriptor duplicates");
+    placed(errors.as_fd(), 2);
+    let full = libc::rlim_t::try_from(FULL).expect("the size is a limit");
+    let replaced = (arm != "unlimited").then(|| soft_limit(Limit::FileSize, full));
+    let code = if arm == "default" {
+        emit(io::stderr().as_fd(), line).map_or(120, |()| 2)
+    } else {
+        entered(&scratch)
+    };
+    if let Some(soft) = replaced {
+        soft_limit(Limit::FileSize, soft);
+    }
+    placed(kept.as_fd(), 2);
+    // SAFETY: all-zero bytes are a valid `sigset_t` and a valid `sigaction`. `sigpending` writes the
+    // calling thread's pending signals into `set`, and `sigaction` with a null new action writes
+    // SIGTERM's action into `action`; both outlive the calls.
+    let (pending, recording) = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(libc::sigpending(&mut set), 0);
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
+            0
+        );
+        (
+            libc::sigismember(&set, libc::SIGXFSZ) == 1,
+            action.sa_sigaction != libc::SIG_DFL,
+        )
+    };
+    noted(
+        &scratch.join("result"),
+        &format!("{code} {pending} {recording}"),
+    );
 }

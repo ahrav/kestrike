@@ -4670,3 +4670,148 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
         );
     }
 }
+
+/// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase
+/// and exit label held, metadata unloadable with the load's refusal, a served count of zero, the retention account
+/// when the load's stage recorded one, and a recovery part other than the unknown-bump hold, with every other field
+/// absent or unavailable. The codec carries it, with and without an account. Each departure from the shape fails the
+/// predicate, and the held restart's diagnostic entry is none.
+#[test]
+fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let held = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    assert!(held.held_load() && !held.held_restart());
+    assert_eq!(
+        held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(held)
+    );
+    let account = Retention {
+        first_damage: None,
+        installed: 0,
+        omitted: 0,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 1,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 1,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let accounted = VolumeEntry {
+        retention: Some(account),
+        ..held
+    };
+    assert!(accounted.held_load());
+    assert_eq!(
+        accounted
+            .encode()
+            .and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(accounted)
+    );
+    let restart = crate::host::agent::tests::held_final(&wrote, run)
+        .entry
+        .expect("the held restart's entry");
+    assert!(!restart.held_load(), "the held restart's diagnostic entry");
+    let unactivated = ActivatedEpoch::new(0).unwrap();
+    let departures = [
+        (
+            "no refusal",
+            VolumeEntry {
+                load_refusal: None,
+                ..held
+            },
+        ),
+        (
+            "a served count above zero",
+            VolumeEntry {
+                served: Some(1),
+                ..held
+            },
+        ),
+        (
+            "no served count",
+            VolumeEntry {
+                served: None,
+                ..held
+            },
+        ),
+        (
+            "another metadata outcome",
+            VolumeEntry {
+                metadata: Some(Metadata::Open),
+                ..held
+            },
+        ),
+        (
+            "no metadata outcome",
+            VolumeEntry {
+                metadata: None,
+                ..held
+            },
+        ),
+        (
+            "another role",
+            VolumeEntry {
+                role: Some(RecordedRole::Standby),
+                ..held
+            },
+        ),
+        (
+            "another phase",
+            VolumeEntry {
+                phase: Some(Phase::Parked),
+                ..held
+            },
+        ),
+        (
+            "no exit label",
+            VolumeEntry {
+                ended: None,
+                ..held
+            },
+        ),
+        (
+            "no tenure",
+            VolumeEntry {
+                tenure: None,
+                ..held
+            },
+        ),
+        (
+            "a tenure no session activated",
+            VolumeEntry {
+                tenure: Some((wrote.generation, unactivated)),
+                ..held
+            },
+        ),
+        (
+            "the unknown-bump hold",
+            VolumeEntry {
+                recovery: restart.recovery,
+                ..held
+            },
+        ),
+        (
+            "a serving state",
+            VolumeEntry {
+                serving: Some(crate::failover::serving::State::Recovering),
+                ..held
+            },
+        ),
+        (
+            "a read-defect count",
+            VolumeEntry {
+                read_defects: Some(0),
+                ..held
+            },
+        ),
+    ];
+    for (name, departed) in departures {
+        assert!(!departed.held_load(), "{name}");
+    }
+}

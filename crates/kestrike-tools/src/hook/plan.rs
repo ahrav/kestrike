@@ -179,7 +179,9 @@ impl Plan {
     ///
     /// A line [`Plan::object_ids`] refuses is [`Failure::Malformed`] before any Git read of the line
     /// starts, a failed read is its error, and a probe that reports `Err` once a read returns is
-    /// [`Failure::Cancelled`].
+    /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
+    /// no shared history, where the listing of refs under that name held no line equal to it, is
+    /// [`Failure::Form`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());
@@ -189,14 +191,15 @@ impl Plan {
         }
         let reads = self.reads();
         let base = comparison_base(reads, &local, &remote)?;
-        let links = links(reads, &local)?;
         let (checks, guard) = match &base {
             None => {
+                let registry = holds(reads, &local, LINKS_REGISTRY)?;
                 note(Skipped(local.clone()));
                 (reads.probe)().map_err(Failure::Cancelled)?;
-                (unbased_checks(reads, &local, links.as_ref())?, true)
+                (unbased_checks(reads, &local, registry)?, true)
             }
             Some(base) => {
+                let links = links(reads, &local)?;
                 let paths = changed_paths(reads, base, &local)?;
                 let checks = based_checks(reads, base, &local, &paths, links.as_ref())?;
                 (checks, chaos_change(&paths))
@@ -309,19 +312,13 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 }
 
 /// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
-/// `Reconcile`. It includes `Links` when `links` is `None` or the tip holds `LINKS_REGISTRY` or the
-/// links tool, and each remaining check that asks for a file where the tip holds that file, the replay
-/// only beside the contract.
-fn unbased_checks(
-    reads: Reads<'_>,
-    local: &Text,
-    links: Option<&Members>,
-) -> Result<Vec<Check>, Failure> {
+/// `Reconcile`. It includes `Links` when `registry` is true, which says the tip holds `LINKS_REGISTRY`,
+/// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday` and
+/// `HostStop` when `holds_check` returns true for that check. When `holds_check` returns true for
+/// `Contract`, `unbased_checks` includes `Contract` followed immediately by `Replay`.
+fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
     let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
-    if links.is_none()
-        || holds(reads, local, LINKS_REGISTRY)?
-        || holds_check(reads, local, Check::Links)?
-    {
+    if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
     if holds_check(reads, local, Check::LinksSelfTest)? {

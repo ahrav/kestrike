@@ -1,7 +1,7 @@
 //! Test state directories under the build's target directory, a recursive
-//! snapshot of their contents, and the fault-script runners. Store tests
-//! run on the target directory's filesystem, which must meet the
-//! [store's durability contract](super#durability).
+//! snapshot of their contents, a socket bound in one, and the fault-script
+//! runners. Store tests run on the target directory's filesystem, which
+//! must meet the [store's durability contract](super#durability).
 //!
 //! A child process holds a copy of every descriptor of the test process
 //! from its fork until its exec, the store's locked directory handles
@@ -14,9 +14,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::marker::PhantomData;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -171,6 +173,18 @@ impl Drop for Case {
     }
 }
 
+/// Binds a Unix socket at `name` in the directory `dir`. A socket address
+/// holds a path shorter than 108 bytes, and a case's directory lies under
+/// the target directory, whose path alone can be longer. The address
+/// therefore names `dir` through a descriptor of it,
+/// `/proc/self/fd/<descriptor>/<name>`, and its length follows from the
+/// descriptor's digits and `name` wherever `dir` lies.
+pub(crate) fn bind(dir: &Path, name: &str) -> UnixListener {
+    let handle = File::open(dir).expect("the socket's directory opens");
+    UnixListener::bind(format!("/proc/self/fd/{}/{name}", handle.as_raw_fd()))
+        .expect("the socket is bound")
+}
+
 /// The most reads one [`reread`] call makes.
 const REREADS: usize = 16;
 
@@ -242,4 +256,18 @@ pub(crate) fn snapshot(path: &Path) -> Snapshot {
         }
     }
     entries
+}
+
+/// [`bind`] makes a socket entry in a directory whose path alone is longer
+/// than a socket address holds: one component of 108 bytes passes the
+/// limit wherever the case's directory lies.
+#[test]
+fn a_socket_binds_in_a_directory_whose_path_is_longer_than_a_socket_address() {
+    use std::os::unix::fs::FileTypeExt;
+    let case = Case::new();
+    let long = case.root.join("d".repeat(108));
+    fs::create_dir(&long).expect("the long directory is made");
+    let _socket = bind(&long, "socket");
+    let entry = fs::symlink_metadata(long.join("socket")).expect("the entry exists");
+    assert!(entry.file_type().is_socket());
 }

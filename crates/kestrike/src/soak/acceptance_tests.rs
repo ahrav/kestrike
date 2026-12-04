@@ -1572,12 +1572,12 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                     "{rewritten}: the detach rewrote the file"
                 );
                 let out = String::from_utf8(out).unwrap();
-                let first = format!(
-                    "instance={instance} boot={boot} address={} kind=nvme",
-                    nvme.bdf
+                let checked = format!("instance={instance} boot={boot}");
+                assert_eq!(
+                    out,
+                    refused_nvme(&checked, &nvme.bdf),
+                    "{rewritten}: the sink took the record once"
                 );
-                assert!(out.starts_with(&first), "{rewritten}: {out}");
-                assert_eq!(out.lines().last(), Some("verdict=refused"), "{rewritten}");
                 assert_eq!(exit_status(ended.outcome), (1, None), "{rewritten}");
             }
         },

@@ -138,9 +138,9 @@ impl Worker {
                     committed && key == Key::Replacement(shard()),
                 )
             }
-            // A step reports its result through its thread and calls no provider, so its channel carries store
-            // requests alone.
-            Message::Call(..) | Message::Done(_) => {
+            // A step reports its result through its thread and calls no provider and no device, so its channel
+            // carries store requests alone.
+            Message::Call(..) | Message::Device(_) | Message::Done(_) => {
                 unreachable!("a reconciler's step sends store requests only")
             }
         };
@@ -221,7 +221,7 @@ fn stage(order: Order) -> Staged {
         .record_attach(record().active, host(OWNER), ERA)
         .expect("the active volume's attach is recorded");
     first
-        .provision(second, layout())
+        .provision_for(shard(), second, layout())
         .expect("the second volume is provisioned");
     let second_attached = first
         .record_attach(second, host(SPARE), ERA)

@@ -174,11 +174,21 @@ pub(crate) fn area(
 }
 
 mod verdict_tests {
+    use super::super::ops::{Op, Outcome};
+    use super::super::owner::{CellRig, Opened, Storages, stop};
+    use super::super::owner_tests::{
+        KEYS, Scratch, all, clean_stop, drive, opened, private, put, shape, zero,
+    };
+    use super::super::sim::Sim;
+    use super::super::state;
     use super::{area, seal};
     use crate::failover::records::ACTIVATION_UNIT;
+    use crate::storage::Disk;
     use crate::storage::PersistenceProfile;
     use crate::storage::device::BlockWrite;
+    use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::recovery::AreaRefusal;
+    use crate::storage::volume_fixture::OneBlock;
 
     #[test]
     fn the_seal_holds_no_verdict_until_the_storage_does_and_then_the_storage_s() {
@@ -202,6 +212,47 @@ mod verdict_tests {
         facts.block_write = BlockWrite::Sealed;
         let sealed = area(profile, units, &facts).map(|area| area.block_write());
         assert_eq!(sealed, Err(AreaRefusal::SealedUnit { unit: 4096 }));
+    }
+
+    #[test]
+    fn zeroing_under_the_sealed_verdict_leaves_no_saved_state() {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let storages = Storages::default();
+        let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
+        let filled = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+        assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);
+        clean_stop(&mut rig, tenure).unwrap();
+        let disk = rig.driver().unwrap();
+        let held = disk.attach_facts().map(|facts| facts.block_write);
+        rig.stop_driver(disk).unwrap();
+        assert_eq!(held, Some(BlockWrite::Sealed));
+        assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());
+        let store = scratch.path().join(crate::soak::STORE_DIR);
+        private(&store);
+        put(&store.join("watermark"), b"x").unwrap();
+        let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
+        let marked = prefix + 4 * crate::storage::IO_UNIT;
+        rig.media.borrow_mut()[..marked].fill(0xA5);
+        let payload = rig.media.borrow()[prefix..].to_vec();
+
+        zero(&mut rig, scratch.path(), &shape()).unwrap();
+        assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
+        assert!(rig.media.borrow()[prefix..] == payload[..]);
+        assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+        assert!(!store.exists());
+        assert!(!scratch.path().join("soak-store.removed").exists());
+        let storages = Storages::default();
+        let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!(
+            (record.open, record.owner_file, record.fallback),
+            (Opened::Cold, false, false)
+        );
+        assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
+        stop(&mut rig, tenure).unwrap();
     }
 }
 
@@ -677,6 +728,15 @@ impl Binder {
     ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        self.release_under(lock, serial, whole)
+    }
+
+    pub(crate) fn release_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -920,6 +980,10 @@ impl Record {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.serial = serial.to_owned();
         Some(Self(other))
+    }
+
+    pub(crate) fn refusal_of_format_3(key: &str, value: &str) -> String {
+        format!("the mappings record of format 3: {key}={value}")
     }
 
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {

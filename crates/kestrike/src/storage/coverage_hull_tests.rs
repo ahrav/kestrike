@@ -21,15 +21,21 @@
 //! - `past_the_page_bytes_the_page_is_saturated`: three keys of page 1 are covered under a byte bound of two
 //!   entries. The page value is saturated with no entry and its fence kept, and it and the in-memory coverage
 //!   block every version of every key of page 1, a key never covered included, and nothing of page 0.
+//! - `a_hull_only_the_page_makes_blocks_fills_before_its_write_is_issued`: the page holds the first three
+//!   intervals apart, and the tenure holds, unwritten, one interval that contains them, so its in-memory coverage
+//!   holds that one interval and no hull follows from adding the fourth to it. `Fencing::cover_begin` of the
+//!   fourth drafts the write of the page's hull. The test judges that `Fencing::admits` refuses the hull, its gap
+//!   from 33 to 39 included, once `cover_begin` returned and before the request runs, and again while the write is
+//!   parked in the store with the stored page unchanged, and that the released write commits the hull.
 //!
 //! A check whose message starts with "premise:" forms the scenario and judges nothing of the bounds.
 
 use std::num::NonZeroU32;
 
 use super::page_coverage::{
-    Coverage, Fencing, Interval, Limits, Progress, decode_entries, merged, page_len, page_of,
+    Cover, Coverage, Fencing, Interval, Limits, Progress, decode_entries, merged, page_len, page_of,
 };
-use super::store::sim::Shared;
+use super::store::sim::{Arm, Shared};
 use super::store_tests::{client, page, record};
 use super::{CacheVersion, session_at};
 use crate::failover::records::{CoveragePage, ShardRecord};
@@ -312,4 +318,56 @@ fn past_the_page_bytes_the_page_is_saturated() {
             "a saturated page blocks nothing of another page, version {version}"
         );
     }
+}
+
+#[test]
+fn a_hull_only_the_page_makes_blocks_fills_before_its_write_is_issued() {
+    let (store, mut client, mut fencing) = fenced(record());
+    let stored: Vec<Interval> = LOWS[..BOUND].iter().map(|low| interval(*low)).collect();
+    for &held in &stored {
+        assert_eq!(
+            fencing.cover_page(&mut client, &[(covered(), held)]),
+            Ok(Progress::Done),
+            "premise: the coverage write of {held:?} is acknowledged"
+        );
+    }
+    let containing = Interval::new(stored[0].low(), stored[BOUND - 1].high())
+        .expect("premise: the first interval lies below the last");
+    fencing.hold((covered(), containing));
+    let gap = CacheVersion(containing.high().0 + 1);
+    assert!(
+        fencing.admits(&covered(), gap),
+        "premise: before the fourth interval the gap above the held interval is admitted"
+    );
+    let request = fencing
+        .cover_begin(&[(covered(), interval(LOWS[BOUND]))])
+        .expect("premise: the tenure is not withdrawn")
+        .expect("premise: every page is fenced");
+    judge_key_alone(
+        "FILL admission before the write is issued",
+        |version| HULL.contains(&version),
+        |key, version| !fencing.admits(key, version),
+    );
+    store.schedule(Arm::Hold);
+    let reply = request.run(&mut client);
+    assert!(
+        matches!(fencing.cover_end(reply), Ok(Cover::Unresolved)),
+        "premise: the parked write has no known outcome"
+    );
+    assert_eq!(
+        intervals_of(&page(&store, PAGE), &covered()),
+        stored,
+        "premise: the stored page holds the three intervals while the write is parked"
+    );
+    judge_key_alone(
+        "FILL admission while the write is parked",
+        |version| HULL.contains(&version),
+        |key, version| !fencing.admits(key, version),
+    );
+    store.release();
+    assert_eq!(
+        intervals_of(&page(&store, PAGE), &covered()),
+        [Interval::new(CacheVersion(*HULL.start()), CacheVersion(*HULL.end())).unwrap()],
+        "the released write commits the hull the tenure refused from its draft on"
+    );
 }

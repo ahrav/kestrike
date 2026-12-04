@@ -24,11 +24,6 @@ impl Members {
         self.texts.contains(&Text::from(path))
     }
 
-    /// `is_empty` holds for a set with no text.
-    pub fn is_empty(&self) -> bool {
-        self.texts.is_empty()
-    }
-
     /// `insert` adds `value` and returns `None` for an array or an object, which no set holds.
     fn insert(&mut self, value: &Value) -> Option<()> {
         match value {

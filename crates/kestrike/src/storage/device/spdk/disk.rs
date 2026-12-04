@@ -40,7 +40,7 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
-    refusal_for,
+    recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError, NamespaceFacts};
@@ -530,9 +530,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         )
     }
 
-    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
-    /// `identity_reach` classifies the mapped device entry as another reach, `attach_single_restart` returns
-    /// `AdmissionError::Binding` before the device lock and the native connect.
+    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`;
+    /// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::AlreadyAttached` when a driver of this
+    /// process holds the mapped address; the refusals of
+    /// [`OwnerLock::restart_authority`](crate::bind::OwnerLock::restart_authority) over `record`, in its order, as
+    /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
+    /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
+    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
+    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
+    /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
+    /// parse refuses, `AlreadyAttached`, and the native connect's.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,
@@ -823,10 +836,7 @@ pub(super) fn single_entry(
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
-    }
-    Ok(())
+    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
 #[cfg(test)]

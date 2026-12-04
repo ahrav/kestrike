@@ -318,7 +318,8 @@ fn typed(
 /// a fault if a routed hit's record holds no size, if the policy holds no `h.edge` object or no
 /// `request_tail_edge_ms` object, if an edge limit names no member of the workload, if the member an
 /// edge names or a `request_tail_edge_ms` value other than null is not a finite number, or if latency
-/// allocation fails.
+/// allocation fails. A record holds a size where it is a nonempty list, whose first member is the
+/// size.
 pub fn per_request(
     data: &[u8],
     workload: &Text,

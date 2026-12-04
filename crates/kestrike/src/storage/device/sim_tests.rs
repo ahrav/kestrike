@@ -2278,6 +2278,17 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
             [landed; 4096],
             "reset {reset}: the earlier owner's write lands only where the attach left its queue"
         );
+        // When `reset` is true, reattaching drops the held write. `QuiesceStatus::Stopped` tells the earlier owner
+        // that the write can no longer land.
+        let stopped = match reset {
+            true => QuiesceStatus::Stopped,
+            false => QuiesceStatus::Pending,
+        };
+        assert_eq!(
+            disk.quiesce(),
+            stopped,
+            "reset {reset}: the earlier device reports a stop only behind the reattach that dropped its queue"
+        );
         stop(&mut next, &next_control);
         drop(buffer);
         drop((disk, control, next, next_control));
@@ -2301,7 +2312,7 @@ fn a_substitute_copies_into_the_medium_every_attached_device_reads() {
 }
 
 #[test]
-fn a_substitute_refuses_a_device_holding_a_write_it_has_not_executed() {
+fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
     use super::sim::{media, sim_over, substitute};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let arena = arena();
@@ -2311,46 +2322,65 @@ fn a_substitute_refuses_a_device_holding_a_write_it_has_not_executed() {
             backing_len: TWO_MIB,
         },
     );
-    let held = media(config.capacity);
-    let (mut disk, control) = sim_over(config, Rc::clone(&held));
-    let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    control.write_host(write.offset(), &[0x22; LEN as usize]);
-    submit(&mut disk, Operation::Write, 1, block(0), &write).unwrap();
-    assert!(
-        control
-            .device(0, LEN as usize)
-            .iter()
-            .all(|&byte| byte == 0),
-        "premise: the accepted write has not executed"
-    );
-    let with = media(config.capacity);
-    with.borrow_mut().fill(0x5a);
-    let refused = catch_unwind(AssertUnwindSafe(|| {
+    for (stage, held_as) in [
+        ("accepted", (1, 0, 0)),
+        ("executed", (1, 1, 0)),
+        ("posted", (0, 0, 1)),
+    ] {
+        let held = media(config.capacity);
+        let (mut disk, control) = sim_over(config, Rc::clone(&held));
+        let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        control.write_host(write.offset(), &[0x22; LEN as usize]);
+        submit(&mut disk, Operation::Write, 1, block(0), &write).unwrap();
+        match stage {
+            "accepted" => {}
+            "executed" => control.execute(token(1)),
+            _ => control.post(token(1)),
+        }
+        assert_eq!(
+            (
+                control.pending(),
+                control.executed_unposted(),
+                control.deliverable()
+            ),
+            held_as,
+            "premise, {stage}: the device holds the write undelivered"
+        );
+        let before = held.borrow().clone();
+        let with = media(config.capacity);
+        with.borrow_mut().fill(0x5a);
+        let refused = catch_unwind(AssertUnwindSafe(|| {
+            substitute(&held, &with, &[&control]);
+        }));
+        assert!(
+            refused.is_err(),
+            "{stage}: a device with an undelivered write refuses the substitute"
+        );
+        assert!(
+            *held.borrow() == before,
+            "{stage}: a refused substitute leaves the medium as it stood"
+        );
+        control.tick(1);
+        let (done, _) = pick(&mut disk, 1);
+        assert_eq!(
+            (done.len(), control.pending(), control.deliverable()),
+            (1, 0, 0),
+            "premise, {stage}: the write's completion is delivered"
+        );
+        assert_eq!(
+            control.device(0, LEN as usize),
+            vec![0x22; LEN as usize],
+            "premise, {stage}: the write lands on its own medium"
+        );
         substitute(&held, &with, &[&control]);
-    }));
-    assert!(
-        refused.is_err(),
-        "a device with an unexecuted write refuses the substitute"
-    );
-    assert!(
-        held.borrow()[..LEN as usize].iter().all(|&byte| byte == 0),
-        "a refused substitute leaves the medium as it stood"
-    );
-    control.tick(1);
-    let _ = pick(&mut disk, 1);
-    assert_eq!(
-        control.device(0, LEN as usize),
-        vec![0x22; LEN as usize],
-        "premise: the write lands on its own medium"
-    );
-    substitute(&held, &with, &[&control]);
-    assert_eq!(
-        control.device(0, LEN as usize),
-        vec![0x5a; LEN as usize],
-        "control: once the write executed, the substitute takes the replacement"
-    );
-    stop(&mut disk, &control);
-    drop(write);
+        assert_eq!(
+            control.device(0, LEN as usize),
+            vec![0x5a; LEN as usize],
+            "control, {stage}: once the write is delivered, the substitute takes the replacement"
+        );
+        stop(&mut disk, &control);
+        drop(write);
+    }
     assert!(arena.release().is_ok());
 }
 

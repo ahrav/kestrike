@@ -239,6 +239,23 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
 }
 
 #[test]
+fn a_unit_s_environment_splits_at_space_tab_newline_and_carriage_return_alone() {
+    let state = Path::new("/var/lib/cell");
+    let each = "KESTRIKE_CELL_RUN=r\tKESTRIKE_CELL_STATE=/var/lib/cell\rKESTRIKE_CELL_ORDINAL=3\n";
+    assert!(own_unit(each, state, 3));
+    for wide in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}', '\u{b}', '\u{c}'] {
+        assert!(wide.is_whitespace());
+        let joined = format!("KESTRIKE_CELL_STATE=/var/lib/cell{wide}KESTRIKE_CELL_ORDINAL=3\n");
+        assert!(!own_unit(&joined, state, 3), "{wide:?} ends no entry");
+        let held = format!(
+            "KESTRIKE_CELL_X=a{wide}KESTRIKE_CELL_ORDINAL=9 KESTRIKE_CELL_STATE=/var/lib/cell \
+             KESTRIKE_CELL_ORDINAL=3\n"
+        );
+        assert!(own_unit(&held, state, 3), "{wide:?} stays in its value");
+    }
+}
+
+#[test]
 fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -804,6 +821,58 @@ loaded inactive dead
         merged,
         queued[..1],
         "a job row that names no unit stays in the census"
+    );
+}
+
+pub(crate) struct Listed(pub(crate) Vec<Live>, pub(crate) Vec<String>);
+
+impl Units for Listed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.1.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+/// `ended` stops the named unit before it reports the unnamed row with the same text, and `census` keeps a
+/// unit's job beside that row.
+#[test]
+fn a_row_that_names_no_unit_is_reported_beside_a_unit_or_a_job_of_its_own_text() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (prefix, unit) = ("made-run-1-4-", "made-run-1-4-1");
+    let named = Live {
+        unit: unit.to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let unnamed = Live {
+        unit: unit.to_owned(),
+        state: None,
+        named: false,
+    };
+    let mut units = Listed(vec![named, unnamed], Vec::new());
+    let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    assert!(refused.contains("names no unit"), "{refused}");
+    assert_eq!(units.1, [unit], "the named unit alone is a stop's target");
+
+    let mut listed = |name: &str, _: &[String]| {
+        Ok::<_, String>(match name {
+            "systemctl list-jobs" => format!("7 {unit}.service start waiting\n"),
+            _ => format!("{unit}\n"),
+        })
+    };
+    let live = census(prefix, &mut listed).unwrap();
+    let rows: Vec<_> = (live.iter())
+        .map(|live| (live.unit.as_str(), live.named))
+        .collect();
+    assert_eq!(
+        rows,
+        [(unit, false), (unit, true)],
+        "the job of a unit stays beside a row of its text"
     );
 }
 

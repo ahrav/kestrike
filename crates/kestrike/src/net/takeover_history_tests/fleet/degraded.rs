@@ -313,8 +313,8 @@ pub(crate) struct Mark {
     pub(crate) unacked: Option<usize>,
 }
 
-/// The fence a tenure writes on its coverage pages: its session, the value `Cell::settle_held` and
-/// `oracles::fence_commits` compute in place for their own reads of the page versions.
+/// The fence a tenure writes on its coverage pages: its session. `Cell::settle_held` and `oracles::fence_commits`
+/// take it from here for their own reads of the page versions.
 pub(crate) fn fence_of(tenure: crate::oracle::Tenure) -> u64 {
     (tenure.g << 32) | tenure.a
 }

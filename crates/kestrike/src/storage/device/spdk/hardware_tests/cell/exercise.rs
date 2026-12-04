@@ -25,8 +25,8 @@ pattern and the ledger; stop ends the unit, releases the device and prints RELEA
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
-whose session is below the ledger's last row's gets no refill, and check judges the ledger as read: replace
-then reads check:4, and cut reads check:7 where the open's generation is not the ledger's.
+whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
+replace then exits 1.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end.
@@ -75,17 +75,19 @@ where its unit never started or is shown ended; else it releases nothing, names 
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
-refuses, the channel ends, or a ledger or a pattern record that fill finds behind its connect refuses it. fill
+refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
+record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
-open, end, tenure, took or ready record above the last start; the last start's start, open or ready record,
-and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an
-earlier start. check exits 2 too for a ledger whose sessions fall as its sequence rises or whose line names a
-session no tenure activated. stop exits 0 in three cases, each with the device released before the limit:
+open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
+record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
+and, where the last open names no owner file, a record of an earlier start. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
 owner writes it ahead of its attach on a host with no IOMMU and
-behind an unproven driver stop on every host, and a proven stop removes it. A record that stop reads and
+behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
+the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
+writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
@@ -103,10 +105,13 @@ or cold open, the last start's owner has ended; behind a refused open, a clean e
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
-acknowledges a read or answers a refill with anything but an acknowledgment; the ledger fails a check of its
-history that an empty ledger passes (its lines are not the pattern's); a check with no event finds its open
-under a session below the
-ledger's last line's; a ledger append fails; or standard output refuses RESULT or CLOCK.
+acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's lines are not the
+pattern's; a check with no event, of a cut or of a replace finds its open under a session below the ledger's last
+line's; a check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or
+standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
+a session below the session of the row before it, or under a session no tenure activated, is such a row.
+Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with
+the ledger as it stood.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -114,14 +119,16 @@ through the hit that reads its key again. Each span is null unless all of these 
 cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
 one boot (start records its boot id and whether it read its clock in the host's time namespace, the owner states
 the same of the reading in each hit reply, and check tests its own); for first_hit_ms, the first counted hit
-carries a reading that is at or before check's reading at its receipt; and, for refill_s, check read its clock
-at the last counted hit and every key whose last ledger line is a fill answers a counted hit. A kernel with no
-time namespaces counts as the host's.";
+carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its
+receipt; and, for refill_s, check read its clock at the last counted hit and every key whose last ledger line is
+a fill answers a counted hit. A kernel with no time namespaces counts as the host's.";
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static SNAPSHOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
+
+pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -180,7 +187,8 @@ impl Exercise {
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         SNAPSHOTS.set(SNAPSHOTS.get() + 1);
-        super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))
+        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true)
+            .map_err(|_| Reader::name("WORKLOAD"))
     }
 
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
@@ -198,6 +206,7 @@ impl Exercise {
             keys: self.keys.checked_mul(2).ok_or(Reader::name("KEYS"))?,
             classes,
             concurrency: 1,
+            cpus: None,
         };
         if self.base.bytes != workload.volume_bytes() {
             return Err(Reader::name("BYTES"));
@@ -481,7 +490,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `clean` returns an error if a visited open or tenure record lacks a start record for the same ordinal.
+/// `clean` returns an error if a visited open, tenure or end record has no start record of its ordinal, or if a
+/// visited end record reads status 0 while the open record of its ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -541,12 +551,14 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
-    let close_us = u128::from(limit_s) * u128::from(CLOSE_US_PER_LIMIT_S);
-    match R::PATIENCE {
-        Patience::Wall(patience) if close_us < 2 * patience.as_micros() => {
-            Err(Reader::name("LIMIT_S"))
-        }
-        _ => Ok(()),
+    Reader::held("LIMIT_S", closes(limit_s, R::PATIENCE))
+}
+
+pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {
+    let close_ns = u128::from(limit_s) * u128::from(CLOSE_US_PER_LIMIT_S) * 1_000;
+    match patience {
+        Patience::Wall(patience) => close_ns >= 2 * patience.as_nanos(),
+        Patience::Polls(_) => true,
     }
 }
 
@@ -751,7 +763,7 @@ pub(crate) struct Scene<'c> {
     pub(crate) start_us: Option<u64>,
 }
 
-/// If the key's last ledger line is a fill, `timed_hit` returns `Some(at_us)` for an intact hit at that version; `Some(None)` means the hit carries no reading that `check` accepted, and the outer `None` means the answer does not qualify.
+/// If the key's last ledger line is a fill and the reply is an intact hit at that version, `timed_hit` returns `Some(at_us)`; otherwise it returns `None`. For an intact hit, `Some(None)` means `check` accepted no reading. `check` accepts `at` only if `sent <= at <= received`, where `sent` is the pre-request clock reading and `received` is the post-reply clock reading.
 fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
     match answer {
         Answer::Hit(hit) if hit.intact() && Some(hit.version()) == fill => Some(hit.at_us()),
@@ -799,16 +811,21 @@ pub(crate) fn check(
     if let Some(call) = call {
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
+            let sent = clock();
             let reply = call.call(asked(pattern, Op::Get, key, 0))?;
             pinned(accepted, &reply)?;
             let received = clock();
+            let exchange = sent.zip(received);
             let answer = match reply.replied {
                 Replied::Hit {
                     version,
                     bytes,
                     at_us,
+                    ..
                 } => {
-                    let at_us = at_us.filter(|at| received.is_some_and(|received| *at <= received));
+                    let at_us = at_us.filter(|at| {
+                        exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
+                    });
                     Answer::hit(pattern, key, version, &bytes, at_us)
                 }
                 Replied::Miss => Answer::Miss,

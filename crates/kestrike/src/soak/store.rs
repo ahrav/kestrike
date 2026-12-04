@@ -309,10 +309,23 @@ fn attachable(nvme: &NvmeBinding) -> Result<(), String> {
             nvme.kind
         ));
     }
+    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
     if crate::storage::device::recorded_identity(nvme).is_err() {
         return Err(format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
             nvme.kind, nvme.serial, nvme.volume
+        ));
+    }
+    if crate::storage::device::recorded_namespace(nvme).is_err() {
+        return Err(format!(
+            "the mappings record namespace ID {:#x}, which names no single namespace",
+            nvme.nsid
+        ));
+    }
+    if !crate::storage::device::recorded_geometry(nvme) {
+        return Err(format!(
+            "the mappings record sector size {} and capacity {}, which no attach accepts",
+            nvme.sector_size, nvme.capacity
         ));
     }
     Ok(())

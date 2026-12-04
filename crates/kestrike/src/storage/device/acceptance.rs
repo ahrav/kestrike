@@ -331,6 +331,12 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
+#[cfg(not(test))]
+const _: () = assert!(
+    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    "only the crate's tests select a kind whose supplies are assumed"
+);
+
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
@@ -360,9 +366,6 @@ const _: () = {
     let _ = <Assumed as AmbiguousIfSend<_>>::item;
 };
 
-/// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
-/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
-/// unit below [`UNIT_BYTES`] bytes.
 pub(crate) fn mechanism(kind: DeviceKind, pci: (u16, u16), supply: Supply) -> Option<Mechanism> {
     mechanisms(kind, pci)[supply.index()]
 }
@@ -405,10 +408,7 @@ const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
 }
 
 pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
-    crate::bind::IDENTITIES
-        .iter()
-        .any(|row| row.kind == kind && row.identity.pci == pci)
-        && attaches_row(mechanisms(kind, pci))
+    crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure in `raw`.

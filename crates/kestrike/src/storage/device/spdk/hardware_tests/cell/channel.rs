@@ -60,6 +60,7 @@ pub(crate) enum Replied {
         version: u64,
         bytes: Vec<u8>,
         at_us: Option<u64>,
+        judged_error: bool,
     },
     Miss,
     Refused,
@@ -158,11 +159,14 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         ("refused", None, (None, None), None) => Replied::Refused,
         ("error", None, (None, None), None) => Replied::Error,
         ("foreign", None, (None, None), None) => Replied::Foreign,
-        ("hit", Some(version), (Some(_), _) | (None, None), Some(bytes)) => Replied::Hit {
-            version,
-            at_us: told.at_us.filter(|_| told.host_time == Some(true)),
-            bytes: unhex(bytes).ok_or("the reply's bytes")?,
-        },
+        ("hit" | "error", Some(version), (Some(_), _) | (None, None), Some(bytes)) => {
+            Replied::Hit {
+                version,
+                at_us: told.at_us.filter(|_| told.host_time == Some(true)),
+                bytes: unhex(bytes).ok_or("the reply's bytes")?,
+                judged_error: told.outcome == "error",
+            }
+        }
         _ => return Err(format!("the reply's outcome {:?}", told.outcome)),
     };
     Ok(Reply {
@@ -247,7 +251,7 @@ impl Desk {
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
-    /// For `Outcome::Hit` or `Outcome::Error`, `ended` returns `hit` when `verified` is present. `verified` supplies the version and bytes.
+    /// An `error` reply carries the version and bytes when `verified` is present.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -256,9 +260,8 @@ impl Desk {
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
         match (verified, outcome) {
-            (Some(verified), Outcome::Hit | Outcome::Error) => {
-                self.told(id, "hit", Some((verified, stamp)))
-            }
+            (Some(verified), Outcome::Hit) => self.told(id, "hit", Some((verified, stamp))),
+            (Some(verified), Outcome::Error) => self.told(id, "error", Some((verified, stamp))),
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
             (_, Outcome::Refused) => self.told(id, "refused", None),
@@ -712,7 +715,11 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         let outcome = match self.reply(wire) {
             Ok(reply) => match reply.replied {
                 Replied::Acked if !read => Outcome::Acked,
-                Replied::Hit { bytes, .. } if read && !bytes.is_empty() => Outcome::Hit,
+                Replied::Hit {
+                    bytes,
+                    judged_error: false,
+                    ..
+                } if read && !bytes.is_empty() => Outcome::Hit,
                 Replied::Miss if read => Outcome::Miss,
                 Replied::Refused => Outcome::Refused,
                 _ => Outcome::Error,

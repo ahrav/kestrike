@@ -6,10 +6,12 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use super::{RevisionError, git_revision, mappings_facts};
+use super::{RevisionError, git_revision, git_revision_until, mappings_facts};
 use crate::environ::Environ;
-use crate::hardware_host::probe::{alone, chosen, finished, program, start_modes};
+use crate::hardware_host::probe::{DIRECTORY, alone, chosen, finished, program, start_modes};
 use crate::hardware_host::within::{Opens, fifo, partner, released};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -98,6 +100,86 @@ fn a_stream_outside_utf8_refuses_the_revision() {
     );
 }
 
+fn whole(scratch: &Scratch, name: &str) -> Option<String> {
+    fs::read_to_string(scratch.0.join(name))
+        .ok()
+        .filter(|text| text.ends_with('\n'))
+}
+
+const WAITS: &str = "turn=0; while [ ! -e \"$state/release\" ] && [ \"$turn\" -lt 600 ]; do \
+                     /usr/bin/sleep 0.1; turn=$((turn + 1)); done";
+
+#[test]
+fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
+    let scratch = Scratch::new("launch-raised");
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; printf '%s\\n' \"$$\" > \"$state/pid\"; {WAITS}; \
+         printf 'ended\\n' > \"$state/ended\"; printf 'abc123\\n'"
+    );
+    let blocks = stand_in(&scratch, "blocks", &body);
+    let ended = git_revision_until(Path::new("/top"), &blocks, || {
+        whole(&scratch, "pid").map_or(Ok(()), |_| Err(15))
+    });
+    assert!(matches!(ended, Err(15)), "{ended:?}");
+    let child = whole(&scratch, "pid").expect("the stand-in wrote its process id");
+    let record = Path::new("/proc").join(child.trim());
+    assert!(
+        !record.exists(),
+        "git {child:?} is reaped: an unreaped child keeps its process record"
+    );
+    assert_eq!(
+        whole(&scratch, "ended"),
+        None,
+        "git was killed before its own end"
+    );
+}
+
+/// The check writes the release file on its second call, so the stand-in prints its revision only
+/// after the wait has called the check twice.
+#[test]
+fn the_revision_s_wait_calls_its_check_on_each_turn_while_git_runs() {
+    let scratch = Scratch::new("launch-turns");
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; {WAITS}; [ -e \"$state/release\" ] || exit 1; \
+         printf 'abc123\\n'"
+    );
+    let control = stand_in(&scratch, "control", &body);
+    let mut turns = 0;
+    let ended = git_revision_until(Path::new("/top"), &control, || {
+        turns += 1;
+        if turns == 2 {
+            fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+        }
+        Ok::<(), i32>(())
+    });
+    assert!(
+        matches!(&ended, Ok(Ok(revision)) if revision == "abc123"),
+        "{ended:?}"
+    );
+    assert!(turns >= 2, "{turns}");
+}
+
+/// The check raises once `git`'s process record is gone, so the wait has reaped `git` by then.
+#[test]
+fn a_signal_raised_behind_git_s_exit_ends_the_wait_while_a_descendant_holds_a_stream() {
+    let scratch = Scratch::new("launch-held");
+    let body = "state=\"${0%/*}/..\"; \
+                (/usr/bin/sleep 5; printf 'ended\\n' > \"$state/ended\") & \
+                printf '%s\\n' \"$$\" > \"$state/pid\"; exit 0";
+    let holds = stand_in(&scratch, "holds", body);
+    let reaped =
+        || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
+    let ended = git_revision_until(Path::new("/top"), &holds, || {
+        if reaped() { Err(15) } else { Ok(()) }
+    });
+    assert!(matches!(ended, Err(15)), "{ended:?}");
+    assert_eq!(
+        whole(&scratch, "ended"),
+        None,
+        "the wait returned while the holder still held the stream"
+    );
+}
+
 /// A `PATH` without `git` gives the start's error.
 #[test]
 fn a_git_that_cannot_start_is_its_own_error() {
@@ -106,6 +188,82 @@ fn a_git_that_cannot_start_is_its_own_error() {
     match git_revision(Path::new("/top"), &environ) {
         Err(RevisionError::Start(error)) => assert_eq!(error.raw_os_error(), Some(libc::ENOENT)),
         other => panic!("git cannot start: {other:?}"),
+    }
+}
+
+/// The given `PATH` differs from the test process's, so the command names the file selected along
+/// it. When that file is a script without an interpreter line, the kernel returns `ENOEXEC`, which
+/// is the start's error, and the script never runs, whatever `git` a later entry holds. The same
+/// script with `#!/bin/sh` writes the marker beside itself and its output is the revision.
+#[test]
+fn a_git_without_an_interpreter_line_fails_the_start_and_no_shell_runs_it() {
+    let scratch = Scratch::new("launch-refused");
+    for (name, interpreter) in [("refused", false), ("run", true)] {
+        let directory = scratch.0.join(name);
+        fs::create_dir(&directory).expect("made");
+        let marker = directory.join("ran");
+        program(&directory.join("git"), &marking(interpreter));
+        let mut path = directory.into_os_string();
+        path.push(":/usr/bin:/bin");
+        let environ = vec![(OsString::from("PATH"), path)];
+        match git_revision(Path::new("/top"), &environ) {
+            Ok(revision) if interpreter => assert_eq!(revision, "revision"),
+            Err(RevisionError::Start(error)) if !interpreter => {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let ran = marker.try_exists().expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{name}");
+    }
+}
+
+fn marking(interpreter: bool) -> String {
+    let line = if interpreter { "#!/bin/sh\n" } else { "" };
+    format!("{line}echo ran > \"${{0%/*}}/ran\"\necho revision\n")
+}
+
+/// The probe passes its own environment, so the standard library searches the process's `PATH`.
+#[test]
+fn own_path_probe() {
+    let Some(directory) = chosen("hardware_host::launch::tests::own_path_probe") else {
+        return;
+    };
+    let environ: Environ = std::env::vars_os().collect();
+    let outcome = match git_revision(Path::new("/top"), &environ) {
+        Ok(revision) => format!("revision {revision}"),
+        Err(RevisionError::Start(error)) => format!("start {:?}", error.raw_os_error()),
+        Err(other) => format!("other: {other}"),
+    };
+    fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
+    finished(&directory);
+}
+
+#[test]
+fn a_git_without_an_interpreter_line_first_on_the_process_s_own_path_fails_the_start() {
+    for (name, interpreter) in [("launch-own-refused", false), ("launch-own-run", true)] {
+        let scratch = Scratch::new(name);
+        let first = scratch.0.join("first");
+        fs::create_dir(&first).expect("made");
+        program(&first.join("git"), &marking(interpreter));
+        let setup = format!("PATH=\"${DIRECTORY}/first:$PATH\"; export PATH");
+        alone(
+            "hardware_host::launch::tests::own_path_probe",
+            &scratch.0,
+            Some(&setup),
+        );
+        let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+        let expected = if interpreter {
+            "revision revision".to_owned()
+        } else {
+            format!("start {:?}", Some(libc::ENOEXEC))
+        };
+        assert_eq!(outcome, expected, "{name}");
+        let ran = first
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{name}");
     }
 }
 
@@ -393,4 +551,69 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         run("record-lock"),
         "before: held\nrevision abc\nafter: held\nafter a closed duplicate: free"
     );
+}
+
+/// The stand-in leaves a descendant that holds both streams until the release file exists, so
+/// neither reader can end before the check writes that file. The check first sees `git`'s process
+/// record gone on one turn and writes the file on its next call, a turn behind the reap on which
+/// both streams are still open. The wait runs on a thread named `WAITER`, and the two reader
+/// threads inherit that name. The releasing call returns only when no other thread carries the
+/// name, so both readers have ended before the next turn starts, and that turn's call raises the
+/// signal.
+#[test]
+fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+    const WAITER: &str = "last-turn-wait";
+    let scratch = Scratch::new("launch-last-turn");
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; ({WAITS}) & printf '%s\\n' \"$$\" > \"$state/pid\"; \
+         printf 'abc123\\n'"
+    );
+    let ends = stand_in(&scratch, "ends", &body);
+    let reaped =
+        || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
+    let named = || {
+        fs::read_dir("/proc/self/task")
+            .expect("the process lists its threads")
+            .filter_map(Result::ok)
+            .filter(|task| {
+                fs::read_to_string(task.path().join("comm"))
+                    .is_ok_and(|name| name.trim_end() == WAITER)
+            })
+            .count()
+    };
+    let (mut behind, mut gated, mut complete) = (0, 0, false);
+    let wait = || {
+        git_revision_until(Path::new("/top"), &ends, || {
+            if complete {
+                return Err(15);
+            }
+            if reaped() {
+                behind += 1;
+            }
+            if behind == 2 {
+                gated = named();
+                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+                let limit = Instant::now() + Duration::from_secs(20);
+                while named() > 1 && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(named(), 1, "both reader threads have ended");
+                complete = true;
+            }
+            Ok(())
+        })
+    };
+    let found = thread::scope(|scope| {
+        thread::Builder::new()
+            .name(WAITER.into())
+            .spawn_scoped(scope, wait)
+            .expect("the waiting thread starts")
+            .join()
+            .expect("the wait returns")
+    });
+    assert_eq!(
+        gated, 3,
+        "the waiter and its two readers stood behind the gate a turn behind the reap"
+    );
+    assert!(matches!(found, Err(15)), "{found:?}");
 }

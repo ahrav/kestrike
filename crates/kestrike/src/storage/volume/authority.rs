@@ -268,8 +268,9 @@ pub struct AuthorityReport {
     pub withdrawal: Option<Cause>,
     /// The flip request a retirement trigger made, naming the own `(g, owner, E)`.
     pub flip: Option<Target>,
-    /// The last recorded authority cause, retained across successful renewal;
-    /// otherwise the current read gate's refusal.
+    /// Why the read gate refuses at the report's reading, `None` while it admits a read: the authority's stored
+    /// cause when one is stored, otherwise the gate's denial. A stored cause outlives the renewal that reopens the
+    /// window and is named again once the gate next refuses.
     pub refusal: Option<AuthorityRefusal>,
     pub withheld: bool,
     /// The own host ID's record count among the inspected rows of the last Report the authority evaluated, current
@@ -634,7 +635,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.machine.has_successor()
     }
 
-    /// The authority's report at one serving-clock reading: the two ages, the admission refusal and the withhold
+    /// The authority's report at one serving-clock reading: the two ages, the read gate's refusal and the withhold
     /// are all judged at that reading, so the report describes one instant and costs one clock reading.
     pub fn authority_report(&self) -> AuthorityReport {
         self.authority_report_on(self.authority.reading())
@@ -669,11 +670,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),
-            refusal: a.refusal.or_else(|| {
-                a.admit_on(Operation::Read, a.machine.token(), now)
-                    .err()
-                    .map(AuthorityRefusal::Admission)
-            }),
+            refusal: a
+                .admit_on(Operation::Read, a.machine.token(), now)
+                .err()
+                .map(|denial| a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
             withheld: a.admit_on(Operation::Get, a.machine.token(), now)
                 == Err(serving::Denial::Withheld),
             own_records: a.own_records,
@@ -708,7 +708,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// The serving state; [`authority_report`](Self::authority_report) also samples the clock when no refusal is recorded.
+    /// The serving state, read with no clock sample; [`authority_report`](Self::authority_report) takes one.
     pub(crate) fn authority_state(&self) -> State {
         self.authority.machine.state()
     }
@@ -1250,6 +1250,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
+        let cutoff = self.authority.faulted_at;
         let event = match event {
             Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
                 Event::Metadata {
@@ -1258,6 +1259,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     kind,
                 }
             }
+            Event::Metadata { token, now, kind } => Event::Metadata {
+                token,
+                now: cutoff.map_or(now, |cut| now.max(cut)),
+                kind,
+            },
             _ if !self.record_basis() => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
             Event::Expire { now } => Event::Expire { now: now.min(own) },
