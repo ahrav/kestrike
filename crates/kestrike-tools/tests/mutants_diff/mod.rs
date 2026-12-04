@@ -90,6 +90,15 @@ fn short(id: &str) -> &str {
     &id[..12]
 }
 
+fn help_command() -> std::process::Command {
+    let mut command = std::process::Command::new(fixture::BINARY);
+    command
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["mutants-diff", "--help"])
+        .stdin(std::process::Stdio::null());
+    command
+}
+
 #[test]
 fn a_complete_run_with_missed_mutants_exits_0_and_prints_each_missed() {
     let fx = Fixture::new("complete");
@@ -872,6 +881,35 @@ fn run_files(artifacts: &std::path::Path, name: &str) -> Vec<std::path::PathBuf>
     found
 }
 
+/// `assert_commands` checks all seven listing arguments and the first nine run arguments, ending at
+/// `--`. Both commands must use the same `--in-diff` value.
+fn assert_commands(listing: &fixture::Call, run: &fixture::Call) {
+    let (diff, output) = (run.value("--in-diff"), run.value("--output"));
+    let listed = [
+        "mutants",
+        "--list",
+        "--json",
+        "-p",
+        "kestrike",
+        "--in-diff",
+        diff,
+    ];
+    assert_eq!(listing.argv, listed);
+    let through = [
+        "mutants",
+        "--in-place",
+        "-p",
+        "kestrike",
+        "--in-diff",
+        diff,
+        "--output",
+        output,
+        "--",
+    ];
+    let through = through.as_slice();
+    assert_eq!(&run.argv[..through.len().min(run.argv.len())], through);
+}
+
 #[test]
 fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
     let fx = Fixture::new("binds");
@@ -967,6 +1005,7 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
         &Value::Null,
         "the head's configuration sets no debug-assertion entry"
     );
+    assert_commands(listing, run);
     let build = fs::canonicalize(&artifacts)
         .expect("the artifacts directory exists")
         .join("build");
@@ -1031,8 +1070,13 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
     assert_eq!(out.code, 0, "{}", out.all());
     let report = fx.report(Some(&out));
     let defaults = fixture::DEFAULT_TESTS.map(str::to_owned).to_vec();
+    let calls = fx.calls();
+    let [listing, run] = calls.as_slice() else {
+        panic!("a listing and a run: {calls:?}")
+    };
+    assert_commands(listing, run);
     assert_eq!(
-        (strings(get(&report, "tests")), fx.calls()[1].tests()),
+        (strings(get(&report, "tests")), run.tests()),
         (defaults.clone(), Some(defaults))
     );
     assert_eq!(string(get(&report, "debug_assertions")), "false");
@@ -1042,18 +1086,51 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
 /// one space.
 #[test]
 fn the_help_states_the_default_test_arguments() {
-    let out = std::process::Command::new(fixture::BINARY)
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the tool runs");
+    let out = help_command().output().expect("the tool runs");
     assert_eq!(out.status.code(), Some(0));
     let help = String::from_utf8(out.stdout).expect("the help is UTF-8");
     let unwrapped = help.split_whitespace().collect::<Vec<&str>>().join(" ");
     let defaults = fixture::DEFAULT_TESTS.join(" ");
     let stated = format!("with `{defaults}` after the tool's first `--`");
     assert!(unwrapped.contains(&stated), "{help}");
+}
+
+/// The default's words before its own `--` name the targets that `scripts/test-inventory.json` lists as
+/// the `kestrike` crate's `unit_tests`, in that order: `--lib` for the entry `kestrike`, the library's
+/// target, and `--test NAME` for each other entry.
+#[test]
+fn the_default_names_each_unit_test_target_of_the_inventory() {
+    let selectors = |names: &[String]| -> Vec<String> {
+        let words = |name: &String| match name.as_str() {
+            "kestrike" => vec!["--lib".to_owned()],
+            name => vec!["--test".to_owned(), name.to_owned()],
+        };
+        names.iter().flat_map(words).collect()
+    };
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-inventory.json");
+    let text = fs::read_to_string(path).expect("the inventory is UTF-8");
+    let Ok(Value::Object(inventory)) = kestrike_tools::json::parse(&text) else {
+        panic!("the inventory is a JSON object");
+    };
+    let Value::Object(ordinary) = get(&inventory, "ordinary") else {
+        panic!("ordinary is an object");
+    };
+    let Value::Object(package) = get(ordinary, "kestrike") else {
+        panic!("ordinary.kestrike is an object");
+    };
+    let mut names = strings(get(package, "unit_tests"));
+    let named: Vec<&str> = fixture::DEFAULT_TESTS
+        .into_iter()
+        .take_while(|word| *word != "--")
+        .collect();
+    assert_eq!(
+        selectors(&names),
+        named,
+        "the default names each unit-test target scripts/test-inventory.json lists for kestrike"
+    );
+    names.push("storage_unit".to_owned());
+    assert_ne!(selectors(&names), named);
 }
 
 #[test]
@@ -1116,14 +1193,7 @@ fn a_failed_write_of_the_help_exits_120_with_one_line() {
         .write(true)
         .open("/dev/full")
         .expect("/dev/full opens");
-    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = std::process::Command::new(fixture::BINARY)
-        .arg(top)
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
-        .stdout(full)
-        .output()
-        .expect("the tool runs");
+    let out = help_command().stdout(full).output().expect("the tool runs");
     assert_eq!(
         (out.status.code(), String::from_utf8_lossy(&out.stderr)),
         (
@@ -1132,10 +1202,7 @@ fn a_failed_write_of_the_help_exits_120_with_one_line() {
         )
     );
     let read_only = fs::File::open("/dev/null").expect("/dev/null opens");
-    let out = std::process::Command::new(fixture::BINARY)
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
+    let out = help_command()
         .stdout(read_only)
         .output()
         .expect("the tool runs");
@@ -1164,12 +1231,8 @@ fn a_help_past_the_file_size_limit_exits_120_with_one_line() {
         .append(true)
         .open(&sink)
         .expect("opens");
-    let mut command = std::process::Command::new(fixture::BINARY);
-    command
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
-        .stdout(out);
+    let mut command = help_command();
+    command.stdout(out);
     fixture::limit_file_size(&mut command, u64::try_from(limit).expect("fits"));
     let out = command.output().expect("the tool runs");
     fs::remove_dir_all(&scratch).expect("the scratch is removed");
