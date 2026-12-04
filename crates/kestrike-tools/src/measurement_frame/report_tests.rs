@@ -510,9 +510,10 @@ fn cells_up_to(c: &mut Campaign, count: usize) {
     c.fields().insert("cells", Value::Array(cells));
 }
 
+/// The test counts samples-reader calls and detects outcome reads through the `/proc/self/mem`
+/// fault. An earlier control-evidence read can still pass the test.
 #[test]
-fn host_and_cell_lists_past_their_bounds_are_refused_ahead_of_an_outcome_fault_and_the_samples_reader()
- {
+fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read() {
     let limit = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
     for (key, fill) in [
         ("hosts", hosts_up_to as fn(&mut Campaign, usize)),
