@@ -79,7 +79,7 @@ impl Tree {
             let entry = items(entry);
             let path = scratch
                 .0
-                .join(text(&entry[0]).to_str().expect("a UTF-8 path"));
+                .join(text(&entry[0]).to_os().expect("a path of bytes"));
             let kind = text(&entry[1]);
             if kind == "mode" {
                 later.push((path, number(&entry[2])));
@@ -188,13 +188,18 @@ fn kinds(fault: &Text) -> fn(&FactsError) -> bool {
         },
         "IndexError" => |error| matches!(error, FactsError::Hugepage(_)),
         "AttributeError" => |error| matches!(error, FactsError::Shape { .. }),
-        "TypeError" => |error| matches!(error, FactsError::Walk(_) | FactsError::Member(_)),
+        "TypeError" => |error| matches!(error, FactsError::Walk { .. } | FactsError::Member { .. }),
         "ValueError" | "UnicodeEncodeError" => |error| matches!(error, FactsError::Name(_)),
         other => panic!("a recorded exception {other}"),
     }
 }
 
-fn judged(row: &Value, found: Result<Value, FactsError>, tree: &Tree) -> Result<(), String> {
+fn judged(
+    row: &Value,
+    found: Result<Value, FactsError>,
+    tree: &Tree,
+    key: &str,
+) -> Result<(), String> {
     let Value::Object(members) = row else {
         panic!("a recorded row is an object");
     };
@@ -208,9 +213,17 @@ fn judged(row: &Value, found: Result<Value, FactsError>, tree: &Tree) -> Result<
         (None, Err(error)) => {
             let fault = text(field(row, "fault"));
             let handled = matches!(field(row, "handled"), Value::Bool(true));
-            (kinds(&fault)(&error) && error.handled() == handled)
+            let sentence =
+                Text::from(error.to_string()).replace(&tree.spelled(), &Text::from("{root}"));
+            let expected = SENTENCES
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, sentence)| *sentence);
+            (kinds(&fault)(&error) && error.handled() == handled && expected == sentence.to_str())
                 .then_some(())
-                .ok_or_else(|| format!("{error}, recorded {fault} handled {handled}"))
+                .ok_or_else(|| {
+                    format!("{sentence}, recorded {fault} handled {handled}, expected {expected:?}")
+                })
         }
         (Some(value), Err(error)) => Err(format!("{error}, recorded {value:?}")),
         (None, Ok(found)) => Err(format!("{found:?}, recorded {:?}", field(row, "fault"))),
@@ -230,7 +243,7 @@ fn each_recorded_read_gives_the_recorded_text() {
     let failed = failures(rows, |row| {
         let tree = Tree::new(items(field(row, "tree")));
         let found = read(&tree.root().join("f")).map_or(Value::Null, Value::String);
-        judged(row, Ok(found), &tree)
+        judged(row, Ok(found), &tree, "")
     });
     assert!(failed.is_empty(), "{failed:#?}");
     assert_eq!(rows.len(), 15);
@@ -246,17 +259,24 @@ fn each_recorded_name_list_gives_the_recorded_identities() {
             .map(text)
             .collect();
         let found = device_identities(&tree.root().join("sys"), &names).map(Value::Object);
-        judged(row, found, &tree)
+        let key = names.iter().map(Text::repr).collect::<Vec<_>>().join(" ");
+        judged(row, found, &tree, &key)
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.len(), 26);
 }
 
 #[test]
 fn each_recorded_host_gives_the_recorded_facts() {
     let rows = recorded("host_facts");
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
     let failed = failures(rows, |row| {
-        let tree = Tree::new(items(field(row, "tree")));
+        let entries = items(field(row, "tree"));
+        if root && entries.iter().any(|entry| text(&items(entry)[1]) == "mode") {
+            return Ok(());
+        }
+        let tree = Tree::new(entries);
         let found = host_facts(
             &tree.root().join("proc"),
             &tree.root().join("sys"),
@@ -264,10 +284,12 @@ fn each_recorded_host_gives_the_recorded_facts() {
             &placed(field(row, "row"), &tree),
         )
         .map(Value::Object);
-        judged(row, found, &tree).map_err(|why| format!("{}: {why}", text(field(row, "label"))))
+        let label = text(field(row, "label"));
+        let key = label.to_str().expect("a UTF-8 label");
+        judged(row, found, &tree, key).map_err(|why| format!("{label}: {why}"))
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 120);
+    assert_eq!(rows.len(), 128);
 }
 
 #[test]
@@ -484,3 +506,107 @@ fn family_of(identity: &[(&'static str, Text)]) -> Value {
     }
     Value::Object(lines)
 }
+
+const SENTENCES: [(&str, &str); 27] = [
+    (
+        "iommu_groups refused question",
+        "iommu_groups: the status of {root}/sys/kernel/iommu_groups cannot be read: Permission denied \
+         (os error 13)",
+    ),
+    (
+        "iommu_groups refused listing",
+        "iommu_groups: {root}/sys/kernel/iommu_groups cannot be listed: Permission denied (os error 13)",
+    ),
+    (
+        "vfio_pci refused question",
+        "vfio_pci_loaded: the status of {root}/sys/module/vfio_pci cannot be read: Permission denied \
+         (os error 13)",
+    ),
+    (
+        "meminfo no colon",
+        "hugepage_size: the first Hugepagesize line of meminfo holds no colon: 'Hugepagesize 2048 kB'",
+    ),
+    (
+        "row truthy list row",
+        "devices: the row is truthy and of kind list, no object",
+    ),
+    (
+        "row truthy text row",
+        "devices: the row is truthy and of kind str, no object",
+    ),
+    (
+        "row truthy number row",
+        "devices: the row is truthy and of kind int, no object",
+    ),
+    (
+        "row true row",
+        "devices: the row is truthy and of kind bool, no object",
+    ),
+    (
+        "row list envelope",
+        "devices: the envelope is truthy and of kind list, no object",
+    ),
+    (
+        "row text envelope",
+        "devices: the envelope is truthy and of kind str, no object",
+    ),
+    (
+        "row number devices",
+        "devices: the envelope's devices is of kind int, which cannot be walked",
+    ),
+    (
+        "row true devices",
+        "devices: the envelope's devices is of kind bool, which cannot be walked",
+    ),
+    (
+        "row float devices",
+        "devices: the envelope's devices is of kind float, which cannot be walked",
+    ),
+    (
+        "row integer item",
+        "devices: a device name is of kind int, no text",
+    ),
+    (
+        "row mixed items",
+        "devices: a device name is of kind int, no text",
+    ),
+    (
+        "row null item",
+        "devices: a device name is of kind NoneType, no text",
+    ),
+    (
+        "row nested item",
+        "devices: a device name is of kind list, no text",
+    ),
+    (
+        "row two nested",
+        "devices: a device name is of kind list, no text",
+    ),
+    ("row nul name", "devices: the name 'a\\x00' names no path"),
+    (
+        "row surrogate name",
+        "devices: the name '\\ud800' names no path",
+    ),
+    (
+        "two faults: no colon, list row",
+        "hugepage_size: the first Hugepagesize line of meminfo holds no colon: 'Hugepagesize 2048 kB'",
+    ),
+    (
+        "two faults: refused listing, no colon",
+        "iommu_groups: {root}/sys/kernel/iommu_groups cannot be listed: Permission denied (os error 13)",
+    ),
+    (
+        "two faults: list envelope, refused vfio_pci",
+        "devices: the envelope is truthy and of kind list, no object",
+    ),
+    (
+        "two faults: integer item, refused vfio_pci",
+        "devices: a device name is of kind int, no text",
+    ),
+    ("'a\\x00b'", "devices: the name 'a\\x00b' names no path"),
+    ("'\\ud800'", "devices: the name '\\ud800' names no path"),
+    (
+        "'0000:00:1f.0' '\\ud800'",
+        "devices: the name '\\ud800' names no path",
+    ),
+];

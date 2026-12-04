@@ -88,5 +88,5 @@ fn each_recorded_cpuinfo_text_gives_the_recorded_records_features_identity_and_m
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 288);
+    assert_eq!(rows.len(), 312);
 }

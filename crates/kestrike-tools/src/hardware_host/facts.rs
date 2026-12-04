@@ -59,8 +59,26 @@ impl Kernel {
     /// failure.
     pub fn read() -> io::Result<Self> {
         let uname = uname()?;
-        let processor = uname[4].clone();
+        let [.., machine] = &uname;
+        let processor = machine.clone();
         Ok(Self::new(uname, processor, page_size()?, memlock()?))
+    }
+
+    pub fn release(&self) -> &Text {
+        &self.words[2]
+    }
+
+    pub fn machine(&self) -> &Text {
+        &self.words[4]
+    }
+
+    pub fn processor(&self) -> &Text {
+        &self.words[5]
+    }
+
+    /// `uname` joins the six words with single spaces, with the processor word last.
+    pub fn uname(&self) -> Text {
+        Text::join(" ", &self.words)
     }
 }
 
@@ -128,15 +146,15 @@ pub enum FactsError {
     },
     /// Listing the `iommu_groups` directory failed.
     Listing { path: PathBuf, error: io::Error },
-    /// `member` names the row or the envelope, which is truthy and of the JSON kind `found`.
+    /// `holder` names the row or the envelope, which is truthy and of the JSON kind `found`.
     Shape {
-        member: &'static str,
+        holder: &'static str,
         found: &'static str,
     },
     /// The envelope's `devices` is truthy and of a kind that iteration refuses.
-    Walk(&'static str),
+    Walk { found: &'static str },
     /// An item of `devices` is of a kind other than text.
-    Member(&'static str),
+    Member { found: &'static str },
     /// A device name holds a NUL or a surrogate outside U+DC80 to U+DCFF, so it spells no path.
     Name(Text),
 }
@@ -171,20 +189,32 @@ impl fmt::Display for FactsError {
                 "iommu_groups: {} cannot be listed: {error}",
                 path.display()
             ),
-            Self::Shape { member, found } => {
-                write!(f, "devices: the {member} is a truthy {found}, no object")
+            Self::Shape { holder, found } => {
+                write!(
+                    f,
+                    "devices: the {holder} is truthy and of kind {found}, no object"
+                )
             }
-            Self::Walk(found) => write!(
+            Self::Walk { found } => write!(
                 f,
-                "devices: the envelope's devices is a {found}, which cannot be walked"
+                "devices: the envelope's devices is of kind {found}, which cannot be walked"
             ),
-            Self::Member(found) => write!(f, "devices: a device name is a {found}, no text"),
+            Self::Member { found } => {
+                write!(f, "devices: a device name is of kind {found}, no text")
+            }
             Self::Name(name) => write!(f, "devices: the name {} names no path", name.repr()),
         }
     }
 }
 
-impl std::error::Error for FactsError {}
+impl std::error::Error for FactsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Question { error, .. } | Self::Listing { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// `read` decodes the bytes at `path` as UTF-8, replacing each invalid sequence with U+FFFD. It
 /// converts `\r\n` and `\r` to `\n` and strips Python whitespace from both ends. It returns `None`
@@ -226,31 +256,37 @@ pub fn device_identities(sys: &Path, names: &[Text]) -> Result<Object, FactsErro
 }
 
 fn device_names(row: &Value) -> Result<Vec<Text>, FactsError> {
-    let Some(envelope) = member(row, "envelope", "row")? else {
+    let Some(envelope) = field_of(row, "envelope", "row")? else {
         return Ok(Vec::new());
     };
-    let Some(devices) = member(envelope, "devices", "envelope")? else {
+    let Some(devices) = field_of(envelope, "devices", "envelope")? else {
         return Ok(Vec::new());
     };
     if !truthy(devices) {
         return Ok(Vec::new());
     }
-    let items = iterated(devices).ok_or(FactsError::Walk(type_name(devices)))?;
+    let items = iterated(devices).ok_or(FactsError::Walk {
+        found: type_name(devices),
+    })?;
     let mut names = items
         .iter()
         .map(|item| match item {
             Value::String(name) => Ok(name.clone()),
-            other => Err(FactsError::Member(type_name(other))),
+            other => Err(FactsError::Member {
+                found: type_name(other),
+            }),
         })
         .collect::<Result<Vec<_>, _>>()?;
     names.sort();
     Ok(names)
 }
 
-fn member<'a>(
+/// `field_of` gives `value`'s member `key`, or none for a falsy `value`; a truthy `value` that is no
+/// object is [`FactsError::Shape`] with `holder`.
+fn field_of<'a>(
     value: &'a Value,
     key: &str,
-    name: &'static str,
+    holder: &'static str,
 ) -> Result<Option<&'a Value>, FactsError> {
     if !truthy(value) {
         return Ok(None);
@@ -258,7 +294,7 @@ fn member<'a>(
     match value {
         Value::Object(object) => Ok(object.get(key)),
         other => Err(FactsError::Shape {
-            member: name,
+            holder,
             found: type_name(other),
         }),
     }
@@ -318,6 +354,12 @@ fn optional(text: Option<Text>) -> Value {
 /// otherwise; `kernel_cmdline`, `instance` and `vfio_noiommu` hold the text or null. `devices` holds
 /// [`device_identities`] of the sorted names of `row.envelope.devices`, empty where the row, the
 /// envelope or the devices are falsy.
+///
+/// # Errors
+///
+/// `host_facts` checks for errors in the order `iommu_groups`, `hugepage_size`, `devices`,
+/// `vfio_pci_loaded` and returns the first [`FactsError`]; [`FactsError::Hugepage`] is the one fault
+/// whose `handled()` is false.
 pub fn host_facts(
     proc: &Path,
     sys: &Path,
@@ -334,17 +376,15 @@ pub fn host_facts(
         _ => 0,
     };
     let lines = meminfo.splitlines();
-    let hugepage = match lines
-        .iter()
-        .find(|line| line.starts_with(&Text::from("Hugepagesize")))
-    {
+    let (sized, counted) = (Text::from("Hugepagesize"), Text::from("HugePages_"));
+    let hugepage = match lines.iter().find(|line| line.starts_with(&sized)) {
         Some(line) if !line.as_bytes().contains(&b':') => {
             return Err(FactsError::Hugepage(line.clone()));
         }
         Some(line) => Some(line.partition(b':').1.strip()),
         None => None,
     };
-    let [system, node, release, version, machine, processor] = &kernel.words;
+    let (machine, processor) = (kernel.machine(), kernel.processor());
     let mut facts = Object::new();
     let dmi = |name: &str| read(&sys.join("devices/virtual/dmi/id").join(name));
     facts.insert("instance_type", known(dmi("product_name")));
@@ -363,7 +403,7 @@ pub fn host_facts(
         None => Value::String(Text::from("unreadable")),
     };
     facts.insert("cpu_family", family);
-    facts.insert("kernel", Value::String(release.clone()));
+    facts.insert("kernel", Value::String(kernel.release().clone()));
     let vfio = if noiommu.as_ref().is_some_and(|value| *value == "Y") {
         "noiommu"
     } else if members > 0 {
@@ -381,13 +421,7 @@ pub fn host_facts(
     let devices = device_identities(sys, &device_names(row)?)?;
     facts.insert("devices", Value::Object(devices));
     facts.insert("machine", Value::String(machine.clone()));
-    facts.insert(
-        "uname",
-        Value::String(Text::join(
-            " ",
-            [system, node, release, version, machine, processor],
-        )),
-    );
+    facts.insert("uname", Value::String(kernel.uname()));
     let cpu = cpu_model(Some(&cpuinfo), proc, machine, processor)
         .unwrap_or_else(|_| unreachable!("cpu_model reads no file when it is given a text"));
     facts.insert("cpu", Value::String(cpu));
@@ -398,9 +432,9 @@ pub fn host_facts(
     facts.insert("vfio_pci_loaded", Value::Bool(loaded));
     facts.insert("vfio_noiommu", optional(noiommu));
     facts.insert("iommu_groups", Value::Integer(Integer::from(members)));
-    let pages = lines.into_iter().filter(|line| {
-        line.starts_with(&Text::from("HugePages_")) || line.starts_with(&Text::from("Hugepagesize"))
-    });
+    let pages = lines
+        .into_iter()
+        .filter(|line| line.starts_with(&counted) || line.starts_with(&sized));
     facts.insert(
         "hugepages",
         Value::Array(pages.map(Value::String).collect()),
