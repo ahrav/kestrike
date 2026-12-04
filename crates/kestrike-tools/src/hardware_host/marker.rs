@@ -81,7 +81,8 @@ impl std::error::Error for MarkerError {}
 /// `json.dumps(..., sort_keys=True)` followed by a line feed. Before opening the marker, the function
 /// creates the directory and any missing parents. The function uses [`pure`] to resolve `directory`,
 /// which gives `.` for an empty one, so an empty `directory` writes in the working directory, where
-/// [`held_custody`](super::held_custody) reads an empty `directory` as no directory.
+/// [`held_custody`](super::held_custody) reads an empty `directory` as no directory; a caller that
+/// means the working directory passes `.`, which both read as that directory.
 ///
 /// # Errors
 ///

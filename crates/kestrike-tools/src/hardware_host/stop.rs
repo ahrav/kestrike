@@ -201,12 +201,14 @@ pub fn stopped(
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
     let root = process_root(proc)?;
     let pgid = Integer::from(u64::from(leader.pid()));
-    for (text, _, _) in group(&root, &pgid)? {
+    let mut found = None;
+    for (text, entry, _) in group(&root, &pgid)? {
         if pid(&text)? != pgid {
             return Ok(true);
         }
+        found = Some(entry);
     }
-    let entry = root.join(leader.pid().to_string());
+    let entry = found.unwrap_or_else(|| root.join(leader.pid().to_string()));
     let Some(fields) = present_fields(&entry.join("stat"))? else {
         return Ok(false);
     };

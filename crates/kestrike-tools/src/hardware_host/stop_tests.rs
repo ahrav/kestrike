@@ -1115,6 +1115,14 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
         "a member beside the leader counts ahead of the leader's tasks"
     );
     fs::remove_dir_all(scratch.0.join(format!("unlisted/{}", pid + 1))).expect("removed");
+    let padded = scratch.0.join(format!("padded/0{pid}"));
+    fs::create_dir_all(padded.join("task")).expect("made");
+    let record = format!("{pid} (kestrike) S 1 {pid} {pid} 0 -1\n");
+    fs::write(padded.join("stat"), record).expect("written");
+    assert!(
+        group_alive(&leader, &scratch.0.join("padded")).expect("read"),
+        "the leader's record is read under the name the table lists"
+    );
     let (mut case, mut held) = (case(None), Vec::new());
     let failed = custody(&scratch, &boot(&scratch), &scratch.0.join("unlisted")).hold(
         &leader,
