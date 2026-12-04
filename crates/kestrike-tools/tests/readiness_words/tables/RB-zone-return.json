@@ -216,7 +216,7 @@
   {"case": "a_committed_return_reads_every_named_standbys_host_part_before_the_hold_clears",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [],
-   "in": ["owner_side.or(self.standby_side(records))",
+   "in": ["owner_side(records, owner).or_else(|| self.standby_side(records))",
           "blocker: blocker.or(host_side),",
           "(takes_over && suspecting.is_some_and(|left| left > 0)).then_some(Blocker::SelfSuspect)"]},
   {"case": "a_committed_return_reads_every_named_standbys_host_part_before_the_hold_clears",

@@ -60,6 +60,7 @@
 
 mod clock;
 mod custody;
+mod facts;
 mod launch;
 mod observer;
 #[cfg(test)]
@@ -73,6 +74,7 @@ mod within;
 
 pub use clock::{Clocks, System};
 pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
+pub use facts::{FactsError, Kernel, device_identities, host_facts, read};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
