@@ -6,7 +6,7 @@
 //!
 //! The decoder returns the first failing check of the processing order, so the seed for a reason passes every earlier check and fails that one. Obligations `frame-parse-never-panics-and-reencodes`, `v3-ownership-frame-grammar` and `v3-whole-body-tag-and-version-refusal` require the decoder's typed refusals that these seeds reach.
 //!
-//! Every row except `truncated` is also the frame fuzz corpus file `fuzz/corpus/frame/reject-<label>`, named by its declared label; the truncation flag belongs to the receive, and the fuzz target's truncated parse of every input reaches it. `fuzz/frame.dict` holds the frame constants as libFuzzer dictionary entries. From `crates/kestrike`, `KESTRIKE_WRITE_FRAME_SEEDS=1 cargo test --lib -- net::frame_seed_tests` checks the table, deletes every `reject-` file, writes each row's `reject-` file from the table and `fuzz/frame.dict` from [`dictionary`], and then compares them.
+//! Every row except `truncated` is also the frame fuzz corpus file `fuzz/corpus/frame/reject-<label>`, named by its declared label; the truncation flag belongs to the receive, and the fuzz target's truncated parse of every input reaches it. `fuzz/frame.dict` holds the frame constants as libFuzzer dictionary entries. From `crates/kestrike`, `KESTRIKE_WRITE_FRAME_SEEDS=1 cargo test --test net_unit -- net::frame_seed_tests` checks the table, deletes every `reject-` file, writes each row's `reject-` file from the table and `fuzz/frame.dict` from [`dictionary`], and then compares them.
 
 use std::collections::HashSet;
 use std::path::Path;
