@@ -721,7 +721,8 @@ stopped before its preempt, and a tenure that withdrew because a recorded
 holder of another host took the reservation while the record still names it
 owner. `restartReport1` captures the holder's key (`reportedHolder`), the
 restart bumps `E` on its step-1 read as on the own path, and after the
-acknowledged reply `restartRegister` adds its key, `restartReread` rereads the
+acknowledged reply `restartRegister` adds its key where that Report #1
+listed no registration of it, `restartReread` rereads the
 shard record, which must still name the bumped `(g, owner, E)` with the
 restart's attach live, and `restartLineagePreempt` preempts the captured key in
 a later step, which another host's takeover can precede; Report #2 then
@@ -730,7 +731,27 @@ bumped tenure, and records FB. A reread that shows another tenure refuses with
 no preempt, and every failed device step of the arm holds through
 `restartDeviceFail` with no flip, the one RECORDED-HOLDER-HOLD left to a
 restart; a refused or unknown bump ends the restart with no Register and no
-preempt. The issuance rule gains the bumped form of amendment A1, and each
+preempt. The Register's condition is the one `Restart::run` holds
+(`failover/restart.rs`, step 7): a restart that takes the arm keeps in its
+process whether its Report #1 listed a registration of its own key
+(`registered`, beside the holder's key it captured as `prkey`), and
+`restartRegister` issues the command only where it did not (`issues`). Where
+the Report listed the key the step issues no command, whatever the
+registrations are by then, the restart joins `fencing` at its preempt, and
+`restartDeviceFail` has no step from `bumped`, since the arm issues no
+command there. `armRegistersOverUnlistedKey` ends at a Register issued over
+an unlisted key, `armIssuesNoRegisterOverListedKey` at the Register step of
+a restart whose host's stopped takeover had registered the key, where the
+failed device step is not enabled, and
+`takeoverRegisteredCrashRestartReachesFb` carries that restart to FB. Their
+controls leave a run's end unreached: `-registers` issues the Register over
+the listed key, `-register-fails` fails a device step there, and `-inverted`
+issues the Register only over a listed key. The reclaim run
+`armOwnKeyRemovedAfterReport1Refuses` removes the listed key between the
+arm's bump and its Register step, by a paused takeover's preempt: the arm
+registers nothing and its preempt refuses, and its `-reads-table` control,
+whose Register reads the registrations of its own step, registers the key
+again and takes the reservation. The issuance rule gains the bumped form of amendment A1, and each
 lineage preempt records as its key evidence, fixed at Report #1 and at the
 reread, that the
 reread named the tenure the issuing attempt's own acknowledged bump activated
@@ -843,7 +864,7 @@ and with that test removed every root and run keeps its outcome.
 
 DEVICE-FAILURE-HOLD: `restartDeviceFail(p)` ends a restart device step without
 success, from `records` (the ready wait), `ready` (the host ID or Report #1),
-`bumped` (the self preempt or the arm's Register), `reread` (the arm's
+`bumped` (the self preempt, or the arm's Register where the arm issues one), `reread` (the arm's
 lineage preempt) or `preempted` (Report #2), with the command
 issued, into `refusedDevice`: no FB and no retirement. A failed Register or
 preempt is an issued fencing command, which `fencing` records. A hold from
@@ -1721,28 +1742,30 @@ shard reads;
 the device events
 of each attempt, read from its driver double's log with the host each key
 belongs to, are the ones the steps so far name; the attempts whose fencer
-connected are `deviceActs`; an attempt issued a Register, an Acquire or a
-preempt only if `fencing` holds it; a sequence that returned its boundary
+connected are `deviceActs`; the attempts that issued a Register, an Acquire
+or a preempt are the ones `fencing` holds; a restart on the lineage arm
+stands, after its bump's reply, at its Register where the model's process
+holds `registered` false and at its volume reread where it holds it true; a
+sequence that returned its boundary
 value released its driver with no command outstanding; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
 trace's `turn`, answers `Ok` for exactly the processes that are `active`
 and in `fb`.
 
-The code and the model differ in three places the replay states:
+The model's `restartRegister` and `Restart::run` register under one
+condition: only where the restart's Report #1 listed no registration of the
+own key. On `takeover_crash_registered_then_arm`, where the host's stopped
+takeover had registered the key, neither issues a Register, and the
+restart's first fencing command is its preempt.
 
-- The model's `restartRegister` always registers; `Restart::run` registers
-  only where its Report #1 listed no record of the own pair. On
-  `takeover_crash_registered_then_arm`, where the host's stopped takeover
-  had registered the pair, `fencing` holds the restart two steps before its
-  first fencing command, its preempt. The replay pins those two steps
-  (`BEHIND`), fails on any other, and at each of them requires the
-  registrant table the attempt's driver double holds, the table the code's
-  commands left, to equal the model's.
+The code and the model differ in two places the replay states:
+
 - The model's `takeoverReport1` registers, takes Report #1 and checks the
   tenure in one step; `Takeover::run` takes Report #1, rereads the volume
   record, registers and then reads the shard record, and registers only
-  after a Report #1 it admitted. No committed trace refuses a takeover at
-  its Report #1 before the Register.
+  after a Report #1 it admitted that listed no registration of the own key.
+  No committed trace refuses a takeover at its Report #1 before the
+  Register, and none starts a takeover whose own key is registered.
 - `Fresh::run` returns its boundary value after the activation write, the
   Confirm and the coverage fence, the first `freshWrite`; the model's FB is
   `freshReport`. Between the two the replay compares no admission for that
@@ -1819,16 +1842,17 @@ leaves out:
   admission in the fencer's device events, and the `Ok` it requires at
   `freshWrite` stands for no production `admit` call;
 - the table the device keeps: each Report shows the model's, and the table
-  the code's commands leave is compared with the model's only at the steps
-  of `BEHIND`;
+  the code's commands leave is compared with the model's at no step;
 - record versions, which are the store's where the model conditions on
   fields.
 
 The controls plant one defect each and name the step that fails: a trace
 with its `decide`, its preempt or its Report #2 step dropped, each compared
 part of a trace altered alone, the action and each kind of argument a recipe
-names for a step and the recipe's length among them, a pinned step whose
-tables differ, a fencer that connects before its sequence starts, a restart
+names for a step and the recipe's length among them, an arm's Register
+that the model places elsewhere than the code (the process's `registered`
+or `fencing` altered at the bump's reply or at the Register's step, on the
+trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
 (`Plant::StartBeforeRecords`), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
