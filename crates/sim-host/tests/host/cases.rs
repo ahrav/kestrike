@@ -982,9 +982,10 @@ impl Case {
         while !done(self) {
             let child = running.0.as_mut().expect("a running child");
             if let Some(status) = child.try_wait().expect("the process's status") {
+                let standard_error = running.standard_error();
+                running.0 = None;
                 return Err(format!(
-                    "the process ended with {status} before {what}; its standard error:\n{}\nthe log: {:#?}",
-                    running.standard_error(),
+                    "the process ended with {status} before {what}; its standard error:\n{standard_error}\nthe log: {:#?}",
                     self.log()
                 ));
             }
@@ -1333,6 +1334,10 @@ fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
         case.state().display()
     );
     assert!(error.starts_with(&refusal), "{error}");
+    assert!(
+        second.0.is_none(),
+        "the reaped runner's pid is out of a signal's reach"
+    );
     stop(first);
 }
 
