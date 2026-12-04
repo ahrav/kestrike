@@ -148,7 +148,7 @@ fn the_document_names_what_it_recorded_the_commit_the_interpreter_and_the_record
     );
     assert_eq!(
         text("recorder_sha256"),
-        "d4ad412be2ae0f0e9d7f92f41c347adf7c8813f69abc9410f9bbbae7d58d8ad1"
+        "527caf3b97dd08c18db8fd2cf1859c40f58bb68cadcf603772ea837ba28a5d8f"
     );
 }
 
