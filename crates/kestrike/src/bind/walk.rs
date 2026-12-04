@@ -142,21 +142,45 @@
 //! again unless the first listed thread started before the walk and `kcmp`
 //! placed it on the leader's table when the pass compared the threads, and
 //! over a process table whose IDs `kcmp` does not resolve it reads that
-//! table again for every process. A round makes no such read: every walk
-//! that answers has made a closing pass behind its rounds. A copy that a
-//! task installs behind the read or the comparison that a round or a
-//! closing pass makes of that task is met by those of the next closing
-//! pass, whenever the host took the copy. The last closing pass has
-//! none behind it. So every walk relies on no task installing a copy of its
-//! table behind the last read or comparison the walk makes of that task:
-//! the walk reads no copy installed so, and answers without a descriptor
-//! that such a copy alone holds, which is one the table copied closed
-//! before the walk first read it. For a leader whose first listed thread
-//! started before the walk, the comparison the premise names is that
-//! thread's: a pass compares the threads in listing order and its recheck
-//! reads the first answer alone, so a copy the leader installs between that
-//! comparison and a later thread's, in the last closing pass, is read by no
-//! pass either.
+//! table again for every process. A round makes no such read: it is left
+//! to the closing passes, which every walk ahead of a driver move makes
+//! behind its rounds. A copy that a task installs behind the read or the
+//! comparison that a round or a closing pass makes of that task is met by
+//! those of the next closing pass, whenever the host took the copy. The
+//! last closing pass has none behind it. So every walk relies on no task
+//! installing a copy of its table behind the last read or comparison the
+//! walk makes of that task: the walk reads no copy installed so, and
+//! answers without a descriptor that such a copy alone holds, which is one
+//! the table copied closed before the walk first read it. For a leader
+//! whose first listed thread started before the walk, the comparison the
+//! premise names is that thread's: a pass compares the threads in listing
+//! order and its recheck reads the first answer alone, so a copy the leader
+//! installs between that comparison and a later thread's, in the last
+//! closing pass, is read by no pass either.
+//!
+//! An answer that lacks a node, from a walk that makes closing passes,
+//! therefore shows this and no more. Every table of every task the host
+//! had counted when the last pass began lacked the node when the walk read
+//! it, or was the table of a thread that the walk compared with a table
+//! it read, and the host counted no task from before that pass until
+//! [`ENTRY`] after its last read. Three uses stand outside that. One is a descriptor held only
+//! in a copy the host took for a new task that it counts later than
+//! [`ENTRY`] after the copy. One is a descriptor held only in a copy that
+//! a task's `unshare` installs behind the walk's last read or comparison
+//! of that task, however short the call: the wait is no guard for it,
+//! since no read follows the wait. One is a descriptor that a table takes
+//! behind the walk's read of it in any other way: by a plain open, which
+//! the kernel grants beside the exclusive claim that the check ends with,
+//! or from another process that passes it. No read follows it. A bind
+//! that moves the controller past such a use writes the controller's
+//! address to the kernel driver's `unbind` file, and the kernel removes
+//! the namespace's block device under the descriptor: the process keeps a
+//! descriptor on a device that is gone, its later reads and writes through
+//! it fail or return nothing, and nothing it writes reaches the volume,
+//! which the owner of the controller on `vfio-pci` then holds alone. A
+//! walk without closing passes, as a bind's early check makes it, shows
+//! less: the tables of the tasks its listings named lacked the node when
+//! the walk read them.
 //!
 //! A process's other threads are compared with its leader only once every
 //! share of the leader's table is read, so a thread that leaves the table
@@ -326,7 +350,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CStr, CString, c_int};
 use std::fs;
 use std::io;
-use std::mem::MaybeUninit;
+use std::mem::{self, MaybeUninit};
 use std::num::NonZero;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -807,7 +831,7 @@ impl Host {
     /// threads again and reads the table of each task that no earlier
     /// listing named, and the walk answers only once the count of entered
     /// tasks that `proc`'s `stat` reports stood from before a pass until
-    /// [`ENTRY`] after it. Every walk therefore lasts longer than
+    /// [`ENTRY`] after it. Such a walk therefore lasts longer than
     /// [`ENTRY`]. A node open only in the copy of a table that the host
     /// took for a task can still be missing from the answer when the host
     /// enters or counts that task later than [`ENTRY`] after the copy, and
@@ -817,6 +841,11 @@ impl Host {
     /// last read or comparison of it and the table copied closed the node
     /// before the walk first read it. The module documentation states both
     /// premises.
+    ///
+    /// Without `closing` the walk ends with its rounds and makes no closing
+    /// pass: its answer holds the nodes of the tables `proc` listed, and can
+    /// lack one held only in the copy of a table whose task the host had
+    /// yet to enter.
     ///
     /// Returns `None` when the calling thread lacks `CAP_SYS_PTRACE` or this
     /// process runs outside the initial user namespace, so `proc` may hide
@@ -830,18 +859,23 @@ impl Host {
     /// without a start tick under an ID an earlier listing found without
     /// one, each of [`ROUNDS`] listings finds a process no earlier one
     /// listed or follows, within two rounds, a fall of the last task ID
-    /// `proc` reports, `proc`'s `stat` shows no count of entered tasks, or
+    /// `proc` reports, or, with `closing`, `proc`'s `stat` shows no count of
+    /// entered tasks or
     /// that count moved across each of [`CLOSINGS`] closing passes. Each
     /// round joins the walkers it started, so every walker thread has
     /// exited before the calling thread reads on behind the round, and
-    /// before `opened` returns.
+    /// before the walk returns.
     ///
     /// # Panics
     ///
     /// With the panic of a thread that read start ticks for a listing, or
     /// with a panic that a walker thread's walk did not catch, once every
     /// walker of its round has exited.
-    pub(crate) fn opened(&self, matches: impl Fn(Node) -> bool + Sync) -> Option<Vec<Node>> {
+    pub(crate) fn opened_through(
+        &self,
+        matches: impl Fn(Node) -> bool + Sync,
+        closing: bool,
+    ) -> Option<Vec<Node>> {
         if !traces_every_process(&self.proc) {
             return None;
         }
@@ -895,21 +929,23 @@ impl Host {
             let listed = queue.list(&os, &table, seen);
             if queue.queued.load(Ordering::Acquire) != 0 {
                 thread::scope(|scope| {
-                    let started: Vec<_> = (0..walkers)
-                        .filter_map(|_| {
-                            let walker = thread::Builder::new().spawn_scoped(scope, walk);
-                            if walker.is_err() {
-                                keep(&found, None);
-                            }
-                            walker.ok()
-                        })
-                        .collect();
+                    // The handles stand in this frame, one slot a walker.
+                    let mut started = [const { None }; WALKERS];
+                    for walker in &mut started[..walkers] {
+                        *walker = thread::Builder::new().spawn_scoped(scope, walk).ok();
+                        if walker.is_none() {
+                            keep(&found, None);
+                        }
+                    }
                     // Each walker is joined before its handle goes, so the
                     // round ends once the kernel has ended every walker
                     // thread: a handle that drops unjoined detaches a walker
                     // that may be exiting. The calling thread has no share
                     // of a round's work.
-                    joined(started, || ());
+                    joined(&mut started[..walkers], || ());
+                    // The join left every slot empty, so the array goes
+                    // without a look at each of its slots.
+                    mem::forget(started);
                 });
             }
             // The walkers open and close descriptors in this process's own
@@ -928,9 +964,15 @@ impl Host {
             }
             listed
         };
-        let (count, wait) = entry_guard(&self.proc);
-        let walked = ended(&os, &matches, facts, &found, round, count, wait);
+        let guard = closing.then(|| entry_guard(&self.proc));
+        let walked = ended(&os, &matches, facts, &found, round, guard);
         answer(found, walked)
+    }
+
+    /// [`opened_through`](Self::opened_through) with its closing passes.
+    #[cfg(test)]
+    pub(crate) fn opened(&self, matches: impl Fn(Node) -> bool + Sync) -> Option<Vec<Node>> {
+        self.opened_through(matches, true)
     }
 }
 
@@ -1061,18 +1103,18 @@ pub(super) fn entry_guard(proc: &Path) -> (impl Fn() -> Option<u64>, impl FnMut(
 }
 
 /// Runs one walk over `os` to its end: the rounds [`settled`] states, each
-/// made by `round`, and then the closing passes [`closed`] states, each
-/// made by [`closing`] over the processes the rounds took up, with `count`
-/// and `wait` as [`closed`] takes them. Reports whether the rounds ended
-/// and a closing pass then ended the walk.
+/// made by `round`, and then, with a `guard`, the closing passes [`closed`]
+/// states, each made by [`closing`] over the processes the rounds took up,
+/// with the guard's count and wait as [`closed`] takes them. Without a
+/// guard the walk ends with its rounds. Reports whether the rounds ended
+/// and, with a guard, a closing pass then ended the walk.
 fn ended<O: Os, M: Fn(Node) -> bool>(
     os: &O,
     matches: &M,
     facts: Facts,
     found: &Mutex<Option<Vec<Node>>>,
     round: impl FnMut(&mut BTreeSet<Listed>) -> bool,
-    count: impl Fn() -> Option<u64>,
-    wait: impl FnMut(),
+    guard: Option<(impl Fn() -> Option<u64>, impl FnMut())>,
 ) -> bool {
     let mut seen = BTreeSet::new();
     let alone = Facts {
@@ -1080,11 +1122,13 @@ fn ended<O: Os, M: Fn(Node) -> bool>(
         ..facts
     };
     rounds(&mut seen, round, || os.last_task())
-        && closed(
-            || closing(os, matches, alone, &mut seen, found),
-            count,
-            wait,
-        )
+        && guard.is_none_or(|(count, wait)| {
+            closed(
+                || closing(os, matches, alone, &mut seen, found),
+                count,
+                wait,
+            )
+        })
 }
 
 /// One closing pass of a walk over `os`, made by the calling thread alone:
