@@ -1260,11 +1260,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
             Event::Metadata { token, now, kind } => {
                 let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
-                let stamped = closed.map_or(now, |at| now.max(at));
-                let fresh = self.metadata_admitted(kind, own);
+                let live = self.authority.machine.metadata(&token, own, kind);
+                if !matches!(live, Outcome::Admitted(_)) {
+                    return live;
+                }
                 Event::Metadata {
                     token,
-                    now: if fresh { stamped } else { own },
+                    now: closed.map_or(now, |at| now.max(at)),
                     kind,
                 }
             }
