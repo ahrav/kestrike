@@ -272,6 +272,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy.as_ref()?.last.as_ref()
     }
 
+    /// The open deploy phase's gate. The fleet model reads the gate's unreleased actions through it to judge a
+    /// release against what the hosts did; the phase's status publishes the gate's state and reason alone.
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> Option<&Gate> {
+        self.deploy.as_ref().map(Deploy::gate)
+    }
+
     pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
         let Ok(view) = &survey.observation.zone else {
             return;

@@ -757,6 +757,7 @@ impl Host {
             root: root.to_owned(),
             sys,
             proc,
+            dev: root.join("dev"),
             ..bind::Host::system()
         })
     }

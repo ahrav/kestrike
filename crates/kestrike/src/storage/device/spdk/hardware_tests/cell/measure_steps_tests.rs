@@ -2063,14 +2063,16 @@ fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
     let (expected, _) = Record::sample().standing(Check::Current).unwrap();
     let rdev = libc::makedev(259, 3);
     let entry = node_entry(&sys, rdev);
-    std::fs::create_dir_all(entry.join("device")).unwrap();
+    std::fs::create_dir_all(entry.join("device/device")).unwrap();
     let serial = expected.serial().to_owned();
     let sectors = expected.capacity() / 512;
     let write = |name: &str, text: String| std::fs::write(entry.join(name), text).unwrap();
+    let function = |bdf: &str| format!("DRIVER=nvme\nPCI_SLOT_NAME={bdf}\n");
     let whole = |write: &dyn Fn(&str, String)| {
         write("device/serial", format!("{serial:<20}\n"));
         write("nsid", format!("{}\n", expected.nsid()));
         write("size", format!("{sectors}\n"));
+        write("device/device/uevent", function(expected.bdf()));
     };
     whole(&write);
     assert!(same_node(&sys, rdev, &serial, &expected));
@@ -2084,6 +2086,17 @@ fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
     assert!(!same_node(&sys, libc::makedev(259, 4), &serial, &expected));
     std::fs::remove_file(entry.join("nsid")).unwrap();
     assert!(!same_node(&sys, rdev, &serial, &expected));
+    whole(&write);
+    assert!(same_node(&sys, rdev, &serial, &expected));
+    write("device/device/uevent", function("0000:00:1d.0"));
+    assert!(!same_node(&sys, rdev, &serial, &expected), "an address");
+    let twice = function(expected.bdf()) + &function("0000:00:1d.0");
+    write("device/device/uevent", twice);
+    assert!(!same_node(&sys, rdev, &serial, &expected), "two addresses");
+    write("device/device/uevent", "DRIVER=nvme\n".to_owned());
+    assert!(!same_node(&sys, rdev, &serial, &expected), "no address");
+    std::fs::remove_file(entry.join("device/device/uevent")).unwrap();
+    assert!(!same_node(&sys, rdev, &serial, &expected), "no file");
 }
 
 #[test]
@@ -2246,6 +2259,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -2262,7 +2276,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "match admit(&inputs.base(), 0, |lock| {",
         "device(&inputs.base(), &*binder, lock)",
         "    let mut provenance = Provenance {",
-        "        io: None,\n        cpus,\n    };\n",
+        "        io: None,\n        shape,\n        cpus,\n    };\n",
         "let tape = taped(",
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",

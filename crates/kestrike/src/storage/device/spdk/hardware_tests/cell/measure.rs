@@ -18,6 +18,7 @@ use super::owner::{Cpus, Shape, cpus, recover_store, startable};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
+use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -157,6 +158,11 @@ fn usage(why: &str) -> i32 {
 
 pub(crate) fn regular(path: &Path) -> io::Result<Vec<u8>> {
     binding::read_bytes(path, FILE_BYTES, |_| true)
+}
+
+fn recorded(path: &Path) -> Result<Record, String> {
+    let bytes = regular(path).map_err(|_| super::shape::VARIABLE)?;
+    Record::parse(&bytes)
 }
 
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
@@ -981,6 +987,7 @@ fn driven<T>(
         arena: &arena,
         serial: of.binding.serial().to_owned(),
         bytes: of.shape.bytes,
+        depth: of.shape.values().table_depth,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1108,15 +1115,28 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
     shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
         && read("nsid") == Some(expected.nsid().to_string())
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
+        && node_function(sys, rdev).as_deref() == Some(expected.bdf())
+}
+
+/// `node_function` returns the controller's PCI address when the PCI function's `uevent` for `rdev` contains exactly
+/// one `PCI_SLOT_NAME=` line.
+pub(crate) fn node_function(sys: &Path, rdev: u64) -> Option<String> {
+    let uevent = shown_attribute(sys, &node_entry(sys, rdev).join("device/device/uevent"))?;
+    let mut stated = (uevent.lines()).filter_map(|line| line.strip_prefix("PCI_SLOT_NAME="));
+    let function = stated.next()?;
+    stated.next().is_none().then(|| function.to_owned())
 }
 
 pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<Resolved> {
+    if serial != whole.serial() {
+        return None;
+    }
     let controller = host.resolved(serial).ok()?;
     controller.sits_at(whole).then_some(controller)
 }
 
 /// `kernel_read` reads only after verifying that the opened block node matches `whole`.
-fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
+pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
     let controller = returned(host, serial, whole)?;
     node_read(host, controller.namespace(), |rdev| {
         same_node(host.host().sys(), rdev, serial, whole)
@@ -1364,6 +1384,7 @@ pub(crate) struct Checked {
     pub(crate) executable_sha256: String,
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
+    pub(crate) shape: Option<serde_json::Value>,
     pub(crate) cpus: Cpus,
     bytes: Vec<u8>,
     limit_us: u64,
@@ -1432,6 +1453,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         ("TOOLS", Some(&inputs.tools)),
         ("TOP", Some(&inputs.top)),
         ("TARGETS", inputs.targets.as_ref()),
+        ("SHAPE", inputs.shape.as_ref()),
     ];
     for (name, path) in given {
         if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
@@ -1453,6 +1475,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
+    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
@@ -1460,6 +1484,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     let executable_sha256 = File::open("/proc/self/exe")
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let shape = (plan.shape.record.as_ref()).map(Record::json);
     let cpus = cpus()?;
     startable(&cpus)?;
     plan.shape.cpus = Some(cpus);
@@ -1469,6 +1494,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -1492,6 +1518,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -1534,6 +1561,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         teardown: None,
         unstopped: false,
         io: None,
+        shape,
         cpus,
     };
     let mut now = clock_us;

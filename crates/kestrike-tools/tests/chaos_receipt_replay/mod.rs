@@ -5,7 +5,7 @@
 
 mod runs;
 mod signals;
-mod streams;
+pub(crate) mod streams;
 mod watch;
 
 use std::ffi::OsString;

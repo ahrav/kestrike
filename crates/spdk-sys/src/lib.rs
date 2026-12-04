@@ -70,6 +70,18 @@
 //! which `shim_tests` runs a child that reads a header from a one-byte
 //! allocation and requires the sanitizer's report to name the shim.
 //!
+//! # Bindings-only build
+//!
+//! `SPDK_SYS_BINDINGS_ONLY` names an install record of the target, as
+//! `x86_64-unknown-linux-gnu-native`. The build then reads no install,
+//! compiles no shim and checks no digest: it emits the record's generated
+//! output, so `cargo check` and `cargo clippy` read the crate and its
+//! dependents for a target the build host has no install of. The record of
+//! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build
+//! does. The variable is refused for the build host's own target and for a
+//! record of another target, and the build names a library that does not
+//! exist, so a build that links the crate fails.
+//!
 //! # Generated bindings
 //!
 //! `crates/spdk-sys/regenerate.sh` writes the bindings and layout tables of
@@ -118,7 +130,8 @@ pub use bindings::*;
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
 /// digest against the selected install record and the generator digest
-/// against the selected output's bindings.
+/// against the selected output's bindings. A bindings-only build names the
+/// record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
 #[cfg(test)]

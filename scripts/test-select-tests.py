@@ -397,10 +397,10 @@ ROW_LINES = {
                                                                "control planned-handoff-request-removed root 1",
                                                                "planned-handoff-ended root 2")),
         *(f"fleet: scheduled zone handoff-{cell} root 1: pass"
-          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
+          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request", "unread-takeover")),
         *(f"fleet: scheduled zone control handoff-{cell}-unarmed root 1: pass"
-          for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies")),
-        "fleet: scheduled zone: 39 checks passed",
+          for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies", "unread-takeover")),
+        "fleet: scheduled zone: 41 checks passed",
         *(f"fleet: scheduled repair-and-host {check} root 2: pass"
           for check in ("settle", "reenroll", "standby-loss", "double-loss", "partition-repair", "census-full", "attach-cap", "foreign",
                         "racing", "partition-loss", "false-suspicion", "deposed-owner", "dense",
@@ -452,7 +452,7 @@ ROW_LINES = {
                            "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused", "wave-retried",
                            "planned-handoff", "planned-handoff-ended")),
         *(f"fleet: scheduled alarms-handoff-{cell} root 1: pass"
-          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
+          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request", "unread-takeover")),
         *(f"fleet: scheduled alarms-unknown-{write}-{ending} root 1: pass"
           for write in ("confirm", "reserve", "page") for ending in ("committed", "lost")),
         *(f"fleet: scheduled alarms-{kind}-{call}-{ending} root 1: pass"
@@ -463,7 +463,7 @@ ROW_LINES = {
           for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
           for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 123 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -2801,7 +2801,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 334)
+        self.assertEqual(len(scheduled), 337)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -2815,7 +2815,7 @@ class SelectTests(unittest.TestCase):
             ("a skipped zone check", [line for line in scheduled if " zone loss-replay " not in line], "skipped members ['zone loss-replay root 1']"),
             ("a skipped repair check", [line for line in scheduled if " census-full " not in line],
              "skipped members ['repair-and-host census-full root 2']"),
-            ("a short zone count", [line.replace("zone: 39 checks", "zone: 38 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
+            ("a short zone count", [line.replace("zone: 41 checks", "zone: 40 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
             ("a short repair count", [line.replace("host: 90 checks", "host: 89 checks") for line in scheduled],
@@ -2831,7 +2831,7 @@ class SelectTests(unittest.TestCase):
              "skipped members ['alarms-census-full root 1']"),
             ("a skipped alarm control", [line for line in scheduled if " alarms-control-extra-row " not in line],
              "skipped members ['alarms-control-extra-row root 1']"),
-            ("a short alarm count", [line.replace("alarms: 122 sets", "alarms: 121 sets") for line in scheduled],
+            ("a short alarm count", [line.replace("alarms: 123 sets", "alarms: 122 sets") for line in scheduled],
              f"missing witness {witnesses[4]!r}"),
         ):
             with self.subTest(edit=name):
