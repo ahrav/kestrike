@@ -170,7 +170,9 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
 
 /// The launcher's locked build resolves the tool's dependencies from the root `Cargo.lock`.
 /// When the working tree's `Cargo.lock` differs from `HEAD`, `run` rejects the start and lists
-/// the judging paths before it copies files or starts a lane. With the lock restored, the run
+/// the judging paths before it copies files or starts a lane. An index entry marked
+/// assume-unchanged or skip-worktree hides the changed lock from `git status`; `run` rejects
+/// that start too and names the entry. With the lock restored and the marks cleared, the run
 /// of the same tree completes.
 #[test]
 fn a_run_whose_cargo_lock_differs_from_head_is_refused() {
@@ -180,19 +182,53 @@ fn a_run_whose_cargo_lock_differs_from_head_is_refused() {
     let mut changed = head_bytes(&fixture.repo, lock);
     changed.push(b'\n');
     replace_entry(&fixture.repo, lock, &changed);
+    let work = fixture.work("dirty-lock");
     let ran = fixture.run_with(
         &[RUN_FENCE],
         Opts {
-            work: Some(fixture.work("dirty-lock")),
+            work: Some(work.clone()),
             ..Opts::default()
         },
     );
+    assert!(!work.exists(), "the refused run made its work directory");
     assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
     let refusal = "'.github/workflows/agent-checks.yml', 'Cargo.lock'] differ from HEAD, so the \
                    report's revision would not name the code that judged it";
     assert!(ran.stderr.contains(refusal), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
     restore_entry(&fixture.repo, lock);
+    let marks = [
+        ("--assume-unchanged", "--no-assume-unchanged", "assumed"),
+        ("--skip-worktree", "--no-skip-worktree", "skipped"),
+    ];
+    for (mark, unmark, name) in marks {
+        git(&fixture.repo, &["update-index", mark, lock]);
+        replace_entry(&fixture.repo, lock, &changed);
+        let status = git(&fixture.repo, &["status", "--porcelain", "--", lock]);
+        assert_eq!(
+            status, "",
+            "{mark}: the status passes over the changed lock"
+        );
+        let work = fixture.work(name);
+        let ran = fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                work: Some(work.clone()),
+                ..Opts::default()
+            },
+        );
+        git(&fixture.repo, &["update-index", unmark, lock]);
+        restore_entry(&fixture.repo, lock);
+        assert_eq!(ran.code(), Some(2), "{mark}: {}", ran.stderr);
+        let marked = "would not name the code that judged it: the index entry of Cargo.lock is \
+                      marked to be skipped\n";
+        assert!(ran.stderr.ends_with(marked), "{mark}: {}", ran.stderr);
+        assert!(
+            !work.exists(),
+            "{mark}: the refused run made its work directory"
+        );
+        nothing_ran(&fixture, &ran);
+    }
     let ran = fixture.run_with(
         &[RUN_FENCE],
         Opts {

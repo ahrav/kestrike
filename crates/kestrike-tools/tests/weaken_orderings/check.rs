@@ -211,10 +211,11 @@ fn a_report_past_the_file_size_limit_exits_120() {
 }
 
 /// The walk of the crate's sources holds one directory open at a time, so a chain of 100
-/// directories fits within the child's descriptor limit. The hook requests `FD_CLOEXEC` for the
-/// descriptor numbers in `3..open`, where `open` is the inherited soft `RLIMIT_NOFILE` capped at
-/// `c_int::MAX`. Descriptors that `fcntl` successfully marks close at `exec`. After the `fcntl`
-/// loop, the hook sets the soft `RLIMIT_NOFILE` to the smaller of 64 and the hard limit in the
+/// directories fits within the child's descriptor limit. The hook computes the soft
+/// `RLIMIT_NOFILE` it installs, the smaller of 64 and the hard limit, and requests `FD_CLOEXEC`
+/// for the descriptor numbers from 3 up to that limit, the numbers the child can allocate below
+/// it. Descriptors that `fcntl` successfully marks close at `exec`. The hook then sets the soft
+/// limit in the
 /// child alone. The leaf holds a `macro` item, and the report's `stop` names it at the chain's
 /// end. In the control one directory stands in the chain's place.
 #[test]
@@ -246,11 +247,11 @@ fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
                 if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                let open = libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX);
-                for descriptor in 3..open {
+                limit.rlim_cur = limit.rlim_max.min(64);
+                let below = libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX);
+                for descriptor in 3..below {
                     libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
                 }
-                limit.rlim_cur = limit.rlim_max.min(64);
                 if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }

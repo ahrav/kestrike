@@ -8203,9 +8203,7 @@ fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
         let asked = asked.take();
         let outside = |path: &String| path.starts_with('/') || path.contains("outside");
         assert!(!asked.iter().any(outside), "{asked:?}");
-        let plain = root
-            .to_str()
-            .is_some_and(|text| !text.contains(['\\', '"']));
+        let plain = !root.to_string_lossy().contains(['\\', '"', '\r']);
         (scope, plain)
     };
     let nowhere = |_: &Path| format!("#[path = \"/nowhere/held.rs\"]\nmod live;\n{tested}");
@@ -9526,7 +9524,8 @@ fn a_link_at_or_above_the_source_directory_stops_every_exclusion() {
             "a link at {link}"
         );
         let asked = asked.take();
-        assert!(!asked.contains(&unlisted), "a link at {link}: {asked:?}");
+        let named = asked.iter().any(|path| path.ends_with("unlisted.rs"));
+        assert!(!named, "a link at {link}: {asked:?}");
     }
     let (_scratch, root, crate_dir) = scratch_crate("sources-stop-above");
     written(&crate_dir, &files);
@@ -10125,6 +10124,7 @@ fn ordered(
 const CFG_ROOT: &str = "mod a;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n";
 const CFG_A: &str = "#[path = \"b.rs\"]\nmod b;\nmod g;\n";
 const CFG_B: &str = "mod leaf;\n#[cfg(any())]\n#[path = \"a.rs\"]\nmod back;\n";
+const LATER_ROOT: &str = "mod a;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n#[cfg(test)]\n#[path = \"z.rs\"]\nmod z;\n";
 const SECOND_ROOT: &str = "mod c;\n#[cfg(test)]\n#[path = \"a.rs\"]\nmod helper;\n";
 const PLAIN_ROOT: &str = "mod p;\nmod q;\n#[cfg(test)]\n#[path = \"p/y/leaf.rs\"]\nmod helper;\n";
 
@@ -10134,13 +10134,15 @@ const PLAIN_ROOT: &str = "mod p;\nmod q;\n#[cfg(test)]\n#[path = \"p/y/leaf.rs\"
 /// the child's declaration of its parent is disabled, in the second the name search resolves a
 /// bare declaration to a file in the declarer's directory, and in the third the two files
 /// declare each other by live path attributes; a live chain from the root loads each included
-/// file of these three. In the fourth tree `c.rs` loads `a.rs` only when a path attribute loads
+/// file of these three. In the fourth tree the search of `b.rs` looks up the open `a.rs` and
+/// then starts the search of `z.rs`, which completes, so the outer search stays partial behind
+/// a complete inner one. In the fifth tree `c.rs` loads `a.rs` only when a path attribute loads
 /// `c.rs`, and the one such attribute stands in `f.rs`, which `c.rs` itself loads: `a.rs` is
 /// excluded beside its test-only alias.
 #[test]
 fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
     type Tree<'t> = (&'t str, &'t [(&'t str, &'t str)], &'t [(&'t str, bool)]);
-    let trees: [Tree<'_>; 4] = [
+    let trees: [Tree<'_>; 5] = [
         (
             "a declarer that a disabled path attribute of its child names",
             &[
@@ -10173,6 +10175,18 @@ fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
                 ("mod.rs", CFG_ROOT),
                 ("a.rs", CFG_A),
                 ("b.rs", "mod leaf;\n#[path = \"a.rs\"]\nmod back;\n"),
+                ("a/g.rs", ""),
+                ("leaf.rs", ""),
+            ],
+            &[("a/g.rs", true), ("leaf.rs", true)],
+        ),
+        (
+            "a declarer open ahead of a file whose own search is complete",
+            &[
+                ("mod.rs", LATER_ROOT),
+                ("a.rs", CFG_A),
+                ("b.rs", CFG_B),
+                ("z.rs", "#[path = \"b.rs\"]\nmod again;\n"),
                 ("a/g.rs", ""),
                 ("leaf.rs", ""),
             ],
@@ -10225,10 +10239,10 @@ fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
 }
 
 /// Module files that each declare every other by a live path attribute give one partial search
-/// for each order in which the declarations reach them. With six such files the classification
+/// for each order in which the declarations reach them. With seven such files the classification
 /// completes and the leaf that the last of them declares is production beside a test-only
-/// alias; with ten files, classification fails because the number of partial searches exceeds
-/// [`super::PARTIAL`].
+/// alias; with eight files, classification fails because the number of partial searches exceeds
+/// 10,000, the value of [`super::PARTIAL`] that the error and the help print.
 #[test]
 fn module_files_that_all_declare_each_other_end_the_classification() {
     let classify = |count: usize| {
@@ -10254,13 +10268,10 @@ fn module_files_that_all_declare_each_other_end_the_classification() {
             .map_err(|error| error.to_string())
     };
     let leaf = format!("{}/leaf.rs", super::CRATE);
-    assert_eq!(classify(6), Ok((vec![leaf], vec![])));
-    let error = classify(10).expect_err("the searches pass the bound");
-    let bound = format!(
-        "module files declare each other in more than {} searches at ",
-        super::PARTIAL
-    );
-    assert!(error.starts_with(&bound), "{error}");
+    assert_eq!(classify(7), Ok((vec![leaf], vec![])));
+    let error = classify(8).expect_err("the searches pass the bound");
+    let bound = "module files declare each other in more than 10000 searches at ";
+    assert!(error.starts_with(bound), "{error}");
 }
 
 /// The token reader detects both `make! { mod live; }` and the `macro` item. In
@@ -10302,6 +10313,11 @@ fn the_survey_reads_a_source_at_the_walks_depth_and_stops_past_it() {
         fs::write(deep.join("leaf.rs"), "macro leaf() {}\n").expect("the source is written");
         let read = |path: &str| read_decoded(&root, path);
         let found = super::surveyed(&root, &root, &read, 1);
+        fs::remove_file(deep.join("leaf.rs")).expect("the source is removed");
+        for _ in 0..depth {
+            fs::remove_dir(&deep).expect("the directory is removed");
+            deep.pop();
+        }
         drop(scratch);
         (
             found.map(|survey| survey.stop),
@@ -10337,4 +10353,61 @@ fn a_source_whose_name_is_no_utf8_is_read_from_the_tree_and_stops_by_its_constru
         (Some(stop), vec![LIB.to_owned()])
     );
     assert_eq!(survey("fn unnamed() {}\n"), (None, vec![LIB.to_owned()]));
+}
+
+/// The one path attribute that declares `real/target.rs` stands in the text behind the link
+/// `other/spare.rs`, which the survey skips: the classification refuses the included file as
+/// declared by no module file, and the stop names the link. With `other/spare.rs` a regular
+/// file of the same text, the refusal names a declaration outside the file's module files.
+#[test]
+fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
+    let target = "crates/kestrike/src/real/target.rs";
+    let declaring = "#[path = \"../real/target.rs\"]\nmod live;\n";
+    let files = [
+        ("mod.rs", "mod other;\n"),
+        ("other/mod.rs", ""),
+        ("real/target.rs", ""),
+        ("../holder.inc", declaring),
+    ];
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-declares");
+    written(&crate_dir, &files);
+    symlink("../../holder.inc", crate_dir.join("other/spare.rs")).expect("the link is made");
+    let undeclared = format!(
+        "the kernel package includes {target} and no module file declares it through \
+         declarations that reach the crate root; searched ['crates/kestrike/src/real/mod.rs', \
+         'crates/kestrike/src/real.rs', 'crates/kestrike/src/mod.rs', \
+         'crates/kestrike/src/lib.rs'] and the crate's path attributes"
+    );
+    let stop = line_of_stop("crates/kestrike/src/other/spare.rs", super::LINK);
+    assert_eq!(
+        stopped(&root, target),
+        (vec![], vec![], vec![undeclared], Some(stop))
+    );
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-declares");
+    written(&crate_dir, &files);
+    written(&crate_dir, &[("other/spare.rs", declaring)]);
+    let elsewhere = format!(
+        "{target} is declared only by a path attribute outside its module files and the crate \
+         root, in a file whose place in the crate the scope rule does not read"
+    );
+    assert_eq!(
+        stopped(&root, target),
+        (vec![], vec![], vec![elsewhere], None)
+    );
+}
+
+#[test]
+fn the_help_gives_each_bound_of_the_classification_its_constant() {
+    let help = include_str!("../tools/weaken_orderings/help.md");
+    let folded = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chain = format!(
+        "`module files chain more than {} deep at FILE`",
+        super::CHAIN
+    );
+    let partial = format!(
+        "`module files declare each other in more than {} searches at FILE`",
+        super::PARTIAL
+    );
+    assert!(folded.contains(&chain), "{chain}");
+    assert!(folded.contains(&partial), "{partial}");
 }

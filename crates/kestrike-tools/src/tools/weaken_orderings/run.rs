@@ -27,7 +27,7 @@ use crate::process::{
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
-use crate::text::{newlines, text};
+use crate::text::{escaped, newlines, text};
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
 /// run makes, the build's configuration, the launcher, the workflow whose `STABLE` pin it builds
@@ -48,28 +48,56 @@ fn texts(items: &[Text]) -> String {
     repr(&listed(items))
 }
 
-/// `differs` holds where `git status` in `top` names a path of [`JUDGING`]: a change against `HEAD`,
-/// staged or not, or an untracked file that no ignore rule covers; a status that exits nonzero counts as
-/// a difference, and its standard error is written to `err`. Git reads each object as the repository
-/// stores it, as the copy's Git calls do.
+/// `differs` returns the clause that ends the refusal where a path of [`JUDGING`] in `top` differs
+/// from `HEAD`. `git status` names a change against `HEAD`, staged or
+/// not, and an untracked file that no ignore rule covers: the clause is empty. `git ls-files -v`
+/// tags an index entry marked assume-unchanged or skip-worktree, whose change that status passes
+/// over, with another letter than `H`: the clause names the first such path. A Git call that
+/// exits nonzero counts as a difference, and `differs` writes the call's standard error to `err`.
+/// `differs` returns `None` only when both Git calls succeed, `git status` emits nothing, and
+/// every nonempty `git ls-files -v` entry starts with `H `. Git reads
+/// each object as the repository stores it, as the copy's Git calls do.
 ///
 /// # Errors
 ///
-/// A recorded signal, or a status that cannot start or whose output cannot be read.
-fn differs(top: &Path, err: &mut impl Write) -> Result<bool, Halt> {
-    let mut git = Command::new("git");
-    git.args(["--no-optional-locks", "-C"])
-        .arg(top)
-        .args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
-        .args(JUDGING)
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
-    with_defaults(&mut git);
-    let listed = capture(&mut git, &INTERRUPT)??;
-    if !listed.status.success() {
-        let _ = err.write_all(&listed.stderr);
-        let _ = err.flush();
+/// A recorded signal, or a Git call that cannot start or whose output cannot be read.
+fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
+    let mut listing = |args: &[&str]| -> Result<(bool, Vec<u8>), Halt> {
+        let mut git = Command::new("git");
+        git.args(["--no-optional-locks", "-C"])
+            .arg(top)
+            .args(args)
+            .arg("--")
+            .args(JUDGING)
+            .env("GIT_NO_REPLACE_OBJECTS", "1");
+        with_defaults(&mut git);
+        let listed = capture(&mut git, &INTERRUPT)??;
+        if !listed.status.success() {
+            let _ = err.write_all(&listed.stderr);
+            let _ = err.flush();
+        }
+        Ok((listed.status.success(), listed.stdout))
+    };
+    let (read, status) = listing(&["status", "--porcelain", "-z", "--untracked-files=all"])?;
+    if !read || !status.is_empty() {
+        return Ok(Some(Text::new()));
     }
-    Ok(!listed.status.success() || !listed.stdout.is_empty())
+    let (read, entries) = listing(&["ls-files", "-v", "-z"])?;
+    let mut entries = entries.split(|byte| *byte == 0);
+    let marked = entries.find(|entry| !entry.is_empty() && !entry.starts_with(b"H "));
+    Ok(match marked {
+        Some(entry) => {
+            let path = String::from_utf8_lossy(entry.get(2..).unwrap_or(entry)).into_owned();
+            let path = escaped(&path);
+            Some(text!(
+                ": the index entry of ",
+                path,
+                " is marked to be skipped"
+            ))
+        }
+        None if !read => Some(Text::new()),
+        None => None,
+    })
 }
 
 /// `checked_work` refuses a work directory inside the checkout, `top` resolved, which the refusal names;
@@ -119,12 +147,13 @@ fn checked_work(top: &Path, work: &Path, err: &mut impl Write) -> Result<(), Hal
         }
         Ok(false) => {}
     }
-    if differs(top, err)? {
+    if let Some(marked) = differs(top, err)? {
         return Err(Halt::stop(
             2,
             text!(
                 texts(&JUDGING.map(Text::from)),
-                " differ from HEAD, so the report's revision would not name the code that judged it"
+                " differ from HEAD, so the report's revision would not name the code that judged it",
+                marked
             ),
         ));
     }
@@ -699,7 +728,7 @@ fn checked_catalog(
         };
         let mut reason = text!("check refuses the copy's catalog: ", str_of(&shown));
         if let Value::String(stop) = member("stop") {
-            reason = text!(reason, "; stop: ", stop);
+            reason = text!(reason, "; stop: ", escaped(&stop.to_string()));
         }
         return Err(Halt::stop(2, reason));
     }

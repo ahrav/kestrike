@@ -2430,12 +2430,15 @@ fn held(text: &str) -> Held {
     found
 }
 
-/// The longest chain of module files, each declared by the next, that the classification follows.
+/// The most searches of module files that the classification holds open at once, each for a file
+/// the next declares. A kept standing ends a chain where a lookup reads it, so the bound counts
+/// only searches that remain open in that chain.
 pub const CHAIN: usize = 400;
 
-/// The most partial searches of one classification, as [`Classifier::place`] counts them. Module
-/// files that declare each other give a partial search for each order in which the declarations
-/// reach them, and a classification past this count ends with an error.
+/// The most partial searches of one classification, as [`Classifier::place`] counts them over
+/// every file the package includes. Module files that declare each other give a partial search
+/// for each order in which the declarations reach them, a search of a file below them is partial
+/// too, and a classification past this count ends with an error.
 pub const PARTIAL: usize = 10_000;
 
 /// The standing a declaration gives an included file, in rank order: a file with several standings
@@ -2607,8 +2610,7 @@ impl Classifier<'_> {
     /// The standing a bare declaration gives crate source `file` and the standing a path attribute
     /// gives it. A file whose standing is being found has none, and a search that reads that empty
     /// answer, directly or through a search it starts, is partial. `place` keeps the standing of
-    /// a search that is not partial and computes every other standing again at the next request,
-    /// so a kept standing depends on the tree alone.
+    /// a search that is not partial and computes every other standing again at the next request.
     ///
     /// # Errors
     ///
@@ -2910,7 +2912,9 @@ impl Classifier<'_> {
 /// sibling named after the top's own empty name, and the error of [`Outside::into_error`] for the first
 /// source outside the checkout, including any crate source that [`confined`] or `read` refuses
 /// as outside and the first paired path attribute whose target leaves the checkout, the exempt
-/// candidate above aside.
+/// candidate above aside. `scope_files` also returns an error when a lookup needs to open
+/// another search with [`CHAIN`] searches open, and when a search is partial after [`PARTIAL`]
+/// earlier partial searches.
 pub fn scope_files(
     package: &Path,
     root: &Path,
