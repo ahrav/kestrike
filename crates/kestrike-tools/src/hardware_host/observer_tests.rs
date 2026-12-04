@@ -1680,8 +1680,9 @@ fn free(log: &Path) -> bool {
 }
 
 /// A child that holds a copy of an observer's descriptor of a log as its standard output, and the
-/// case's own copy of that descriptor. The child sleeps 60 s behind its exec, which closes every
-/// other descriptor it was forked with, and is killed and reaped when this value drops.
+/// case's own copy of that descriptor. The child's exec closes every other descriptor it was forked
+/// with. The child reads a pipe whose writing end this value keeps and writes nothing to, so it writes
+/// nothing to the log and stands until this value drops, which kills and reaps it.
 struct Copied {
     kept: File,
     _child: Reaped,
@@ -1714,9 +1715,8 @@ fn copied(log: &Path) -> Copied {
         .try_clone_to_owned()
         .expect("the descriptor is copied");
     let output = kept.try_clone().expect("the copy is copied");
-    let child = Command::new("/usr/bin/sleep")
-        .arg("60")
-        .stdin(Stdio::null())
+    let child = Command::new("/usr/bin/cat")
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(output))
         .stderr(Stdio::null())
         .spawn()
@@ -1783,8 +1783,9 @@ fn a_read_leaves_no_lock_to_a_copy_of_its_descriptor_in_a_child() {
 
 /// An append returns with its lock released though a child holds a copy of its descriptor: a child
 /// started at the append's reading under its lock outlives the append, and a read by a second
-/// observer under a zero limit takes the shared lock at its one attempt, with its one reading and no
-/// sleep. The control is [`left_to_the_close`].
+/// observer under a zero limit takes the shared lock at its one attempt, with the first of its two
+/// scripted readings and no sleep; a refused attempt would take the second and end held. The control
+/// is [`left_to_the_close`].
 #[test]
 fn an_append_leaves_no_lock_to_a_copy_of_its_descriptor_in_a_child() {
     let scratch = Scratch::new("observer-append-copy");
@@ -1798,12 +1799,12 @@ fn an_append_leaves_no_lock_to_a_copy_of_its_descriptor_in_a_child() {
     appended
         .expect("the append succeeds")
         .expect("a log stands");
-    let mut clocks = Scripted::new(&[READING]);
+    let mut clocks = Scripted::new(&[READING, READING]);
     let read = limited(scratch.0.as_os_str(), "e", Duration::ZERO)
         .events(&mut clocks, &mut record)
         .expect("the read takes the lock at its one attempt");
     assert_eq!(read.len(), 1);
-    assert_eq!((clocks.sleeps, clocks.readings.borrow().len()), (0, 0));
+    assert_eq!((clocks.sleeps, clocks.readings.borrow().len()), (0, 1));
     left_to_the_close(copy, &log);
 }
 
