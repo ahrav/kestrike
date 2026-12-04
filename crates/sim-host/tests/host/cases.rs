@@ -2810,7 +2810,14 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     assert_eq!(git[1]["args"], json!(["rev-parse", "origin/main"]));
     assert_eq!(
         calls(&case, "cargo")[0]["args"],
-        json!(["build", "--release", "-p", "campaign-supervisor"])
+        json!([
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            "campaign-supervisor"
+        ]),
+        "the build takes the head's tracked lock file as it stands and writes none"
     );
     let next = "c".repeat(40);
     fs::write(case.dir.join("git.head"), &next).expect("the next head");

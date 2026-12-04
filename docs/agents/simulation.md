@@ -493,7 +493,10 @@ profile gives a catch. Classify each such suspect by
 
 `net::takeover_history_tests::fleet` runs several shards on several hosts
 over the production host agent, owner processes, serving duties and zone
-loop, with doubles for the store, the devices and the control plane. A
+loop, with doubles for the store, the devices and the control plane. Every
+tenure's serving duties hold a capture policy and a roll cap, as a deployed
+owner's do (`Fleet::duties_of`); a case that needs an owner with neither
+names its cell in `Fleet::plain`. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
