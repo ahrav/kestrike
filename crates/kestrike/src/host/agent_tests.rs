@@ -5104,6 +5104,48 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
     assert_eq!(taken, [], "a sync that names another owner one attempt on");
 }
 
+/// A held load's final entry that carries the load's cause encodes and decodes to itself, and the agent seals it in
+/// a report with the refusal and the cause it was handed.
+#[test]
+fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
+    use crate::failover::report::{RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::storage::{LoadCause, LoadRefusal};
+    let records = [record(1, OWN, None)];
+    let holder = crate::failover::poll::Holder {
+        volume: records[0].active,
+        ..crate::failover::takeover::tests::holder_of(host(OWN))
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.complete();
+    let exit = Exit::Held {
+        recovery: Target::of(&records[0]),
+    };
+    let load = RefusedLoad {
+        refusal: LoadRefusal::Unrestorable,
+        cause: Some(LoadCause::Clock),
+        retention: None,
+        served: 0,
+    };
+    let place = (&holder, records[0].shard, run(7));
+    let held = super::super::recover::held_load_status(place, (&exit, Some(load)), recovery, 5)
+        .expect("a held load's final status");
+    let entry = held.entry.expect("the final status's entry");
+    let carried = (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock));
+    assert!(entry.held_load());
+    assert_eq!((entry.load_refusal, entry.load_cause), carried);
+    let encoded = entry.encode().expect("the entry encodes");
+    assert_eq!(VolumeEntry::decode(&encoded), Ok(entry));
+    let mut agent = synced(&records, &[held]);
+    let sealed = sealed_entries(&mut agent, REPORT_US, &[], None);
+    let own: Vec<VolumeEntry> = (sealed.into_iter())
+        .filter(|entry| entry.shard == records[0].shard)
+        .collect();
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert!(own[0].held_load(), "{:?}", own[0]);
+    assert_eq!((own[0].load_refusal, own[0].load_cause), carried);
+}
+
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
 /// status seals its entry; the same status with a serving state on the entry, a served count above zero, no
 /// refusal, a tenure other than its target's, no exit label or no target seals none.
