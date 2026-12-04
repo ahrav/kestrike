@@ -533,7 +533,14 @@ fn the_support_scores_the_records_the_recorder_scored() {
         ("policy", digest(&Value::Object(policy))),
     ];
     for (kind, found) in found {
-        assert_eq!(found, word(member(recorded, kind)), "{kind}");
+        assert_eq!(
+            found,
+            word(member(recorded, kind)),
+            "{kind}: the scored digest differs from recorded_measure.json, which stands on its Rust \
+             cases; a change that moves the committed records records it again with its recorder \
+             in a clone at the first parent of the commit that deleted the frame's script, with \
+             the changed files carried in, or by its lead's ruling"
+        );
     }
 }
 

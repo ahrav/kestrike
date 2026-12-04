@@ -759,13 +759,19 @@ pub(crate) fn replay<C: Clocks>(
         PathBuf::from("/proc")
     };
     let interrupt = Interrupt::new();
-    let host = place.host(&proc, observer.as_os_str());
+    let host = place.host(observer.as_os_str());
     let started = asking.as_ref().filter(|_| seconds < 1.0).map(|asking| {
         let helps = text_member(row, "controller").as_deref() == Some("helper");
         asking.directory.join(if helps { "helper" } else { "pid" })
     });
-    let mut lane =
-        Lane::new(&host, role("owner", "{}"), &interrupt, clock(started)).expect("a lane");
+    let mut lane = Lane::new_over(
+        &host,
+        &proc,
+        role("owner", "{}"),
+        &interrupt,
+        clock(started),
+    )
+    .expect("a lane");
     let Value::Object(mut entry) = member(row, "entry_given").clone() else {
         panic!("{name}: the row holds its entry");
     };
@@ -948,7 +954,7 @@ fn state(pid: u32) -> String {
 fn the_census_of_an_exited_leader_s_group_reads_it_behind_a_proved_stop() {
     let place = Place::new("close-census");
     let interrupt = Interrupt::new();
-    let host = place.host(Path::new("/proc"), OsStr::new(""));
+    let host = place.host(OsStr::new(""));
     let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, System).expect("a lane");
     let kept = started(&place, "fork-exit");
     let member: u32 = fs::read_to_string(kept.directory.join("member"))
@@ -983,9 +989,10 @@ fn the_census_of_an_exited_leader_s_group_reads_it_behind_a_proved_stop() {
     let pid = kept.child.id();
     record(&place.proc, pid, "Z", pid);
     record(&place.proc, OUTSIDE, "R", pid);
-    let host = place.host(&place.proc, OsStr::new(""));
+    let host = place.host(OsStr::new(""));
     let role = role("owner", "{}");
-    let mut lane = Lane::new(&host, role, &interrupt, Fast::default()).expect("a lane");
+    let mut lane =
+        Lane::new_over(&host, &place.proc, role, &interrupt, Fast::default()).expect("a lane");
     let mut entry = crate::hardware_run::lane::tests::entry();
     assert!(
         lane.survivors(&kept.child, &mut entry)
@@ -1006,9 +1013,10 @@ fn the_census_of_an_exited_leader_s_group_reads_it_behind_a_proved_stop() {
             fs::remove_dir_all(&leaving).expect("the member leaves the table");
         }
     });
-    let host = place.host(&place.proc, OsStr::new(""));
-    let mut lane = Lane::new(
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new_over(
         &host,
+        &place.proc,
         crate::hardware_run::lane::tests::role("owner", "{}"),
         &interrupt,
         clocks,
@@ -1038,13 +1046,13 @@ fn an_acknowledged_kill_waits_to_its_bound_and_leaves_the_group_to_the_ending_st
     };
     let closing = Closing::new(&declared, Some(asking.controller.clone())).expect("admitted");
     let interrupt = Interrupt::new();
-    let host = place.host(&place.proc, OsStr::new(""));
+    let host = place.host(OsStr::new(""));
     let role = role("owner", "{}");
     let clocks = Fast {
         watched: Some(asking.directory.join("pid")),
         ..Fast::default()
     };
-    let mut lane = Lane::new(&host, role, &interrupt, clocks).expect("a lane");
+    let mut lane = Lane::new_over(&host, &place.proc, role, &interrupt, clocks).expect("a lane");
     let mut entry = crate::hardware_run::lane::tests::entry();
     let case = crate::hardware_run::lane::tests::case("30");
     lane.contain_or_hold(&case, &closing, &kept.child, &mut entry)
@@ -1138,7 +1146,7 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
     let interrupt = Interrupt::new();
     let fails = std::cell::Cell::new(false);
     let clocks = Failing(Box::new(|| fails.replace(false)));
-    let host = place.host(Path::new("/proc"), OsStr::new(""));
+    let host = place.host(OsStr::new(""));
     let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, clocks).expect("a lane");
     let mut entry = crate::hardware_run::lane::tests::entry();
     let mut guarded = supervised(&mut lane, &place, "wait", "0.3", &mut entry);
@@ -1146,7 +1154,7 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
     entry.insert("ready", Value::Null);
     let case = crate::hardware_run::lane::tests::case("0.3");
     let other = Place::new("close-foreign");
-    let other_host = other.host(Path::new("/proc"), OsStr::new(""));
+    let other_host = other.host(OsStr::new(""));
     let mut foreign =
         Lane::new(&other_host, role("owner", "{}"), &interrupt, System).expect("a lane");
     foreign.running = Some(pid);
@@ -1184,7 +1192,7 @@ fn a_supervision_that_ended_by_an_error_goes_to_the_ending_step_alone() {
     let interrupt = Interrupt::new();
     let fails = std::cell::Cell::new(true);
     let clocks = Failing(Box::new(|| fails.replace(false)));
-    let host = place.host(Path::new("/proc"), OsStr::new(""));
+    let host = place.host(OsStr::new(""));
     let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, clocks).expect("a lane");
     let mut entry = crate::hardware_run::lane::tests::entry();
     let mut guarded = supervised(&mut lane, &place, "wait", "30", &mut entry);

@@ -3,7 +3,6 @@
 //! case's child is the test executable under the role of `close_tests.rs`.
 
 use std::fs;
-use std::path::Path;
 
 use super::kill_verdict;
 use crate::hardware_host::System;
@@ -28,7 +27,7 @@ fn closing(grace: &str) -> Closing {
 }
 
 fn live<'a>(place: &Place, interrupt: &'a Interrupt, declaration: &str) -> Lane<'a, System> {
-    let host = place.host(Path::new("/proc"), place.observer.as_os_str());
+    let host = place.host(place.observer.as_os_str());
     Lane::new(&host, role("owner", declaration), interrupt, System).expect("the lane is made")
 }
 

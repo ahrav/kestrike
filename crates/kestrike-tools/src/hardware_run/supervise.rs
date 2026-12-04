@@ -18,14 +18,12 @@ use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths::pure_bytes;
-use crate::process::{self, GroupStop, GroupStopped};
 use crate::python;
 use crate::test_run::{INTERRUPTED, REJECTED, start_leader};
 use crate::text::{Text, text};
 
-/// `Lane::end` uses `GRACE` for each grace period when it stops an exited leader's group and as the
-/// timeout for reaping the leader.
-const GRACE: Duration = Duration::from_secs(10);
+/// [`Lane::end`] measures the reap timeout `REAP` on the lane's clock.
+const REAP: Duration = Duration::from_secs(10);
 
 /// The shared start truncates `stdout` before `stderr`.
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +114,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// `supervise` finds a recorded signal after writing the sentinel, it removes the sentinel and
     /// returns [`Error::Refused`] with code [`INTERRUPTED`]. Where the shared start refuses or the
     /// spawn fails, `supervise` removes the sentinel and returns [`Error::Start`] or
-    /// [`Error::Unstarted`]. While a case of this lane stays open until its [`Lane::end`], or while
+    /// [`Error::Unstarted`]. Until the lane's last case passes its [`Lane::end`], or while
     /// the sentinel stands as the only guard of a group whose leader the ending step left unreaped,
     /// `supervise` refuses with code [`REJECTED`] before it writes the sentinel, whose name the two
     /// cases share.
@@ -168,13 +166,22 @@ impl<C: Clocks> Lane<'_, C> {
         };
         self.running = Some(child.id());
         let mut relayed = streams(start);
+        let mut started = None;
         let after = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.mark_and_watch(case, entry, &child, start, &sentinel, &mut relayed)
+            self.mark_and_watch(
+                case,
+                entry,
+                &child,
+                start,
+                &sentinel,
+                &mut started,
+                &mut relayed,
+            )
         }));
-        let (started_at, ended) = after.unwrap_or_else(|payload| (None, Err(panicked(&*payload))));
+        let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
             child,
-            started: started_at,
+            started,
             ended,
             ending: Ending::Open,
             lane: self.id,
@@ -189,8 +196,9 @@ impl<C: Clocks> Lane<'_, C> {
         child: &Child,
         start: &Start<'_>,
         sentinel: &str,
+        started_at: &mut Option<u64>,
         relayed: &mut [(PathBuf, u64)],
-    ) -> (Option<u64>, Result<Ended, Error>) {
+    ) -> Result<Ended, Error> {
         let pid = child.id().to_string();
         let custody_text = text!(
             "running: process group ",
@@ -211,13 +219,12 @@ impl<C: Clocks> Lane<'_, C> {
             Ok(Marked::Noted) | Err(_) => self.guarded = Some(child.id()),
         }
         let clock = self.clocks.monotonic_ns().map_err(Error::Clock);
-        let started_at = clock.as_ref().ok().copied();
-        let ended = match (marked, clock) {
+        *started_at = clock.as_ref().ok().copied();
+        match (marked, clock) {
             (Err(error), _) => Err(Error::Custody(error)),
             (Ok(_), Err(error)) => Err(error),
             (Ok(_), Ok(started)) => self.watch(case, entry, child, start, started, relayed),
-        };
-        (started_at, ended)
+        }
     }
 
     fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<Child, Error> {
@@ -413,18 +420,21 @@ impl<C: Clocks> Lane<'_, C> {
     /// `stop` to `lane error` if the key is absent and call `hold` on the child. An exited leader
     /// whose group contains another member, or whose group check fails, also triggers a call to
     /// `hold`. Where a `hold` succeeds and finds the group gone, and where the group check finds no
-    /// member beside an exited leader, `end` reaps the leader through the crate's `stop_group`, which
-    /// reads the live `/proc` and waits on the system's monotonic clock. A call after one that passed
-    /// on the same `supervised` does nothing. `end` leaves the group's marker `<pgid>.json` in place;
-    /// the caller removes it only where [`Supervised::ended`] is `Ok`, the first `end` passed and
-    /// [`Lane::held`] holds no row for the group.
+    /// member beside an exited leader, `end` waits for that leader alone, up to [`REAP`] on the lane's
+    /// clock. A call after one that passed on the same `supervised` does nothing. `end` leaves the
+    /// group's marker `<pgid>.json` in the lane's resolved custody directory. This module's run
+    /// loop removes the marker from that directory only where [`Supervised::ended`] is `Ok`, the
+    /// first `end` passed and [`Lane::held`] holds no row for the group.
     ///
     /// # Errors
     ///
     /// For an open case of this lane, `end` attempts the applicable cleanup steps before it returns
     /// an error. A clock error takes precedence over cleanup errors, and a failed state read or group
-    /// check over a later `hold` or stop error. A failed `hold` ends cleanup for the group. A leader
-    /// that another waiter reaped before `end`'s state read, or during its stop, gives `ECHILD`.
+    /// check over a later `hold` or reap error. A failed `hold` ends cleanup for the group. A leader
+    /// that another waiter reaped before `end`'s state read, or before its reap, gives `ECHILD`. A
+    /// leader that still runs when the reap's bound passes stays unreaped and gives an error.
+    /// If `end` fails for an open case of this lane, [`Lane::supervise`] refuses each later case of
+    /// the lane.
     pub fn end(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
         let pid = supervised.child.id();
         let refused = |reason: &str| Error::Refused {
@@ -461,11 +471,11 @@ impl<C: Clocks> Lane<'_, C> {
         };
         let outcome = now.map(drop).and(ended);
         supervised.ending = if outcome.is_ok() {
+            self.running = None;
             Ending::Passed
         } else {
             Ending::Failed
         };
-        self.running = None;
         outcome
     }
 
@@ -501,44 +511,42 @@ impl<C: Clocks> Lane<'_, C> {
         alive.map(drop).and(contained)
     }
 
-    /// Only `reaped` clears the sentinel's guard, after `stop_group` reaps the guarded case's
-    /// leader: `supervise` refuses new cases while the guard stands, so the reaped leader is the
-    /// guarded one.
+    /// `reaped` asks `try_wait` for `child` every [`POLL`] until the lane's clock reads [`REAP`] past
+    /// the first clock reading after `try_wait` found the child running. Only a reap here clears
+    /// the sentinel's guard: `supervise` refuses new cases while the guard stands, so the reaped
+    /// leader is the guarded one.
     fn reaped(&mut self, child: &mut Child) -> Result<(), Error> {
-        let reaped = stopped(process::stop_group(child, &stop()));
-        if reaped.is_ok() {
-            self.guarded = None;
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let mut begun = None;
+        loop {
+            if child.try_wait().map_err(Error::Process)?.is_some() {
+                self.guarded = None;
+                return Ok(());
+            }
+            let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            if seconds(now, *begun.get_or_insert(now)) >= REAP.as_secs_f64() {
+                return Err(Error::Process(io::Error::other(
+                    "the case's leader outlived the wait for its end",
+                )));
+            }
+            self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
         }
-        reaped
     }
 }
 
-/// `stopped` gives `Ok` for a reap by the stop, `ECHILD` for a leader that another waiter reaped,
-/// and an error for a leader that outlived the stop or a stop that failed.
-fn stopped(result: io::Result<GroupStopped>) -> Result<(), Error> {
-    match result {
-        Ok(GroupStopped::Reaped(_)) => Ok(()),
-        Ok(GroupStopped::ReapedElsewhere) => {
-            Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)))
-        }
-        Ok(GroupStopped::Running) => Err(Error::Process(io::Error::other(
-            "the case's leader outlived the stop of its group",
-        ))),
-        Err(error) => Err(Error::Process(error)),
-    }
-}
-
-fn panicked(payload: &(dyn Any + Send)) -> Error {
+/// If dropping `payload` panics, `panicked` forgets the second payload and returns the message of
+/// the first.
+fn panicked(payload: Box<dyn Any + Send>) -> Error {
     let message = payload
         .downcast_ref::<&str>()
         .map(|message| (*message).to_owned())
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_default();
+    if let Err(second) = std::panic::catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(second);
+    }
     Error::Panicked(Text::from(message))
-}
-
-fn stop() -> GroupStop<'static> {
-    GroupStop::new(GRACE, None, Some(GRACE), POLL).with_second_grace()
 }
 
 fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
