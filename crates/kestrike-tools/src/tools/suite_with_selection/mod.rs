@@ -66,9 +66,12 @@
 //!
 //! A caller that has stopped reading does not hold a stop back. The tool writes to its two streams in
 //! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, so a write to
-//! a pipe does not wait, and it looks for a stop signal ahead of each piece and every tenth of a second
-//! while the stream takes none. A stop then gives up what is left to write: it reaches the command that
-//! runs as above, and where it arrives behind the last command it ends the tool the same way.
+//! a pipe does not wait, and it looks for a stop signal ahead of each piece and every 20 ms while the
+//! stream takes none, through the crate's [`writable`](crate::stream::writable). A stop then gives up
+//! what is left to write: it reaches the command that runs as above, and where it arrives behind the last
+//! command it ends the tool the same way. A stream that reports an error or a hang-up, a `poll` that
+//! fails, and a stream opened for reading alone do not wait: the write that follows fails, with the end
+//! stated below.
 //!
 //! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once. Where it takes none,
@@ -96,6 +99,7 @@ mod linux {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io::{self, Read};
+    use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -105,8 +109,8 @@ mod linux {
 
     use super::NAME;
     use crate::ownership::SHARED;
-    use crate::process::{INTERRUPT, install_handlers, refuse_ignored_sigchld};
-    use crate::stream::catch_file_size_signal;
+    use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
+    use crate::stream::{catch_file_size_signal, writable};
     use crate::temp_dir::make_temp_dir;
 
     /// The sticky bit of a directory's mode, under which an entry is renamed or removed by its own owner,
@@ -207,31 +211,43 @@ mod linux {
         }
     }
 
-    /// Whether the descriptor `sink` takes data within `wait` milliseconds.
-    fn takes(sink: libc::c_int, wait: libc::c_int) -> bool {
+    /// Whether standard error takes data at once.
+    fn takes() -> bool {
         let mut polled = libc::pollfd {
-            fd: sink,
+            fd: ERR,
             events: libc::POLLOUT,
             revents: 0,
         };
         // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
-        let ready = unsafe { libc::poll(&mut polled, 1, wait) };
+        let ready = unsafe { libc::poll(&mut polled, 1, 0) };
         ready > 0
     }
 
+    /// Waits until `sink`, the descriptor of one of the caller's two streams, can take a write, as
+    /// [`writable`] waits, and returns [`End::Stop`] where a stop signal arrives first. A stream that
+    /// reports an error or a hang-up, a failed poll and a stream opened for reading alone return at once,
+    /// and the write that follows reports the failure.
+    fn ready(sink: libc::c_int) -> Result<(), End> {
+        let check = || INTERRUPT.check();
+        let waited = if sink == OUT {
+            writable(io::stdout().as_fd(), check)
+        } else {
+            writable(io::stderr().as_fd(), check)
+        };
+        waited.map_err(|Interrupted(signal)| End::Stop(signal))
+    }
+
     /// Writes `data` to the descriptor `sink`, and returns [`End::Stop`] where a stop signal has arrived before
-    /// the sink took all of it. A piece is at most `PIPE_BUF` bytes and is written once `poll` reports that the
-    /// sink takes data: a pipe that takes data takes that many bytes whole, so the write does not wait, and a
-    /// stop that arrives behind the look for one is seen ahead of the next piece.
+    /// the sink took all of it. A piece is at most `PIPE_BUF` bytes and is written once [`ready`] returns: a
+    /// pipe that takes data takes that many bytes whole, so the write does not wait, and a stop that
+    /// arrives behind the look for one is seen ahead of the next piece.
     fn put(sink: libc::c_int, data: &[u8]) -> Result<(), End> {
         let mut left = data;
         while !left.is_empty() {
             if let Some(signal) = INTERRUPT.recorded() {
                 return Err(End::Stop(signal));
             }
-            if !takes(sink, 100) {
-                continue;
-            }
+            ready(sink)?;
             let piece = &left[..left.len().min(libc::PIPE_BUF)];
             // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
             let wrote = unsafe { libc::write(sink, piece.as_ptr().cast(), piece.len()) };
@@ -431,7 +447,7 @@ mod linux {
     /// write waits. Where the stream takes no data, or a write fails, the rest of the line is dropped.
     fn say(line: &str) {
         let mut left = line.as_bytes();
-        while !left.is_empty() && takes(ERR, 0) {
+        while !left.is_empty() && takes() {
             let piece = &left[..left.len().min(libc::PIPE_BUF)];
             // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
             let wrote = unsafe { libc::write(ERR, piece.as_ptr().cast(), piece.len()) };

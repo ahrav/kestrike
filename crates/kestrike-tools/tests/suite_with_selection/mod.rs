@@ -1610,6 +1610,30 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     assert_eq!(steps(&case.checked()), ["suite", "signal TERM"]);
 }
 
+/// A standard output that is opened for reading alone takes no write, and no poll ever reports it ready:
+/// the tool does not wait for it. This case gives the tool the read end of a pipe whose write end the
+/// case keeps open. The tool's first write fails, and it ends the suite it runs, removes its directory
+/// and ends 1 behind the error's line, where a tool that waited for the stream to take data would run on
+/// until a stop signal came.
+#[test]
+fn a_standard_output_opened_for_reading_alone_ends_the_tool_1_behind_its_first_write() {
+    let case = Case::new();
+    let (read_end, _write_end) = pipe();
+    let (errors, second) = pipe();
+    let mut planned = passing();
+    planned.suite.sleep = Some(LONG);
+    planned.suite.trap = true;
+    let mut started = case.start_on(&planned, read_end, second);
+    let code = ends(&mut started, "a standard output opened for reading alone");
+    let err = rest(errors);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err,
+        "suite-with-selection: cannot write to descriptor 1: Bad file descriptor (os error 9)\n"
+    );
+    assert_eq!(steps(&case.checked()), ["suite", "signal TERM"]);
+}
+
 /// A stand-in suite that waits for a stop signal ends itself once the tool that started it is gone, so no
 /// case ends a process by a number it read from a file: a case sends such a number signal 0 alone. Here
 /// the case kills the tool, its own child, while the stand-in suite would run ten minutes, and the process
