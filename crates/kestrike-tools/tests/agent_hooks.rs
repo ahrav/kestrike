@@ -27,25 +27,62 @@ const MARKER: &str = concat!("commentlin", "t: allow(JUDGE)");
 /// A Git repository in a fresh owner-only directory under `CARGO_TARGET_TMPDIR`, removed when the
 /// value drops.
 struct Repo {
+    /// The repository's directory, or a symbolic link to it.
     path: PathBuf,
+    /// The directory that drop removes: the repository, or the one that holds it and its link.
+    made: PathBuf,
 }
 
 impl Repo {
-    /// `Repo::new` retries name collisions to preserve directories left by interrupted runs.
-    fn new(case: &str) -> Self {
+    /// `fresh` retries name collisions to preserve directories left by interrupted runs.
+    fn fresh(case: &str) -> PathBuf {
         let scratch = crate::scratch_support::scratch_root();
         let mut at = 0_usize;
-        let path = loop {
+        loop {
             let path = scratch.join(format!("agent-hooks-{case}-{}-{at}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => break path,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => at += 1,
                 Err(error) => panic!("{}: {error}", path.display()),
             }
+        }
+    }
+
+    fn new(case: &str) -> Self {
+        let made = Self::fresh(case);
+        let repo = Self {
+            path: made.clone(),
+            made,
         };
-        let repo = Self { path };
         repo.git(&["init", "-q"]);
         repo
+    }
+
+    /// `linked` creates `repository` inside a fresh directory and names it by the symbolic link
+    /// `link` beside it. Where the link's creation fails with `EPERM`, the function prints the
+    /// link and the error on standard output and returns `None`.
+    fn linked(case: &str) -> Option<Self> {
+        let made = Self::fresh(case);
+        let mut repo = Self {
+            path: made.join("repository"),
+            made,
+        };
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&repo.path)
+            .expect("the repository's directory is made");
+        let link = repo.made.join("link");
+        match symlink("repository", &link) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                println!("no symbolic link is made: {}: {error}", link.display());
+                return None;
+            }
+            Err(error) => panic!("{}: {error}", link.display()),
+        }
+        repo.path = link;
+        repo.git(&["init", "-q"]);
+        Some(repo)
     }
 
     fn command(&self, program: &str) -> Command {
@@ -100,10 +137,10 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path)
+        if let Err(error) = fs::remove_dir_all(&self.made)
             && !std::thread::panicking()
         {
-            panic!("{}: {error}", self.path.display());
+            panic!("{}: {error}", self.made.display());
         }
     }
 }
@@ -525,45 +562,91 @@ impl Repo {
         };
         (read("tool.args"), read("tool.input"))
     }
-}
 
-#[test]
-fn pre_push_preserves_global_guard_arguments_input_and_failure() {
-    let repo = Repo::new("pre-push-guard");
-    let hooks = repo.path.join("shared hooks");
-    fs::create_dir(&hooks).expect("the directory is made");
-    let guard = hooks.join("pre-push");
-    executable(&guard, "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n");
-    let config = repo.path.join("global-config");
-    let hooks_path = hooks.to_str().expect("the path is UTF-8");
-    for mode in ["direct", "include", "includeIf"] {
-        fs::write(&config, "").expect("the configuration is emptied");
+    /// `push_under` empties the global configuration and names `hooks` as `core.hooksPath` the way
+    /// `mode` gives: `direct` in the global file, `include` in a file the global file includes, and
+    /// `includeIf` in a file it includes under the condition `gitdir:` with `gitdir` and a final
+    /// `/`, which matches repositories with `.git` below `gitdir`. `push_under` then runs the hook
+    /// with arguments `origin` and `remote-url` and input `DELETION`.
+    fn push_under(&self, hooks: &Path, mode: &str, gitdir: &Path) -> Run {
+        fs::write(self.path.join("global-config"), "").expect("the configuration is emptied");
+        let hooks = hooks.to_str().expect("the path is UTF-8");
         if mode == "direct" {
-            repo.git(&["config", "--global", "core.hooksPath", hooks_path]);
+            self.git(&["config", "--global", "core.hooksPath", hooks]);
         } else {
-            let included = repo.path.join("included-config");
+            let included = self.path.join("included-config");
             let included = included.to_str().expect("the path is UTF-8");
-            repo.git(&["config", "--file", included, "core.hooksPath", hooks_path]);
+            self.git(&["config", "--file", included, "core.hooksPath", hooks]);
             let key = if mode == "include" {
                 "include.path".to_owned()
             } else {
-                format!("includeIf.gitdir:{}/.path", repo.path.display())
+                format!("includeIf.gitdir:{}/.path", gitdir.display())
             };
-            repo.git(&["config", "--global", &key, included]);
+            self.git(&["config", "--global", &key, included]);
         }
-        let done = repo.push(&["origin", "remote-url"], DELETION);
-        assert_eq!(done.code, Some(37), "{mode}: {done}");
+        self.push(&["origin", "remote-url"], DELETION)
+    }
+
+    /// `guarded` checks the tool's recorded arguments and input, the arguments and input echoed
+    /// by [`GUARD`], and exit status 37.
+    fn guarded(&self, done: &Run, row: &str) {
+        assert_eq!(done.code, Some(37), "{row}: {done}");
         assert_eq!(
             done.stdout,
             format!("origin\nremote-url\n{DELETION}"),
-            "{mode}: {done}"
+            "{row}: {done}"
         );
         assert_eq!(
-            repo.launched(),
+            self.launched(),
             ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
-            "{mode}"
+            "{row}"
         );
     }
+}
+
+const GUARD: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n";
+
+/// The guard runs with the hook's arguments and input, and the hook ends with its status, where
+/// the global `core.hooksPath` stands in the global file, in a file it includes, or in a file it
+/// includes for a `gitdir:` condition that names the repository's resolved path. Git compares the
+/// condition with the resolved path of `.git`: when the hook runs through a symbolic link, only
+/// the resolved-path condition selects the guard. With the link-name condition, the hook runs the
+/// tool and exits 0.
+#[test]
+fn pre_push_preserves_global_guard_arguments_input_and_failure() {
+    let repo = Repo::new("pre-push-guard");
+    let hooks = repo.guard(GUARD);
+    let resolved = repo.path.canonicalize().expect("the repository resolves");
+    for mode in ["direct", "include", "includeIf"] {
+        let done = repo.push_under(&hooks, mode, &resolved);
+        repo.guarded(&done, mode);
+    }
+
+    let Some(repo) = Repo::linked("pre-push-guard-linked") else {
+        return;
+    };
+    let hooks = repo.guard(GUARD);
+    let resolved = repo.path.canonicalize().expect("the repository resolves");
+    assert_ne!(
+        resolved, repo.path,
+        "the repository is named through a link"
+    );
+    let done = repo.push_under(&hooks, "includeIf", &resolved);
+    repo.guarded(&done, "the resolved path of a linked repository");
+    for record in ["tool.args", "tool.input"] {
+        fs::remove_file(repo.path.join(record)).expect("the tool's record is removed");
+    }
+    let done = repo.push_under(&hooks, "includeIf", &repo.path);
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(0), ""),
+        "the link's name: {done}"
+    );
+    assert_eq!(
+        repo.launched(),
+        ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
+        "the link's name"
+    );
 }
 
 #[test]
