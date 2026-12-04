@@ -1,0 +1,4 @@
+measure-judge: job read-rate-0 on "stand-in-0": 42408535 bytes a second
+measure-judge: job read-rate-1 on "stand-in\\:1": 42441270 bytes a second
+measure-judge: job write-rate-0 on "stand-in-0": 18020763 bytes a second
+measure-judge: job write-rate-1 on "stand-in\\:1": 18020763 bytes a second
