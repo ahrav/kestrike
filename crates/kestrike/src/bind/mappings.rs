@@ -23,7 +23,7 @@ use crate::net::MAX_PEERS;
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
 /// [`Mappings::write_kept`] writes a record's bytes at the record's path plus this suffix and renames that file over
-/// the record.
+/// the record. `FileLog::new` refuses a log name that ends in `.tmp`, so no log's path is another log's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
 /// One NVMe controller bound to `vfio-pci`, as identified while it was on its kernel driver.
