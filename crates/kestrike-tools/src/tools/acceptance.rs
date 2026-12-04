@@ -1,10 +1,12 @@
-//! `run` serves the acceptance record's commands `check` and `judge` through
-//! [`crate::acceptance::run`] after catching SIGXFSZ.
+//! On Linux, [`run`] catches SIGXFSZ and then serves the acceptance record's commands `check` and
+//! `judge`; on another host it refuses the run with exit 2.
 
 pub const NAME: &str = "acceptance";
 
-/// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught, and 120
-/// where that line cannot be written. Otherwise it returns the exit of [`crate::acceptance::run`].
+/// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught, or 120
+/// where that write returns an error; SIGXFSZ then keeps the action the process started with, so
+/// that write past the soft file size limit can end the process by the signal. Otherwise it returns
+/// the exit of [`crate::acceptance::run`].
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

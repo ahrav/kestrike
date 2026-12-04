@@ -857,15 +857,21 @@ lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
-the policy's ceilings and F apart. An optional sizing input adds the worksheet's
+the policy's ceilings and F apart for a class with a frame class (a class
+without one reads `unscored`). An optional sizing input adds the worksheet's
 conditional scenarios from the library call `sizing_worksheet::evaluate` with no
-verdict. A citation
+verdict. That call admits a cited comparison receipt only where its
+`judge_sha256` is the build-time digest of the measurement frame's Rust judge,
+so a receipt that `python3 scripts/measurement-frame.py report` wrote is a
+receipt problem there and the inputs that depend on it read withheld; the
+verdict stays as it reads. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
 `scripts/verify-receipts.py credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
-the measurement frame's check, which builds its source lister with `cargo`, so
-they need the pinned Rust toolchain. The module documentation of
+the measurement frame's check, which builds its source lister with `cargo` and
+reads each cited Python source through `python3`, so they need the pinned Rust
+toolchain and `python3`. The module documentation of
 `crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
@@ -895,7 +901,7 @@ for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
-acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
+acceptance check, which calls `cargo` and `python3`, so it needs the pinned Rust toolchain and `python3`.
 Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
 `crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 

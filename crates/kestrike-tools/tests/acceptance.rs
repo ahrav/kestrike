@@ -1,8 +1,9 @@
 #![cfg(target_os = "linux")]
-//! The tools binary runs `acceptance -h` with SIGXFSZ at its default action in the child and standard
-//! output appended to a file. Under a soft file size limit equal to the file's length, the help's
-//! write past the limit returns `EFBIG` once the root has caught SIGXFSZ, and the binary exits 120
-//! with the failed write's line; with no limit it exits 0 with the help text.
+//! The tools binary runs `acceptance -h` in a child with SIGXFSZ unblocked at its default action. The
+//! limited arm opens standard output for append on a file of `LIMIT` bytes and sets the child's soft
+//! file size limit to `LIMIT`: once the root has caught SIGXFSZ, the help's write returns `EFBIG` and
+//! the binary exits 120 with the failed write's line. The control arm keeps the test process's soft
+//! file size limit and gives the child a new file: the binary exits 0 with the help text.
 
 use std::fs::{self, File};
 use std::io;
@@ -13,11 +14,15 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::pre_push_checks::file_size::started;
+use crate::restart::waitable;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one run of the binary.
 const WITHIN: Duration = Duration::from_secs(120);
+/// `REAPED` bounds the wait for a child killed past `WITHIN`.
+const REAPED: Duration = Duration::from_secs(10);
 /// `LIMIT` is the length of the limited arm's output file and the child's soft file size limit, in
 /// bytes.
 const LIMIT: u64 = 1 << 20;
@@ -48,9 +53,10 @@ impl Drop for Scratch {
 }
 
 /// `ran` starts `kestrike-tools <checkout> acceptance -h` with standard output on `out` and standard
-/// error on a new file `err`, SIGXFSZ at its default action in the child, and the child's soft file
-/// size limit set to `limit` where it is given. It returns the exit status and standard error's
-/// bytes, and kills the child's process group past [`WITHIN`].
+/// error on a new file `err`, and in the child SIGXFSZ unblocked at its default action, a core limit
+/// of 0 and, where `limit` is given, the soft file size limit `limit` under the inherited hard limit.
+/// It returns the exit status and standard error's bytes, and kills the child's process group past
+/// [`WITHIN`].
 fn ran(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
     let mut command = Command::new(BINARY);
     command
@@ -60,30 +66,8 @@ fn ran(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(File::create_new(err).expect("the error file is made"));
-    // SAFETY: Between fork and exec, the closure calls `getrlimit`, `setrlimit` and `signal`, which
-    // are async-signal-safe. The limit calls use a local `rlimit`; `signal` resets the child's
-    // `SIGXFSZ` disposition.
-    unsafe {
-        command.pre_exec(move || {
-            if let Some(limit) = limit {
-                let mut bounds = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                bounds.rlim_cur = limit;
-                if libc::setrlimit(libc::RLIMIT_FSIZE, &bounds) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    started(&mut command, libc::SIG_DFL, limit);
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     let mut child = command.spawn().expect("the run starts");
     let deadline = Instant::now() + WITHIN;
     let status = loop {
@@ -92,10 +76,13 @@ fn ran(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
         }
         if Instant::now() >= deadline {
             let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-            // SAFETY: `kill` takes the negated id of the group `child` leads, which `try_wait` has not
-            // yet reaped.
+            // SAFETY: `waitable` passed, so SIGCHLD leaves an exited child unreaped, and this thread
+            // is the child's one waiter: `child` stands unreaped and `-pid` names the group it leads.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
-            let _ = child.wait();
+            let reaped = Instant::now() + REAPED;
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < reaped {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             panic!("the run ends within {WITHIN:?}");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -119,13 +106,11 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
     let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "{}", io::Error::last_os_error());
-    if bounds.rlim_cur != libc::RLIM_INFINITY && bounds.rlim_cur < LIMIT {
-        println!(
-            "the soft file size limit of {} bytes is below the {LIMIT} bytes of the limited arm",
-            bounds.rlim_cur
-        );
-        return;
-    }
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= LIMIT,
+        "the soft file size limit of {} bytes is below the {LIMIT} bytes of the limited arm",
+        bounds.rlim_cur
+    );
     let scratch = Scratch::new();
     let limited = scratch.0.join("limited");
     let full = File::options()
