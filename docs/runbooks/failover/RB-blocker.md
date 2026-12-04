@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator knows which device the record's label binds and has escalated, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` on a host report with no alarm ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -656,12 +656,18 @@ read the process held; the refusal, its cause and its retention account stay wit
 refusal before any request, a write the store denies, a hold behind the verdict), the held final status comes back
 in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads `unloadable` as a held load's does;
 an unanswered write, a log write that failed behind the commit and a regression put no held status out. The entry
-of the incarnation that opens cold behind the drop reads no `unloadable`, serves an empty index, which refills from
-the origin, and reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside its cold open
-until the start that follows the supervisor's acknowledgment of an owner entry that reports them
-(`RecoveryStatus::acknowledge`), so the row `load-refused` fires there and a rollout's grade reads the refusal on
-the tenure it grades. A sequence that completes with no such entry keeps the record, and an attach that loads a
-checkpoint warm reports neither field. A refusal the fallback does not cover
+of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
+reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
+`entries.load_refusal` and `entries.load_cause` beside its cold open while the volume's recovery status holds the
+drop's record. The record leaves in two ways. The start that follows the supervisor's acknowledgment of such an
+entry retires it, and the supervisor acknowledges an entry behind the seal of a host report that carries it:
+`RecoveryStatus::acknowledge` takes the value `Writer::carried` returns for that report, with the entry's own
+tenure and host. A later recorded drop replaces the record with its own refusal, cause and tenure, also where no
+entry reported the earlier one. The row `load-refused` fires on a sealed report that carries such an entry, so a
+rollout's grade reads the refusal on the tenure it grades; an owner's status that a later status replaced in the
+agent's kept row before a seal reaches no report and acknowledges nothing. A sequence that completes with no
+acknowledged entry keeps the record, and an attach that loads a checkpoint warm reports neither field. At this head
+the cases of the crate's test build alone call `RecoveryStatus::acknowledge`. A refusal the fallback does not cover
 hands over the held final status as before, and its entry reads `unloadable` with its `entries.load_refusal` and
 `entries.load_cause`. An
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or the
@@ -783,8 +789,14 @@ The code tells a volume of another format from a damaged one by the root pair:
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Its cause follows the source: failed
   checkpoint units read `stale-write` with the cause `Limit` where every failed unit verifies under the other
   encoding and with the cause `Saved` otherwise (`Damage::cause`); a failed
-  block below the certified end reads the cause `Saved`, except that the cause reads `Limit` where each suffix's
-  first failed block verifies under the other encoding and no earlier refusal ended the load. A block at or above the certified end that passes every identity and checksum
+  suffix block takes its class from its first failure (`SuffixReport::damage_cause`): `Limit` where that failure is
+  a header key mismatch on a block that verifies under the other encoding, or an insert of a session the reader
+  admits that this build's load limits refuse while its expiry pair is absent or well-formed, and `Saved` for every
+  other first failure. The load reads the cause `Limit` where the first failed block of each damaged suffix whose
+  block was read has the class `Limit` and no earlier refusal ended the load, and `Saved` otherwise. So a suffix
+  whose first failed block is of the other encoding reads `Limit`, a block of this build's encoding whose first
+  failed record is an insert past this build's load limits reads `Limit` as well, and a block whose checksum fails
+  reads `Saved`. A block at or above the certified end that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`). The attach takes the first
   refusal that applies, in the corruption table's order: the slot's verdict, `Unreadable`, `OtherEncoding`,
