@@ -1968,6 +1968,44 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
+- `verification/artifact-maps.json` is the map of the repository's formal
+  verification, read by a program kept outside the repository that tells an
+  author or a reviewer which files of a change a formal artifact names,
+  which are artifacts or their records and which are tools: its `maps`
+  entries find the artifacts (the obligation catalog, the Verus inventory,
+  the model links, each checker's declaration, the models, proofs,
+  harnesses, litmus tests and kernels, the ordering catalog and the atomic
+  census), its `records` entries the stored evidence about them and its
+  `tools` entries the programs that judge, run or replay them, and a change
+  that adds an artifact kind, or a judge, a runner, a trace writer or a
+  replay test that no entry matches, adds its entry to the map in the same
+  change. An entry matches a file that one of its `files` patterns matches
+  and that has a line the entry's `holds` fits. A pattern is a git `glob`
+  pathspec, in which `**/` spans directories, and `holds` is a POSIX
+  extended regular expression, so
+  `git grep -l -E -e '<holds>' -- ':(glob)<pattern>'` lists what an entry
+  matches. An entry without `holds` fits every line, so it matches each
+  file that has one, and an empty file matches no entry. A file that two of the three lists match stands under the first
+  of `tools`, `maps`, `records`: `tla/check.py` is a tool and no model
+  record, and `verification/obligations.json` is the statement ledger and no
+  verification record. One case of `scripts/test-agent-hooks.py`, which the
+  `comment-policy` job runs on every pull request, checks the map against
+  the tree: it refuses a key the reader refuses, a judged kind that no entry
+  holds, a pattern that matches no tracked file, a file that a `tools` entry
+  and a `maps` entry both match, a `scripts/judge-*.py` that no `tools`
+  entry matches and a `verification/*/expected.json` that no `maps` entry
+  matches. The declarations of the barrier scan and the tag
+  comparison stay records, and the case names the two. A tool's `judges`
+  holds each kind its own commands decide, and a tool that starts each
+  judging command of another tool, or loads it and calls the function that
+  decides its verdict, holds each kind of that tool too: the case holds the
+  table of those tools,
+  `ARTIFACT_MAP_STARTS`, and refuses a starter's list that is short of a
+  tool it starts, so a change that makes a driver start another tool adds
+  the row. The case does not compute what an artifact names or which tools
+  a tool starts, so no check finds a new runner, trace writer or replay test
+  outside the map's patterns, a file that is selected only because an
+  artifact names it, or a kind that one command of a tool decides.
 - A test that failed once in CI is run with `scripts/reproduce-test.py` before
   the next merge that touches the same Cargo package. Cite the run's
   `artifact.json` path and result line in the PR. `not reproduced` covers

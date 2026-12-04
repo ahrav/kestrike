@@ -367,6 +367,30 @@ every figure of spend.
   red with its herd7"; the green half is on record and the red half
   remains, so the table's row says that no run has shown the list to stop a
   landing on this command's refusal.
+- 2026-12-03 17:55. In `verification/artifact-maps.json` the statement ledger
+  is the obligation catalog `verification/obligations.json`, and a tool is
+  a program whose verdict decides a file the map holds under `maps`, or that
+  runs or replays one: each checker's judge, the links, census and ordering
+  checks, the model runners with their case modules and trace writers, the
+  replay tests, the recipe of the patched GenMC checker, the lane and push
+  drivers, `scripts/suite-with-selection.py`, which runs the workspace suite
+  and hands its run to the selection judge, the workflow `.github/workflows/agent-checks.yml`, which starts
+  each checker's lane, pins Kani, Loom and herdtools7 and holds the jobs
+  that the catalog's judge admits a record against, and the catalog's judge
+  `scripts/verify-receipts.py` with every script it loads. A program that reads a catalog record or a checker's
+  declaration and decides a record of its own, as `scripts/readiness.py`
+  and `scripts/measurement-frame.py` do, stays outside `tools`, and the
+  lanes that sample (the workspace tests, Miri, the sanitizers, fuzz and
+  the simulation campaigns) add no artifact kind. The map holds no hunt
+  ledger. Reason: the map answers which files a proof, a model or a harness
+  covers and which programs decide them. The catalog holds one record a
+  statement with its job, its witnesses and its controls, which is what a
+  statement ledger holds. The records on measurement and readiness under
+  `verification/` stay selected as records, as the default map has them,
+  and no file of the repository states the hypotheses of a hunt.
+  A file the map moves from a record kind to `tools` changes the stage's
+  duty with its class: a change to one shows the tool's verdicts equal on
+  the stored evidence, which for a runner is its lane's cases.
 - 2026-12-03 18:10. A bindings-only build of the record of an ASan install
   compiles with `cfg(spdk_sys_asan)` and the sanitizer's probe flag, read
   from the record's target line. Set aside: refusing a sanitized record.
@@ -408,3 +432,48 @@ every figure of spend.
   file. The fuzz package under
   `crates/kestrike/fuzz` keeps its own lock file ignored: the host that
   builds it resolves it.
+- 2026-12-03 19:50. One case of `scripts/test-agent-hooks.py` checks
+  `verification/artifact-maps.json` against the tree, and the
+  `comment-policy` job runs that file on every pull request. The case
+  requires a file for each pattern of the map, a `tools` entry for each
+  `scripts/judge-*.py` and a `maps` entry for each
+  `verification/*/expected.json` but the two of the barrier scan and the tag
+  comparison, which it names and holds to the records. Reason: the map's
+  reader stands outside the repository, so a stale pattern or a judge with
+  no entry failed nothing, and `docs/agents/writing.md` puts a rule a check
+  can enforce into CI or a hook. The two scans read the machine code of a
+  linked test executable, where the map's artifacts are proofs, models,
+  harnesses and the lists of what their checkers must reach, so the two
+  declarations stay verification records, as the map had them, and the
+  `judge` entry holds their scripts; a new checker's declaration fails the
+  case until the map gives it a kind or the case names it a record. The
+  check is a case of a file that CI already runs, so it needs no job, no
+  rule of the pre-push hook and no file under `.github/`. The other form, a
+  self-test of its own that the hook runs for a change to the map or a
+  judge, misses a push that removes another file the map names. The case
+  does not compute what an artifact names: a runner, a trace writer or a
+  replay test outside the map's patterns stays a reviewer's finding.
+- 2026-12-03 21:00. In `verification/artifact-maps.json` a tool's `judges`
+  holds each kind that the tool's own commands decide, and a tool that
+  starts each judging command of another tool, or loads it and calls the
+  function that decides its verdict, holds each kind of that tool as well.
+  By that rule the workflow, the lane driver, the suite script, the
+  catalog's judge, the TLC and Quint judges, the push driver and the
+  ordering check take the kinds of the tools they start, and the map's
+  case in
+  `scripts/test-agent-hooks.py` holds the table of who starts whom,
+  `ARTIFACT_MAP_STARTS`, and fails a list that is short of it. Reason: the
+  lists were written kind by kind, and each review round found a driver
+  short of a kind that a judge it starts decides. A driver can enable, skip
+  or replace that judge's run, so a change to the driver owes the proof for
+  every verdict of the judge. A tool that starts one command of another, as
+  the push hook starts `verify-receipts.py admit` and the suite script
+  `select-tests.py run --cfg ordinary`, holds the kinds that command decides
+  and has no row: the started tool's other kinds would be untrue of it.
+  Neither has a load for a function that reads and decides nothing of the
+  loaded tool's artifacts, as the judges take hashing and lexing from
+  `scripts/judge-rc11.py`; the table's comment lists each such load. A file
+  that a judge only hashes into a receipt's identity, as the Kani and Quint
+  judges bind every tracked source of the compiled packages, gives the
+  judge no kind either: the judge decides nothing of that file's own proof
+  or model. Those lists stay a reader's trace.

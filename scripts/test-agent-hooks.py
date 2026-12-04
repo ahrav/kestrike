@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import MappingProxyType
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,139 @@ def hook_module():
             sys.dont_write_bytecode = writes
         sys.modules["pre_push_checks"] = module
     return sys.modules["pre_push_checks"]
+
+
+ARTIFACT_MAP = "verification/artifact-maps.json"
+# The keys the map's reader takes under each of its three lists. It refuses a map with any other, a map with no
+# list `maps` and a tool with no list `judges`.
+ARTIFACT_MAP_KEYS = {"maps": {"kind", "files", "holds", "rust_imports"}, "records": {"kind", "files", "holds"},
+                     "tools": {"kind", "files", "holds", "judges"}}
+# The barrier scan and the tag comparison read the machine code of a linked test executable, where the map's
+# artifacts are proofs, models, harnesses and the lists of what their checkers must reach. Their scripts stand
+# under `tools` as judges of catalog records, and their declarations stay records.
+SCAN_DECLARATIONS = ("verification/barriers/expected.json", "verification/tag-compare/expected.json")
+# A tool that starts each judging command of another tool, or loads it and calls the function that decides its
+# verdict, can change every verdict of that tool, so its `judges` holds each kind of the tool it starts. Each row
+# names a tool of the map by its kind and the tools it starts so:
+# - the workflow starts every lane of `scripts/rust-lane.sh`, the admission, credit, gate and aggregation of
+#   `scripts/verify-receipts.py`, `weaken-orderings.py check` and `judge-verus.py reconcile`;
+# - the lane driver runs each checker's judge, the TLC and Quint runners, the selection judge's listing and run,
+#   the recipe that provisions the GenMC checker, and the scans, the envelope, the memory bound and the guest
+#   binder of the `judge` entry;
+# - `verify-receipts.py` loads each checker's judge and runs its judgment (`judge_call`), runs the selection
+#   judge's verdict on a lane's listings and the census judgment of `classify-atomics.py`;
+# - `judge-tlc.py` loads `tla/check.py` and judges a run with its `parsed`, `outcomes`, `uncovered`,
+#   `state_counts` and `takes_step`, and `judge-quint.py` loads `quint/check.py` and calls its `judge` on each case;
+# - the suite script and the lane driver run the workspace suite, which holds every replay test of the committed
+#   model traces;
+# - the push hook starts `judge-verus.py reconcile` and `model-links.py check`;
+# - `weaken-orderings.py` judges each GenMC case with `judge_case` of `judge-genmc.py`.
+# Three uses have no row, since the started tool's other kinds would be untrue of the starter. One command of another
+# tool: the push hook starts `verify-receipts.py admit` and the suite script `select-tests.py run --cfg ordinary`, and
+# each holds the kinds that command decides. A runner neither reads its checker's `expected.json` nor starts the judge
+# that compares the two, so it holds no case list. A load for a function that reads and decides nothing of the loaded
+# tool's artifacts: the hashing, lexing, revision and output helpers that `judge-genmc.py`, `judge-verus.py`,
+# `scan-barriers.py`, `classify-atomics.py` and `verify-receipts.py` take from `judge-rc11.py`; `write_receipt` of
+# `hit-gate.py` in `judge-rc11.py`, `judge-tlc.py` and `judge-quint.py`; `install_digest` of `judge-verus.py` in
+# `judge-tlc.py`, `judge-quint.py` and `judge-kani.py`; the source readers of `judge-verus.py` and the configuration
+# check of `judge-genmc.py` in `judge-kani.py`; `compiled_sources` of `judge-kani.py` in `judge-quint.py`; the
+# definition reader and the case list of `tla/check.py` and `code_text` of `judge-verus.py` in `model-links.py`; the
+# code scanner of `classify-atomics.py` and `read_source` of `judge-genmc.py` in `weaken-orderings.py`; and
+# `control_text` of `verify-receipts.py` in `classify-atomics.py`. A load between two files of one entry needs no row.
+ARTIFACT_MAP_STARTS = {
+    "CI workflow": ("lane driver", "judge", "ordering catalog check", "Verus judge"),
+    "lane driver": ("judge", "Verus judge", "Kani judge", "TLC judge", "Quint judge", "RC11 judge", "GenMC judge",
+                    "TLC runner", "Quint runner", "test selection judge", "GenMC checker recipe",
+                    "model trace replay"),
+    "judge": ("Verus judge", "Kani judge", "TLC judge", "Quint judge", "RC11 judge", "GenMC judge",
+              "test selection judge", "atomics census check"),
+    "TLC judge": ("TLC runner",),
+    "Quint judge": ("Quint runner",),
+    "selection suite driver": ("model trace replay",),
+    "push check driver": ("Verus judge", "model links check"),
+    "ordering catalog check": ("GenMC judge",),
+}
+
+
+def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
+    """Return one line for each fault of the artifact map under root; an empty list passes.
+
+    The map's reader is a program outside the repository. It reads a pattern of `files` as a git `glob`
+    pathspec and `holds` as a POSIX extended regular expression that one line of the file fits, and hands both to
+    `git grep`; so does this check, over the tracked files of root. A fault is a key the reader refuses, a kind
+    under a tool's `judges` that no entry of `maps` or `records` holds, a pattern that matches no file, a judge
+    script (`scripts/judge-*.py`) that no entry of `tools` matches, a checker's declaration
+    (`verification/*/expected.json`) that no entry of `maps` matches, and a declaration of `SCAN_DECLARATIONS`
+    that an entry of `maps` takes or that no entry of `records` matches. The reader classes a file that two lists
+    match under the first of `tools`, `maps`, `records`, so a file that an entry of `tools` and an entry of `maps`
+    both match is a fault too, and so is a scan's declaration that an entry of `tools` matches: the file would
+    stand as a tool and as no artifact or record. `starts` maps a tool's kind to the kinds
+    of the tools it starts: a kind of `starts` that no entry of `tools` has is a fault, and so is a kind that a
+    started tool judges and its starter does not. The check does not compute which files an artifact names, nor
+    which tools a tool starts.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def listed(*args):
+        done = subprocess.run(("git", "-C", str(root), *args), capture_output=True, env=env)
+        if done.returncode not in (0, 1):
+            raise RuntimeError(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()}")
+        return {path for path in done.stdout.decode().split("\0") if path}
+
+    try:
+        text = json.loads((Path(root) / ARTIFACT_MAP).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"{ARTIFACT_MAP}: {error}"]
+    if not (isinstance(text, dict) and "maps" in text and set(text) <= set(ARTIFACT_MAP_KEYS)
+            and all(isinstance(entries, list) for entries in text.values())):
+        return [f"{ARTIFACT_MAP}: one object with a list `maps` and no key but the lists `records` and `tools` "
+                "beside it is required"]
+    kinds = {entry.get("kind") for key in ("maps", "records") for entry in text.get(key, [])
+             if isinstance(entry, dict)}
+    found, files, judged = [], {key: set() for key in ARTIFACT_MAP_KEYS}, {}
+    for key, entries in text.items():
+        for entry in entries:
+            label = f"{key} entry {json.dumps(entry.get('kind') if isinstance(entry, dict) else entry)}"
+            if not (isinstance(entry, dict) and set(entry) <= ARTIFACT_MAP_KEYS[key]
+                    and isinstance(entry.get("kind"), str) and isinstance(entry.get("holds", ""), str)
+                    and isinstance(entry.get("rust_imports", False), bool)
+                    and isinstance(entry.get("judges", [] if key != "tools" else None), list)
+                    and isinstance(entry.get("files"), list) and entry["files"]
+                    and all(isinstance(pattern, str) for pattern in entry["files"])):
+                found.append(f"{label}: a `kind`, a list `files`, for a tool a list `judges`, and no key outside "
+                             f"{sorted(ARTIFACT_MAP_KEYS[key])} are required")
+                continue
+            found += [f"{label}: judges {json.dumps(kind)}, a kind that neither `maps` nor `records` holds"
+                      for kind in entry.get("judges", []) if kind not in kinds]
+            if key == "tools":
+                judged.setdefault(entry["kind"], set()).update(entry["judges"])
+            for pattern in entry["files"]:
+                hits = listed("grep", "-z", "-l", "-E", "-e", entry.get("holds", ""), "--", f":(glob){pattern}")
+                if not hits:
+                    found.append(f"{label}: the pattern {json.dumps(pattern)} matches no tracked file"
+                                 + (" with a line that fits `holds`" if entry.get("holds") else ""))
+                files[key] |= hits
+    found += [f"the tools' table: no entry of `tools` has the kind {json.dumps(kind)}"
+              for kind in sorted({tool for tool in starts} | {kind for started in starts.values() for kind in started})
+              if kind not in judged]
+    for tool, started in starts.items():
+        for kind in started:
+            short = sorted(judged.get(kind, set()) - judged.get(tool, set())) if tool in judged else []
+            if short:
+                found.append(f'tools entry {json.dumps(tool)}: it starts {json.dumps(kind)} and judges none of '
+                             f'{", ".join(json.dumps(one) for one in short)}')
+    found += [f"{path}: entries of `tools` and `maps` both match it, and the reader classes a file under the first "
+              "of `tools`, `maps`, `records`" for path in sorted(files["tools"] & files["maps"])]
+    for key, pattern in (("tools", "scripts/judge-*.py"), ("maps", "verification/*/expected.json")):
+        for path in sorted(listed("ls-files", "-z", "--", f":(glob){pattern}")):
+            if path not in SCAN_DECLARATIONS:
+                if path not in files[key]:
+                    found.append(f"{path}: no entry of `{key}` matches it")
+            elif taken := [one for one in ("tools", "maps") if path in files[one]]:
+                found.append(f"{path}: an entry of `{taken[0]}` matches it, and SCAN_DECLARATIONS names it a record")
+            elif path not in files["records"]:
+                found.append(f"{path}: no entry of `records` matches it, and SCAN_DECLARATIONS names it a record")
+    return found
 
 
 def index_and_worktree(repo, env):
@@ -1586,6 +1720,127 @@ class ChaosReceiptReplay(unittest.TestCase):
         if wait is None:
             self.fail("chaos/harness/run_scenario.py states no JUDGE_WAIT_S")
         self.assertEqual(module.JUDGE_WAIT_S, int(wait.group(1)))
+
+
+class ArtifactMap(unittest.TestCase):
+    SOUND = {
+        "maps": [{"kind": "case list", "files": ["verification/*/expected.json"]},
+                 {"kind": "harness", "files": ["crates/**/*.rs"], "holds": "^[[:space:]]*#\\[proof\\]"}],
+        "records": [{"kind": "record", "files": ["verification/**"]}],
+        "tools": [{"kind": "judge", "files": ["scripts/judge-tlc.py"], "judges": ["case list", "harness"]}],
+    }
+    TREE = {"verification/tlc/expected.json": "{}\n", "scripts/judge-tlc.py": "pass\n",
+            "crates/a/src/lib.rs": "fn f() {}\n  #[proof]\nfn g() {}\n", "crates/a/src/plain.rs": "fn h() {}\n"}
+
+    def faults(self, change=None, starts=MappingProxyType({}), **files):
+        """Return the faults of `SOUND` after change, in a tree of `TREE` and files, under the table starts."""
+        text = json.loads(json.dumps(self.SOUND))
+        if change:
+            change(text)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        with tempfile.TemporaryDirectory(prefix="kestrike-artifact-map-") as root:
+            subprocess.run(("git", "init", "-q", root), check=True, capture_output=True, env=env)
+            for name, content in {**self.TREE, ARTIFACT_MAP: json.dumps(text), **files}.items():
+                path = Path(root) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            subprocess.run(("git", "-C", root, "add", "-A"), check=True, capture_output=True, env=env)
+            return artifact_map_faults(root, starts)
+
+    def test_the_artifact_map_fits_the_tree_and_holds_each_checkers_judge_and_declaration(self):
+        # CI runs this file on every pull request, so a map that a change leaves stale fails there.
+        self.assertEqual(artifact_map_faults(ROOT), [])
+        for path in SCAN_DECLARATIONS:
+            with self.subTest(scan=path):
+                self.assertTrue((ROOT / path).is_file())
+        # The check passes a sound map of a small tree and names each fault put into it.
+        self.assertEqual(self.faults(), [])
+        self.assertEqual(self.faults(**{"crates/a/src/lib.rs": "\t#[proof]\n"}), [])
+        scan, judge = {SCAN_DECLARATIONS[0]: "{}\n"}, {"scripts/judge-herd.py": "pass\n"}
+
+        def literal(text):
+            text["maps"][0].update(files=["verification/tlc/expected.json"])
+
+        self.assertEqual(self.faults(literal, **scan), [])
+        controls = {
+            "a pattern that matches no file": (
+                lambda text: text["records"][0]["files"].append("tla/*.cfg"), {},
+                ('records entry "record"', '"tla/*.cfg" matches no tracked file')),
+            "a path whose file left the tree": (
+                lambda text: text["tools"].append({"kind": "driver", "files": ["scripts/lane.sh"], "judges": []}),
+                {}, ('tools entry "driver"', '"scripts/lane.sh" matches no tracked file')),
+            "no line that fits holds": (
+                None, {"crates/a/src/lib.rs": "// #[proof]\n"},
+                ('maps entry "harness"', "matches no tracked file with a line that fits `holds`")),
+            "a judged kind that no entry holds": (
+                lambda text: text["tools"][0]["judges"].append("litmus test"), {},
+                ('tools entry "judge"', 'judges "litmus test"')),
+            "a judged kind of tools": (
+                lambda text: text["tools"][0]["judges"].append("judge"), {}, ('judges "judge"',)),
+            "a fourth list": (lambda text: text.update(notes=[]), {}, ("one object with a list `maps`",)),
+            "no list maps": (lambda text: text.pop("maps"), {}, ("one object with a list `maps`",)),
+            "a tool with no list judges": (
+                lambda text: text["tools"].append({"kind": "driver", "files": ["scripts/judge-tlc.py"]}), {},
+                ('tools entry "driver"', "a list `judges`")),
+            "rust_imports that is no boolean": (
+                lambda text: text["maps"][1].update(rust_imports="yes"), {}, ('maps entry "harness"',)),
+            "a key outside an entry's": (
+                lambda text: text["records"][0].update(judges=["case list"]), {}, ('records entry "record"',)),
+            "an entry with no pattern": (
+                lambda text: text["records"][0].update(files=[]), {}, ('records entry "record"',)),
+            "a map that is no JSON": (None, {ARTIFACT_MAP: "{"}, (ARTIFACT_MAP,)),
+            "a judge with no entry of tools": (None, judge, ("scripts/judge-herd.py", "`tools`")),
+            "a judge whose name holds a dot": (
+                None, {"scripts/judge-c11.v2.py": "pass\n"}, ("scripts/judge-c11.v2.py", "`tools`")),
+            "a declaration whose directory holds a dot": (
+                literal, {"verification/rc11.v2/expected.json": "{}\n"},
+                ("verification/rc11.v2/expected.json", "`maps`")),
+            "a judge under maps alone": (
+                lambda text: text["maps"].append({"kind": "script", "files": ["scripts/judge-herd.py"]}), judge,
+                ("scripts/judge-herd.py", "`tools`")),
+            "a declaration under records alone": (
+                literal, {"verification/rc11/expected.json": "{}\n"},
+                ("verification/rc11/expected.json", "`maps`")),
+            "a declaration that a tool's pattern takes": (
+                lambda text: text["tools"][0]["files"].append("verification/tlc/*.json"), {},
+                ("verification/tlc/expected.json", "entries of `tools` and `maps` both match it")),
+            "a harness that a tool's pattern takes": (
+                lambda text: text["tools"].append(
+                    {"kind": "replay", "files": ["crates/**/*.rs"], "holds": "#\\[proof\\]", "judges": []}), {},
+                ("crates/a/src/lib.rs", "entries of `tools` and `maps` both match it")),
+            "a scan's declaration that a tool's pattern takes": (
+                lambda text: (literal(text), text["tools"][0]["files"].append("verification/barriers/*.json")),
+                scan, (SCAN_DECLARATIONS[0], "an entry of `tools` matches it")),
+            "a scan's declaration under maps": (None, scan, (SCAN_DECLARATIONS[0], "an entry of `maps` matches")),
+            "a scan's declaration under no list": (
+                lambda text: (literal(text), text.pop("records")), scan,
+                (SCAN_DECLARATIONS[0], "no entry of `records` matches")),
+        }
+        for name, (change, files, parts) in controls.items():
+            with self.subTest(control=name):
+                found = self.faults(change, **files)
+                self.assertEqual(len(found), 1, found)
+                for part in parts:
+                    self.assertIn(part, found[0])
+        # A driver holds each kind of a tool it starts; a kind the table names is a kind of `tools`.
+
+        def driver(*judges):
+            return lambda text: text["tools"].append({"kind": "driver", "files": ["scripts/judge-tlc.py"],
+                                                      "judges": list(judges)})
+
+        table = {"driver": ("judge",)}
+        self.assertEqual(self.faults(driver("harness", "case list"), table), [])
+        for name, change, starts, parts in (
+                ("a driver short of a kind", driver("harness"), table,
+                 ('tools entry "driver"', 'it starts "judge"', 'judges none of "case list"')),
+                ("a starter the map lacks", None, table, ("the tools' table", '"driver"')),
+                ("a started tool the map lacks", driver("harness", "case list"), {"driver": ("judge", "runner")},
+                 ("the tools' table", '"runner"'))):
+            with self.subTest(control=name):
+                found = self.faults(change, starts)
+                self.assertEqual(len(found), 1, found)
+                for part in parts:
+                    self.assertIn(part, found[0])
 
 
 class LinkedTemporaryDirectory(unittest.TestCase):
