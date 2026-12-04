@@ -305,7 +305,8 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   first Cargo command and behind the block's last build. The name `measure-<T>-<H>` and the printed digests
   say that much, and they do not say that every build read those bytes. An edit, or a switch to another
   commit, made and taken back between the two reads is not seen and may be in the measure executable or the
-  binder. Neither read lists an ignored file, so what an earlier build left in the target directory enters by
+  binder. A later build's reads list no ignored file, and the first block lists ignored files at the start
+  tree's first read alone, so what an earlier build left in a later tree's target directory enters by
   Cargo's own freshness check alone. A block therefore rests on its caller, who runs it in a clone or
   worktree made for that run that no other process writes. A later build made in a fresh private checkout of
   the captured commit closes this limit; the blocks make none.
