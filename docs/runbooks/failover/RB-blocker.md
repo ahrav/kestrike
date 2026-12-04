@@ -847,10 +847,17 @@ While the remedy is open, the operator does not:
 - roll the zone back by any step other than those of [RB-rollback](RB-rollback.md). Its step 1 compares the
   `recovery block` family, which differs in both directions between a build of root version `0x8003` and this one,
   so a rollback to such a build ends at that step (the rule "Honor a format refusal" of
-  [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build reads the sealed root
-  version `0x8005` beside `0x8004` and writes `0x8004` alone (the read and write ranges of `Family::RecoveryBlock`
-  in `failover/rollout/formats.rs`), so step 1 admits a rollback from a build that writes sealed roots to this
-  one and refuses a rollback from such a build to one that reads `0x8004` alone. A build that meets volumes a newer
+  [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares
+  reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone (the read and write ranges of
+  `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
+  as sealed blocks, and outside the crate's test build every attach of an `nvme` or `hdd` device ends `Unsupplied`
+  before any root read, so no production attach of this build reaches it. Step 1 compares the ranges of the
+  builds the hosts report and reads no device. For the `recovery block` family alone, it passes a rollback from a
+  build that reads `0x8004` and writes within `0x8004` to `0x8005` to this build, and refuses a rollback from such
+  a build that writes `0x8005` to a build that reads `0x8004` alone; the rollback still needs every other family
+  and the rest of step 1 to pass. A device of the zone that a build declaring writes of `0x8005` attached may hold
+  a `0x8005` root after that build has left the reports: do not roll the zone back to a build that reads `0x8004`
+  alone while such a device is retained, and escalate to `{escalation_owner}`. A build that meets volumes a newer
   build formatted raises the same request, which names the newer version: do not serve it while a rollback is
   being undone.
 

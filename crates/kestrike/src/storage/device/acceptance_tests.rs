@@ -28,6 +28,8 @@ const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = {
     ]
 };
 
+const _: () = assert!(crate::bind::IDENTITIES.len() == IDENTITIES.len());
+
 const fn pci(kind: DeviceKind) -> (u16, u16) {
     match kind {
         DeviceKind::Ebs => EBS_PCI,
@@ -1424,7 +1426,7 @@ fn no_sealed_verdict_row_of_shared_reach_attaches_under_the_assumed_supplies() {
     assert_eq!(
         attached,
         [nvme, hdd, hdd],
-        "premise: each single-reach row attaches"
+        "the three single-reach rows with the sharing bit clear attach sealed, and no row with it set"
     );
 }
 

@@ -496,19 +496,21 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
         let mut gate = gate();
         let mut release = release(2, NEW);
         release.formats = vec![(OLD, present), (NEW, target)];
-        let rollout = start(A, release.clone());
-        let command = Command::Rollback {
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
+        let command = if !back {
+            start(A, release)
+        } else {
+            Command::Rollback {
+                authorization: Authorization {
+                    wave: Wave {
+                        zone: ZONE,
+                        color: A,
+                    },
+                    target: NEW,
+                    until_us: u64::MAX,
                 },
-                target: NEW,
-                until_us: u64::MAX,
-            },
-            release,
+                release,
+            }
         };
-        let command = if back { command } else { rollout };
         let outcome = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
