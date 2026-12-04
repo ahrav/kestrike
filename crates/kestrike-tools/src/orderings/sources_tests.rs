@@ -10125,19 +10125,22 @@ fn ordered(
 const CFG_ROOT: &str = "mod a;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n";
 const CFG_A: &str = "#[path = \"b.rs\"]\nmod b;\nmod g;\n";
 const CFG_B: &str = "mod leaf;\n#[cfg(any())]\n#[path = \"a.rs\"]\nmod back;\n";
+const SECOND_ROOT: &str = "mod c;\n#[cfg(test)]\n#[path = \"a.rs\"]\nmod helper;\n";
 const PLAIN_ROOT: &str = "mod p;\nmod q;\n#[cfg(test)]\n#[path = \"p/y/leaf.rs\"]\nmod helper;\n";
 
-/// In each tree a live chain from the root loads both included files, and a module file on the
-/// leaf's chain declares a child whose declaration prompts a lookup of the parent's standing
-/// while the parent's search is open. Each included file is production in both orders of the
-/// package's files and alone. In the first tree the child's declaration of its parent is
-/// disabled, in the second the name search resolves a bare declaration to a file in the
-/// declarer's directory, and in the third the two files declare each other by live path
-/// attributes.
+/// In each tree a module file on an included file's chain declares a child whose declaration
+/// prompts a lookup of the parent's standing while the parent's search is open. Each included
+/// file takes one standing alone and in every order of the package's files. In the first tree
+/// the child's declaration of its parent is disabled, in the second the name search resolves a
+/// bare declaration to a file in the declarer's directory, and in the third the two files
+/// declare each other by live path attributes; a live chain from the root loads each included
+/// file of these three. In the fourth tree `c.rs` loads `a.rs` only when a path attribute loads
+/// `c.rs`, and the one such attribute stands in `f.rs`, which `c.rs` itself loads: `a.rs` is
+/// excluded beside its test-only alias.
 #[test]
 fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
-    type Tree<'t> = (&'t str, &'t [(&'t str, &'t str)], [&'t str; 2]);
-    let trees: [Tree<'_>; 3] = [
+    type Tree<'t> = (&'t str, &'t [(&'t str, &'t str)], &'t [(&'t str, bool)]);
+    let trees: [Tree<'_>; 4] = [
         (
             "a declarer that a disabled path attribute of its child names",
             &[
@@ -10147,7 +10150,7 @@ fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
                 ("a/g.rs", ""),
                 ("leaf.rs", ""),
             ],
-            ["a/g.rs", "leaf.rs"],
+            &[("a/g.rs", true), ("leaf.rs", true)],
         ),
         (
             "two module files of one directory that name each other",
@@ -10162,7 +10165,7 @@ fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
                 ("q/mod.rs", "#[path = \"y.rs\"]\nmod y;\n"),
                 ("q/y.rs", ""),
             ],
-            ["p/other.rs", "p/y/leaf.rs"],
+            &[("p/other.rs", true), ("p/y/leaf.rs", true)],
         ),
         (
             "two module files that declare each other by live path attributes",
@@ -10173,29 +10176,49 @@ fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
                 ("a/g.rs", ""),
                 ("leaf.rs", ""),
             ],
-            ["a/g.rs", "leaf.rs"],
+            &[("a/g.rs", true), ("leaf.rs", true)],
+        ),
+        (
+            "a file that only a second load of its declarer would load",
+            &[
+                ("mod.rs", SECOND_ROOT),
+                ("c.rs", "mod a;\n#[path = \"f.rs\"]\nmod m;\n"),
+                ("c/a.rs", ""),
+                ("f.rs", "#[cfg(any())]\n#[path = \"c.rs\"]\nmod back;\n"),
+                ("a.rs", ""),
+            ],
+            &[("c.rs", true), ("f.rs", true), ("a.rs", false)],
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (label, files, included) in trees {
         let (_scratch, root, crate_dir) = scratch_crate("sources-kept-standing");
         written(&crate_dir, files);
-        let [first, second] = included.map(|file| format!("{}/{file}", super::CRATE));
-        let orders = [
-            vec![&first, &second],
-            vec![&second, &first],
-            vec![&first],
-            vec![&second],
-        ];
+        let paths: Vec<(String, bool)> = included
+            .iter()
+            .map(|(file, production)| (format!("{}/{file}", super::CRATE), *production))
+            .collect();
+        let mut orders: Vec<Vec<usize>> = (0..paths.len()).map(|at| vec![at]).collect();
+        let mut whole = vec![Vec::new()];
+        for _ in 0..paths.len() {
+            whole = whole
+                .iter()
+                .flat_map(|order: &Vec<usize>| {
+                    let rest = (0..paths.len()).filter(|at| !order.contains(at));
+                    rest.map(|at| order.iter().copied().chain([at]).collect())
+                })
+                .collect();
+        }
+        orders.extend(whole);
         for order in orders {
-            let paths: Vec<&str> = order.iter().map(|file| file.as_str()).collect();
-            let production: Vec<String> = order.iter().map(|file| (*file).clone()).collect();
-            found.push((label, paths.join(" then "), ordered(&root, &paths)));
-            expected.push((
-                label,
-                paths.join(" then "),
-                (production, vec![], vec![], None),
-            ));
+            let listed: Vec<&str> = order.iter().map(|at| paths[*at].0.as_str()).collect();
+            let standing = |production: bool| -> Vec<String> {
+                let chosen = order.iter().filter(|at| paths[**at].1 == production);
+                chosen.map(|at| paths[*at].0.clone()).collect()
+            };
+            found.push((label, listed.join(" then "), ordered(&root, &listed)));
+            let stands = (standing(true), standing(false), vec![], None);
+            expected.push((label, listed.join(" then "), stands));
         }
     }
     assert_eq!(found, expected);

@@ -7,8 +7,8 @@
 //! `lib.rs` or `main.rs` of the crate's source directory) loads it, and as excluded when every chain
 //! that loads it passes a test-only item. The classifier determines a module file's standing by
 //! searching the files that declare it. A lookup of a file whose search is in progress yields an
-//! empty standing. The classifier keeps a standing only if its search received an empty standing
-//! from none of the files still under evaluation when that search returns. The classifier
+//! empty standing, and a search that receives one, directly or from a search it starts, is
+//! partial. The classifier keeps the standing of a search that is not partial and
 //! recomputes every other standing at its next lookup.
 //! A bare `mod name;` loads `name.rs` or `name/mod.rs` from the
 //! directory its module file's declarations load from: the crate's source directory for a root, `D` for
@@ -2433,9 +2433,9 @@ fn held(text: &str) -> Held {
 /// The longest chain of module files, each declared by the next, that the classification follows.
 pub const CHAIN: usize = 400;
 
-/// The most searches of one classification that may read the empty standing of a file that stays
-/// open behind them. Module files that declare each other give such a search for each order in
-/// which the declarations reach them, and a classification past this count ends with an error.
+/// The most partial searches of one classification, as [`Classifier::place`] counts them. Module
+/// files that declare each other give a partial search for each order in which the declarations
+/// reach them, and a classification past this count ends with an error.
 pub const PARTIAL: usize = 10_000;
 
 /// The standing a declaration gives an included file, in rank order: a file with several standings
@@ -2531,14 +2531,11 @@ struct Classifier<'r> {
     /// The included file being classified, which a declaration through a link can load.
     included: String,
     scope: Scope,
-    /// The module files whose standing is being found, each with the count of files opened
-    /// before it.
-    open: BTreeMap<String, usize>,
-    /// The least count in `open` among the files whose empty standing the search in progress
-    /// has read, and `usize::MAX` when it has read none.
-    read_open: usize,
-    /// `partial` counts the searches that read the empty standing of a file that stayed open
-    /// behind them.
+    /// The module files whose standing is being found.
+    open: BTreeSet<String>,
+    /// Whether the search in progress has read the empty standing of a file in `open`.
+    read_open: bool,
+    /// `partial` counts the searches that read the empty standing of a file in `open`.
     partial: usize,
 }
 
@@ -2609,45 +2606,40 @@ impl Classifier<'_> {
 
     /// The standing a bare declaration gives crate source `file` and the standing a path attribute
     /// gives it. A file whose standing is being found has none, and a search that reads that empty
-    /// answer is partial. `place` keeps a standing only where its search read no empty answer of a
-    /// file that stays open behind it, and computes every other standing again at the next
-    /// request, so a kept standing is the one a search of `file` alone gives.
+    /// answer, directly or through a search it starts, is partial. `place` keeps the standing of
+    /// a search that is not partial and computes every other standing again at the next request,
+    /// so a kept standing depends on the tree alone.
     ///
     /// # Errors
     ///
     /// `place` returns an error when [`CHAIN`] files are open ahead of `file`, an error when
-    /// `file`'s search and [`PARTIAL`] searches before it each read the empty standing of a
-    /// file that stayed open behind them, and the errors of [`Classifier::declared`].
+    /// `file`'s search and [`PARTIAL`] searches before it are partial, and the errors of
+    /// [`Classifier::declared`].
     fn place(&mut self, file: &str) -> io::Result<Standings> {
         if let Some(&found) = self.places.get(file) {
             return Ok(found);
         }
-        if let Some(&opened) = self.open.get(file) {
-            self.read_open = self.read_open.min(opened);
+        if self.open.contains(file) {
+            self.read_open = true;
             return Ok([None, None]);
         }
-        let opened = self.open.len();
-        if opened == CHAIN {
+        if self.open.len() == CHAIN {
             return Err(io::Error::other(format!(
                 "module files chain more than {CHAIN} deep at {file}"
             )));
         }
-        self.open.insert(file.to_owned(), opened);
-        let outer = mem::replace(&mut self.read_open, usize::MAX);
+        self.open.insert(file.to_owned());
+        let outer = mem::replace(&mut self.read_open, false);
         let found = if self.roots.iter().any(|root| root == file) {
             Ok([Some(Standing::Production); 2])
         } else {
             self.declared(file).map(|(standings, _)| standings)
         };
         self.open.remove(file);
-        let complete = self.read_open >= opened;
-        self.read_open = if complete {
-            outer
-        } else {
-            outer.min(self.read_open)
-        };
+        let partial = self.read_open;
+        self.read_open |= outer;
         let found = found?;
-        if complete {
+        if !partial {
             self.places.insert(file.to_owned(), found);
         } else if self.partial == PARTIAL {
             return Err(io::Error::other(format!(
@@ -2948,8 +2940,8 @@ pub fn scope_files(
         lexed: BTreeMap::new(),
         included: String::new(),
         scope: Scope::default(),
-        open: BTreeMap::new(),
-        read_open: usize::MAX,
+        open: BTreeSet::new(),
+        read_open: false,
         partial: 0,
     };
     let workers = thread::available_parallelism().map_or(1, NonZero::get);
