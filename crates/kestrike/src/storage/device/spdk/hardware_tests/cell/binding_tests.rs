@@ -10,8 +10,8 @@ use super::binding::{
 };
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Standing, approved, as_admitted, bind, device as probed, finished, handed_back,
-    held_to, release, returned,
+    Device, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed, finished,
+    handed_back, held_to, release, returned,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
@@ -732,6 +732,13 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
     let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
     assert_eq!(runs.count(), 1, "{added:#?}");
     assert_eq!(sha256_of(patch.as_bytes()), digest_stated("warmed.patch"));
+    let accessor = [
+        "pub(crate) fn install_run() -> usize {",
+        "    super::INSTALL_RUN",
+        "}",
+    ];
+    let returns = added.windows(accessor.len()).filter(|run| *run == accessor);
+    assert_eq!(returns.count(), 1, "{added:#?}");
 }
 
 /// `one_hunk` requires one hunk whose changes follow `#[cfg(test)]` and end with one blank context line. The added lines must form one contiguous block in `file`, directly behind a `#[cfg(test)]` line and ahead of a blank line. Any removed line found in `file` causes `one_hunk` to return `Err`.
@@ -822,6 +829,349 @@ fn the_patch_of_the_tick_holds_one_hunk_under_cfg_test_of_this_tree_s_file() {
         one_hunk(&removing.join("\n"), file),
         Err(refusal.to_owned())
     );
+}
+
+fn test_tick() -> &'static str {
+    let patch = include_str!("tick.patch");
+    let removed = "\n-pub(super) const INSTALL_RUN: usize = ";
+    let from = patch.find(removed).expect("the removed line") + removed.len();
+    &patch[from..from + patch[from..].find(";\n").expect("the removed line's end")]
+}
+
+/// `selects` compares five source lines exactly, including indentation. The test definition must select `unset` for an unset variable, select the non-test `INSTALL_RUN` value for the accepted setting, and name the variable and setting in the fallback `panic!`.
+fn selects(warm: &str, unset: &str) -> Result<(), String> {
+    let after = |from: &str, to: &str| -> Result<&str, String> {
+        let at = warm.find(from).ok_or(format!("no {from:?}"))? + from.len();
+        let end = warm[at..].find(to).ok_or(format!("no {to:?}"))?;
+        Ok(&warm[at..at + end])
+    };
+    let shipped = after(
+        "#[cfg(not(test))]\npub(super) const INSTALL_RUN: usize = ",
+        ";\n",
+    )?;
+    let seam = "#[cfg(test)]\npub(super) const INSTALL_RUN: usize = match option_env!(\"";
+    let variable = after(seam, "\") {\n")?;
+    let value = after(
+        "    Some(value) => match value.as_bytes() {\n        b\"",
+        "\" => ",
+    )?;
+    let body = after(&format!("{seam}{variable}\") {{\n"), "\n};\n")?;
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let arms: Vec<&str> = body.lines().filter(code).collect();
+    let expected = [
+        format!("    None => {unset},"),
+        "    Some(value) => match value.as_bytes() {".to_owned(),
+        format!("        b\"{value}\" => {shipped},"),
+        format!("        _ => panic!(\"{variable} takes one value, {value}\"),"),
+        "    },".to_owned(),
+    ];
+    if arms == expected {
+        Ok(())
+    } else {
+        Err(format!("the seam's arms read {arms:#?}"))
+    }
+}
+
+#[test]
+fn the_seam_keeps_the_test_tick_unset_selects_the_shipped_definition_s_value_and_refuses_any_other()
+{
+    let warm = include_str!("../../../../volume/warm.rs");
+    assert_eq!(selects(warm, test_tick()), Ok(()));
+    for (arm, planted) in [
+        ("    None => 16,\n", "    None => 17,\n"),
+        ("b\"shipped\" => 1 << 20,\n", "b\"shipped\" => 1 << 19,\n"),
+        (
+            "        _ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),\n",
+            "        _ => 16,\n",
+        ),
+    ] {
+        let changed = warm.replacen(arm, planted, 1);
+        assert_ne!(changed, warm, "{arm}");
+        let refused = selects(&changed, test_tick()).unwrap_err();
+        assert!(refused.starts_with("the seam's arms read"), "{refused}");
+    }
+}
+
+fn tick_uses(warm: &str) -> Vec<&str> {
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let named = |line: &&str| line.contains("INSTALL_RUN");
+    (warm.lines().filter(code).filter(named))
+        .map(str::trim_start)
+        .collect()
+}
+
+#[test]
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_uses_alone() {
+    let warm = include_str!("../../../../volume/warm.rs");
+    let named = [
+        "pub(super) const INSTALL_RUN: usize = 1 << 20;",
+        "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
+        "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "let mut left = INSTALL_RUN;",
+        ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
+        "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
+    ];
+    assert_eq!(tick_uses(warm), named);
+    let literal = warm.replacen("let mut left = INSTALL_RUN;", "let mut left = 16;", 1);
+    assert_eq!(tick_uses(&literal).len(), named.len() - 1);
+    let fourth = format!("{warm}const SECOND: usize = INSTALL_RUN;\n");
+    assert_eq!(tick_uses(&fourth).len(), named.len() + 1);
+}
+
+const VARIABLE: &str = "KESTRIKE_MEASURE_INSTALL_RUN";
+const FOUND: &str = "install_run found ";
+const LISTING: &str = concat!(
+    "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
+    "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
+);
+
+fn blocks() -> [&'static str; 2] {
+    let recipe = include_str!("start-commit-recipe.md");
+    let blocks: Vec<&str> = (recipe.split("\n```bash\n").skip(1))
+        .map(|rest| rest.split_once("\n```\n").expect("a block's end").0)
+        .collect();
+    blocks.try_into().expect("two command blocks")
+}
+
+fn function<'a>(block: &'a str, name: &str) -> &'a str {
+    let open = format!("\n{name}() {{\n");
+    let from = block.find(&open).unwrap_or_else(|| panic!("no {name}")) + 1;
+    let end = block[from..].find("\n}\n").expect("a function's end");
+    &block[from..from + end + 3]
+}
+
+fn commands(block: &str) -> Vec<&str> {
+    let mut inside = false;
+    let outside = |line: &&str| {
+        let opens = line.ends_with("() {") && !line.starts_with(' ');
+        let kept = !inside && !opens;
+        inside = (inside || opens) && *line != "}";
+        kept
+    };
+    block.lines().filter(outside).collect()
+}
+
+fn probe_id() -> String {
+    let name = "built_at_the_shipped_tick";
+    let defined = format!("\npub(crate) fn {name}() {{\n");
+    assert_eq!(include_str!("measure.rs").matches(&defined).count(), 1);
+    let path = module_path!().split_once("::").expect("a module").1;
+    let cell = path.strip_suffix("binding_tests").expect("this module");
+    format!("{cell}measure::{name}")
+}
+
+/// `sequenced` requires the key lines to match `keys` in order and multiplicity. On mismatch, it reports the observed sequence. Each block must contain `VARIABLE` exactly twice. The first block requires exactly one unlocked Cargo line and exactly one `cargo metadata` line; later blocks require both counts to be zero. Cargo and `listing` commands must follow `overlaid --ignored` in the first block or the first read in later blocks, and precede the second read.
+fn sequenced(block: &str, first: bool) -> Result<(), String> {
+    let lines = commands(block);
+    let failed = format!(
+        r"'{FOUND}{}' 'test result: FAILED\. 0 passed; 1 failed; .*'",
+        test_tick()
+    );
+    let unset = format!(r#"test -z "${{{VARIABLE}+set}}""#);
+    let probe = format!("probe={}", probe_id());
+    let (lane, release) = (
+        format!(r#"reads 101 "$lane" {failed}"#),
+        format!(r#"reads 101 "$release" {failed}"#),
+    );
+    let measured = format!(
+        r#"measured="$({VARIABLE}=shipped cargo test --locked -p kestrike --lib --release --no-run \"#
+    );
+    let trees = if first { "$start-$head" } else { "$head-$head" };
+    let named =
+        format!(r#"copy="$kind/measure-{trees}" kept="$kind/bind-{trees}" staged= paired="#);
+    let read = r#"clean "$root""#;
+    let mut keys = vec!["set -e -o pipefail", &unset, &probe, read];
+    if first {
+        keys.extend([
+            r#"git worktree add --detach "$tree" "$start""#,
+            "sha256sum --quiet -c <<EOF",
+            r#"git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch""#,
+            "overlaid --ignored",
+        ]);
+    }
+    keys.extend([
+        r#"lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \"#,
+        r#"held="$(sha256sum "$lane")""#,
+        r#"sha256sum --quiet -c <<<"$held""#,
+        &lane,
+        r#"release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)""#,
+        r#"held="$(sha256sum "$release")""#,
+        r#"sha256sum --quiet -c <<<"$held""#,
+        &release,
+        &measured,
+        &named,
+        r#"trap 'rm -f -- ${staged:+"$staged"} ${paired:+"$paired"}' EXIT"#,
+        r#"cp "$measured" "$staged""#,
+        r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#,
+        r#"digest="$(sha256sum < "$staged")""#,
+        read,
+    ]);
+    if first {
+        keys.extend(["overlaid", r#"cmp Cargo.lock "$kind/start-form.lock""#]);
+    }
+    keys.extend([
+        r#"mv -f -T "$staged" "$copy""#,
+        r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
+    ]);
+    let found: Vec<&str> = (lines.iter().copied())
+        .filter(|line| keys.contains(line))
+        .collect();
+    if found != keys {
+        return Err(format!("the block's key lines read {found:#?}"));
+    }
+    if block.matches(VARIABLE).count() != 2 {
+        return Err("the variable stands in another place".to_owned());
+    }
+    let resolving = |line: &&str| line.contains("cargo metadata ");
+    let unlocked = |line: &&str| line.contains("cargo ") && !line.contains(" --locked ");
+    if block.lines().filter(unlocked).count() != usize::from(first)
+        || block.lines().filter(resolving).count() != usize::from(first)
+    {
+        return Err("a Cargo command carries no --locked".to_owned());
+    }
+    let cargo = |line: &&str| line.contains("cargo ") || line.trim_start().starts_with("listing ");
+    let ahead = if first { "overlaid --ignored" } else { read };
+    if lines.iter().position(cargo) < lines.iter().position(|line| *line == ahead) {
+        return Err("a Cargo command stands ahead of the first read".to_owned());
+    }
+    if lines.iter().rposition(cargo) > lines.iter().rposition(|line| *line == read) {
+        return Err("a Cargo command stands behind the second read".to_owned());
+    }
+    Ok(())
+}
+
+#[test]
+fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_probes_each_executable_behind_its_build()
+ {
+    let [first, later] = blocks();
+    assert_eq!(sequenced(first, true), Ok(()));
+    assert_eq!(sequenced(later, false), Ok(()));
+    let export = "export CARGO_TERM_COLOR=never";
+    let exported = format!("export {VARIABLE}=shipped CARGO_TERM_COLOR=never");
+    let release = r#"release="$(cargo test"#;
+    let set = format!(r#"release="$({VARIABLE}=shipped cargo test"#);
+    let measured = format!(r#"measured="$({VARIABLE}=shipped cargo test"#);
+    let probe = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
+    let held = "sha256sum --quiet -c <<<\"$held\"\nreads 101 \"$release\"";
+    for (old, planted, refusal) in [
+        (export, exported.as_str(), "the variable stands"),
+        (release, set.as_str(), "the block's key lines"),
+        (
+            measured.as_str(),
+            r#"measured="$(cargo test"#,
+            "the block's key lines",
+        ),
+        (
+            probe,
+            r#"reads 0 "$measured" 'test result: ok\. .*'"#,
+            "the block's key lines",
+        ),
+        (held, r#"reads 101 "$release""#, "the block's key lines"),
+        (
+            "cargo build --locked ",
+            "cargo build ",
+            "a Cargo command carries",
+        ),
+        (
+            "\ntrap - EXIT\n",
+            "\ntrap - EXIT\ncargo build --locked \n",
+            "a Cargo command stands behind",
+        ),
+    ] {
+        for (block, first) in [(first, true), (later, false)] {
+            let changed = block.replacen(old, planted, 1);
+            assert_ne!(changed, block, "{old}");
+            let refused = sequenced(&changed, first).unwrap_err();
+            assert!(refused.starts_with(refusal), "{old}: {refused}");
+        }
+    }
+    let early = first.replacen("overlaid --ignored\n", "", 1).replacen(
+        "\ncd \"$tree\"\n",
+        "\ncd \"$tree\"\ncargo fetch --locked \noverlaid --ignored\n",
+        1,
+    );
+    let refused = sequenced(&early, true).unwrap_err();
+    assert!(
+        refused.starts_with("a Cargo command stands ahead"),
+        "{refused}"
+    );
+    for name in ["built", "bound", "clean", "reads"] {
+        assert_eq!(function(first, name), function(later, name), "{name}");
+    }
+    let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
+    let second = "overlaid\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
+    assert_eq!(tail(first).matches(LISTING).count(), 1);
+    assert_eq!(tail(first).matches(second).count(), 1);
+    let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
+        .replace("$start-$head", "$head-$head");
+    assert_eq!(folded, tail(later));
+    let checks = |name: &str, keys: &[&str]| {
+        let body = function(first, name).lines();
+        let found: Vec<&str> = body.filter(|line| keys.contains(line)).collect();
+        assert_eq!(found, keys, "{name}");
+    };
+    checks(
+        "clean",
+        &[
+            r#"  status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1"#,
+            r#"  marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1"#,
+            r#"  test -z "$status$marked" || {"#,
+            r#"  test "$(git -C "$1" rev-parse HEAD)" = "$head""#,
+        ],
+    );
+    checks(
+        "overlaid",
+        &[
+            r#"  test "$(git -C "$tree" rev-parse HEAD)" = "$start" || return 1"#,
+            r#"    test -f "$tree/$path" && test ! -L "$tree/$path" || exit 1"#,
+            r#"    test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1"#,
+            r#"  cmp <(git -C "$tree" status --porcelain -z --untracked-files=all "$@" | LC_ALL=C sort -z) \"#,
+            r#"      | LC_ALL=C sort -z) || return 1"#,
+            "  sha256sum --quiet -c <<EOF",
+        ],
+    );
+    let digest = |line: &&str| {
+        (line.get(..64)).is_some_and(|digest| digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let stated: Vec<&str> = (function(first, "overlaid").lines().filter(digest))
+        .map(|line| &line[64..])
+        .collect();
+    let files = [
+        "  $tree/$parent",
+        "  $tree/$volume/warm_cycle_tests.rs",
+        "  $tree/$volume/warm.rs",
+    ];
+    assert_eq!(stated, files);
+    checks(
+        "reads",
+        &[
+            "reads() {",
+            r#"  local want="$1" file="$2" text code=0 line"#,
+            r#"  text="$(timeout 300 "$file" --ignored --exact "$probe" 2>&1 | head -c 65536)" || code=$?"#,
+            r#"  printf '%s\nexit %s\n' "$text" "$code" >&2"#,
+            r#"  test "$code" = "$want" || return 1"#,
+            r#"  test "$(grep -c '^test result: ' <<<"$text")" = 1 || return 1"#,
+            "  shift 2",
+            r#"  for line; do grep -qx -- "$line" <<<"$text" || return 1; done"#,
+            "}",
+        ],
+    );
+    assert_eq!(function(first, "reads").lines().count(), 9);
+}
+
+#[test]
+fn the_probe_fails_with_the_tick_it_found_in_a_build_that_reads_another_tick_than_the_shipped_one()
+{
+    let found = crate::storage::warm_cycle::install_run();
+    let ended = std::panic::catch_unwind(super::measure::built_at_the_shipped_tick);
+    if found == SHIPPED_INSTALL_RUN {
+        assert!(ended.is_ok());
+        return;
+    }
+    assert_eq!(found.to_string(), test_tick());
+    let refusal = ended.expect_err("the probe passes at another tick than the shipped one");
+    let line = format!("{FOUND}{found}");
+    assert_eq!(refusal.downcast_ref::<String>(), Some(&line));
 }
 
 #[test]

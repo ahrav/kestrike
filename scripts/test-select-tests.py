@@ -1895,6 +1895,42 @@ class SelectTests(unittest.TestCase):
         self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
 
+    def test_the_measure_tick_variable_is_named_by_the_seam_the_rig_and_the_probe_s_rows_alone(self):
+        name = "KESTRIKE_MEASURE_" + "INSTALL_RUN"
+        cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/"
+        places = (".cargo", ".githooks", ".github", "AGENTS.md", "Cargo.toml", "crates", "docs/agents", "scripts")
+
+        def holders(root):
+            found = set()
+            for place in places:
+                files = [root / place]
+                for folder, folders, names in os.walk(root / place):
+                    folders[:] = [inner for inner in folders if inner != "target"]
+                    files += [Path(folder) / file for file in names]
+                found |= {file.relative_to(root).as_posix() for file in files
+                          if file.is_file() and name.encode() in file.read_bytes()}
+            return found
+
+        def outside(found):
+            seam = {"crates/kestrike/src/storage/volume/warm.rs", "scripts/test-registry.json"}
+            return sorted(path for path in found - seam if not path.startswith(cell))
+
+        found = holders(ROOT)
+        self.assertEqual(outside(found), [])
+        self.assertLessEqual({"crates/kestrike/src/storage/volume/warm.rs", cell + "start-commit-recipe.md"}, found)
+        probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick"
+        rows = [row["id"] for row in REGISTRY["rows"] if name in json.dumps(row)]
+        self.assertEqual(rows, [probe, probe])
+        with tempfile.TemporaryDirectory(prefix="kestrike-select-") as temp:
+            planted = {"scripts/rust-lane.sh": f"export {name}=shipped\n", ".cargo/config.toml": f'[env]\n{name} = "shipped"\n',
+                       ".github/workflows/ci.yml": f"env:\n  {name}: shipped\n", cell + "measure.rs": name,
+                       "crates/kestrike/target/debug/out.d": name, "crates/kestrike/Cargo.toml": name}
+            for path, text in planted.items():
+                (Path(temp) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(temp) / path).write_text(text)
+            self.assertEqual(outside(holders(Path(temp))),
+                             [".cargo/config.toml", ".github/workflows/ci.yml", "crates/kestrike/Cargo.toml", "scripts/rust-lane.sh"])
+
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
             row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")

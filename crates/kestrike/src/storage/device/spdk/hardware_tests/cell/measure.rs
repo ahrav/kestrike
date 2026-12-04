@@ -1539,7 +1539,7 @@ fn measure() {
 
 #[test]
 #[ignore = "started by the cell's recipe by exact name: passes only when built with KESTRIKE_MEASURE_INSTALL_RUN=shipped"]
-fn built_at_the_shipped_tick() {
+pub(crate) fn built_at_the_shipped_tick() {
     let found = warm_cycle::install_run();
     assert!(found == SHIPPED_INSTALL_RUN, "install_run found {found}");
 }
