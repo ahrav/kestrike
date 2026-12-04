@@ -871,7 +871,7 @@
    "entry_given": {
     "id": "the::case"
    },
-   "controller": "/nonexistent/controller",
+   "controller": "absent",
    "seconds": 30.0,
    "observer": null,
    "custody_file": false,
@@ -893,7 +893,7 @@
       }
      },
      "acknowledged": false,
-     "answer": "unavailable: [Errno 2] No such file or directory: '/nonexistent/controller'"
+     "answer": "unavailable: [Errno 2] No such file or directory: '<scratch>/absent'"
     },
     "custody": "held: process group <pgid> stopped until an operator contains it"
    },
@@ -1405,7 +1405,7 @@
    "entry_given": {
     "id": "the::case"
    },
-   "controller": "/nonexistent/controller",
+   "controller": "absent",
    "seconds": 30.0,
    "observer": null,
    "custody_file": false,
@@ -1413,7 +1413,7 @@
    "patched": [],
    "returned": {
     "code": null,
-    "out": "unavailable: [Errno 2] No such file or directory: '/nonexistent/controller'"
+    "out": "unavailable: [Errno 2] No such file or directory: '<scratch>/absent'"
    },
    "entry": {
     "id": "the::case"
@@ -1469,7 +1469,7 @@
    "entry_given": {
     "id": "the::case"
    },
-   "controller": "/usr/bin/sleep 120",
+   "controller": "mute",
    "seconds": 0.0,
    "observer": null,
    "custody_file": false,
@@ -1501,7 +1501,7 @@
    "entry_given": {
     "id": "the::case"
    },
-   "controller": "/usr/bin/sleep 120",
+   "controller": "mute",
    "seconds": 2.5e-05,
    "observer": null,
    "custody_file": false,

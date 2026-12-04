@@ -2,12 +2,17 @@
 //! at once. Each controller is the test executable under the role of `close_tests.rs`.
 
 use std::thread;
+use std::time::Duration;
 
 use super::{Asked, Controller, ask};
-use crate::hardware_host::System;
-use crate::hardware_run::close::tests::{Failing, Gated, Inputs, asking, replay, rows, until};
+use crate::hardware_host::{Clocks, System};
+use crate::hardware_run::close::tests::{
+    Failing, Gated, Inputs, LIMIT, asking, replay, rows, started, until,
+};
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::Error;
+use crate::hardware_run::lane::tests::Place;
+use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -68,15 +73,23 @@ fn two_threads_ask_their_own_controllers_at_once() {
         (handle, directory, pid)
     });
     for (_, directory, _) in &asked {
-        until("both controllers run at once", || {
-            std::fs::metadata(directory.join("pid")).is_ok_and(|file| file.len() > 0)
-        });
+        let begun = std::time::Instant::now();
+        while !std::fs::metadata(directory.join("pid")).is_ok_and(|file| file.len() > 0)
+            && begun.elapsed() < LIMIT
+        {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
+    let together = asked.iter().all(|(_, directory, _)| {
+        std::fs::metadata(directory.join("pid")).is_ok_and(|file| file.len() > 0)
+    });
     for (_, directory, _) in &asked {
-        std::fs::write(directory.join("release"), "").expect("released");
+        let _ = std::fs::write(directory.join("release"), "");
     }
-    let joined = asked.map(|(handle, _, pid)| (handle.join().expect("the thread returns"), pid));
-    for ((asking, asked), pid) in joined {
+    let joined = asked.map(|(handle, _, pid)| (handle.join(), pid));
+    assert!(together, "both controllers run at once");
+    for (joined, pid) in joined {
+        let (asking, asked) = joined.expect("the thread returns");
         let request = std::fs::read_to_string(asking.directory.join("asked")).expect("asked");
         assert!(request.contains(&format!("\"pid\": {pid},")), "{request}");
         let said = if pid == 1 {
@@ -131,6 +144,8 @@ fn a_read_of_an_empty_pipe_with_a_writer_keeps_the_stream_for_the_next_turn() {
     use std::os::fd::AsRawFd;
     let (reader, mut writer) = std::io::pipe().expect("a pipe");
     super::nonblocking(reader.as_raw_fd()).expect("nonblocking");
+    assert!(flagged(reader.as_raw_fd()), "the read end is nonblocking");
+    assert!(!flagged(writer.as_raw_fd()), "the write end stays blocking");
     let mut stream = Some(reader);
     let mut read = Vec::new();
     super::pull(&mut stream, Some(&mut read)).expect("no byte yet");
@@ -148,6 +163,118 @@ fn a_read_of_an_empty_pipe_with_a_writer_keeps_the_stream_for_the_next_turn() {
         super::pull(&mut stream, Some(&mut read)).expect("the end");
     }
     assert_eq!(read, b"x");
+}
+
+fn flagged(fd: i32) -> bool {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).expect("fdinfo reads");
+    let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+    let flags = i64::from_str_radix(flags.expect("a flags line").trim(), 8).expect("octal flags");
+    flags & i64::from(libc::O_NONBLOCK) != 0
+}
+
+/// `Jumped` waits, at its first reading, up to [`LIMIT`] for the controller whose PID the file `pid`
+/// holds to exit unreaped, and gives `base`; its second reading gives `base` and each later one
+/// `base + jump`.
+struct Jumped {
+    pid: std::path::PathBuf,
+    reads: std::cell::Cell<u32>,
+    base: u64,
+    jump: u64,
+}
+
+impl Clocks for Jumped {
+    fn monotonic_ns(&self) -> std::io::Result<u64> {
+        let reads = self.reads.get();
+        self.reads.set(reads + 1);
+        if reads == 0 {
+            until("the controller exits", || {
+                let pid = std::fs::read_to_string(&self.pid).ok();
+                let pid = pid.and_then(|pid| pid.parse().ok());
+                pid.is_some_and(|pid| matches!(held(pid), Ok(Held::Ended(_))))
+            });
+        }
+        Ok(if reads >= 2 {
+            self.base + self.jump
+        } else {
+            self.base
+        })
+    }
+
+    fn wall(&self) -> f64 {
+        System.wall()
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        System.sleep(record, length)
+    }
+}
+
+/// The controller `signal` writes nothing and ends by SIGTERM, so both pipes reach their end with no
+/// byte left. Where the reading behind the first `poll` passes the window, `ask` gives the timeout;
+/// the control arm, whose readings stay at the start, gives the controller's exit.
+#[test]
+fn a_reading_behind_the_poll_past_the_window_gives_the_timeout_ahead_of_the_reads() {
+    for (jump, expected) in [
+        (
+            31_000_000_000,
+            Asked::Unanswered(Text::from("no answer within 30.0 s")),
+        ),
+        (
+            0,
+            Asked::Answer {
+                code: -libc::SIGTERM,
+                output: Text::new(),
+            },
+        ),
+    ] {
+        let scratch = Scratch::new("ask-post-poll");
+        let asking = asking(&scratch.0, "signal", 30.0);
+        let mut clocks = Jumped {
+            pid: asking.directory.join("pid"),
+            reads: std::cell::Cell::new(0),
+            base: 1_000_000_000,
+            jump,
+        };
+        let asked = ask(&asking.controller, "contain", &request(1), &mut clocks);
+        assert_eq!(asked.ok(), Some(expected), "jump {jump}");
+        let pid = controller_pid(&asking.directory);
+        assert_eq!(held(pid).ok(), Some(Held::Gone), "the controller is reaped");
+    }
+}
+
+/// Under an ignored `SIGCHLD` or one with `SA_NOCLDWAIT`, `ask` reports `unavailable: ` followed by
+/// the disposition's reason, and the controller writes no request; in the control arms the
+/// controller runs, leads its own session, and starts with `SIGXFSZ` at its default where the asking
+/// process ignores it.
+#[test]
+fn ask_starts_no_controller_under_a_sigchld_that_reaps_each_child() {
+    let ran = "0: contained the::case\n";
+    let ignored = format!("unavailable: {}", crate::process::SIGCHLD_IGNORED);
+    let nocldwait = format!("unavailable: {}", crate::process::SIGCHLD_NOCLDWAIT);
+    for (mode, expected) in [
+        ("ignored", ignored.as_str()),
+        ("nocldwait", nocldwait.as_str()),
+        ("default", ran),
+        ("xfsz", ran),
+    ] {
+        let place = Place::new("ask-dispositions");
+        let kept = started(&place, &format!("ask-{mode}"));
+        let result = std::fs::read_to_string(kept.directory.join("result")).expect("the result");
+        assert_eq!(result, expected, "{mode}");
+        let controller = kept.directory.join("controller");
+        let asked = controller.join("asked").exists();
+        assert_eq!(asked, expected == ran, "{mode}: the controller ran");
+        if asked {
+            let pid = std::fs::read_to_string(controller.join("pid")).expect("the pid");
+            let session = std::fs::read_to_string(controller.join("session")).expect("session");
+            assert_eq!(session, pid, "{mode}: the controller leads its own session");
+            let line = std::fs::read_to_string(controller.join("ignored")).expect("SigIgn");
+            let mask = line.trim_start_matches("SigIgn:").trim();
+            let mask = u64::from_str_radix(mask, 16).expect("a hexadecimal mask");
+            let bit = 1_u64 << (libc::SIGXFSZ - 1);
+            assert_eq!(mask & bit, 0, "{mode}: SIGXFSZ starts at its default");
+        }
+    }
 }
 
 #[test]

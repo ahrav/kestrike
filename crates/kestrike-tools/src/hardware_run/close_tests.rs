@@ -108,13 +108,61 @@ fn role_of_the_closed_cases() {
             std::process::exit(0);
         }
         "observe-ready" => println!("\nobserve: a 1\nREADY"),
+        asked if asked.starts_with("ask-") => asked_under(&directory, &asked["ask-".len()..]),
         controller => controlled(&directory, controller),
     }
     ran();
     thread::sleep(Duration::from_secs(120));
 }
 
+/// `asked_under` sets, in the role's own process, the action `mode` names: `SIGCHLD` ignored
+/// (`ignored`), `SIGCHLD` with `SA_NOCLDWAIT` (`nocldwait`), `SIGXFSZ` ignored (`xfsz`), or none
+/// (`default`). It then asks the controller `dispositions` and writes the formatted answer, the
+/// unanswered reason or the error message to `result`.
+fn asked_under(directory: &Path, mode: &str) {
+    let asking = asking(directory, "dispositions", 30.0);
+    // SAFETY: all-zero bytes are a valid `sigaction` whose action is `SIG_DFL`, `action` outlives
+    // the call, and the role runs this function in a process of its own.
+    let set = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        let signal = match mode {
+            "ignored" => {
+                action.sa_sigaction = libc::SIG_IGN;
+                libc::SIGCHLD
+            }
+            "nocldwait" => {
+                action.sa_flags = libc::SA_NOCLDWAIT;
+                libc::SIGCHLD
+            }
+            "xfsz" => {
+                action.sa_sigaction = libc::SIG_IGN;
+                libc::SIGXFSZ
+            }
+            _ => 0,
+        };
+        if signal == 0 {
+            0
+        } else {
+            libc::sigaction(signal, &action, std::ptr::null_mut())
+        }
+    };
+    assert_eq!(set, 0, "the action is set");
+    let request = json::parse(r#"{"case": "the::case"}"#).expect("JSON");
+    let result =
+        match crate::hardware_run::ask(&asking.controller, "contain", &request, &mut System) {
+            Ok(crate::hardware_run::Asked::Answer { code, output }) => format!("{code}: {output}"),
+            Ok(crate::hardware_run::Asked::Unanswered(reason)) => reason.to_string(),
+            Err(error) => error.to_string(),
+        };
+    fs::write(directory.join("result"), result).expect("the result is written");
+}
+
 fn controlled(directory: &Path, mode: &str) -> ! {
+    if mode == "mute" {
+        fs::write(directory.join("pid"), std::process::id().to_string()).expect("pid");
+        thread::sleep(Duration::from_secs(120));
+        std::process::exit(0);
+    }
     let words: Vec<String> = std::env::args().collect();
     let [.., verb, request] = words.as_slice() else {
         panic!("the controller is given a verb and a request");
@@ -189,8 +237,19 @@ fn controlled(directory: &Path, mode: &str) -> ! {
             thread::sleep(Duration::from_secs(120));
             0
         }
+        "dispositions" => {
+            let status = fs::read_to_string("/proc/self/status").expect("the status reads");
+            let ignored = status.lines().find(|line| line.starts_with("SigIgn:"));
+            fs::write(directory.join("ignored"), ignored.expect("SigIgn")).expect("ignored");
+            let stat = fs::read_to_string("/proc/self/stat").expect("the record reads");
+            let rest = stat.rsplit_once(')').map(|(_, rest)| rest.to_owned());
+            let session = rest.and_then(|rest| rest.split_whitespace().nth(3).map(str::to_owned));
+            fs::write(directory.join("session"), session.expect("a session")).expect("session");
+            said(b"contained the::case\n");
+            0
+        }
         "helper" => {
-            let helper = helper(open("/proc/self/fd/3"));
+            let helper = sleeper(Stdio::from(open("/proc/self/fd/3")));
             fs::write(directory.join("helper"), helper.id().to_string()).expect("helper");
             std::mem::forget(helper);
             0
@@ -207,10 +266,6 @@ fn controlled(directory: &Path, mode: &str) -> ! {
     std::process::exit(code)
 }
 
-fn helper(output: fs::File) -> Child {
-    sleeper(Stdio::from(output))
-}
-
 #[test]
 fn the_closed_role_runs_only_with_the_token_of_its_start() {
     crate::restart::role_needs_its_token(
@@ -223,28 +278,41 @@ fn the_closed_role_runs_only_with_the_token_of_its_start() {
     );
 }
 
-/// On drop, a child that `held` still finds unreaped gets SIGKILL to its group, which also ends a
-/// stopped member, and `Kept` polls `try_wait` until it reaps the child, meets an error, or
-/// reaches [`LIMIT`].
+/// `Kept` runs [`release`] on drop.
 pub(crate) struct Kept {
     pub(crate) child: Child,
     pub(crate) directory: PathBuf,
+    record: fs::File,
     _token: Token,
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        if held(self.child.id()).is_ok_and(|state| state == Held::Gone) {
-            return;
-        }
-        if let Ok(leader) = Leader::new(&self.child) {
-            let _ = send(&leader, GroupSignal::Kill);
-        }
-        let begun = Instant::now();
-        while matches!(self.child.try_wait(), Ok(None)) && begun.elapsed() < LIMIT {
-            thread::sleep(Duration::from_millis(10));
-        }
+        release(&mut self.child, &self.record);
     }
+}
+
+/// `record` is the child's `stat` record, opened while the child was unreaped; a read of it fails
+/// once the child is reaped, whatever process holds its PID then, and `release` then returns at
+/// once. Where the read succeeds, `release` attempts to send SIGKILL to the child's group through
+/// [`send`] if `Leader::new` succeeds, and polls `try_wait` until it reaps the child, meets an
+/// error, or reaches [`LIMIT`].
+fn release(child: &mut Child, record: &fs::File) {
+    use std::os::unix::fs::FileExt;
+    if record.read_at(&mut [0], 0).is_err() {
+        return;
+    }
+    if let Ok(leader) = Leader::new(child) {
+        let _ = send(&leader, GroupSignal::Kill);
+    }
+    let begun = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn pinned(child: &Child) -> fs::File {
+    crate::process::tests::open_record(libc::pid_t::try_from(child.id()).expect("a pid"))
 }
 
 fn role_words() -> Vec<std::ffi::OsString> {
@@ -286,6 +354,7 @@ pub(crate) fn started(place: &Place, mode: &str) -> Kept {
         .spawn()
         .expect("the role starts");
     let kept = Kept {
+        record: pinned(&child),
         child,
         directory,
         _token: token,
@@ -304,6 +373,7 @@ pub(crate) fn started(place: &Place, mode: &str) -> Kept {
 pub(crate) struct Supervisable {
     pub(crate) argv: Vec<std::ffi::OsString>,
     pub(crate) environ: crate::environ::Environ,
+    pub(crate) directory: PathBuf,
     _token: Token,
 }
 
@@ -313,11 +383,12 @@ pub(crate) fn supervisable(place: &Place, mode: &str) -> Supervisable {
     let environ = vec![
         ("PATH".into(), "/usr/bin:/bin".into()),
         (STARTED.into(), token.place().as_os_str().to_owned()),
-        (ROLE.into(), directory.into_os_string()),
+        (ROLE.into(), directory.clone().into_os_string()),
     ];
     Supervisable {
         argv: role_words(),
         environ,
+        directory,
         _token: token,
     }
 }
@@ -356,25 +427,35 @@ pub(crate) fn asking(scratch: &Path, mode: &str, seconds: f64) -> Asking {
 }
 
 /// `Fast` gives its first reading of the system's monotonic clock plus one second for each earlier
-/// reading, and sleeps
-/// one millisecond for each sleep. A reading past `cap` readings panics. Each sleep that finds the
-/// PID in the file `watched` reaped adds one to `behind_kill`.
+/// reading, and sleeps one millisecond for each sleep. A reading past [`FAST_READS`] readings, or a
+/// reading or a sleep at least [`LIMIT`] after `Fast` was made, panics. Each sleep counts in
+/// `slept`; each sleep that finds the PID in the file `watched` reaped adds one to `behind_kill`,
+/// and such a sleep with `leader` set and `killed_first` unset polls `leader` for up to [`LIMIT`]
+/// for `Held::Ended(-9)` and stores whether the final check found it in `killed_first`.
 pub(crate) struct Fast {
     reads: std::cell::Cell<u64>,
     origin: std::cell::Cell<Option<u64>>,
-    pub(crate) cap: u64,
+    begun: Instant,
     pub(crate) watched: Option<PathBuf>,
+    pub(crate) leader: Option<u32>,
+    pub(crate) killed_first: Option<bool>,
     pub(crate) behind_kill: u32,
+    pub(crate) slept: u32,
 }
+
+pub(crate) const FAST_READS: u64 = 200_000;
 
 impl Default for Fast {
     fn default() -> Self {
         Self {
             reads: std::cell::Cell::new(0),
             origin: std::cell::Cell::new(None),
-            cap: 200_000,
+            begun: Instant::now(),
             watched: None,
+            leader: None,
+            killed_first: None,
             behind_kill: 0,
+            slept: 0,
         }
     }
 }
@@ -382,7 +463,8 @@ impl Default for Fast {
 impl Clocks for Fast {
     fn monotonic_ns(&self) -> std::io::Result<u64> {
         let reads = self.reads.get();
-        assert!(reads < self.cap, "a wait read the clock {reads} times");
+        assert!(reads < FAST_READS, "a wait read the clock {reads} times");
+        assert!(self.begun.elapsed() < LIMIT, "a wait ran past {LIMIT:?}");
         self.reads.set(reads + 1);
         let origin = match self.origin.get() {
             Some(origin) => origin,
@@ -397,6 +479,8 @@ impl Clocks for Fast {
     }
 
     fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
+        assert!(self.begun.elapsed() < LIMIT, "a wait ran past {LIMIT:?}");
+        self.slept += 1;
         let asked = self
             .watched
             .as_ref()
@@ -404,27 +488,36 @@ impl Clocks for Fast {
         let asked = asked.and_then(|pid| pid.parse().ok());
         if asked.is_some_and(|pid| held(pid).is_ok_and(|state| state == Held::Gone)) {
             self.behind_kill += 1;
+            if let (Some(leader), None) = (self.leader, self.killed_first) {
+                let begun = Instant::now();
+                let killed = || held(leader).is_ok_and(|state| state == Held::Ended(-9));
+                while !killed() && begun.elapsed() < LIMIT {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                self.killed_first = Some(killed());
+            }
         }
         thread::sleep(Duration::from_millis(1));
         Ok(())
     }
 }
 
-pub(crate) struct Guarded(pub(crate) Supervised);
+/// `Guarded` holds a supervised case, the `stat` record of its leader opened while the leader was
+/// unreaped, and an optional `Supervisable` role; `Guarded` calls [`release`] before dropping its
+/// fields.
+pub(crate) struct Guarded(pub(crate) Supervised, fs::File, Option<Supervisable>);
+
+impl Guarded {
+    pub(crate) fn new(supervised: Supervised, role: Option<Supervisable>) -> Self {
+        let record = pinned(&supervised.child);
+        Self(supervised, record, role)
+    }
+}
 
 impl Drop for Guarded {
     fn drop(&mut self) {
-        let child = &mut self.0.child;
-        if held(child.id()).is_ok_and(|state| state == Held::Gone) {
-            return;
-        }
-        if let Ok(leader) = Leader::new(child) {
-            let _ = send(&leader, GroupSignal::Kill);
-        }
-        let begun = Instant::now();
-        while matches!(child.try_wait(), Ok(None)) && begun.elapsed() < LIMIT {
-            thread::sleep(Duration::from_millis(10));
-        }
+        release(&mut self.0.child, &self.1);
+        drop(self.2.take());
     }
 }
 
@@ -576,11 +669,11 @@ pub(crate) fn masked(value: &Value, pid: &str, scratch: &str) -> Value {
     }
 }
 
-/// `agrees` compares objects by their members in any order. A recorded text that holds `[Errno`,
+/// `agrees` compares objects by their members in any order. A recorded text that holds `[Errno N]`,
 /// the Python `OSError` marker, matches only if `ours` starts with the text before the first
 /// `[Errno` and ends with the text after the last apostrophe following that marker (an empty
-/// suffix if none occurs). `ours` must contain at least one byte between the matching prefix and
-/// suffix.
+/// suffix if none occurs), and the text between them is the recorded one or holds `(os error N)`,
+/// the Rust standard library's form of the same error number.
 pub(crate) fn agrees(ours: &Value, script: &Value) -> bool {
     match (ours, script) {
         (Value::String(ours), Value::String(script)) => {
@@ -588,9 +681,14 @@ pub(crate) fn agrees(ours: &Value, script: &Value) -> bool {
             match script.split_once("[Errno") {
                 Some((ahead, error)) => {
                     let behind = error.rsplit_once('\'').map_or("", |(_, behind)| behind);
-                    ours.len() > ahead.len() + behind.len()
-                        && ours.starts_with(ahead)
-                        && ours.ends_with(behind)
+                    let number = error.trim_start().split(']').next().unwrap_or("");
+                    let recorded = &script[ahead.len()..script.len() - behind.len()];
+                    let between = ours
+                        .strip_prefix(ahead)
+                        .and_then(|rest| rest.strip_suffix(behind));
+                    between.is_some_and(|between| {
+                        between == recorded || between.contains(&format!("(os error {number})"))
+                    })
                 }
                 None => ours == script,
             }
@@ -728,13 +826,17 @@ pub(crate) fn replay<C: Clocks>(
         Value::Float(seconds) => *seconds,
         other => panic!("{name}: the window is a float, not {other:?}"),
     };
-    let asking = match text_member(row, "controller") {
-        Some(mode) if !mode.starts_with('/') => Some(asking(&place.scratch.0, &mode, seconds)),
-        _ => None,
+    let asking = match text_member(row, "controller").as_deref() {
+        Some("absent") | None => None,
+        Some(mode) => Some(asking(&place.scratch.0, mode, seconds)),
     };
     let controller = match (&asking, text_member(row, "controller")) {
         (Some(asking), _) => Some(asking.controller.clone()),
-        (None, Some(path)) => Some(Controller::new(&Text::from(path), seconds).expect("words")),
+        (None, Some(_)) => {
+            let absent = Text::from_os(place.scratch.0.join("absent").as_os_str());
+            let words = crate::shell::join(&[absent]);
+            Some(Controller::new(&words, seconds).expect("words"))
+        }
         (None, None) => None,
     };
     let Value::Object(declared) = member(row, "case") else {
@@ -808,20 +910,31 @@ pub(crate) fn replay<C: Clocks>(
                 marked || !place.custody.is_dir(),
                 "{name}: the held group has its marker"
             );
+            if !table {
+                let states = live_states(pid);
+                assert!(
+                    states.iter().all(|(_, state)| *state == 'T'),
+                    "{name}: the held group stays stopped: {states:?}"
+                );
+            }
         } else {
             assert!(!alive, "{name}: the group that is not held has ended");
         }
     }
-    if let Some(asking) = &asking
-        && member(row, "asked") != &Value::Null
-    {
-        let pid = fs::read_to_string(asking.directory.join("pid")).expect("the controller's pid");
-        let pid = pid.parse().expect("the controller's pid");
-        assert_eq!(
-            held(pid).ok(),
-            Some(Held::Gone),
-            "{name}: the controller is reaped"
+    if let Some(asking) = &asking {
+        let started = fs::read_to_string(asking.directory.join("pid"));
+        assert!(
+            started.is_ok() || member(row, "asked") == &Value::Null,
+            "{name}: the asked controller wrote its pid"
         );
+        if let Ok(pid) = started {
+            let pid = pid.parse().expect("the controller's pid");
+            assert_eq!(
+                held(pid).ok(),
+                Some(Held::Gone),
+                "{name}: the controller is reaped"
+            );
+        }
         if text_member(row, "controller").as_deref() == Some("helper") {
             let helper = fs::read_to_string(asking.directory.join("helper")).expect("the helper");
             let stat = format!("/proc/{helper}/stat");
@@ -833,6 +946,41 @@ pub(crate) fn replay<C: Clocks>(
             });
         }
     }
+}
+
+/// `live_states` reads the live `/proc` and lists the PID and state of each process of the group
+/// `pgid` whose state is neither `Z` nor `X`.
+fn live_states(pgid: u32) -> Vec<(u32, char)> {
+    let mut states = Vec::new();
+    for entry in fs::read_dir("/proc")
+        .expect("the process table lists")
+        .flatten()
+    {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let state = fields.first().and_then(|state| state.chars().next());
+        let group = fields.get(2).and_then(|group| group.parse::<u32>().ok());
+        if let (Some(state), Some(group)) = (state, group)
+            && group == pgid
+            && state != 'Z'
+            && state != 'X'
+        {
+            states.push((pid, state));
+        }
+    }
+    states
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -929,9 +1077,10 @@ fn every_recorded_close_sets_the_script_s_members_and_sentences() {
     }
 }
 
-/// In `nobody but the exited leader`, `contain_or_hold` finds the group empty, asks the controller,
-/// and the hold returns at its group check. In `a member runs past the proof`, a written table shows
-/// a member that still runs, on a clock that passes the stop proof's limit.
+/// In `nobody but the exited leader`, `contain_or_hold` finds the group empty and, in the rows that
+/// name a controller, asks it; the hold returns at its group check. In `a member runs past the
+/// proof`, a written table shows a member that still runs, on a clock that passes the stop proof's
+/// limit.
 #[test]
 fn every_recorded_containment_sets_the_script_s_members_and_sentences() {
     for row in rows("contain_or_hold") {
@@ -954,19 +1103,31 @@ fn state(pid: u32) -> String {
 fn the_census_of_an_exited_leader_s_group_reads_it_behind_a_proved_stop() {
     let place = Place::new("close-census");
     let interrupt = Interrupt::new();
-    let host = place.host(OsStr::new(""));
-    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, System).expect("a lane");
     let kept = started(&place, "fork-exit");
     let member: u32 = fs::read_to_string(kept.directory.join("member"))
         .expect("the member's pid")
         .parse()
         .expect("a pid");
     until("the member sleeps", || state(member) == "S");
+    let armed = std::cell::Cell::new(false);
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(|_| {
+        if armed.replace(false) {
+            until(
+                "the member stops ahead of the proof's first reading",
+                || state(member) == "T",
+            );
+        }
+    });
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, clocks).expect("a lane");
     let mut entry = crate::hardware_run::lane::tests::entry();
+    armed.set(true);
     assert!(
         lane.survivors(&kept.child, &mut entry)
             .expect("the census reads")
     );
+    assert!(!armed.get(), "the proof read the clock");
     assert_eq!(state(member), "T", "the member stopped ahead of the read");
     let left = string("left running after the case exited");
     assert_eq!(entry.get("descendants"), Some(&left));
@@ -1050,6 +1211,7 @@ fn an_acknowledged_kill_waits_to_its_bound_and_leaves_the_group_to_the_ending_st
     let role = role("owner", "{}");
     let clocks = Fast {
         watched: Some(asking.directory.join("pid")),
+        leader: Some(pid),
         ..Fast::default()
     };
     let mut lane = Lane::new_over(&host, &place.proc, role, &interrupt, clocks).expect("a lane");
@@ -1060,6 +1222,11 @@ fn an_acknowledged_kill_waits_to_its_bound_and_leaves_the_group_to_the_ending_st
     assert_eq!(
         lane.clocks.behind_kill, 9,
         "the wait behind the kill sleeps between its ten readings"
+    );
+    assert_eq!(
+        lane.clocks.killed_first,
+        Some(true),
+        "the SIGKILL ended the leader ahead of the wait's first sleep"
     );
     let Some(Value::Object(containment)) = entry.get("containment") else {
         panic!("the containment is recorded");
@@ -1107,9 +1274,32 @@ fn a_grace_past_the_clock_s_range_at_the_close_is_an_error() {
         matches!(&failed, Err(Error::Process(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
         "{failed:?}"
     );
+    let place = Place::new("close-grace-range");
+    let interrupt = Interrupt::new();
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, System).expect("a lane");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    let guarded = supervised(&mut lane, &place, "ignore-term", "0.3", &mut entry);
+    let mut guarded = guarded;
+    let pid = guarded.0.pid();
+    entry.insert("ready", Value::Null);
+    let mut closing = closes("5");
+    closing.grace = Duration::MAX;
+    let case = crate::hardware_run::lane::tests::case("0.3");
+    let failed = lane.finish(&case, &closing, &mut guarded.0, &mut entry);
+    assert!(
+        matches!(&failed, Err(Error::Process(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+        "{failed:?}"
+    );
+    assert_eq!(entry.get("grace"), None);
+    assert!(entry.get("close_requested").is_some());
+    assert!(
+        lane.held().iter().any(|(group, _)| *group == pid),
+        "the ending step held the group"
+    );
 }
 
-fn supervised<C: Clocks>(
+pub(crate) fn supervised<C: Clocks>(
     lane: &mut Lane<'_, C>,
     place: &Place,
     mode: &str,
@@ -1125,10 +1315,14 @@ fn supervised<C: Clocks>(
         stderr: place.stderr(),
     };
     let case = crate::hardware_run::lane::tests::case(deadline);
-    match lane.supervise(&case, entry, &start) {
-        Ok(supervised) => Guarded(supervised),
+    let supervised = match lane.supervise(&case, entry, &start) {
+        Ok(supervised) => supervised,
         Err(error) => panic!("the case starts: {error}"),
-    }
+    };
+    let ran = role.directory.join("ran");
+    let guarded = Guarded::new(supervised, Some(role));
+    until("the role ran", || ran.exists());
+    guarded
 }
 
 fn closes(grace: &str) -> Closing {
@@ -1159,6 +1353,7 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
         Lane::new(&other_host, role("owner", "{}"), &interrupt, System).expect("a lane");
     foreign.running = Some(pid);
     let before = entry.clone();
+    until("the role sleeps", || state(pid) == "S");
     let refused = foreign.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
     assert!(
         matches!(&refused, Err(Error::Refused { .. })),
@@ -1173,6 +1368,10 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
     let failed = lane.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
     assert!(matches!(&failed, Err(Error::Clock(_))), "{failed:?}");
     assert_eq!(entry.get("close_requested"), None);
+    assert!(
+        entry.get("seconds").is_some(),
+        "the ending step's reading succeeded behind the close's failed one"
+    );
     let custody = format!("held: process group {pid} stopped until an operator contains it");
     assert_eq!(lane.held(), [(pid, Text::from(custody.as_str()))]);
     assert_eq!(state(pid), "T", "the ending step stopped the group");
@@ -1206,4 +1405,42 @@ fn a_supervision_that_ended_by_an_error_goes_to_the_ending_step_alone() {
     assert_eq!(entry.get("grace"), None, "no close ran");
     assert!(lane.held().iter().any(|(group, _)| *group == pid));
     assert_eq!(state(pid), "T");
+}
+
+#[test]
+fn the_close_s_wait_runs_to_its_grace_on_the_lane_s_clock() {
+    for grace in [3_u32, 5] {
+        let place = Place::new("close-grace");
+        let kept = started(&place, "ignore-term");
+        let pid = kept.child.id();
+        record(&place.proc, pid, "T", pid);
+        let interrupt = Interrupt::new();
+        let host = place.host(OsStr::new(""));
+        let role = role("owner", "{}");
+        let mut lane =
+            Lane::new_over(&host, &place.proc, role, &interrupt, Fast::default()).expect("a lane");
+        let mut entry = crate::hardware_run::lane::tests::entry();
+        entry.insert("ready", Value::Null);
+        let case = crate::hardware_run::lane::tests::case("30");
+        let closing = closes(&grace.to_string());
+        lane.close(&case, &closing, &kept.child, &mut entry)
+            .expect("the close ends");
+        assert_eq!(entry.get("grace"), Some(&string("alive after grace")));
+        assert_eq!(lane.clocks.slept, grace - 1, "grace {grace}");
+    }
+}
+
+#[test]
+fn the_comparator_takes_an_error_by_its_number_inside_the_script_s_frame() {
+    let script = string("unavailable: [Errno 2] No such file or directory: '/x'");
+    let ours = string("unavailable: No such file or directory (os error 2)");
+    assert!(agrees(&ours, &script));
+    let other = string("unavailable: Permission denied (os error 13)");
+    assert!(!agrees(&other, &script), "another error number");
+    assert!(!agrees(&string("unavailable: "), &script), "no error");
+    let framed = string("under d ([Errno 17] File exists: 'd'), so go");
+    let ours = string("under d (File exists (os error 17)), so go");
+    assert!(agrees(&ours, &framed));
+    let cut = string("under d (File exists (os error 17))");
+    assert!(!agrees(&cut, &framed), "the frame's end is missing");
 }

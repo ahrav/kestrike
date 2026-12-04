@@ -7,11 +7,11 @@ use std::fs;
 use super::kill_verdict;
 use crate::hardware_host::System;
 use crate::hardware_run::close::tests::{
-    Gated, Guarded, Inputs, Kept, replay, rows, started, supervisable,
+    Fast, Gated, Inputs, Kept, OUTSIDE, record, replay, rows, started, supervised,
 };
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::tests::{Place, case, entry, role};
-use crate::hardware_run::{Closing, Ended, Lane, Start};
+use crate::hardware_run::{Closing, Ended, Lane};
 use crate::json::{self, Object, Value};
 use crate::process::Interrupt;
 use crate::text::Text;
@@ -148,20 +148,9 @@ fn the_kill_relays_past_the_supervision_s_offsets_and_the_ending_step_reaps_the_
     let place = Place::new("kill-finish");
     let interrupt = Interrupt::new();
     let mut lane = live(&place, &interrupt, r#"{"ready": "READY", "kill": 0}"#);
-    let role = supervisable(&place, "observe-ready");
-    let start = Start {
-        argv: &role.argv,
-        environ: &role.environ,
-        cwd: Some(&place.scratch.0),
-        stdout: place.stdout(),
-        stderr: place.stderr(),
-    };
     let mut entry = entry();
     let case = case("60");
-    let supervised = lane
-        .supervise(&case, &mut entry, &start)
-        .expect("the case starts");
-    let mut guarded = Guarded(supervised);
+    let mut guarded = supervised(&mut lane, &place, "observe-ready", "60", &mut entry);
     let supervised = &mut guarded.0;
     let pid = supervised.pid();
     let ended = supervised.ended().ok().cloned();
@@ -208,20 +197,9 @@ fn a_killed_event_that_a_malformed_log_refuses_is_an_error_behind_the_marker_and
     let place = Place::new("kill-malformed");
     let interrupt = Interrupt::new();
     let mut lane = live(&place, &interrupt, r#"{"ready": "READY", "kill": 0}"#);
-    let role = supervisable(&place, "observe-ready");
-    let start = Start {
-        argv: &role.argv,
-        environ: &role.environ,
-        cwd: Some(&place.scratch.0),
-        stdout: place.stdout(),
-        stderr: place.stderr(),
-    };
     let mut entry = entry();
     let case = case("60");
-    let supervised = lane
-        .supervise(&case, &mut entry, &start)
-        .expect("the case starts");
-    let mut guarded = Guarded(supervised);
+    let mut guarded = supervised(&mut lane, &place, "observe-ready", "60", &mut entry);
     assert_eq!(guarded.0.ended().ok(), Some(&Ended::Kill));
     let pid = guarded.0.pid();
     let log = place.observer.join("e1.jsonl");
@@ -240,4 +218,54 @@ fn a_killed_event_that_a_malformed_log_refuses_is_an_error_behind_the_marker_and
         matches!(held(pid), Ok(Held::Gone | Held::Ended(-9)))
     });
     assert_eq!(lane.running, None, "the ending step ran");
+}
+
+#[test]
+fn a_relay_that_fails_behind_a_recorded_kill_is_the_kill_s_error() {
+    let place = Place::new("kill-relay-fails");
+    let interrupt = Interrupt::new();
+    let mut lane = live(&place, &interrupt, r#"{"ready": "READY", "kill": 0}"#);
+    let mut entry = entry();
+    let case = case("60");
+    let mut guarded = supervised(&mut lane, &place, "observe-ready", "60", &mut entry);
+    assert_eq!(guarded.0.ended().ok(), Some(&Ended::Kill));
+    let pid = guarded.0.pid();
+    let mut stdout = fs::read_to_string(place.stdout()).expect("the stream reads");
+    stdout.push_str("observe: b 2\n");
+    fs::write(place.stdout(), stdout).expect("the stream is written");
+    entry.insert("observed", Value::Null);
+    let failed = lane.finish(&case, &closing("5"), &mut guarded.0, &mut entry);
+    assert!(
+        matches!(&failed, Err(crate::hardware_run::Error::Entry)),
+        "{failed:?}"
+    );
+    assert!(matches!(entry.get("killed"), Some(Value::Object(_))));
+    assert!(place.markers().contains(&"killed-e1.json".to_owned()));
+    crate::hardware_run::close::tests::until("the SIGKILL ended the leader", || {
+        matches!(held(pid), Ok(Held::Gone | Held::Ended(-9)))
+    });
+    assert_eq!(lane.running, None, "the ending step ran");
+}
+
+#[test]
+fn the_kill_s_wait_runs_to_its_grace_on_the_lane_s_clock() {
+    for grace in [3_u32, 5] {
+        let place = Place::new("kill-grace");
+        let kept = started(&place, "wait");
+        let pid = kept.child.id();
+        record(&place.proc, pid, "T", pid);
+        record(&place.proc, OUTSIDE, "T", pid);
+        let interrupt = Interrupt::new();
+        let host = place.host(std::ffi::OsStr::new(""));
+        let role = role("owner", r#"{"ready": "READY", "kill": 0}"#);
+        let mut lane =
+            Lane::new_over(&host, &place.proc, role, &interrupt, Fast::default()).expect("a lane");
+        let mut entry = entry();
+        let mut relayed = Vec::new();
+        let closing = closing(&grace.to_string());
+        let killed = lane.kill(&case("60"), &closing, &kept.child, &mut relayed, &mut entry);
+        killed.expect("the kill ends");
+        assert_eq!(lane.clocks.slept, grace - 1, "grace {grace}");
+        assert!(lane.held().iter().any(|(group, _)| *group == pid));
+    }
 }
