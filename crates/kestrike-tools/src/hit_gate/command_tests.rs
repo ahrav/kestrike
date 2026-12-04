@@ -638,10 +638,11 @@ fn a_special_file_is_refused_instead_of_read() {
                 .open(&campaign),
         );
         let ended = received.recv_timeout(Duration::from_secs(10)).is_ok();
-        let removed = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         panic!(
             "the read of the FIFO ends within 60 s; behind a writer's open and close the worker \
-             ended: {ended}; the scratch directory's removal: {removed:?}"
+             ended: {ended}; the scratch directory stays: {}",
+            dir.exists()
         );
     };
     assert_eq!(found, recorded_ran(row), "{name}");
