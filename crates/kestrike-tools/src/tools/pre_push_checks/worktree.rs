@@ -713,8 +713,8 @@ fn refusal(
     }
     if kind("Cargo.lock")?.is_some_and(|found| found.is_symlink()) {
         return Ok(Some(
-            "the tip's Cargo.lock is a link, and Cargo would write the file the link names in \
-             place of a lockfile in the tip's worktree"
+            "the tip's Cargo.lock is a link, and Cargo would read the file the link names in \
+             place of a lockfile the tip holds"
                 .to_owned(),
         ));
     }

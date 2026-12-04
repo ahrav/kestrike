@@ -52,6 +52,10 @@
 //! The tool catches SIGXFSZ through [`catch_file_size_signal`] before it starts a thread or a child.
 //! When the soft file size limit keeps a write from transferring any byte, the write returns `EFBIG`.
 //! Each Git child and each check starts with SIGXFSZ at its default action, which `execve` restores.
+//! Where that handler cannot be installed, the tool tries to block SIGXFSZ in its one thread through
+//! [`block_file_size_signal`] and writes its diagnostic. With the signal blocked it exits 2, or 120
+//! where the write fails; where the block fails as well, the write runs under the action and the mask
+//! SIGXFSZ had at the tool's start.
 
 mod cancel;
 mod clock;
@@ -67,7 +71,7 @@ use std::path::Path;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
-use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
+use crate::stream::{SLICE, block_file_size_signal, catch_file_size_signal, emit, writable};
 use crate::text::Text;
 use crate::tools::scan_weakened_tests::scan_range;
 
@@ -83,13 +87,24 @@ type Exit = u8;
 /// `run` installs the signal record only after [`catch_file_size_signal`] succeeds.
 ///
 /// `run` is meant to run once, in a process of its own, whether a caller names it or reaches it through
-/// the tool table: it replaces the handlers of SIGINT, SIGTERM, SIGHUP and SIGQUIT and SIGCHLD's
-/// disposition, changes the calling thread's signal mask, and restores none of them, and the first signal
-/// it records stays recorded for the life of the process. Where the installation fails, part of those
-/// changes can stand, the four signals blocked in the calling thread among them.
+/// the tool table: it replaces the handlers of SIGXFSZ, SIGINT, SIGTERM, SIGHUP and SIGQUIT and
+/// SIGCHLD's disposition and changes the calling thread's signal mask. These changes persist after
+/// `run` returns, and the first signal it records stays recorded for the life of the process. Where
+/// the installation fails, some changes can persist: the calling thread can retain a mask that blocks
+/// SIGINT, SIGTERM, SIGHUP and SIGQUIT.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    if let Err(error) = catch_file_size_signal().and_then(|()| cancel::install()) {
-        return fail(&format!("{NAME}: the signal handlers: {error}"), 2);
+    entered(top, args, catch_file_size_signal)
+}
+
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch`
+/// fails, `entered` returns the exit code of [`uncaught`] ahead of the signal record's installation,
+/// the read of standard input and every Git start.
+pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+    if let Err(error) = catch() {
+        return uncaught(&error);
+    }
+    if let Err(error) = cancel::install() {
+        return fail(&unhandled(&error), 2);
     }
     let destination = args.first().map_or(OsStr::new(""), OsString::as_os_str);
     let top = match std::path::absolute(top) {
@@ -102,6 +117,20 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         }
     };
     push(&top, destination).unwrap_or_else(|code| code)
+}
+
+fn unhandled(error: &io::Error) -> String {
+    format!("{NAME}: the signal handlers: {error}")
+}
+
+/// When [`catch_file_size_signal`] fails with `error`, `uncaught` blocks SIGXFSZ in the calling thread
+/// through [`block_file_size_signal`], then writes the diagnostic of [`unhandled`] to standard error
+/// through [`fail`]. If the signal record holds signal `n` when the write returns, `uncaught` returns
+/// `128 + n`; otherwise it returns 2 on success or 120 on write failure. If the block fails as well,
+/// the write runs under the action SIGXFSZ had at the tool's start.
+fn uncaught(error: &io::Error) -> u8 {
+    let _ = block_file_size_signal();
+    fail(&unhandled(error), 2)
 }
 
 /// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It writes the line
@@ -164,6 +193,19 @@ fn refused(failure: &Failure) -> Exit {
     }
 }
 
+/// `formed` checks the form of each line of `lines` in order and calls `probe` behind each line's
+/// check, ahead of that line's refusal. It returns [`Failure::Cancelled`] with the exit code of the
+/// first `probe` that reports a recorded signal, or the [`Failure::Malformed`] of the first
+/// malformed line whose `probe` reports none.
+fn formed(lines: &[Text], mut probe: impl FnMut() -> Result<(), Exit>) -> Result<(), Failure> {
+    for line in lines {
+        let checked = Plan::object_ids(&argument(line));
+        probe().map_err(Failure::Cancelled)?;
+        checked?;
+    }
+    Ok(())
+}
+
 /// `push` checks the scratch directory, reads the ref lines from standard input, checks the form of every
 /// line, plans them, and runs the scans, the guard and the checks
 /// in that order. It returns the exit code, through `Err` where the push ends early.
@@ -178,11 +220,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     }
     let lines = Text::from_os(OsStr::from_bytes(&input)).splitlines();
     drop(input);
-    for line in &lines {
-        let formed = Plan::object_ids(&argument(line));
-        cancel::check()?;
-        formed.map_err(|failure| refused(&failure))?;
-    }
+    formed(&lines, cancel::check).map_err(|failure| refused(&failure))?;
     let started = Plan::new(destination, cancel::check);
     cancel::check()?;
     let mut plan = started.map_err(|failure| refused(&failure))?;
