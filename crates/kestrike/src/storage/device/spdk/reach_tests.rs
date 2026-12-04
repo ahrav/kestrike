@@ -2147,6 +2147,18 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         "0000:5e:14.0",
         (Reach::Instance, Reach::Attached),
     );
+    fresh_crosses(
+        DeviceKind::Hdd,
+        (0x1d0f, 0xcd02),
+        "0000:5e:14.1",
+        (Reach::Instance, Reach::Attached),
+    );
+    fresh_crosses(
+        DeviceKind::Hdd,
+        (0x1d0f, 0x8061),
+        "0000:5e:14.2",
+        (Reach::Attached, Reach::Instance),
+    );
 }
 
 #[test]
