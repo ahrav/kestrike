@@ -6014,9 +6014,10 @@ type Looped = (
     Vec<super::timed::Sample>,
     Result<(), Cut>,
     Option<u64>,
+    Option<u64>,
 );
 
-/// `looped` runs one closed section with one get per key and one get in flight, then stops the tenure. Each clock reading advances time by 1. When the device first has all `1 + ahead` commands for the first get, the clock corrupts the first command and holds the command ahead, if present. `release` sets the optional release reading; `cut_us` sets the cut reading. The last member is the first reading at which the device had delivered the corrupted command's completion.
+/// `looped` runs one closed section with one get per key and one get in flight, then stops the tenure. Each clock reading advances time by 1. When the device first has all `1 + ahead` commands for the first get, the clock corrupts the first command and holds the command ahead, if present. `release` sets the optional release reading; `cut_us` sets the cut reading. The last two members are the first readings at which the device had delivered the corrupted command's completion and the held command's completion.
 fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped {
     use super::timed::{Bounds, Ends, Mode, Row, run};
     use crate::storage::device::sim::{Captured as Seen, Fault, Stage};
@@ -6041,7 +6042,7 @@ fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped 
         })
         .collect();
     let (mut at, mut faulted, mut held) = (0u64, None, None);
-    let mut processed = None;
+    let (mut processed, mut terminal) = (None, None);
     control.clear_capture();
     let mut clock = || {
         at += 1;
@@ -6054,10 +6055,16 @@ fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped 
                 control.hold(held);
             }
         }
+        let delivered = |command| {
+            let ended =
+                |event: &Seen| matches!(*event, Seen::Delivered { token, .. } if token == command);
+            control.capture().events.iter().any(ended)
+        };
         if let (None, Some(faulted)) = (processed, faulted) {
-            let delivered =
-                |event: &Seen| matches!(*event, Seen::Delivered { token, .. } if token == faulted);
-            processed = (control.capture().events.iter().any(delivered)).then_some(at);
+            processed = delivered(faulted).then_some(at);
+        }
+        if let (None, Some(held)) = (terminal, held) {
+            terminal = delivered(held).then_some(at);
         }
         if let (true, Some(held)) = (Some(at) == release, held) {
             control.release(held);
@@ -6085,7 +6092,8 @@ fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped 
         },
     );
     drop(ops);
-    (ran, samples, stop(&mut rig, tenure), processed)
+    let stopped = stop(&mut rig, tenure);
+    (ran, samples, stopped, processed, terminal)
 }
 
 /// With `read_ahead = 1` and the release at reading 400, the first get's `Error` sample ends after reading 400, the second get starts after reading 400, and a one-get section ends at that sample's end. With `read_ahead = 0`, the second get starts two readings after the first get's end.
@@ -6093,24 +6101,26 @@ fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped 
 fn the_timed_loop_starts_no_get_and_closes_no_section_while_an_ended_get_drains() {
     const RELEASE: u64 = 400;
     const CUT: u64 = 100_000;
-    let (ran, samples, stopped, processed) = looped(1, &[1, 3], Some(RELEASE), CUT);
+    let (ran, samples, stopped, processed, terminal) = looped(1, &[1, 3], Some(RELEASE), CUT);
     assert!(processed.is_some_and(|at| at < RELEASE), "{processed:?}");
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
         .collect();
     assert_eq!(read, [(1, Outcome::Error), (3, Outcome::Hit)]);
     assert!(samples[0].end_us > RELEASE, "{:?}", samples[0]);
+    assert_eq!(Some(samples[0].end_us), terminal, "{:?}", samples[0]);
     assert!(samples[1].start_us > RELEASE, "{:?}", samples[1]);
     assert_eq!((ran, stopped), (Ok(samples[1].end_us), Ok(())));
-    let (ran, samples, stopped, processed) = looped(1, &[1], Some(RELEASE), CUT);
+    let (ran, samples, stopped, processed, terminal) = looped(1, &[1], Some(RELEASE), CUT);
     assert!(processed.is_some_and(|at| at < RELEASE), "{processed:?}");
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
         .collect();
     assert_eq!(read, [(1, Outcome::Error)]);
     assert!(samples[0].end_us > RELEASE, "{:?}", samples[0]);
+    assert_eq!(Some(samples[0].end_us), terminal, "{:?}", samples[0]);
     assert_eq!((ran, stopped), (Ok(samples[0].end_us), Ok(())));
-    let (ran, samples, stopped, processed) = looped(0, &[1, 3], None, CUT);
+    let (ran, samples, stopped, processed, _) = looped(0, &[1, 3], None, CUT);
     assert!(processed.is_some(), "the corrupted command was delivered");
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
@@ -6123,8 +6133,9 @@ fn the_timed_loop_starts_no_get_and_closes_no_section_while_an_ended_get_drains(
 /// The command ahead stays held, so the loop ends with its cut at reading 300 and an empty sample list, and the stop reads an unproven close with one command outstanding.
 #[test]
 fn a_get_whose_command_ahead_never_ends_holds_the_section_to_its_cut() {
-    let (ran, samples, stopped, processed) = looped(1, &[1, 3], None, 300);
+    let (ran, samples, stopped, processed, terminal) = looped(1, &[1, 3], None, 300);
     assert!(processed.is_some_and(|at| at < 300), "{processed:?}");
+    assert_eq!(terminal, None, "the held command is never delivered");
     assert_eq!(ran, Err(Cut::new("hard")));
     assert_eq!(samples, []);
     let close = Cut::unproven("close Draining { outstanding: 1 }");
@@ -6294,6 +6305,98 @@ fn a_get_under_keep_hits_panics_at_its_start_while_another_get_drains() {
         (ended.as_slice(), ops.in_flight()),
         (&[(0, Outcome::Error)][..], 0)
     );
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_get_through_a_new_local_reads_refused_while_a_dropped_locals_read_drains() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let text = r#"{"read_ops":1,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let tuned = Shape {
+        record: Some(super::shape::Record::parse(text.as_bytes()).unwrap()),
+        concurrency: 1,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    for key in [1, 3] {
+        let fill = [request(Op::Fill, key)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+        assert_eq!(acked, [Outcome::Acked]);
+    }
+    let control = rig.control().unwrap().clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    let decided = mismatches(&ops);
+    assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+    let commands = control.ready(Stage::Execute);
+    assert_eq!(commands.len(), 2, "the get's command and its command ahead");
+    control.fault(commands[0], Fault::CorruptSuccess);
+    control.hold(commands[1]);
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if mismatches(&ops) > decided {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(
+        mismatches(&ops),
+        decided + 1,
+        "the read's `Done` is decided"
+    );
+    let read = (ended.len(), ops.in_flight(), control.pending());
+    assert_eq!(read, (0, 1, 1), "the get drains");
+    drop(ops);
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    let submitted = ops.report().reads_submitted;
+    assert_eq!(ops.start(1, request(Op::Get, 3)), Some(Outcome::Refused));
+    let read = (ops.report().reads_submitted, ops.in_flight());
+    assert_eq!(read, (submitted, 0), "the refused get submits nothing");
+    control.release(commands[1]);
+    ops.step(&mut ended);
+    assert_eq!((ended.len(), ops.in_flight(), control.pending()), (0, 0, 0));
+    assert_eq!(ops.start(2, request(Op::Get, 3)), None);
+    let started = ops.report().reads_submitted > submitted;
+    assert_eq!((started, ops.in_flight()), (true, 1));
+    assert_eq!(drained(&mut ops, || {}), [(2, Outcome::Hit)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_get_under_keep_hits_panics_at_its_start_while_another_get_reads() {
+    let tuned = wide(1);
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fill = [request(Op::Fill, 1)];
+    let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+    assert_eq!(acked, [Outcome::Acked]);
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    ops.keep_hits = true;
+    assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+    let submitted = ops.report().reads_submitted;
+    let absent = request(Op::Get, 5);
+    let start = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ops.start(1, absent)));
+    let panic = start.expect_err("the start panics");
+    assert_eq!(
+        panic.downcast_ref::<&str>().copied(),
+        Some("a get starts under `keep_hits` while another get reads or drains")
+    );
+    let read = (ops.report().reads_submitted, ops.in_flight());
+    assert_eq!(read, (submitted, 1));
+    assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Hit)]);
+    let kept = ops.verified.take().unwrap();
+    let whole = content(SEED, 1, 1, tuned.classes[1].staged());
+    assert_eq!((kept.version, kept.bytes == whole), (1, true));
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
