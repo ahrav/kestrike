@@ -131,6 +131,11 @@ fn reports_beside_the_verdict() -> Result<(), String> {
     })
 }
 
+const DROPPED: FellBack = FellBack {
+    refusal: LoadRefusal::StaleWrite,
+    cause: LoadCause::Saved,
+};
+
 #[test]
 fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() {
     let gate = HostGate::qualified();
@@ -147,13 +152,77 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
         fall_back(&gate, unbrought, &mut client(&store), &mut status)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
-    let dropped = FellBack {
-        refusal: LoadRefusal::StaleWrite,
-        cause: LoadCause::Saved,
-    };
+    let dropped = DROPPED;
     assert_eq!(status.fallen_back(), Some(dropped));
     status.start(RecoveryKind::Restart, 1_000);
     status.complete();
+    let entry = cold_entry(world, status);
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+    assert_eq!(
+        signal_on_entry("load-refused", entry),
+        serde_json::json!("stale-write")
+    );
+    status.start(RecoveryKind::Restart, 3_000);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the next attempt forgets the drop"
+    );
+}
+
+/// The log's write fails at the clear alone, behind the store's acknowledged commit: the stored record is cleared,
+/// the fallback returns the log's error with the client withdrawn, and the cold successor's entry carries the
+/// dropped load's refusal and cause and fires `load-refused`.
+#[test]
+fn a_clear_whose_log_write_fails_behind_the_commit_records_the_refusal_and_cause() {
+    use crate::storage::store::sim::MemLog;
+    use crate::storage::store::{Alarm, Client, StoreError};
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media, _) = warm_volume_with(true);
+    let world = (&store, &registry, &media);
+    assert!(shard_now(&store).checkpoint.is_some(), "a named record");
+    let mut status = no_attempt();
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    let log = MemLog::default();
+    let mut clearing = Client::open(store.clone(), log.clone()).expect("the client opens");
+    let (fallen, written) = incarnation(world, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let at = commits(&store);
+        log.fail.set(true);
+        let fallen = fall_back(&gate, unbrought, &mut clearing, &mut status);
+        (fallen, commits(&store) - at)
+    });
+    assert_eq!(fallen, Fallback::Refused(StoreError::Log));
+    assert_eq!(written, 1, "the store committed the clear");
+    assert_eq!(shard_now(&store).checkpoint, None, "the record is cleared");
+    assert_eq!(clearing.alarm(), Alarm::Log, "the client is withdrawn");
+    assert_eq!(status.fallen_back(), Some(DROPPED));
+    status.start(RecoveryKind::Restart, 1_000);
+    status.complete();
+    let entry = cold_entry(world, status);
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+    assert_eq!(
+        signal_on_entry("load-refused", entry),
+        serde_json::json!("stale-write")
+    );
+}
+
+/// The entry of the incarnation that opens cold over `world` under the recovery status `status`, which carries the
+/// cold-fallback record's refusal and cause beside an open volume and decodes to itself.
+fn cold_entry(
+    world: (
+        &crate::storage::store::sim::Shared,
+        &crate::storage::gate_fixture::Control,
+        &crate::storage::device::sim::Media,
+    ),
+    status: RecoveryStatus,
+) -> crate::failover::report::VolumeEntry {
+    let store = world.0;
+    let dropped = status.fallen_back().expect("a cold-fallback record");
     let entry = incarnation(world, |brought, _, _| {
         let Ok(owner) = brought else {
             panic!("the cold incarnation ended short of Live");
@@ -180,15 +249,5 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
     let encoded = entry.encode().expect("the entry encodes");
     let decoded = crate::failover::report::VolumeEntry::decode(&encoded);
     assert_eq!(decoded, Ok(entry));
-    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
-    assert_eq!(
-        signal_on_entry("load-refused", entry),
-        serde_json::json!("stale-write")
-    );
-    status.start(RecoveryKind::Restart, 3_000);
-    assert_eq!(
-        status.fallen_back(),
-        None,
-        "the next attempt forgets the drop"
-    );
+    entry
 }
