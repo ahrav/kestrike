@@ -160,6 +160,8 @@ mod tests {
         assert_eq!(room.capacity(), 0);
     }
 
+    /// The returning arm allocates nothing under its 64 bytes; the unwinding arm runs under 64 KiB
+    /// because the panic runtime allocates the exception it unwinds with under the thread's limit.
     #[test]
     fn the_limit_before_a_call_stands_again_behind_it() {
         assert_eq!(LIMIT.get(), usize::MAX, "a thread starts with no limit");
@@ -167,7 +169,7 @@ mod tests {
             let inner = limited(64, || LIMIT.get());
             let behind = LIMIT.get();
             let unwound = catch_unwind(AssertUnwindSafe(|| {
-                limited(64, || resume_unwind(Box::new(())))
+                limited(64 << 10, || resume_unwind(Box::new(())))
             }));
             (inner, behind, unwound.is_err(), LIMIT.get())
         });

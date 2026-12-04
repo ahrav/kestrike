@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::json::{
     INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, Unfit, UniqueError, Value, dump,
     indented, indented_by_nonfinite, indented_in_order, indented_in_order_by, indented_unescaped,
@@ -1350,11 +1350,12 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
     let unique: Read = |text| try_parse_unique(text).map(|read| read.is_ok());
     let (member, place) = (size_of::<(Text, Value)>(), size_of::<(Text, usize)>());
     let open = size_of::<crate::json::Open>();
-    let rows: [(&str, usize, String, Read, usize); 6] = [
+    let rows: [(&str, usize, String, String, Read, usize); 6] = [
         (
             "the items of an array",
             LIMIT,
             zeros(100_000),
+            zeros(1_000),
             kept,
             size_of::<Value>(),
         ),
@@ -1362,6 +1363,7 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
             "the members of an object",
             48 << 10,
             keyed(20_000),
+            keyed(400),
             kept,
             member,
         ),
@@ -1369,6 +1371,7 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
             "the index of an object's keys",
             LIMIT,
             keyed(20_000),
+            keyed(400),
             kept,
             place,
         ),
@@ -1376,6 +1379,7 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
             "the members of an object read once each",
             LIMIT,
             keyed(20_000),
+            keyed(400),
             unique,
             member,
         ),
@@ -1383,6 +1387,7 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
             "the open arrays",
             LIMIT,
             nested(Shape::Arrays, 900, "0"),
+            nested(Shape::Arrays, 200, "0"),
             kept,
             open,
         ),
@@ -1390,22 +1395,34 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
             "the open objects",
             LIMIT,
             nested(Shape::Objects, 900, "0"),
+            nested(Shape::Objects, 200, "0"),
             unique,
             open,
         ),
     ];
-    for (name, limit, text, read, bytes) in rows {
+    for (name, limit, text, smaller, read, bytes) in rows {
+        let fitting = limited(limit, || read(&smaller));
+        assert_eq!(fitting, Ok(true), "{name}, a smaller one under the limit");
         let refused = limited(limit, || read(&text));
         assert_eq!(refused.map_err(Unfit::bytes), Err(bytes), "{name}");
         assert_eq!(read(&text), Ok(true), "{name}, with the limit lifted");
     }
 }
 
+/// The test sets the limit one byte below the table's single allocation request for [`INDEXED`]
+/// keys. `asked(table)` measures that request in bytes outside the limit.
 #[test]
 fn the_first_index_of_an_objects_keys_reports_the_room_of_every_member() {
+    let table = || HashMap::<Text, usize>::new().try_reserve(INDEXED).is_ok();
+    let (reserved, request) = asked(table);
+    assert!(reserved, "a table of {INDEXED} keys");
+    assert_eq!(
+        (limited(request, table), limited(request - 1, table)),
+        (true, false),
+        "the table asks once, for {request} bytes"
+    );
+    let limit = request - 1;
     let text = keyed(INDEXED + 1);
-    let members = INDEXED * size_of::<(Text, Value)>();
-    let limit = members + 400;
     let refused = limited(limit, || try_parse(&text).map(|read| read.is_ok()));
     let index = INDEXED * size_of::<(Text, usize)>();
     assert_eq!(refused.map_err(Unfit::bytes), Err(index));
@@ -1498,18 +1515,20 @@ fn a_written_escape_reserves_the_bytes_of_its_form() {
     let past = tabs(LIMIT / 2);
     let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
     assert_eq!(refused.map_err(Unfit::bytes), Err(2), "a short escape");
-    let controls = |count: usize| Value::String(Text::from("\u{1}".repeat(count)));
-    let fitting = controls((LIMIT - 2) / 6);
-    let written = limited(LIMIT, || try_indented_by_nonfinite(&fitting, 1));
-    let expected = format!("\"{}\"", "\\u0001".repeat((LIMIT - 2) / 6));
-    assert_eq!(written, Ok(expected));
-    let past = controls((LIMIT - 2) / 6 + 1);
-    let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
-    assert_eq!(
-        refused.map_err(Unfit::bytes),
-        Err(6),
-        "an escape of four digits"
-    );
+    for (name, code, form) in [
+        ("an escape of four digits", "\u{1}", "\\u0001"),
+        ("a pair of two escapes", "\u{1f600}", "\\ud83d\\ude00"),
+    ] {
+        let width = form.len();
+        let repeated = |count: usize| Value::String(Text::from(code.repeat(count)));
+        let count = (LIMIT - 2) / width;
+        let (fitting, past) = (repeated(count), repeated(count + 1));
+        let written = limited(LIMIT, || try_indented_by_nonfinite(&fitting, 1));
+        let expected = format!("\"{}\"", form.repeat(count));
+        assert_eq!(written, Ok(expected), "{name}");
+        let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(width), "{name}");
+    }
 }
 
 /// Each token of `folded` exceeds 64 bytes to exercise the reader's folded-text reservation. The

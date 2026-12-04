@@ -1205,6 +1205,14 @@ fn a_comparison_receipt_whose_value_finds_no_room_is_a_fault_and_no_receipt_reas
         (0, "", true),
         "the receipt without its padding is admitted under the limit"
     );
+    let admitted = json::parse_unique(&fitting.written.expect("the output stands"))
+        .expect("the output is JSON");
+    let reasons = members(&admitted).get("receipt_reasons").map(items);
+    assert_eq!(
+        reasons,
+        Some(&[][..]),
+        "the receipt without its padding gives no reason under the limit"
+    );
     std::fs::remove_file(inputs.scratch.0.join("out.json")).expect("the case's own output");
     let padded = padded(&inputs.receipt, "envelope");
     replaced(&inputs.scratch.0.join("f3"), padded.as_bytes());

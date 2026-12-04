@@ -22,8 +22,8 @@ use crate::hit_gate::test_support::{
     CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, padded, top,
 };
 use crate::hit_gate::{
-    Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, render,
-    schedule,
+    Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, parse,
+    render, schedule,
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -1739,6 +1739,14 @@ fn judged_to(dir: &Path, campaign: &str) -> (Vec<OsString>, PathBuf) {
     (args.to_vec(), output)
 }
 
+/// `placed_again` removes the file at `path` and makes it anew through [`file`], which checks
+/// `bytes.len()` against the soft file size limit and sets the mode 0600 regardless of the previous
+/// file's mode.
+fn placed_again(path: &Path, bytes: &[u8]) {
+    fs::remove_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    file(path, bytes);
+}
+
 #[test]
 fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let scratch = scratch("hit-gate-unfit-read");
@@ -1752,12 +1760,8 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         (1, "", ""),
         "the campaign without its padding is judged under the limit"
     );
-    for (name, bytes) in [
-        ("campaign.json", campaign.as_bytes()),
-        ("receipt.json", b"earlier\n"),
-    ] {
-        fs::write(scratch.0.join(name), bytes).expect("the case's own file is written again");
-    }
+    placed_again(&scratch.0.join("campaign.json"), campaign.as_bytes());
+    placed_again(&output, b"earlier\n");
     let refused = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
     assert_eq!(
         refused,
@@ -1804,12 +1808,14 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
         rendered > UNFIT_LIMIT / 2 && rendered < UNFIT_LIMIT,
         "{rendered} bytes"
     );
-    for (name, bytes) in [
-        ("campaign.json", campaign.as_bytes()),
-        ("receipt.json", b"earlier\n"),
-    ] {
-        fs::write(scratch.0.join(name), bytes).expect("the case's own file is written again");
-    }
+    placed_again(&scratch.0.join("campaign.json"), campaign.as_bytes());
+    placed_again(&output, b"earlier\n");
+    let what = Text::from("the campaign");
+    let read = limited(UNFIT_LIMIT, || parse(campaign.as_bytes(), &what).is_ok());
+    assert!(
+        read,
+        "the campaign of the full length is read under the limit, so the refusal is the render's"
+    );
     let refused = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
     assert_eq!(
         refused,
