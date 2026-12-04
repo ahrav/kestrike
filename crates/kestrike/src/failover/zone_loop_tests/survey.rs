@@ -1270,10 +1270,15 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 })];
                 let plan = scene.plan();
                 let state = state_of(&plan, 1);
+                let requested = (reach == Reach::Shared && stands) || flip;
+                let signals = (
+                    state.0 == ShardState::RetirementRequested,
+                    state.1 == Some(Blocker::RetirementRequested),
+                );
                 assert_eq!(
-                    state == retirement,
-                    (reach == Reach::Shared && stands) || flip,
-                    "{reach:?} {serving:?} flip {flip}: {state:?}"
+                    signals,
+                    (requested, requested),
+                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
                 );
                 if state == retirement {
                     assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
@@ -6628,6 +6633,36 @@ fn a_standby_start_the_window_alone_leaves_out_carries_no_blocker() {
     assert_eq!(state_of(&plan, 2), refused);
     let plan = plan_under(2);
     assert!(withholds(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(state_of(&plan, 2), refused);
+}
+
+/// FRESH-FIRST: a fresh start charged on a live attach takes no start credit. Host 12 holds a live attach of shard
+/// 2's volume, so the charge of shard 2's fresh need opens no attach, and the window's one start belongs to another
+/// shard's attach. Shard 1's re-reservation needs a new attach and waits for the full window as it does with no
+/// fresh need: its entry is released and it carries no blocker. Control: with one start left in the window, shard
+/// 1's start takes it and the plan withholds its reservation for the fresh need.
+#[test]
+fn a_fresh_need_charged_on_a_live_attach_takes_no_start_credit() {
+    let mut scene = fresh_scene();
+    let live = (scene.shards[1].active).push(EventKind::Attach, host(12), ERA);
+    live.unwrap();
+    bind(&mut scene.shards[1].active, 12);
+    let earlier = (shard(9), host(14), volume(9));
+    let starts = BTreeMap::from([(earlier, START)]);
+    let plan_under = |starts_per_window| {
+        let bounds = bounds_with(|config| {
+            config.population_cap = 1;
+            config.attach_starts_per_window = starts_per_window;
+        });
+        plan_at(&scene.observation(), &bounds, START, &starts, false)
+    };
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    let plan = plan_under(1);
+    assert_eq!(state_of(&plan, 2), refused);
+    assert!(leaves_out(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(state_of(&plan, 1).1, None);
+    let plan = plan_under(2);
+    assert!(withholds(&plan, 1), "{:?}", state_of(&plan, 1));
     assert_eq!(state_of(&plan, 2), refused);
 }
 

@@ -221,7 +221,11 @@ fn idle_read_on_a_lost_volume(now: u64) -> (Vec<ReadStatus>, Vec<ReadStatus>) {
     }
     let report = volume.report();
     assert_eq!(
-        (held.len(), report.reads_done, volume.read_held),
+        (
+            held.len(),
+            report.reads_done,
+            volume.read_commands - volume.read_free
+        ),
         (1, 1, 0),
         "premise: the first command arrived, the caller holds its chunk and the read has no command outstanding"
     );

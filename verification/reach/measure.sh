@@ -70,9 +70,10 @@ if grep -q '^ambiguous ' <<< "$sites"; then
   exit 2
 fi
 
-# The workspace lockfile is untracked, so the build resolves one when a
-# fresh clone has none, and the archive records the lockfile it used.
-campaign=$(cargo build --release -p campaign-supervisor --message-format=json-render-diagnostics |
+# The build uses the workspace lockfile the commit tracks and, under
+# `--locked`, ends with an error where the manifests ask for more than that
+# file holds. The archive records the lockfile it used.
+campaign=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics |
   python3 -c '
 import json, sys
 found = [m["executable"] for m in map(json.loads, sys.stdin)

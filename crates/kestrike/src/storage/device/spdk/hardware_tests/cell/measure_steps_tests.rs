@@ -2063,14 +2063,16 @@ fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
     let (expected, _) = Record::sample().standing(Check::Current).unwrap();
     let rdev = libc::makedev(259, 3);
     let entry = node_entry(&sys, rdev);
-    std::fs::create_dir_all(entry.join("device")).unwrap();
+    std::fs::create_dir_all(entry.join("device/device")).unwrap();
     let serial = expected.serial().to_owned();
     let sectors = expected.capacity() / 512;
     let write = |name: &str, text: String| std::fs::write(entry.join(name), text).unwrap();
+    let function = |bdf: &str| format!("DRIVER=nvme\nPCI_SLOT_NAME={bdf}\n");
     let whole = |write: &dyn Fn(&str, String)| {
         write("device/serial", format!("{serial:<20}\n"));
         write("nsid", format!("{}\n", expected.nsid()));
         write("size", format!("{sectors}\n"));
+        write("device/device/uevent", function(expected.bdf()));
     };
     whole(&write);
     assert!(same_node(&sys, rdev, &serial, &expected));
@@ -2084,6 +2086,17 @@ fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
     assert!(!same_node(&sys, libc::makedev(259, 4), &serial, &expected));
     std::fs::remove_file(entry.join("nsid")).unwrap();
     assert!(!same_node(&sys, rdev, &serial, &expected));
+    whole(&write);
+    assert!(same_node(&sys, rdev, &serial, &expected));
+    write("device/device/uevent", function("0000:00:1d.0"));
+    assert!(!same_node(&sys, rdev, &serial, &expected), "an address");
+    let twice = function(expected.bdf()) + &function("0000:00:1d.0");
+    write("device/device/uevent", twice);
+    assert!(!same_node(&sys, rdev, &serial, &expected), "two addresses");
+    write("device/device/uevent", "DRIVER=nvme\n".to_owned());
+    assert!(!same_node(&sys, rdev, &serial, &expected), "no address");
+    std::fs::remove_file(entry.join("device/device/uevent")).unwrap();
+    assert!(!same_node(&sys, rdev, &serial, &expected), "no file");
 }
 
 #[test]
@@ -2246,6 +2259,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -2260,9 +2274,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admit(&inputs.base(), 0, |lock| {",
-        "device(&inputs.base(), &host, lock)",
+        "device(&inputs.base(), &*binder, lock)",
         "    let mut provenance = Provenance {",
-        "        io: None,\n        cpus,\n    };\n",
+        "        io: None,\n        shape,\n        cpus,\n    };\n",
         "let tape = taped(",
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
@@ -2757,4 +2771,270 @@ fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
         refused,
         Err("release: the owner lock: WouldBlock".to_owned())
     );
+}
+
+/// The `ebs` binder must match `binding::attached` on kind checks. Both the binder and `Host` through `Reads` must match `binding::held` on standing records and `Host::resolved` on serial lookups.
+#[test]
+fn the_ebs_binder_checks_reads_and_resolves_through_the_binding_file_s_items() {
+    use super::binding::{Binder, Check, attached, held};
+    use super::binding_tests::{BDF, EBS, planted};
+    use super::measure::{Reads, ebs};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let (recorded, _) = mappings.standing(Check::Current).unwrap();
+    planted(&host, "nvme1", BDF, recorded.serial(), EBS);
+    let binder = ebs(Binder::new(host.clone(), state.clone())).unwrap();
+    for word in ["ebs", "nvme", "hdd", "made"] {
+        assert_eq!(binder.attached(word), attached(word), "{word}");
+    }
+    assert!(binder.attached("ebs").is_ok() && binder.attached("nvme").is_err());
+    assert_eq!(binder.state_dir(), state.as_path());
+    assert_eq!(binder.host().sys(), host.sys());
+
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    let standing = held(&lock, pair);
+    assert_eq!(standing, Ok(Some((recorded.clone(), true))));
+    assert_eq!(binder.held(&lock, pair), standing);
+    assert_eq!(Reads::held(&host, &lock, pair), standing);
+    let resolved = host.resolved(recorded.serial());
+    assert_eq!(resolved.as_ref().map(|found| found.bdf()), Ok(BDF));
+    assert_eq!(binder.resolved(recorded.serial()), resolved);
+    assert_eq!(Reads::resolved(&host, recorded.serial()), resolved);
+    let unplanted = "vol0123456789abcdef9";
+    assert!(host.resolved(unplanted).is_err());
+    assert_eq!(binder.resolved(unplanted), host.resolved(unplanted));
+}
+
+/// `tenures` calls `of.binder.bound` once during admission, before `driven` starts the first stretch. From `staged`
+/// onward, `command` uses `binder` only to initialize `Tenures::binder` and to call `release` after `tenures`.
+#[test]
+fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loop() {
+    use crate::oracle::guard_tests::tokens;
+    let source = include_str!("measure.rs");
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        &text[..text.find("\n}\n").unwrap()]
+    };
+    let binders = |text: &str| {
+        tokens(text)
+            .into_iter()
+            .filter(|&token| token == "binder")
+            .count()
+    };
+    let squashed = |text: &str| tokens(text).concat();
+    let tenures = squashed(body("pub(crate) fn tenures<T>("));
+    let read = "of.binder.bound(of.state,of.binding,of.boot,of.shape.cpus)?;";
+    assert_eq!(binders(body("pub(crate) fn tenures<T>(")), 1, "{tenures}");
+    assert!(tenures.find(read).unwrap() < tenures.find("driven(of").unwrap());
+    let unread = [
+        ("driven", body("fn driven<T>(")),
+        ("closed", body("pub(crate) fn closed<T>(")),
+        ("phases.rs", include_str!("phases.rs")),
+        ("timed.rs", include_str!("timed.rs")),
+    ];
+    for (place, text) in unread {
+        let tokens = tokens(text);
+        for name in ["binder", "Steps", "Reads"] {
+            assert!(!tokens.contains(&name), "{place} names {name}");
+        }
+    }
+    let command = tokens(body("pub(crate) fn command("));
+    let staged = ["let", "ran", "=", "staged", "("];
+    let from = command.windows(staged.len()).position(|at| at == staged);
+    let behind = &command[from.unwrap()..];
+    let flat = behind.concat();
+    let named_binder = behind.iter().filter(|&&token| token == "binder").count();
+    assert_eq!(named_binder, 3, "{flat}");
+    let named = [
+        "binder:&*binder,",
+        "five_phases(bench,&inputs.state,&plan,tape,clock_us)",
+        "release(&device.serial,Some(&binding),&*binder,||limit_us)",
+    ];
+    for text in named {
+        assert_eq!(flat.matches(text).count(), 1, "{text}");
+    }
+    let tenured = flat.find("tenures(&of,&mutprovenance.io").unwrap();
+    assert!(flat.find(named[2]).unwrap() > tenured);
+    assert!(flat.find(named[0]).unwrap() < flat.find("letrun=").unwrap());
+    let planted = "let run = |bench| { binder.held(); five_phases(bench) };\n// binder";
+    assert_eq!(binders(planted), 1);
+}
+
+#[test]
+fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() {
+    use crate::oracle::guard_tests::tokens;
+    let source = include_str!("measure.rs");
+    let squashed = |text: &str| tokens(text).concat();
+    let imports = &source[source.find("use super::device::{").unwrap()..];
+    let imports = squashed(&imports[..imports.find('}').unwrap()]);
+    assert!(
+        imports.split([',', '{']).any(|item| item == "bound"),
+        "{imports}"
+    );
+    assert_eq!(source.matches("impl Steps for Binder {").count(), 1);
+    let steps = &source[source.find("impl Steps for Binder {").unwrap()..];
+    let steps = squashed(&steps[..steps.find("\n}\n").unwrap()]);
+    let forwards = [
+        "->Result<Option<Recorded>,Unbound>{Binder::bind(self,serial,manifest,allow_no_iommu)}",
+        "->Result<(OwnerLock,Environment),Untenured>{bound(state,binding,boot,cpus)}",
+        "->Result<Recorded,String>{Binder::release(self,serial,whole)}",
+        "->Result<(),String>{binding::attached(kind)}",
+    ];
+    for forward in forwards {
+        assert_eq!(steps.matches(forward).count(), 1, "{forward}");
+    }
+}
+
+#[test]
+fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_write_of_state() {
+    use crate::oracle::guard_tests::tokens;
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("pub(crate) fn command(").unwrap()..];
+    let command = tokens(&command[..command.find("\n}\n").unwrap()]).concat();
+    let at = |text: &str| {
+        assert_eq!(command.matches(text).count(), 1, "{text}");
+        command.find(text).unwrap()
+    };
+    let gate = [
+        "kind(Binder::new(host,inputs.state.clone()))",
+        "binder.attached(&workload.kind)",
+        "letbinder=matchbinder{Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};",
+        "settled(&inputs.state,0)",
+    ];
+    let places: Vec<usize> = gate.iter().map(|text| at(text)).collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+    assert_eq!(command[..places[3]].matches("publish").count(), 0);
+}
+
+struct Told<'h> {
+    host: &'h Host,
+    held: Result<Option<(super::binding::Recorded, bool)>, String>,
+}
+
+impl super::measure::Reads for Told<'_> {
+    fn host(&self) -> &Host {
+        self.host
+    }
+
+    fn held(
+        &self,
+        _: &OwnerLock,
+        _: (&str, &str),
+    ) -> Result<Option<(super::binding::Recorded, bool)>, String> {
+        self.held.clone()
+    }
+
+    fn resolved(&self, _: &str) -> Result<super::binding::Resolved, String> {
+        Err("a told controller".to_owned())
+    }
+}
+
+#[test]
+fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
+    use super::binding::{BOOT, Check};
+    use super::binding_tests::{EBS, planted};
+    use super::commands::{Settle, settle_by, settle_held};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+    let renumbered = "0000:00:1e.0";
+    planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
+    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
+    let driver = host
+        .sys()
+        .join("bus/pci/devices")
+        .join(renumbered)
+        .join("driver");
+    symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
+    mappings.write(&state);
+    let told = |held| Told { host: &host, held };
+
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let probe = |kind: &dyn super::measure::Reads| {
+        probed(&inputs.base(), kind, &lock).map(|device| (device.step, device.bound))
+    };
+    let stale = Some(recorded.clone());
+    assert_eq!(probe(&host), Ok((Binding::RemoveThenBind, stale)));
+    let refused = probe(&told(Err("a told record".to_owned())));
+    assert_eq!(refused, Err("a told record".to_owned()));
+    let unresolved = probe(&told(Ok(None)));
+    assert_eq!(
+        unresolved,
+        Err("the controller: a told controller".to_owned())
+    );
+    drop(lock);
+
+    let pair = Some((mappings.pair().0.to_owned(), BOOT.to_owned()));
+    let serial = recorded.serial().to_owned();
+    assert_eq!(
+        settle_by(&state, &serial, pair.clone(), &host),
+        Settle::Read
+    );
+    let current = told(Ok(Some((recorded.clone(), true))));
+    assert_eq!(
+        settle_by(&state, &serial, pair.clone(), &current),
+        Settle::Release
+    );
+    let other = settle_by(&state, "vol0123456789abcdef1", pair.clone(), &current);
+    let named = "the mappings record names another volume".to_owned();
+    assert_eq!(other, Settle::Refuse(named), "a record of another serial");
+    let refusing = told(Err("a told record".to_owned()));
+    let step = settle_by(&state, &serial, pair.clone(), &refusing);
+    assert_eq!(step, Settle::Refuse("a told record".to_owned()));
+    let stale = (Settle::Read, Some(recorded.clone()));
+    assert_eq!(settle_held(&state, &serial, pair.clone(), &host), stale);
+    let held = (Settle::Release, Some(recorded.clone()));
+    assert_eq!(settle_held(&state, &serial, pair.clone(), &current), held);
+    let none = (Settle::Read, None);
+    assert_eq!(settle_held(&state, &serial, pair, &told(Ok(None))), none);
+}
+
+#[test]
+fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by_the_probed_one() {
+    use super::binding::Check;
+    use super::measure::{Standing, handed_back, handed_serial};
+    let (held, _) = Record::sample().standing(Check::Current).unwrap();
+    let other = Record::sample().swapped("vol0123456789abcdef1", "0000:00:1f.0");
+    let (wrote, _) = other.standing(Check::Current).unwrap();
+    assert_ne!(wrote.serial(), held.serial());
+    let handed = |standing: Standing| {
+        let mut given = Vec::new();
+        let released = handed_back(standing, |made| {
+            let serial = handed_serial(held.serial(), made).to_owned();
+            given.push((serial, made.cloned()));
+            Ok(())
+        });
+        assert_eq!(released, Ok(()));
+        given
+    };
+    let misbound = handed(Standing::Misbound(Box::new(wrote.clone())));
+    assert_eq!(misbound, [(wrote.serial().to_owned(), Some(wrote.clone()))]);
+    let same = handed(Standing::Misbound(Box::new(held.clone())));
+    assert_eq!(same, [(held.serial().to_owned(), Some(held.clone()))]);
+    let unrestored = handed(Standing::Unrestored);
+    assert_eq!(unrestored, [(held.serial().to_owned(), None)]);
+
+    let squashed = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let measure = squashed(include_str!("measure.rs"));
+    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote);\
+                 letserial=handed_serial(&device.serial,wrote);release(serial,whole,&*binder,||limit_us)";
+    assert_eq!(measure.matches(keyed).count(), 1);
+    assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
+    let commands = squashed(include_str!("commands.rs"));
+    let start = "handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))";
+    assert_eq!(commands.matches(start).count(), 1);
 }

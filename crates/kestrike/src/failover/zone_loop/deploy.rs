@@ -42,6 +42,18 @@
 //!   [`Reason::ReplacementHeld`] on the tick the hold comes due, as it does on the tick a loss with no receipt reads
 //!   held, and that tick's phase admits and sends nothing. The view reads the survey's evidence of the hold, not
 //!   the latch's write.
+//! - OWNER-HOLD: the survey names one blocker a shard, and `Zone::assess` answers these ahead of the owner's hold,
+//!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
+//!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `OwnerNotReady`, the device hold of another attached
+//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. The gate reads a transfer by its target's
+//!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
+//!   of a transfer's outgoing owner. `ZoneLoop::gate_view` therefore gives a shard whose records show the owner's
+//!   hold (`plan::owner_hold`: a HELD-RESTART-MATCH, or the owner entry's recorded-holder or device hold) that hold
+//!   as its blocker, ahead of every label of the survey but the correlated hold of HOLD-DUE, and the gate halts
+//!   [`Reason::RestartRefused`] for a watched action of that shard whatever the survey named it. A
+//!   HELD-RESTART-MATCH needs an owner that reads live. The owner's entry comes from the last report the loop holds
+//!   for the owner, whatever that host reads, so under `OwnerNotReady` and under QUORUM-PREMISE, where the owner
+//!   reads other than live, the hold is the recorded-holder or device hold that host reported last.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -62,7 +74,7 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Plan, Step, Survey, hold_due, need_of};
+use crate::failover::zone_loop::plan::{Plan, Step, Survey, hold_due, need_of, owner_hold};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -272,6 +284,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy.as_ref()?.last.as_ref()
     }
 
+    /// The open deploy phase's gate. The fleet model reads the gate's unreleased actions through it to judge a
+    /// release against what the hosts did; the phase's status publishes the gate's state and reason alone.
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> Option<&Gate> {
+        self.deploy.as_ref().map(Deploy::gate)
+    }
+
     pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
         let Ok(view) = &survey.observation.zone else {
             return;
@@ -309,8 +328,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// The gate's view of the tick: the hosts the directory has not retired, each shard with the survey's state and
-    /// blocker, and the zone inputs. A shard the survey read `Replacing` whose records meet `plan::hold_due` carries
-    /// the correlated hold this tick's plan latches (HOLD-DUE).
+    /// a blocker, and the zone inputs. A shard the survey read `Replacing` whose records meet `plan::hold_due` carries
+    /// the correlated hold this tick's plan latches (HOLD-DUE). Any other shard whose records show the owner's hold
+    /// carries that hold (OWNER-HOLD), and the rest carry the survey's blocker.
     fn gate_view<'a>(
         &self,
         survey: &'a Survey,
@@ -358,9 +378,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
                     state: row.state,
-                    blocker: match latching {
-                        true => Some(Blocker::CorrelatedHold),
-                        false => row.blocker,
+                    blocker: match (latching, records.and_then(owner_hold)) {
+                        (true, _) => Some(Blocker::CorrelatedHold),
+                        (false, Some(hold)) => Some(hold),
+                        (false, None) => row.blocker,
                     },
                     enrolled,
                 })

@@ -515,8 +515,9 @@ fn receipt(report: &Report, shard: u32) -> Receipt {
 }
 
 /// The lost shard's generation rose by one onto the one volume the provider made, its receipt records that volume,
-/// its owner activated at `E = 1` by the fresh path, attached cold and counts no retained object, and no other
-/// shard changed its generation or its volume or holds a receipt.
+/// its owner activated at `E = 1` by the fresh path, attached cold and counts no retained object, the flip's version
+/// of the record names no checkpoint and the last names one that tenure's duties published, and no other shard
+/// changed its generation or its volume or holds a receipt.
 fn replaced_once(report: &Report, shard: u32, stranded: &[VolumeId]) {
     let volumes = &report.volumes;
     assert_eq!(volumes.stranded, stranded, "the stranded volumes");
@@ -528,7 +529,14 @@ fn replaced_once(report: &Report, shard: u32, stranded: &[VolumeId]) {
     let (first, last) = (versions[0], *versions.last().unwrap());
     assert_eq!(last.generation.get(), first.generation.get() + 1);
     assert_ne!(last.active, first.active);
-    assert_eq!((last.spare, last.checkpoint), (None, None));
+    let tenure = crate::oracle::Tenure {
+        g: last.generation.get(),
+        a: 2,
+    };
+    let flipped = versions.iter().find(|v| v.generation == last.generation);
+    assert_eq!(flipped.map(|v| v.checkpoint), Some(None));
+    let published = last.checkpoint.map(|named| tenure_of(named.session));
+    assert_eq!((last.spare, published), (None, Some(tenure)));
     let receipt = receipt(report, shard);
     assert_eq!(receipt.phase, Phase::Created(last.active));
     assert_eq!((receipt.attempt, receipt.held), (1, false));
@@ -536,10 +544,6 @@ fn replaced_once(report: &Report, shard: u32, stranded: &[VolumeId]) {
     assert_eq!(volumes.provided, [(receipt.token(), last.active)]);
     assert_eq!(volumes.cold, [shard]);
     let cold = report.shards[shard as usize - 1].recoveries.last().unwrap();
-    let tenure = crate::oracle::Tenure {
-        g: last.generation.get(),
-        a: 2,
-    };
     assert_eq!((cold.tenure, cold.sweep), (tenure, Some((0, 0))));
     assert_eq!(cold.host, last.owner);
     for (other, versions) in &report.evidence.histories {
@@ -937,8 +941,8 @@ fn the_volume_counts_excuse_the_receipt_and_the_flip_of_the_lost_shard_alone() {
 }
 
 /// Control: the lone-loss fleet as seeded, judged through `Fleet::report` with no run. The seeded store strands no
-/// volume. s3's shard record is then rewritten through the store to name another active volume at the next
-/// generation, the flip's write, while the displaced volume's record still reads `Active`: the stored state a crash
+/// volume. s3's shard record is then rewritten through the store to name another active volume and no checkpoint
+/// at the next generation, the flip's write, while the displaced volume's record still reads `Active`: the stored state a crash
 /// after the flip leaves, in a scenario with no crash. The report lists the displaced volume, fails the stranded rule,
 /// and its credit reads that failure.
 #[test]
@@ -964,6 +968,7 @@ fn control_a_store_whose_flip_left_the_displaced_volume_active_fails_the_strande
     let flipped = ShardRecord {
         active: VolumeId::new("vol-0f000000000000ccc").expect("a volume ID"),
         generation: generation.expect("a next generation"),
+        checkpoint: None,
         ..record
     };
     let write = Write::Exact {
@@ -1269,6 +1274,11 @@ fn a_lone_loss_latches_no_hold_and_a_correlated_hold_named_for_its_shard_is_unex
     assert_eq!(receipt(&lone, true, true), none);
     assert_eq!(receipt(&lone, false, false), none);
     assert_eq!(receipt(&lone, true, false), BTreeSet::from([S3]));
+    // A cell's shard is the one the report's shard row of that cell places, whatever the place of the shard's
+    // history row: the same hold stands in a copy with that row in another place.
+    let mut moved = lone.clone();
+    moved.evidence.histories.swap(0, FAULTED);
+    assert_eq!(receipt(&moved, true, false), BTreeSet::from([S3]));
     let correlated = passing(&Config::correlated(1));
     assert_eq!(receipt(&correlated, true, false), none);
     // s3's receipt, held and unreleased, in the slot of another cell: a hold of neither shard.
@@ -1805,6 +1815,16 @@ fn a_volume_of_an_earlier_format_ends_in_a_retirement_request_and_a_fresh_start_
         assert_eq!(
             refused,
             &["ForeignFormat { slot: A, version: 32771 }"],
+            "warm {warm}"
+        );
+        // The seeded capture landed at zero, below the record's first store version, whether that version names
+        // the boot checkpoint or none.
+        let seeded = report.evidence.captures[FAULTED].first();
+        let first = report.evidence.shard_versions[FAULTED].1[0];
+        assert!(first > 0, "warm {warm}");
+        assert_eq!(
+            seeded.map(|&(.., landed)| landed),
+            Some(Some(0)),
             "warm {warm}"
         );
         assert_eq!(

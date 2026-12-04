@@ -290,7 +290,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 32] = [
+const REPLACEMENTS: [(&str, &str, &str); 33] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -307,6 +307,7 @@ const REPLACEMENTS: [(&str, &str, &str); 32] = [
             "    Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
+    (ADAPTER, "mod kinds;\n\n", ""),
     (
         ADAPTER,
         "pub(crate) struct Recorded(NvmeBinding);\n",
@@ -2047,7 +2048,7 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let read = concat!(
         "    let controller = returned(host, serial, whole)?;\n",
         "    node_read(host, controller.namespace(), |rdev| {\n",
-        "        same_node(host.sys(), rdev, serial, whole)\n",
+        "        same_node(host.host().sys(), rdev, serial, whole)\n",
         "    })\n",
     );
     assert_eq!(source.matches(read).count(), 1);
@@ -2068,10 +2069,84 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let (nsid, sectors) = (bound.recorded.nsid(), bound.recorded.capacity() / 512);
     written(entry.join("nsid"), &format!("{nsid}\n"));
     written(entry.join("size"), &format!("{sectors}\n"));
+    let function = format!("PCI_SLOT_NAME={}\n", bound.recorded.bdf());
+    written(entry.join("device/device/uevent"), &function);
     let shows = |serial: &str| {
         written(entry.join("device/serial"), &format!("{serial:<20}\n"));
         super::measure::same_node(bound.host.sys(), rdev, SERIAL, &bound.recorded)
     };
     assert!(shows(SERIAL), "the opened node shows the released serial");
     assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
+}
+
+fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
+    use crate::oracle::guard_tests::tokens;
+    let own = ["binding/kinds.rs", "binding/kinds_tests.rs"];
+    let mut named = Vec::new();
+    for (path, text) in tree
+        .iter()
+        .filter(|(path, _)| !own.contains(&path.as_str()))
+    {
+        let tokens = tokens(text);
+        let loads = |at: usize| {
+            let (before, after) = (at.checked_sub(1).map(|at| tokens[at]), tokens.get(at + 1));
+            match tokens[at] {
+                "kinds" => true,
+                "path" => before == Some("[") && after == Some(&"="),
+                "include" => after == Some(&"!"),
+                _ => false,
+            }
+        };
+        for at in (0..tokens.len()).filter(|&at| loads(at)) {
+            let around = &tokens[at.saturating_sub(1)..tokens.len().min(at + 2)];
+            named.push((path.clone(), around.concat()));
+        }
+    }
+    named
+}
+
+/// `binding/kinds.rs` and `binding/kinds_tests.rs` may use `kinds` freely. Across the remaining sources, the case requires exactly one `kinds` token (`mod kinds;` in `binding.rs`) when `binding.rs` differs from `binding_start.rs`, and zero when the files match.
+#[test]
+fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    assert!(tree.iter().any(|(path, _)| path == "binding_start.rs"));
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => Vec::new(),
+        false => vec![("binding.rs".to_owned(), "modkinds;".to_owned())],
+    };
+    assert_eq!(kinds_named(&tree), expected);
+
+    let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let planted = [
+        source("commands.rs", "use super::binding::kinds::Local;"),
+        source("binding.rs", "mod kinds;\nfn of() { kinds::measure(); }"),
+        source("binding/kinds.rs", "pub(crate) fn measure() {}"),
+        source(
+            "binding/kinds_tests.rs",
+            "use super::super::kinds::measure;",
+        ),
+        source(
+            "measure.rs",
+            "// kinds::measure\nconst NAME: &str = \"kinds\";",
+        ),
+        source("mod.rs", "#[path = \"binding/kinds.rs\"]\nmod alternate;"),
+        source("exercise.rs", "include!(\"binding/kinds.rs\");"),
+        source(
+            "measure_tests.rs",
+            "const TEXT: &str = include_str!(\"binding/kinds.rs\");",
+        ),
+    ];
+    assert_eq!(
+        kinds_named(&planted),
+        [
+            source("commands.rs", "::kinds::"),
+            source("binding.rs", "modkinds;"),
+            source("binding.rs", "{kinds::"),
+            source("mod.rs", "[path="),
+            source("exercise.rs", "include!"),
+        ]
+    );
 }
