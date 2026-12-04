@@ -183,8 +183,8 @@ generations only rise across it.
   field, its target, configuration, policy, color order or format list, takes a new release id. A new release id
   carries no evidence of the old one (`Gate::verified` reads evidence by release id): send it for the first color
   of its color order. Sent for a later color it reads `Refused` with `order` while a host of an earlier color owns
-  a shard, and over each color its wave restarts again each host that owns a shard, the hosts the old id already
-  moved included. The authorization names this zone,
+  a shard, and over each color its wave restarts again each host that owns a shard and whose shards' records each name a
+  standby, the hosts the old id already moved included. The authorization names this zone,
   the release's target digest and a color of the release's color order, which names each color once, and its
   `until_us` lies ahead of the gate's clock at the tick that takes the command (`Gate::start`). That clock is the
   loop's at the tick's actuation (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`, which runs the deploy
