@@ -1465,7 +1465,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v102-released-transfers";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v103-capture-lands-ahead-of-its-publish";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1716,15 +1716,15 @@ pub(crate) struct Evidence {
     /// the store double keeps each version a shard-record write commits with its store version.
     pub(crate) shard_versions: Vec<(crate::net::ownership::Shard, Vec<u64>)>,
     /// Each checkpoint whose capture a shard's history recorded, with the count of entries the checkpoint holds and
-    /// the store version of the record's first committed version that names it, one row a cell in the cells'
-    /// order, so that shard `n`'s row is the `n`th, as in `Report::shards`; the rules read it by that number
-    /// (`hosts::captures_of`). Each row lists the seeded checkpoint, then each one a tenure's serving duties
-    /// published (`note_capture`). A
-    /// checkpoint a record version names and no capture observation found has no row. The store version is read
-    /// from the list of versions that `histories` and `shard_versions` are read from, so in every report a run
-    /// builds no version that names a checkpoint stands ahead of its row's version: the checkpoint rule's bound
-    /// on it checks that a report's rows agree, and judges no implementation. It is `None` for a seeded
-    /// checkpoint that no version names, as on a volume of an earlier format whose record names none.
+    /// the capture's landing, one row a cell in the cells' order, so that shard `n`'s row is the `n`th, as in
+    /// `Report::shards`; the rules read it by that number (`hosts::captures_of`). Each row lists the seeded
+    /// checkpoint, then each one a tenure's serving duties published (`note_capture`). A checkpoint a record
+    /// version names and no capture observation found has no row. The landing is the store version the shard
+    /// record stood at when the units of the checkpoint's slot last took new bytes, by the World's samples of the
+    /// media after each turn of a tenure's serving duties (`World::landings`): zero for the seeded checkpoint,
+    /// whose units the media held before the record's first version, and `None` where the World holds no landing
+    /// of the capture's cut. It is read from the media and from no version of `histories`, so a capture stands
+    /// ahead of the Publish that names it only where a run's units landed before that write (`hosts::captured_by`).
     pub(crate) captures: Vec<
         Vec<(
             crate::failover::records::NamedCheckpoint,
@@ -3230,13 +3230,10 @@ impl Cell {
     }
 
     /// Each checkpoint whose capture the World recorded, with the count of `Captured` rows under its cut, one row an
-    /// entry of the checkpoint, and the store version of the record's first committed version that names the
-    /// checkpoint, read without a store request. The World records a capture of a checkpoint the record names
-    /// (`World::note_capture`), so each published one has such a version; the seeded one has none where the
-    /// seeded record names no checkpoint.
+    /// entry of the checkpoint, and the landing the World recorded with the cut (`World::landings`): the store
+    /// version the shard record stood at when the units of the checkpoint's slot last took new bytes.
     fn captures(
         &self,
-        store: &Shared,
     ) -> Vec<(
         crate::failover::records::NamedCheckpoint,
         usize,
@@ -3248,16 +3245,14 @@ impl Cell {
                 |event: &&Event| matches!(event, Event::Captured { cut: of, .. } if *of == cut);
             self.world.events.iter().filter(captured).count()
         };
-        let store = store.0.borrow();
-        let versions = store.versions(&Key::Shard(self.placement.shard));
-        let published = |named| {
-            let names = |item: &&Item| self.decoded(item).checkpoint == Some(named);
-            let first = versions.iter().find(names);
-            first.map(|item| item.version.get())
+        let landed = |cut| {
+            let landings = self.world.landings.iter();
+            let landing = landings.into_iter().find(|(of, _)| *of == cut);
+            landing.map(|&(_, at)| at)
         };
         let recorded = self.world.cuts.iter();
         recorded
-            .map(|&(named, cut)| (named, rows(cut), published(named)))
+            .map(|&(named, cut)| (named, rows(cut), landed(cut)))
             .collect()
     }
 
@@ -5642,9 +5637,7 @@ impl<'c> Fleet<'c> {
         let mut evidence = Evidence {
             histories,
             shard_versions,
-            captures: (self.cells.iter())
-                .map(|cell| cell.captures(&self.store))
-                .collect(),
+            captures: self.cells.iter().map(Cell::captures).collect(),
             volume_histories,
             pair_reads: Vec::new(),
             activations,

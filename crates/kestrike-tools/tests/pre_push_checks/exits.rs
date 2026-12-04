@@ -1018,6 +1018,9 @@ fn a_tmpdir_that_names_a_missing_directory_exits_1() {
     let mut fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
     let missing = fx.temp.join("missing");
+    let walked = fs::canonicalize(&fx.temp)
+        .expect("the fixture's directory resolves")
+        .join("missing");
     fx.set("TMPDIR", missing.clone());
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -1026,7 +1029,7 @@ fn a_tmpdir_that_names_a_missing_directory_exits_1() {
         .lines()
         .last()
         .expect("the tool prints the failure");
-    assert_eq!(last, missing_line(&missing, &missing, "does not exist"));
+    assert_eq!(last, missing_line(&missing, &walked, "does not exist"));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(!missing.exists());
@@ -1046,6 +1049,9 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     let mut fx = Fixture::new();
     let head = reporting(&fx);
     let gone = fx.temp.join("gone");
+    let walked = fs::canonicalize(&fx.temp)
+        .expect("the fixture's directory resolves")
+        .join("gone");
     let parent = gone.join("tmp");
     fx.set("TMPDIR", parent.clone());
     let trace = fx.temp.join("trace");
@@ -1060,7 +1066,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     fx.unset("GIT_TRACE");
     assert_eq!(
         run.stderr.lines().last(),
-        Some(missing_line(&parent, &gone, "does not exist").as_str()),
+        Some(missing_line(&parent, &walked, "does not exist").as_str()),
         "{}",
         run.stderr
     );
@@ -1231,6 +1237,7 @@ fn a_private_scratch_parent_under_a_directory_others_can_write_is_refused() {
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
     fs::set_permissions(&above, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    let walked = fs::canonicalize(&above).expect("the directory above resolves");
     let run = unread(&fx);
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     assert_eq!(
@@ -1241,7 +1248,7 @@ fn a_private_scratch_parent_under_a_directory_others_can_write_is_refused() {
              give it the sticky bit, or set TMPDIR to a private directory that is not reached \
              through it\n",
             parent.display(),
-            above = above.display()
+            above = walked.display()
         )
     );
     assert!(!trace.exists(), "a Git command started");
@@ -1438,6 +1445,7 @@ fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
     let head = fx.commit(&[INVENTORY]);
     let file = fx.temp.join("file");
     File::create_new(&file).expect("the file is made");
+    let walked = fs::canonicalize(&file).expect("the file resolves");
     fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).expect("the mode is set");
     fx.set("TMPDIR", file.clone());
     let run = fx.push(&[(&head, &fx.base)]);
@@ -1447,7 +1455,7 @@ fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
         .lines()
         .last()
         .expect("the tool prints the failure");
-    assert_eq!(last, missing_line(&file, &file, "is no directory"));
+    assert_eq!(last, missing_line(&file, &walked, "is no directory"));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
 }
@@ -1470,6 +1478,9 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         .create(&closed)
         .expect("the directory is made");
     let parent = closed.join("tmp");
+    let walked = fs::canonicalize(&closed)
+        .expect("the closed directory resolves")
+        .join("tmp");
     fx.set("TMPDIR", parent.clone());
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
@@ -1481,7 +1492,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         run.stderr,
         format!(
             "pre-push-checks: {}: Permission denied (os error 13)\n",
-            parent.display()
+            walked.display()
         )
     );
     assert!(!trace.exists(), "a Git command started");
@@ -1493,7 +1504,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         .lines()
         .last()
         .expect("the tool prints the failure");
-    assert_eq!(last, missing_line(&parent, &parent, "does not exist"));
+    assert_eq!(last, missing_line(&parent, &walked, "does not exist"));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 

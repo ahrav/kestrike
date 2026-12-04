@@ -21,14 +21,15 @@ const SHAPES: [(&str, &str); 9] = [
     ("fis", "stop-experiment"),
 ];
 
-const LAUNCHES: [(&str, &str); 4] = [
+const LAUNCHES: [(&str, &str); 5] = [
     ("src/fis_controller/aws.rs", "child"),
     ("src/fis_controller/judge.rs", "judge"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/hardware_host/launch.rs", "git_revision_until"),
+    ("src/hardware_host/registry.rs", "registry_rows"),
 ];
 
-const STARTS: [(&str, &str, &str); 9] = [
+const STARTS: [(&str, &str, &str); 10] = [
     ("src/fis_controller/aws.rs", "call", "child"),
     ("src/fis_controller/aws.rs", "call", "output"),
     ("src/fis_controller/aws.rs", "started_by", "child"),
@@ -37,6 +38,11 @@ const STARTS: [(&str, &str, &str); 9] = [
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
     ("src/hardware_host/launch.rs", "git_revision_until", "spawn"),
+    (
+        "src/hardware_host/registry.rs",
+        "registry_rows",
+        "output_within",
+    ),
     ("src/hardware_host/reservation.rs", "spawn_holding", "spawn"),
 ];
 
@@ -584,7 +590,12 @@ fn launches(sources: &[Source]) -> Vec<Launch> {
                 && punct(t.get(at - 1), ':')
                 && punct(t.get(at - 2), ':')
                 && ident(t.get(at - 3), "git");
-            if new || barred || through_git {
+            if new
+                || barred
+                || through_git
+                || free_call(t, at, "output_within")
+                || free_call(t, at, "command_within")
+            {
                 found.push(holder(sources, file, at));
             }
         }
@@ -606,7 +617,9 @@ fn starts(sources: &[Source]) -> Vec<Start> {
                 && punct(t.get(at + 2), ')')
                 && ["spawn", "output", "status"].contains(&called)
                 || method && ["spawn_holding", "child"].contains(&called)
-                || called == "output" && free_call(t, at, "output");
+                || called == "output" && free_call(t, at, "output")
+                || free_call(t, at, "output_within")
+                || free_call(t, at, "command_within");
             if runs {
                 let (path, held) = holder(sources, file, at);
                 found.push((path, held, called.to_owned()));
@@ -772,7 +785,7 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 31] = [
+const ITEMS: [(&str, &str); 32] = [
     ("fixtures", "close"),
     ("git", "command"),
     ("host_stop", "DELIVERED"),
@@ -797,6 +810,7 @@ const ITEMS: [(&str, &str); 31] = [
     ("host_stop_controller", "list_repr"),
     ("host_stop_controller", "os_error_class"),
     ("host_stop_controller", "pure"),
+    ("measurement_frame", "child"),
     ("ownership", "Opened"),
     ("ownership", "ignored"),
     ("ownership", "is_dir"),
@@ -1073,6 +1087,21 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             Change {
                 launch: Some(("src/fis_controller/lane_case.rs", "start")),
                 start: Some(("src/fis_controller/lane_case.rs", "start", "spawn")),
+                ..Change::default()
+            },
+        ),
+        (
+            "a second registry child",
+            "src/hardware_host/registry.rs",
+            "    let input = json::text(profiles);\n",
+            "    let _ = output_within(python, &args, root, environ, None, limit);\n",
+            Change {
+                launch: Some(("src/hardware_host/registry.rs", "registry_rows")),
+                start: Some((
+                    "src/hardware_host/registry.rs",
+                    "registry_rows",
+                    "output_within",
+                )),
                 ..Change::default()
             },
         ),
