@@ -631,13 +631,17 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
 
 /// The stand-in leaves a descendant that holds both streams until the release file exists, so
 /// neither reader can end before the check writes that file. The check first sees `git`'s process
-/// record gone on one turn and writes the file on its next call, a turn behind the reap on which
-/// both streams are still open. The wait runs on a thread named `WAITER`, and the two reader
-/// threads inherit that name. The releasing call returns only when no other thread carries the
-/// name, so both readers have ended before the next turn starts, and that turn's call raises the
-/// signal.
+/// record gone on one turn and acts on its next call, a turn behind the reap on which both streams
+/// are still open. The wait runs on a thread named `WAITER`, and the two reader threads inherit
+/// that name. On that call the check gathers the ids of the threads that carry the name, from
+/// listings of the process's tasks repeated until they have given three ids, and then reads each
+/// of the three by its own id: `gated` is how many of them stand. Then it writes the release file
+/// and returns only when, read by their ids, one of the three still stands, so both readers have
+/// ended before the next turn starts, and that turn's call raises the signal.
 #[test]
 fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+    use std::collections::BTreeSet;
+
     const WAITER: &str = "last-turn-wait";
     let scratch = Scratch::new("launch-last-turn");
     let body = format!(
@@ -647,7 +651,7 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
     let ends = stand_in(&scratch, "ends", &body);
     let reaped =
         || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
-    let named = || {
+    let listed = || -> BTreeSet<String> {
         fs::read_dir("/proc/self/task")
             .expect("the process lists its threads")
             .filter_map(Result::ok)
@@ -655,8 +659,15 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
                 fs::read_to_string(task.path().join("comm"))
                     .is_ok_and(|name| name.trim_end() == WAITER)
             })
-            .count()
+            .map(|task| task.file_name().to_string_lossy().into_owned())
+            .collect()
     };
+    let stands = |id: &String| match fs::read_to_string(format!("/proc/self/task/{id}/comm")) {
+        Ok(name) => name.trim_end() == WAITER,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => false,
+        Err(error) => panic!("the name of the thread {id} reads: {error}"),
+    };
+    let standing = |ids: &BTreeSet<String>| ids.iter().filter(|id| stands(id)).count();
     let (mut behind, mut gated, mut complete) = (0, 0, false);
     let wait = || {
         git_revision_until(Path::new("/top"), &ends, || {
@@ -667,13 +678,18 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
                 behind += 1;
             }
             if behind == 2 {
-                gated = named();
-                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
                 let limit = Instant::now() + Duration::from_secs(20);
-                while named() > 1 && Instant::now() < limit {
+                let mut ids = listed();
+                while ids.len() < 3 && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(1));
+                    ids.extend(listed());
+                }
+                gated = standing(&ids);
+                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+                while standing(&ids) > 1 && Instant::now() < limit {
                     thread::sleep(Duration::from_millis(1));
                 }
-                assert_eq!(named(), 1, "both reader threads have ended");
+                assert_eq!(standing(&ids), 1, "both reader threads have ended");
                 complete = true;
             }
             Ok(())

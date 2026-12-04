@@ -755,15 +755,28 @@ fn a_full_descriptor_table_is_admitted() {
 }
 
 /// The loop of `fill_table` stops on the 64th open that succeeds, whatever limit the process
-/// runs under: an opener that always succeeds is refused with the bound's sentence. An opener
-/// that fails with `EMFILE` on its third call gives the two values before it.
+/// runs under: an opener that succeeds 1,000 times before its first `EMFILE` is refused with the
+/// bound's sentence behind 64 calls. An opener that fails with `EMFILE` on its third call gives
+/// the two values before it.
 #[test]
 fn the_table_filler_stops_at_its_own_bound() {
-    let message = refusal(|| drop(filled(|| Ok::<(), io::Error>(()))));
+    use std::sync::atomic::AtomicUsize;
+
+    let opens = AtomicUsize::new(0);
+    let message = refusal(|| {
+        drop(filled(|| {
+            if opens.fetch_add(1, Ordering::SeqCst) < 1000 {
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(libc::EMFILE))
+            }
+        }));
+    });
     assert_eq!(
         message,
         "the descriptor table took 64 more descriptors; the probe's setup limits it to fewer"
     );
+    assert_eq!(opens.load(Ordering::SeqCst), 64);
     let mut calls = 0;
     let held = filled(|| {
         calls += 1;
