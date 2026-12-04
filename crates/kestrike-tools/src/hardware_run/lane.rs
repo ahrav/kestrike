@@ -136,10 +136,7 @@ impl Case {
 pub enum Error {
     /// The step refused its input before it started a child or wrote a group's marker: `code` is the
     /// exit code a tool gives for the refusal and `reason` its sentence.
-    Refused {
-        code: i32,
-        reason: Text,
-    },
+    Refused { code: i32, reason: Text },
     /// The shared start refused the case's files, its command or the SIGCHLD action.
     Start(Stop),
     /// The spawn failed, or an environment name holds `=` after its first byte.
@@ -249,7 +246,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
         clocks: C,
     ) -> Result<Self, Error> {
         if host.proc.as_os_str().is_empty() {
-            return Err(Error::refused(Text::from("the process table's path is empty")));
+            return Err(Error::refused(Text::from(
+                "the process table's path is empty",
+            )));
         }
         own_view(host.proc, std::process::id()).map_err(|error| {
             Error::refused(text!(

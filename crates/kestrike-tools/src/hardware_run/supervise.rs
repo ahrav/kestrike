@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::Duration;
 
@@ -217,11 +217,7 @@ impl<C: Clocks> Lane<'_, C> {
         start: &Start<'_>,
         started: u64,
     ) -> Result<Ended, Error> {
-        let mut relayed = vec![(start.stdout.to_owned(), 0)];
-        let spelled = |path: &Path| pure_bytes(path.as_os_str().as_bytes());
-        if spelled(start.stderr) != spelled(start.stdout) {
-            relayed.push((start.stderr.to_owned(), 0));
-        }
+        let mut relayed = streams(start);
         let mut ready_at = None;
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -476,6 +472,15 @@ impl<C: Clocks> Lane<'_, C> {
 
 fn stop() -> GroupStop<'static> {
     GroupStop::new(GRACE, None, Some(GRACE), POLL).with_second_grace()
+}
+
+fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
+    let mut relayed = vec![(start.stdout.to_owned(), 0)];
+    let spelled = |path: &Path| pure_bytes(path.as_os_str().as_bytes());
+    if spelled(start.stderr) != spelled(start.stdout) {
+        relayed.push((start.stderr.to_owned(), 0));
+    }
+    relayed
 }
 
 /// `seconds` converts the nanoseconds from `earlier` to `now` to seconds. When `now < earlier`,

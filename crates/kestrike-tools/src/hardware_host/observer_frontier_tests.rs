@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::{EventError, Observer, ObserverError};
 use crate::hardware_host::System;
+use crate::hardware_host::marker::tests::{rows as named_rows, text};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -21,22 +22,7 @@ fn rows() -> Vec<Object> {
     let Value::Object(document) = document else {
         panic!("the recorded file is an object");
     };
-    let Some(Value::Array(rows)) = document.get("frontier") else {
-        panic!("the recorded file holds the frontier rows");
-    };
-    rows.iter()
-        .map(|row| match row {
-            Value::Object(row) => row.clone(),
-            other => panic!("a row is an object, not {other:?}"),
-        })
-        .collect()
-}
-
-fn text(row: &Object, name: &str) -> String {
-    match row.get(name) {
-        Some(Value::String(text)) => text.to_str().expect("a recorded text is UTF-8").to_owned(),
-        other => panic!("the row's {name} is a text, not {other:?}"),
-    }
+    named_rows(&document, "frontier")
 }
 
 fn stable(event: &Object) -> Object {
