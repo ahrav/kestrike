@@ -394,14 +394,21 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         assert_eq!(refused(&member(DEFAULT, name, "0")), named(why), "{name}");
     }
     let record = |ops: u64| member(DEFAULT, "read_ops", &ops.to_string());
-    let charge = |ops: u64| charged(&with(&plan().shape, &record(ops))).unwrap() as u64;
+    let (whole, _) = shaped(&scratch);
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
+    let built = Shape {
+        cpus: None,
+        ..read.plan.shape
+    };
+    let charge = |ops: u64| charged(&with(&built, &record(ops))).unwrap() as u64;
     let each = (charge(2000) - charge(1000)) / 1000;
     let edge = 1 << 28;
     let (under, over) = (edge / each / 2, edge / each * 3 / 2);
     assert!(charge(under) < edge && charge(over) > edge, "{each}");
     assert_eq!(refused(&record(under)), None);
     assert_eq!(refused(&record(over)), named("Envelope"));
-    let default = with(&plan().shape, DEFAULT);
+    let default = with(&built, DEFAULT);
     let exact = charged(&default).unwrap();
     assert_eq!(held(&default, exact), Ok(()));
     assert_eq!(
@@ -730,6 +737,8 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "records take more than 2^28 bytes",
         "charges the warm attach at a checkpoint of one unit",
         "again behind each turn's deliveries",
+        "Behind each chunk whose grant merged into a kept grant the get asks once more, up to read_ahead grants ahead.",
+        "A shape has a warm guard where the bitmaps a\nwarm load keeps, 8 bytes for each 64 key slots (one more than the keys) and for each 64 units of the payload, take\nat most 2^26 bytes; a tenure of such a shape can open warm.",
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
         "Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its\nwrites, and checks the persistence profile and prefix area. It does not check the grant against the shape's\ntable depth before writing. Each volume attach checks that depth against the live grant and checks the plan\nagainst the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
@@ -738,6 +747,32 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     for word in words {
         assert!(USAGE.contains(word), "{word}");
     }
+    let defined = USAGE.find("A shape has a warm guard where").unwrap();
+    assert_eq!(
+        USAGE.find("warm guard"),
+        Some(defined + "A shape has a ".len())
+    );
+    let owner = include_str!("owner.rs");
+    assert_eq!(
+        owner
+            .matches("const GUARD_LIMIT: usize = 1 << 26;\n")
+            .count(),
+        1
+    );
+    let body = &owner[owner.find("    pub(super) fn guard(&self)").unwrap()..];
+    let body = &body[..body.find("\n    }\n").unwrap()];
+    let guard = [
+        "        let slots = self.keys.checked_add(1).ok_or(\"keys: past u64\")?;\n",
+        "        let words = slots.div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;\n",
+        "            .and_then(|words| words.checked_mul(8));\n",
+        "        Ok(guard.filter(|&guard| guard <= GUARD_LIMIT))",
+    ];
+    for line in guard {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+    }
+    let ops = include_str!("ops.rs");
+    let merged = "(reading.ahead.saturating_add(1)).min(self.storage.read_ahead);\n";
+    assert_eq!(ops.matches(merged).count(), 1);
 }
 
 #[test]

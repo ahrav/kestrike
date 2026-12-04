@@ -689,16 +689,39 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     let refused = run(short);
     let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!(cut, Some("open refused Envelope"));
+    let first = run(0);
+    let first_cut = first.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(
+        (first_cut, first.opens.len()),
+        (Some("open refused Envelope"), 1)
+    );
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let depth = plan.shape.values().table_depth;
+    let tried = |warm| io_shape(&plan.shape.storage(warm).unwrap(), &arena, depth).unwrap();
+    assert_eq!(tried(false), tried(true));
+    let attempted = || Provenance {
+        io: Some(tried(true)),
+        ..provenance()
+    };
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let end = ended(
         (&inputs, "made-warm"),
+        Ok(&first),
+        released(),
+        unstarted,
+        attempted(),
+    );
+    let at_first = (&end.record["cut"], &end.record["io"]);
+    assert_eq!(at_first, (&"open refused Envelope".into(), &tried(false)));
+    let end = ended(
+        (&inputs, "made-warm"),
         Ok(&refused),
         released(),
         unstarted,
-        provenance(),
+        attempted(),
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     let mut printed = Vec::new();
@@ -712,6 +735,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         (&1.into(), &0.into())
     );
     assert_eq!(record["cut"], "open refused Envelope");
+    assert_eq!(record["io"], tried(true));
     let opens = record["opens"].as_array().unwrap();
     assert_eq!(opens.len(), 2);
     assert_eq!(
@@ -1116,6 +1140,28 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 let alone =
                     format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
                 assert_eq!(refused, alone);
+                let shallow = scratch.path().join("shape.json");
+                let depth_7 = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":7,"metadata_commands":1}"#;
+                std::fs::write(&shallow, depth_7).unwrap();
+                let ahead = [
+                    ("SHAPE", shallow.to_str().unwrap()),
+                    ("TOOLS", "/nonexistent/tools"),
+                    ("TARGETS", "/nonexistent/t"),
+                ];
+                let first = ahead.map(|(name, value)| {
+                    let mut two = whole.clone();
+                    two.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+                    if name == "TARGETS" {
+                        two.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+                    }
+                    checked(&|name| two.get(name).cloned().map(Into::into)).err()
+                });
+                let named = [
+                    "shape-record: BurstAboveDepth",
+                    "KESTRIKE_CELL_TOOLS",
+                    "KESTRIKE_CELL_TARGETS",
+                ];
+                assert_eq!(first, named.map(|named| Some(named.to_owned())));
                 CpuSet::from_cpus(&[spare])
                     .unwrap()
                     .apply_current()
@@ -1467,6 +1513,26 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     for phrase in &stated {
         assert!(USAGE.contains(phrase.as_str()), "{phrase}");
     }
+    let tried = "RECORD states under io the bounds the run's last attach was tried with, also where that\nattach was refused, and null where no driver started;";
+    assert!(USAGE.contains(tried));
+    let device = include_str!("device.rs");
+    let from = device.find("    fn try_attach<'s>(").unwrap();
+    let body = &device[from..];
+    let body = &body[..body.find("\n    }\n").unwrap()];
+    let at = |line: &str| (body.matches(line).count(), body.find(line));
+    let order = [
+        at("        let disk = self.start()?;\n"),
+        at("        self.io = "),
+        at("        match Volume::attach(\n"),
+        at("            Ok(volume) => Ok(volume),\n"),
+    ];
+    assert!(
+        order.iter().all(|at| at.0 == 1) && order.is_sorted(),
+        "{order:?}"
+    );
+    assert_eq!(body.matches("self.io").count(), 1);
+    let merged = "        self.io = io.or(self.io.take());\n";
+    assert_eq!(device.matches(merged).count(), 1);
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
