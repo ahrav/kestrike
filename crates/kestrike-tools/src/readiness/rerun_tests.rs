@@ -561,6 +561,7 @@ fn request<'a>(
         profiles: &Value::Null,
         environ,
         close: &close,
+        unnamed: &unnamed,
     }
 }
 
@@ -2702,4 +2703,309 @@ fn a_scratch_file_holds_a_value_nested_to_the_readers_depth() {
             "{levels} levels"
         );
     }
+}
+
+fn refusing(calls: &std::cell::Cell<u64>) -> impl Fn(&Path) -> io::Result<File> + '_ {
+    move |_| {
+        calls.set(calls.get() + 1);
+        Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+    }
+}
+
+const NAMED_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_NAMED_ROLE";
+const NAMED_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_NAMED_STARTED";
+
+/// The stand-in writes to `$0.seen` the entries of the scratch directory and, for each of its two
+/// output streams, the mode and the link count of the stream's file and that file's link text with
+/// the scratch directory's path stripped. It prints an image line, writes a refusal and exits with 2.
+const NAMED_BODY: &str = "for arg do\n  case $arg in --record=*) record=${arg#--record=} ;; esac\ndone\n\
+     d=${record%/*}\nexec 3> \"$0.seen\"\nls -A \"$d\" >&3\nfor n in 1 2; do\n  \
+     stat -L -c '%a %h' /proc/$$/fd/$n >&3\n  l=$(readlink /proc/$$/fd/$n)\n  l=${l#\"$d\"/}\n  \
+     printf '%s\\n' \"$l\" >&3\ndone\nexec 3>&-\n\
+     printf 'sha256 efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\\n'\n\
+     echo 'gameday-judge: the stand-in refuses; no record written' >&2\nexit 2\n";
+
+fn named_input(top: &Path) {
+    for name in ["evidence", "target"] {
+        folder(&top.join(name));
+    }
+    put(&top.join("stand-in.sh"), NAMED_BODY.as_bytes());
+}
+
+/// The role reruns twice over one stand-in, first with [`unnamed`] as the first open and then with
+/// [`refusing`]. It reports for each rerun the outcome, what the stand-in saw, or null where the
+/// stand-in wrote nothing, and the entries left in `target`, and then the count of the refusing
+/// open's calls.
+#[test]
+fn named_role() {
+    if started_again(NAMED_STARTED).is_none() {
+        return;
+    }
+    let top = role_top(NAMED_ROLE);
+    let seen = top.join("stand-in.sh.seen");
+    let command = [OsString::from(SH), top.join("stand-in.sh").into_os_string()];
+    let (evidence, target) = (text_of(&top.join("evidence")), top.join("target"));
+    let environ = environ();
+    let calls = std::cell::Cell::new(0);
+    let refusing = refusing(&calls);
+    let mut report = Vec::new();
+    for refuses in [false, true] {
+        let request = Request {
+            unnamed: if refuses { &refusing } else { &unnamed },
+            ..request(&target, &command, &evidence, &environ)
+        };
+        let result = reran(&request, Ok(()));
+        let saw = if stands(&seen) {
+            // The stand-in creates its file under the role's umask, which can take the owner's bits.
+            fs::set_permissions(&seen, fs::Permissions::from_mode(0o600))
+                .expect("what the stand-in saw takes mode 0600");
+            let saw = fs::read_to_string(&seen).expect("what the stand-in saw reads");
+            fs::remove_file(&seen).expect("what the stand-in saw is removed");
+            Value::String(Text::from(saw))
+        } else {
+            Value::Null
+        };
+        report.push(Value::Array(vec![outcome(result), saw, listed(&target)]));
+    }
+    report.push(count(calls.get()));
+    put(&top.join("ended"), b"");
+    println!("{REPORTED}{}", json::line(&Value::Array(report)));
+}
+
+#[test]
+fn the_named_role_runs_only_with_the_token_of_its_start() {
+    role_needs_its_token(
+        module_path!(),
+        "named_role",
+        NAMED_STARTED,
+        &[NAMED_ROLE],
+        &named_input,
+        "missing cannot be listed",
+    );
+}
+
+/// Under each umask, the rerun whose first open fails and its control with [`unnamed`] each report
+/// the same result, which holds the digest the stand-in printed and the refusal it wrote: the
+/// stand-in writes each stream through a copy of the descriptor that made the stream's file, and
+/// the rerun reads it through that descriptor. While the stand-in runs, the scratch directory lists
+/// `build` and the two JSON files alone, and each stream's file has a link count of 0. Under umask 0
+/// the file's mode is the requested 0600. Under umask 0777 the mode is 0, so an open of the file by
+/// its name fails for a user the mode binds.
+#[test]
+fn a_capture_file_created_by_name_has_no_name_while_the_child_runs() {
+    for (mask, status) in [("0", "600 0"), ("0777", "0 0")] {
+        let scratch = Scratch::new("readiness-rerun");
+        named_input(&scratch.0);
+        let masked = format!("umask {mask}; exec \"$@\"");
+        let prefix = [SH, "-c", &masked, "sh"];
+        let reported = role_reported(&prefix, "named_role", NAMED_ROLE, NAMED_STARTED, &scratch.0);
+        let sentence = text!(
+            "the game-day judge refuses the evidence directory ",
+            text_of(&scratch.0.join("evidence")).repr(),
+            ": the stand-in refuses"
+        );
+        let image = Value::String(Text::from(FILES_IMAGE));
+        let ran = outcome(Ok(with_image(sentence, image)));
+        let [control, named, calls] = items(&reported) else {
+            panic!("the role reports two reruns and a count: {reported:?}");
+        };
+        assert_eq!(calls, &count(2), "umask {mask}");
+        for (rerun, prefix) in [(control, "#"), (named, "output-")] {
+            let [result, saw, left] = items(rerun) else {
+                panic!("a rerun reports three values: {rerun:?}");
+            };
+            assert_eq!(result, &ran, "umask {mask}, {prefix}");
+            assert_eq!(left, &Value::Array(Vec::new()), "umask {mask}, {prefix}");
+            let saw: Vec<&str> = plain(saw).lines().collect();
+            let [entries @ .., out_status, out, err_status, err] = &saw[..] else {
+                panic!("the stand-in saw {saw:?}");
+            };
+            assert_eq!(entries, ["build", "catalog.json", "profiles.json"]);
+            assert_eq!([*out_status, *err_status], [status; 2], "umask {mask}");
+            assert_ne!(out, err, "the two streams share one file");
+            for link in [out, err] {
+                let name = link
+                    .strip_suffix(" (deleted)")
+                    .and_then(|name| name.strip_prefix(prefix))
+                    .unwrap_or_else(|| panic!("umask {mask}: a stream's file is {link}"));
+                let drawn = name.len() == 8
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                    });
+                let numbered = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit());
+                assert!(
+                    if prefix == "#" { numbered } else { drawn },
+                    "umask {mask}: a stream's file is {link}"
+                );
+            }
+        }
+    }
+}
+
+fn drawing<'a>(
+    letters: &'a [u8],
+    draws: &'a std::cell::Cell<u64>,
+) -> impl FnMut(&mut [u8]) -> io::Result<()> + 'a {
+    let mut turn = letters.iter().cycle();
+    move |name| {
+        draws.set(draws.get() + 1);
+        name.fill(*turn.next().expect("a letter is given"));
+        Ok(())
+    }
+}
+
+/// `held` counts the descriptors of this process whose link text is `path`, with or without
+/// ` (deleted)` behind it. A case passes a path in its own scratch directory, so the descriptors of
+/// other test threads stay out of the count.
+fn held(path: &Path) -> usize {
+    let named = path.as_os_str().as_bytes();
+    let gone = [named, b" (deleted)"].concat();
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors are listed")
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter(|link| {
+            let link = link.as_os_str().as_bytes();
+            link == named || link == gone
+        })
+        .count()
+}
+
+/// [`unlinked`] creates its file exclusively, so an entry at a drawn name keeps its content. At unlink
+/// time, the new file is an empty regular file with one descriptor of this process on it. The
+/// returned descriptor reads what a copy of it wrote.
+#[test]
+fn a_taken_name_stays_as_it_stands_and_the_next_free_name_is_created_and_unlinked() {
+    let scratch = Scratch::new("readiness-rerun");
+    let [taken, linked, free] =
+        ["a", "b", "c"].map(|letter| scratch.0.join(format!("output-{}", letter.repeat(8))));
+    put(&taken, b"planted\n");
+    symlink("absent", &linked).expect("the link is made");
+    let draws = std::cell::Cell::new(0);
+    let unlinks = std::cell::RefCell::new(Vec::new());
+    let unlink = |path: &Path| {
+        let status = fs::symlink_metadata(path)?;
+        let seen = (path.to_owned(), status.is_file(), status.len(), held(path));
+        unlinks.borrow_mut().push(seen);
+        fs::remove_file(path)
+    };
+    let file =
+        unlinked(&scratch.0, drawing(b"abc", &draws), unlink).expect("the third name is free");
+    assert_eq!(draws.get(), 3);
+    assert_eq!(unlinks.into_inner(), [(free, true, 0, 1)]);
+    assert_eq!(fs::read(&taken).expect("the file reads"), b"planted\n");
+    assert_eq!(
+        fs::read_link(&linked).expect("the link stands"),
+        Path::new("absent")
+    );
+    assert_eq!(names_in(&scratch.0), ["output-aaaaaaaa", "output-bbbbbbbb"]);
+    let mut shared = file.try_clone().expect("the descriptor is copied");
+    shared.write_all(b"written").expect("the copy writes");
+    rewound(&file).expect("the file is rewound");
+    assert_eq!(read_all(&file).expect("the file reads"), b"written");
+}
+
+/// The control's unlink returns `Ok` and leaves the name, and [`unlinked`] returns the file, which this
+/// process then holds open. The failing unlink differs in its result alone: [`unlinked`] returns the
+/// fault with the unlink's error, the entry stands, and this process holds no descriptor of it.
+#[test]
+fn a_failed_unlink_is_a_fault_that_closes_the_file() {
+    let scratch = Scratch::new("readiness-rerun");
+    let path = scratch.0.join("output-aaaaaaaa");
+    let draws = std::cell::Cell::new(0);
+    let kept = unlinked(&scratch.0, drawing(b"a", &draws), |_| Ok(()));
+    let kept = kept.expect("the control returns its file");
+    assert_eq!((held(&path), stands(&path)), (1, true));
+    drop(kept);
+    fs::remove_file(&path).expect("the control's file is removed");
+    let failing = |_: &Path| Err(io::Error::from_raw_os_error(libc::EIO));
+    let refused =
+        unlinked(&scratch.0, drawing(b"a", &draws), failing).expect_err("the unlink fails");
+    assert_eq!(refused.kind(), Kind::Fault);
+    let sentence = text!(
+        "the output file ",
+        text_of(&path).repr(),
+        " cannot be unlinked: Input/output error"
+    );
+    assert_eq!(refused.sentence(), &sentence);
+    assert_eq!((held(&path), stands(&path)), (0, true));
+    assert_eq!(draws.get(), 2);
+}
+
+/// The first open fails with `EOPNOTSUPP` in both arms and, in the tested arm, removes the scratch
+/// directory first, so the creation by name fails with `ENOENT`. The fault's sentence holds the
+/// creation's error, the first open has one call and the stand-in stays unstarted. In the control
+/// arm the creation by name succeeds for both files and the stand-in runs.
+#[test]
+fn a_failed_creation_by_name_is_a_fault_with_its_own_error_ahead_of_the_child() {
+    for removes in [false, true] {
+        let bench = Bench::new();
+        let command = bench.launcher(&format!("{STARTING}exit 0\n"));
+        let (program, words) = command.split_first().expect("the launcher has words");
+        let (evidence, environ) = (text_of(&bench.evidence), environ());
+        let made = bench.scratch.0.join("made");
+        folder(&made);
+        let calls = std::cell::Cell::new(0);
+        let refusing = refusing(&calls);
+        let first = |scratch: &Path| {
+            if removes {
+                fs::remove_dir_all(scratch)?;
+            }
+            refusing(scratch)
+        };
+        let request = Request {
+            unnamed: &first,
+            ..request(&bench.target, &command, &evidence, &environ)
+        };
+        let result = inside(&request, program, words, &made);
+        assert_eq!(stands(&bench.marker()), !removes);
+        if !removes {
+            assert_eq!(result.ok(), Some(exit_zero(&evidence)));
+            assert_eq!(calls.get(), 2);
+            continue;
+        }
+        let refused = result.expect_err("the creation by name fails");
+        assert_eq!(refused.kind(), Kind::Fault);
+        let sentence = text!(
+            "an output file in ",
+            text_of(&made).repr(),
+            " cannot be made: No such file or directory"
+        );
+        assert_eq!(refused.sentence(), &sentence);
+        assert_eq!(calls.get(), 1);
+    }
+}
+
+/// A failed draw is a fault with the draw's error, and 10,000 draws of one taken name are a fault
+/// that names the exhaustion. Each leaves the taken entry's content and calls no unlink.
+#[test]
+fn a_failed_draw_and_ten_thousand_taken_names_are_faults_that_unlink_nothing() {
+    let scratch = Scratch::new("readiness-rerun");
+    let taken = scratch.0.join("output-aaaaaaaa");
+    put(&taken, b"planted\n");
+    let unlinks = std::cell::Cell::new(0);
+    let unlink = |path: &Path| {
+        unlinks.set(unlinks.get() + 1);
+        fs::remove_file(path)
+    };
+    let unmade = |reason: &str| {
+        text!(
+            "an output file in ",
+            text_of(&scratch.0).repr(),
+            " cannot be made: ",
+            reason
+        )
+    };
+    let undrawn = |_: &mut [u8]| Err(io::Error::from_raw_os_error(libc::EIO));
+    let refused = unlinked(&scratch.0, undrawn, unlink).expect_err("the draw fails");
+    assert_eq!(refused.kind(), Kind::Fault);
+    assert_eq!(refused.sentence(), &unmade("Input/output error"));
+    let draws = std::cell::Cell::new(0);
+    let refused = unlinked(&scratch.0, drawing(b"a", &draws), unlink);
+    let refused = refused.expect_err("every name is taken");
+    assert_eq!(refused.kind(), Kind::Fault);
+    let exhausted = unmade("no usable temporary file name found");
+    assert_eq!(refused.sentence(), &exhausted);
+    assert_eq!((draws.get(), unlinks.get()), (10_000, 0));
+    assert_eq!(fs::read(&taken).expect("the file reads"), b"planted\n");
+    assert_eq!(names_in(&scratch.0), ["output-aaaaaaaa"]);
 }

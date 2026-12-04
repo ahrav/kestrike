@@ -5,9 +5,11 @@
 //! exclusively and sets the scratch and `build` directories to mode 0700 after creating each. Once the
 //! scratch directory exists, [`rerun`] attempts to remove it before every return, and a failed removal
 //! replaces the result with a fault. A signal that ends this process during the wait on the child
-//! leaves the scratch directory in place. The child's two output streams go to
-//! anonymous files, so the
-//! scratch directory holds `build`, `catalog.json`, `profiles.json` and what the child writes there.
+//! leaves the scratch directory in place. Each of the child's two output streams goes to a file that
+//! has no name by the time the child starts: [`rerun`] opens the file as an anonymous file of the
+//! scratch directory and, where that open fails, creates it exclusively under a fresh name there and
+//! unlinks the name. The scratch directory holds `build`, `catalog.json`, `profiles.json` and what the
+//! child writes there.
 //! [`ended`] reads the results of a child that has already ended.
 
 use std::ffi::{OsStr, OsString};
@@ -29,7 +31,7 @@ use crate::plants::files::strerror;
 use crate::process::{SIGCHLD_IGNORED, refuse_ignored_sigchld};
 use crate::python;
 use crate::recovery_packages;
-use crate::temp_dir::{TempDirError, make_temp_dir};
+use crate::temp_dir::{TempDirError, fresh, make_temp_dir, random_letters};
 use crate::text::{Text, text};
 use crate::tools::gameday_judge;
 
@@ -44,6 +46,9 @@ const LEAD: &str = "gameday-judge: ";
 const UNWRITTEN: &str = "; no record written";
 
 const SCRATCH_PREFIX: &str = "readiness-rerun-";
+/// `OUTPUT_PREFIX` keeps the name of an output file distinct from `build`, `catalog.json`,
+/// `profiles.json` and `record.json`.
+const OUTPUT_PREFIX: &[u8] = b"output-";
 const RECORD_WHAT: &str = "the game-day judge's record";
 
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
@@ -72,7 +77,8 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 /// Behind the three `{missing}` returns, `rerun` returns a [`Refusal::fault`] if `command` is empty or
 /// its first word is empty, and then if `target` is empty, has no absolute path or cannot be created;
 /// if a scratch file or directory cannot be created, written, closed or set to its mode, or a scratch
-/// file is longer than the soft `RLIMIT_FSIZE`; if an output file
+/// file is longer than the soft `RLIMIT_FSIZE`; if an output file can neither be opened as an
+/// anonymous file nor be created under a fresh name, or its name cannot be unlinked; if an output file
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
 /// an output file cannot be read or closed. A symbolic link at the scratch directory's name, or a
@@ -114,6 +120,7 @@ pub fn rerun(
         profiles,
         environ,
         close: &close,
+        unnamed: &unnamed,
     };
     reran(&request, refuse_ignored_sigchld())
 }
@@ -278,6 +285,9 @@ struct Request<'a> {
     /// `dumped` calls the callback once for each scratch file it opens, and `inside` calls it once
     /// for each output file after `started` returns; [`rerun`] passes [`close`].
     close: &'a dyn Fn(File) -> io::Result<()>,
+    /// [`capture`] calls the callback once for each output file, as the first open of that file;
+    /// [`rerun`] passes [`unnamed`].
+    unnamed: &'a dyn Fn(&Path) -> io::Result<File>,
 }
 
 /// `reran` takes one reading of SIGCHLD's disposition, made before any directory or child. Only the
@@ -393,8 +403,8 @@ fn inside(
         profiles,
         record: scratch.join("record.json"),
     };
-    let out = unnamed(scratch)?;
-    let err = unnamed(scratch)?;
+    let out = capture(scratch, request.unnamed)?;
+    let err = capture(scratch, request.unnamed)?;
     let ran = started(request, program, words, &paths, &out, &err);
     let out_closed = (request.close)(out);
     let err_closed = (request.close)(err);
@@ -605,14 +615,74 @@ fn dumped(
 
 /// `unnamed` opens an anonymous file in `scratch` with requested mode 0600; the filesystem reclaims it
 /// when its last descriptor closes. `O_EXCL` makes the kernel refuse a later `linkat` of the file.
-fn unnamed(scratch: &Path) -> Result<File, Refusal> {
+fn unnamed(scratch: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_TMPFILE | libc::O_EXCL)
         .open(scratch)
-        .map_err(|error| failed("an output file in ", scratch, " cannot be made: ", &error))
+}
+
+/// `capture` returns a file for one output stream of the child. The file comes from `first(scratch)`
+/// on success; [`rerun`]'s `first` is [`unnamed`], whose file is anonymous. On any error of `first`,
+/// `capture` returns the result of [`unlinked`], which creates the file under a fresh name in
+/// `scratch` and removes that name before it returns the file.
+fn capture(scratch: &Path, first: &dyn Fn(&Path) -> io::Result<File>) -> Result<File, Refusal> {
+    match first(scratch) {
+        Ok(file) => Ok(file),
+        Err(_) => unlinked(scratch, random_letters, |path| fs::remove_file(path)),
+    }
+}
+
+/// `unlinked` creates a file in `scratch` under `output-` and eight letters that `letters` draws, with
+/// `O_CREAT`, `O_EXCL` and `O_NOFOLLOW` and requested mode 0600, and draws a new name while one is
+/// taken, so every successful open creates a new entry. It returns the creating descriptor once
+/// `unlink` has removed the name; the filesystem reclaims the file when its last descriptor closes.
+///
+/// # Errors
+///
+/// `unlinked` returns a [`Refusal::fault`] with the error of a failed draw or of a creation that fails
+/// with another error than a taken name, and one if 10,000 names are all taken. If `unlink` fails,
+/// `unlinked` closes the descriptor and returns a fault with that error; the entry stays in `scratch`.
+fn unlinked(
+    scratch: &Path,
+    letters: impl FnMut(&mut [u8]) -> io::Result<()>,
+    unlink: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<File, Refusal> {
+    let create = |path: &Path| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+    };
+    let unmade = |reason: &str| {
+        Refusal::fault(text!(
+            "an output file in ",
+            Text::from_os(scratch.as_os_str()).repr(),
+            " cannot be made: ",
+            reason
+        ))
+    };
+    let (path, file) =
+        fresh(OUTPUT_PREFIX, scratch, letters, create).map_err(|error| match error {
+            TempDirError::Create(error) => unmade(&strerror(error.error())),
+            TempDirError::Random(error) => unmade(&strerror(&error)),
+            TempDirError::Exhausted => unmade("no usable temporary file name found"),
+        })?;
+    if let Err(error) = unlink(&path) {
+        drop(file);
+        return Err(failed(
+            "the output file ",
+            &path,
+            " cannot be unlinked: ",
+            &error,
+        ));
+    }
+    Ok(file)
 }
 
 fn cloned(file: &File) -> Result<File, Refusal> {
