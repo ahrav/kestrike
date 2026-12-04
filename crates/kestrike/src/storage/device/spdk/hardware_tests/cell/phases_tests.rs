@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -2306,6 +2306,130 @@ fn ticks(step_us: u64) -> impl FnMut() -> Option<u64> {
         now += step_us;
         Some(now)
     }
+}
+
+#[test]
+fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchanged() {
+    let (go, ready) = std::io::pipe().unwrap();
+    let looks = (go.try_clone().unwrap(), ready.try_clone().unwrap());
+    let flags = || {
+        // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `looks` holds both descriptors open.
+        [looks.0.as_raw_fd(), looks.1.as_raw_fd()]
+            .map(|fd| unsafe { libc::fcntl(fd, libc::F_GETFL) })
+    };
+    let before = flags();
+    assert!(
+        before
+            .iter()
+            .all(|flags| *flags >= 0 && flags & libc::O_NONBLOCK == 0)
+    );
+    let refused = Step::new(go, ready).err().map(|error| error.kind());
+    assert_eq!(refused, Some(std::io::ErrorKind::InvalidInput));
+    assert_eq!(flags(), before);
+
+    let (go, _release) = std::io::pipe().unwrap();
+    let (_word, ready) = std::io::pipe().unwrap();
+    assert!(Step::new(go, ready).is_ok());
+}
+
+fn packet_gate() -> (PipeWriter, PipeReader, Step) {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` is writable for the two descriptors that `pipe2` returns.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT) };
+    assert_eq!(made, 0);
+    // SAFETY: the kernel opened both descriptors for this call, and these two values alone own them.
+    let (go, release) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    let (word, ready) = std::io::pipe().unwrap();
+    let step = Step::new(PipeReader::from(go), ready).unwrap();
+    (PipeWriter::from(release), word, step)
+}
+
+#[test]
+fn a_wait_on_a_packet_mode_go_keeps_the_bytes_behind_its_word_for_the_next_wait() {
+    let (mut release, _word, mut step) = packet_gate();
+    release.write_all(b"load\nsteady\n").unwrap();
+    let mut clock = ticks(1);
+    for word in ["load", "steady"] {
+        let waited = released(&mut step, word, (&mut clock, 16), &mut || {});
+        assert_eq!(waited.map_err(|cut| cut.what), Ok(()), "{word}");
+    }
+
+    let (mut release, _word, mut step) = packet_gate();
+    release.write_all(b"load\nwrong\n").unwrap();
+    let mut clock = ticks(1);
+    let waited = released(&mut step, "load", (&mut clock, 16), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Ok(()));
+    release.write_all(b"steady\n").unwrap();
+    let waited = released(&mut step, "steady", (&mut clock, 16), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
+}
+
+struct FirstStretch {
+    allocated: Option<usize>,
+}
+
+impl<'a> Bench<'a> for FirstStretch {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        _: &mut Runner<'_, C>,
+        _: Stretch,
+    ) -> Result<(), Cut> {
+        self.allocated = Some(crate::instrument::allocated_bytes());
+        Err(Cut::new("the first stretch"))
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_run_reaches_its_first_stretch_with_no_allocation_of_a_size_by_the_load_s_rows() {
+    const ROWS: usize = 20_000;
+    let lines: Vec<&str> = TAPE.lines().collect();
+    let at = |opening: &str| lines.iter().position(|line| line.starts_with(opening));
+    let open_at = at("{\"section\":\"open\"").unwrap();
+    let behind = at("{\"section\":\"saturation\"").unwrap();
+    let mut text = format!("{}\n{{\"section\":\"load\",\"rows\":{ROWS}}}\n", lines[0]);
+    for key in 0..ROWS {
+        text += &format!("[null,\"fill\",{key},1,1]\n");
+    }
+    for line in &lines[open_at..behind] {
+        text += &format!("{line}\n");
+    }
+    text += &format!("{{\"section\":\"saturation\",\"rows\":{ROWS}}}\n");
+    for key in 0..ROWS {
+        text += &format!("[null,\"get\",{key},1,1]\n");
+    }
+    let tape = Tape::parse(&text).unwrap();
+    let plan = Plan {
+        population: ROWS as u64,
+        ..plan()
+    };
+    let mut bench = FirstStretch { allocated: None };
+    let before = crate::instrument::allocated_bytes();
+    let ran = five_phases(&mut bench, std::path::Path::new(""), &plan, &tape, || {
+        Some(1)
+    });
+    let taken = bench.allocated.map(|at| at.wrapping_sub(before));
+    assert_eq!(cut_of(&ran), Some("the first stretch"));
+    assert!(
+        taken.is_some_and(|taken| taken < ROWS * std::mem::size_of::<u64>()),
+        "{taken:?} bytes allocated ahead of the first stretch"
+    );
+}
+
+#[test]
+fn only_the_saturation_s_span_states_the_bytes_its_hits_compare() {
+    let (ran, _) = ran(&plan(), &Scratch::new());
+    assert_eq!(cut_of(&ran), None);
+    for phase in PHASES {
+        let span = ran.samples.spanned(phase).unwrap();
+        let stated = span.compared_bytes.is_some();
+        assert_eq!(stated, phase == "saturation", "{phase}");
+    }
+    let restart = ran.samples.spanned("restart").unwrap();
+    assert!(restart.hit_bytes > 0);
 }
 
 #[test]

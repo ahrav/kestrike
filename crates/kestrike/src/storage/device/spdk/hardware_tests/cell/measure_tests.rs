@@ -1768,7 +1768,6 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
     let header = tape.header().clone();
     let spanned = |span_us: u64, hits: &[u64], metadata: u64, readings: [Option<u64>; 2]| {
         let mut samples = Samples::bounded(FILE_LIMIT);
-        samples.sized(hits.iter().map(|body| body + metadata).collect());
         samples.header(&header, "made-run-1").unwrap();
         samples.begin("saturation", 10, None).unwrap();
         for (key, &bytes) in (0..).zip(hits) {
@@ -1783,7 +1782,8 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
             };
             samples.take(row).unwrap();
         }
-        samples.end(10 + span_us).unwrap();
+        let size = |key: u64| hits.get(key as usize).map(|body| body + metadata);
+        samples.end_compared(10 + span_us, &size).unwrap();
         let mut readings = readings.into_iter();
         generator(&samples, 16_384, 6, &mut || readings.next().flatten())
     };

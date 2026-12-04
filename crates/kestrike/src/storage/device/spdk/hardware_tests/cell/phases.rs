@@ -1,6 +1,6 @@
 //! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop. A run is four stretches over a bench's rig with a session draw directly behind each zeroing, so every open takes a session that the store has recorded since the device was last zeroed.
 
-use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::path::Path;
@@ -16,6 +16,12 @@ use super::timed::{Bounds, Ends, Mode, Row, forward, run};
 use super::tools::readable;
 
 const SECOND_US: u64 = 1_000_000;
+
+fn compared(tape: &Tape, plan: &Plan, key: u64) -> Option<u64> {
+    let row = tape.load().get(usize::try_from(key).ok()?)?;
+    let class = plan.shape.classes.get(row.request.class)?;
+    u64::try_from(class.staged()).ok()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -101,17 +107,32 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase on `ready` with a word of [`WORDS`] and a line feed, and the starter releases it by writing the same line on `go`.
+/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter releases the unit by writing the same line to `go`. When `go` uses packet mode, its `PIPE_BUF`-byte buffer can hold the largest packet in one read.
 pub(crate) struct Step {
-    go: PipeReader,
+    go: BufReader<PipeReader>,
     ready: PipeWriter,
 }
 
 pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
+fn placed(end: &impl AsRawFd) -> io::Result<(libc::dev_t, libc::ino_t)> {
+    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `found` is writable for one `stat` record, and `end` holds its descriptor open across the call.
+    if unsafe { libc::fstat(end.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    Ok((found.st_dev, found.st_ino))
+}
+
 impl Step {
-    /// `new` enables `O_NONBLOCK` on both pipes and preserves their other status flags. Each `WORDS` line fits within `PIPE_BUF`, so a single write to `ready` sends the whole line or fails. If `readable` reports `go` ready but the read returns `WouldBlock`, `released` calls `turn`.
+    /// `new` returns `InvalidInput` when `go` and `ready` are ends of one pipe and leaves their status flags unchanged. Otherwise it enables `O_NONBLOCK` on both pipes and preserves their other status flags. Each `WORDS` line fits within `PIPE_BUF`, so a single write to `ready` sends the whole line or fails. If `readable` reports `go` ready but the read returns `WouldBlock`, `released` calls `turn`.
     pub(crate) fn new(go: PipeReader, ready: PipeWriter) -> io::Result<Self> {
+        if placed(&go)? == placed(&ready)? {
+            let one = "go and ready are ends of one pipe";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, one));
+        }
         for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
             let set = unsafe {
@@ -124,11 +145,12 @@ impl Step {
                 return Err(io::Error::last_os_error());
             }
         }
+        let go = BufReader::with_capacity(libc::PIPE_BUF, go);
         Ok(Self { go, ready })
     }
 }
 
-/// `released` writes `word` and a line feed to `ready` and returns `Ok(())` when `go` supplies the exact `word\n` line, leaving later bytes for the next phase. Each turn takes a clock reading, and `turn` runs between turns. A failed clock reading yields `clock`; a reading at or above `limit_us` yields `limit`. Write errors, including a full `ready` pipe, `readable` errors, EOF and mismatched bytes yield `step`. A read that returns `Interrupted` or `WouldBlock` reaches `turn`; other read errors yield `step`.
+/// `released` writes `word` and a line feed to `ready` and returns `Ok(())` when `go` supplies the exact `word\n` line, keeping later bytes in the buffer of `step` for the next phase. Each turn takes a clock reading and consumes buffered bytes before it polls the pipe, and `turn` runs between turns. A failed clock reading yields `clock`; a reading at or above `limit_us` yields `limit`. Write errors, including a full `ready` pipe, `readable` errors, EOF and mismatched bytes yield `step`. A read that returns `Interrupted` or `WouldBlock` reaches `turn`; other read errors yield `step`.
 pub(crate) fn released(
     step: &mut Step,
     word: &str,
@@ -139,20 +161,26 @@ pub(crate) fn released(
     let line = format!("{word}\n");
     let line = line.as_bytes();
     step.ready.write_all(line).map_err(cut)?;
-    let (mut heard, mut read) = (0, [0u8; 16]);
+    let mut heard = 0;
     loop {
         reading(clock, limit_us)?;
-        if readable(&step.go).map_err(cut)? {
+        if !step.go.buffer().is_empty() || readable(step.go.get_ref()).map_err(cut)? {
             let left = &line[heard..];
-            let most = left.len().min(read.len());
-            match step.go.read(&mut read[..most]) {
-                Ok(0) => return Err(Cut::new("step")),
-                Ok(got) if read[..got] == left[..got] => heard += got,
-                Ok(_) => return Err(Cut::new("step")),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            let matched = match step.go.fill_buf() {
+                Ok([]) => return Err(Cut::new("step")),
+                Ok(held) => {
+                    let got = held.len().min(left.len());
+                    (held[..got] == left[..got]).then_some(got)
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => Some(0),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Some(0),
                 Err(error) => return Err(cut(error)),
-            }
+            };
+            let Some(got) = matched else {
+                return Err(Cut::new("step"));
+            };
+            step.go.consume(got);
+            heard += got;
             if heard == line.len() {
                 return Ok(());
             }
@@ -318,7 +346,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             filling: span.filling,
             ends: Ends::AtPoll,
         };
-        let samples = &mut self.samples;
+        let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
         let ran = run(
             &mut ops,
             &mut self.clock,
@@ -329,6 +357,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         );
         drop(ops);
         let ended = match ran {
+            Ok(end_us) if span.phase == "saturation" => {
+                samples.end_compared(end_us, &|key| compared(tape, plan, key))
+            }
             Ok(end_us) => samples.end(end_us),
             Err(cut) => Err(unwritten(cut, samples.rows())),
         };
@@ -531,12 +562,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     clock: impl FnMut() -> Option<u64>,
     step: Option<&mut Step>,
 ) -> Ran {
-    let mut samples = Samples::bounded(plan.samples_limit);
-    let staged = |row: &Row| {
-        let class = plan.shape.classes.get(row.request.class);
-        class.map_or(u64::MAX, |class| class.staged() as u64)
-    };
-    samples.sized(tape.load().iter().map(staged).collect());
+    let samples = Samples::bounded(plan.samples_limit);
     let opens = Vec::new();
     let Some(slots) = NonZeroUsize::new(plan.shape.concurrency as usize) else {
         return Ran {
