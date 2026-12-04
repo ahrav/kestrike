@@ -1242,6 +1242,13 @@ every figure of spend.
   decide no kind of `maps` or `records`. The push hook starts its `--base`
   alone and the workflow reaches it only through that self-test, and it has no
   kind to hand on, so `ARTIFACT_MAP_STARTS` takes no row.
+- 2026-12-04 13:19. Step 9 of `docs/runbooks/failover/RB-activation.md` names `Duties::linked` as the fourth builder of serving
+  duties in its action, its bullets, its invariant, its deviation and its evidence, and keeps its heading, "Serving
+  duties hold a capture policy, a roll cap and the request intake". Reason: the heading's anchor is linked from
+  `RB-wave.md`, `RB-route-deploy.md`, `RB-route-recovery.md` and step 3 of the runbook itself, so a renamed heading
+  changes a line of each of them, and other open changes edit `RB-wave.md`. The heading stays true as it reads:
+  the link is what delivers a request to the intake and carries the tenure's status out, and the step's body says
+  so.
 - 2026-12-04 13:47. The record of the portable sanitized SPDK install,
   `crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2-asan`,
   is committed with its target line, header digest and output and without

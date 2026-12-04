@@ -6879,10 +6879,12 @@ class Runbooks(unittest.TestCase):
         assert [int(number) for number, _ in steps] == list(range(1, len(steps) + 1)), steps
         return len(steps), text
 
-    def test_a_committed_activation_asks_all_three_builders_of_every_owner_and_no_sequence_arena_of_every_host(self):
+    def test_a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host(self):
         # Every deployed owner publishes checkpoints and rolls at a bound, and no code enforces the builders that
-        # make it so: `Duties::new` sets neither a capture policy nor a roll, ROLL-START asks for a roll cap and a
-        # capture policy, a request without a capture policy resumes `cut`, and one without the intake is dropped.
+        # make it so: `Duties::new` sets neither a capture policy nor a roll nor a link, ROLL-START asks for a roll
+        # cap and a capture policy, a request without a capture policy resumes `cut`, and one without the intake is
+        # dropped. Only the link's drain delivers a request to that intake, and only the link's cell takes a status,
+        # so duties with the intake and no link receive no request and publish nothing.
         # Two statements raise `roll_due` and none lowers it, so the gate's `roll` refusal stands for such a tenure.
         last, text = self.decide()
         owners = self.step("RB-activation.md", 9)
@@ -6891,12 +6893,13 @@ class Runbooks(unittest.TestCase):
                 "### Step 9: Serving duties hold a capture policy, a roll cap and the request intake - **Effect:** "
                 "READ-ONLY"), owners[:120])
         action = owners.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
-        for mark in ("builds the duties through `Duties::capturing`, `Duties::rolling` and `Duties::requesting`",
+        for mark in ("builds the duties through `Duties::capturing`, `Duties::rolling`, `Duties::requesting` and "
+                     "`Duties::linked` (`host/duties_status.rs`)",
                      "ends the tenure before it serves when `Duties::capturing` refuses the policy (`Uncaptured`, "
                      "`host/duties_capture.rs`)",
                      "Every deployed owner publishes checkpoints, and a tenure bound starts one cooperative "
                      "same-host restart where the record names a standby (R1 and D22 of #255)",
-                     "`Duties::new` builds serving duties with none of the three, each builder is optional, and "
+                     "`Duties::new` builds serving duties with none of the four, each builder is optional, and "
                      "duties without one serve"):
             with self.subTest("what the step confirms", mark=mark):
                 self.assertIn(mark, action)
@@ -6907,36 +6910,68 @@ class Runbooks(unittest.TestCase):
                      "At a suffix bound it sets `entries.roll_due` (`stepped` in `host/duties.rs`), refuses "
                      "mutations before their acknowledgment and serves hits",
                      "No turn of the tenure lowers the flag",
-                     "A restart of the owner lowers the flag and leaves the bound",
-                     "the next tenure reports the flag unavailable until a suffix step samples its log",
-                     "only a Publish raises the floor its capacity counts from",
+                     "A restart of the owner lowers the flag and leaves the bound, since only a Publish raises the "
+                     "floor its capacity counts from",
+                     "Where the next tenure's suffix reservation is refused, as it is after every due publication "
+                     "(`reserve_suffix` in `storage/checkpoint.rs`), that tenure's open stops (`settle` in "
+                     "`host/duties.rs`)",
+                     "it runs no suffix step, reports the flag unavailable on every report, and its log stays closed "
+                     "and refuses each mutation",
+                     "Where the reservation is admitted, the next tenure reports the flag unavailable until a suffix "
+                     "step samples its log, and it records no mutation past the bound",
                      "A Publish by a tenure with a capture policy moves the bound",
                      "While the flag reads true the deploy gate refuses the restart of the standby's host with "
-                     "`roll` (`Reason::Roll`, `failover/rollout/gate.rs`)"):
+                     "`roll` (`Reason::Roll`, `failover/rollout/gate.rs`)",
+                     "it refuses nothing for a flag that reads unavailable (`owner_ready`)"):
             with self.subTest("duties with no capture policy", mark=mark):
                 self.assertIn(mark, policy)
         cap = action.partition("- No roll cap:")[2].partition("- No request intake:")[0]
         for mark in ("the tenure starts no bound roll, whatever its capture policy (`roll_starts`)",
                      "At a due handoff, a capture start with no free checkpoint slot or a stage refused for "
-                     "placement it sets `entries.roll_due`",
+                     "placement it sets `entries.roll_due` and serves hits",
+                     "its log refuses a mutation only at its own bound (`record` in `storage/recovery/suffix.rs`)",
                      "the gate refuses the restart of its standby's host with `roll` for as long as the flag "
                      "reads true"):
             with self.subTest("duties with no roll cap", mark=mark):
                 self.assertIn(mark, cap)
-        intake = action.partition("- No request intake:")[2]
+        for gone in ("A restart of the owner lowers the flag and leaves the bound: the next tenure reports the flag "
+                     "unavailable until a suffix step samples its log",
+                     "refuses mutations at the bound and serves hits"):
+            with self.subTest("no sentence gives every restarted tenure a step or stops mutations at the flag",
+                              gone=gone):
+                self.assertNotIn(gone, action)
+        intake = action.partition("- No request intake:")[2].partition("- No link:")[0]
         for mark in ("a planned request changes nothing on the tenure (`admit_request`)",
                      "it starts neither the deploy gate's restart nor a transfer"):
             with self.subTest("duties with no request intake", mark=mark):
                 self.assertIn(mark, intake)
+        link = action.partition("- No link:")[2]
+        for mark in ("the turn drains no inbox and publishes no status (`inbound` and `publish` in "
+                     "`host/duties_status.rs`)",
+                     "No planned request reaches the intake that `Duties::requesting` sets",
+                     "the deploy gate's restart and a transfer start nothing",
+                     "no peer read time reaches the owner's authority",
+                     "agent receives no status of the serving tenure",
+                     "reads the process silent once its last status is older than `RESTART_GRACE_US` (HOST-HEALTH, "
+                     "step 1)"):
+            with self.subTest("duties with no link", mark=mark):
+                self.assertIn(mark, link)
         holds = owners.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
         with self.subTest("the expected invariant"):
-            self.assertIn("every tenure of a deployed owner serves under duties built through all three builders",
+            self.assertIn("every tenure of a deployed owner serves under duties built through all four builders",
                           holds)
         deviation = owners.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
-        for mark in ("a place builds serving duties without one of the three builders",
+        for mark in ("a place builds serving duties without one of the four builders",
                      "lets a tenure serve after `Duties::capturing` refused its policy: the gate stays closed"):
             with self.subTest("the deviation", mark=mark):
                 self.assertIn(mark, deviation)
+        with self.subTest("the evidence"):
+            self.assertIn("each place that builds serving duties, with its four builder calls and what it does "
+                          "with `Uncaptured`", owners.partition("**Evidence:**")[2])
+        for gone in ("none of the three", "all three builders", "one of the three builders",
+                     "its three builder calls"):
+            with self.subTest("no sentence counts three builders", gone=gone):
+                self.assertNotIn(gone, owners)
         arena = self.step("RB-activation.md", 3)
         with self.subTest("step 3's name"):
             self.assertTrue(arena.startswith("### Step 3: Every host runs on storage with no sequence arena - "),
@@ -6980,6 +7015,7 @@ class Runbooks(unittest.TestCase):
         source = ROOT / "crates/kestrike/src"
         for path, code in (("host/duties.rs", "            capture: None,"),
                            ("host/duties.rs", "            rolling: None,"),
+                           ("host/duties.rs", "            linking: None,"),
                            ("host/duties.rs", "            roll_due: false,"),
                            ("host/duties.rs",
                             "self.roll_due |= due.handoff || (due.publication && self.capture.is_none());"),
@@ -6996,9 +7032,75 @@ class Runbooks(unittest.TestCase):
                             "None if self.lane.storage().has_sequence_arena() && !admit_arena => {"),
                            ("failover/rollout/gate.rs",
                             "if entry.roll_due == Some(true) || entry.roll_active == Some(true) {"),
+                           ("host/duties.rs",
+                            "Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {"),
+                           ("host/duties.rs",
+                            "if self.open != Open::Opened || self.lane.outstanding() > 0 || now < self.step_at {"),
+                           ("storage/checkpoint.rs",
+                            "(last.end <= floor.min(last.start).saturating_add(region)).then_some(())"),
+                           ("storage/recovery/suffix.rs", "return Err(SuffixRefusal::Capacity);"),
                            ("storage/geometry.rs", "pub const EXTENT_PAYLOAD: u64 = 253_952;")):
             with self.subTest("the code the steps are written from", path=path, code=code):
                 self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        # The link is the one way in for a request and the one way out for a status: `linked` alone sets it, the
+        # drain and the publication each return ahead of their work without it, the intake admits what the drain
+        # delivered, and the other writer of that list is compiled for tests alone.
+        status = (source / "host/duties_status.rs").read_text(encoding="utf-8")
+        roll = (source / "host/duties_roll.rs").read_text(encoding="utf-8")
+        unlinked = "let Some(linking) = self.linking.as_ref() else {\n            return;\n        };"
+        for name, body, marks in (
+                ("the builder that sets the link", status.partition("pub fn linked(mut self, linked: Linked<'l>)")[2],
+                 ("self.linking = Some(Linking {",)),
+                ("the drain returns without a link", status.partition("pub(super) fn inbound<")[2],
+                 (unlinked, "linking.linked.link.inbox.drain(|message| match message {",
+                  "owner.authority_event(Event::Peer { read_at }, now);", "delivered.push(bytes);")),
+                ("the publication returns without a link", status.partition("pub(super) fn publish<")[2],
+                 (unlinked, "let observed = self.observed();", "let published = link.status.publish(status);")),
+                ("the intake admits what the drain delivered", roll.partition("pub(super) fn intake<")[2],
+                 ("let mut delivered = std::mem::take(&mut self.delivered);",
+                  "self.admit_request(owner, &bytes, now);",
+                  "#[cfg(test)]\n    pub(super) fn deliver(&mut self, bytes: &[u8]) {",
+                  "self.delivered.push(request);"))):
+            with self.subTest("the code the link's bullet is written from", name=name):
+                self.assertEqual(lacking(body, marks), [])
+        # Every line of code in the duties' module that names the delivered list or the link, whatever its form: a
+        # second writer of either, by `extend`, `replace`, `get_or_insert_with`, an alias or a struct literal, would
+        # name it too. Both fields are private to the module, whose files these are. Two lines fill the list, one
+        # of them compiled for tests alone, and one sets the link; a new line fails here until the "No link"
+        # bullet of RB-activation step 9 is read again.
+        writers = [(path.name, line.strip()) for path in sorted((source / "host").glob("duties*.rs"))
+                   if not path.name.endswith("_tests.rs")
+                   for line in path.read_text(encoding="utf-8").splitlines()
+                   if re.search(r"\b(delivered|linking)\b", line) and not line.lstrip().startswith("//")]
+        with self.subTest("each statement that names the delivered list or the link"):
+            self.assertEqual(writers, [
+                ("duties.rs", "linking: Option<status::Linking<'l>>,"),
+                ("duties.rs", "delivered: Vec<super::link::Request>,"),
+                ("duties.rs", "linking: None,"),
+                ("duties.rs", "delivered: Vec::with_capacity(super::link::INBOX),"),
+                ("duties_roll.rs", "let mut delivered = std::mem::take(&mut self.delivered);"),
+                ("duties_roll.rs", "for bytes in delivered.drain(..) {"),
+                ("duties_roll.rs", "self.delivered = delivered;"),
+                ("duties_roll.rs", "self.delivered.push(request);"),
+                ("duties_status.rs", "self.linking = Some(Linking {"),
+                ("duties_status.rs",
+                 "recovery: (self.linking.as_ref()).and_then(|linking| linking.linked.recovery),"),
+                ("duties_status.rs", "self.linking.as_mut()?.unpublished.take()"),
+                ("duties_status.rs", "let Some(linking) = self.linking.as_ref() else {"),
+                ("duties_status.rs",
+                 "let (request, delivered) = (&mut self.request, &mut self.delivered);"),
+                ("duties_status.rs", "linking.linked.link.inbox.drain(|message| match message {"),
+                ("duties_status.rs", "if delivered.len() < delivered.capacity() {"),
+                ("duties_status.rs", "delivered.push(bytes);"),
+                ("duties_status.rs", "let Some(linking) = self.linking.as_ref() else {"),
+                ("duties_status.rs",
+                 "if !last && now < linking.status_at && linking.phase == Some(phase) {"),
+                ("duties_status.rs", "let (link, run) = (linking.linked.link, linking.linked.run);"),
+                ("duties_status.rs", "let Some(linking) = self.linking.as_mut() else {"),
+                ("duties_status.rs", "linking.phase = Some(phase);"),
+                ("duties_status.rs", "let period = match linking.linked.status_us {"),
+                ("duties_status.rs", "linking.status_at = now.saturating_add(period);"),
+                ("duties_status.rs", "linking.unpublished = Some(status);")])
         # Every line of code under `host/` that names the flag, whatever its form: a tuple assignment, a
         # `mem::take` or a struct update that lowered it would name it too. Two of the lines write the flag and both
         # raise it; a new line fails here until the runbooks' sentences on the flag are read again.
@@ -7125,9 +7227,17 @@ class Runbooks(unittest.TestCase):
         # `roll_due` reports that the tenure stands at a bound. ROLL-START starts the roll only under a roll cap and
         # a capture policy, and nothing lowers the flag inside a tenure, so for other duties the flag stands and the
         # gate refuses the standby's host for as long. The row says which owner rolls and which does not.
+        # A capture start with no free checkpoint slot and a stage refused for placement raise the flag and leave the
+        # roll unpublished, so the next tenure of an owner with a capture policy reads the flag down beside the same
+        # checkpoint after a roll that ran: the row reads that state as no repair only for an owner with no capture
+        # policy, whose restart leaves the bound and whose next open stops where the suffix reservation is refused.
+        # Step G1 reads the capture count and the tenure ahead of the checkpoint, so it sends only the owner with no
+        # capture policy to the escalation of step G2.
         _, _, means, read, procedure = self.guide_row("RB-route-deploy.md", "handoff-due")
-        for mark in ("a stage refused for placement, or, for duties with no capture policy, a due publication "
-                     "(`stepped` in `host/duties.rs`)",
+        for mark in ("a due handoff or, for duties with no capture policy, a due publication (`stepped` in "
+                     "`host/duties.rs`)",
+                     "a capture start with no free checkpoint slot or a stage refused for placement (`bound_refused` "
+                     "in `host/duties_capture.rs`)",
                      "The flag reports the bound and not a roll to come",
                      "only duties built through both `Duties::capturing` and `Duties::rolling` start that restart by "
                      "themselves (ROLL-START in `host/duties_roll.rs`)",
@@ -7137,6 +7247,29 @@ class Runbooks(unittest.TestCase):
         with self.subTest("the read that tells duties with no capture policy"):
             self.assertIn("`entries.captures.refused`, which reads unavailable for duties with no capture policy "
                           "(`Duties::captures` in `host/duties_capture.rs`)", read)
+        # An entry of a restart that held or of a waiting process reads the count unavailable too, so the phase
+        # is read ahead of it.
+        with self.subTest("the phase is read ahead of the capture count"):
+            self.assertIn("`entries.phase`, then `entries.captures.refused`, which reads unavailable for duties "
+                          "with no capture policy (`Duties::captures` in `host/duties_capture.rs`) and, whatever "
+                          "the duties held, on an entry of phase `held` or `standby` (`VolumeEntry::unobserved` in "
+                          "`failover/report.rs`)", read)
+        # The alarm record holds neither the tenure nor the checkpoint, and the guide names no read of an earlier
+        # report, so the row takes both from the operator's own read while the flag still reads true and marks
+        # the read of the report that fired the alarm as blocked.
+        for mark in ("`entries.tenure` and `entries.checkpoint`, by its `entries.checkpoint.session` and "
+                     "`entries.checkpoint.capture`: record these two from the first report read for the ticket that "
+                     "still reads `entries.roll_due` true",
+                     "step G1 compares a later report with these two",
+                     "The report that fired the alarm holds them too, and its read is `TBD - BLOCKS EXECUTION`",
+                     "the alarm record names the row, the series, the time and the severity and carries neither "
+                     "field (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`)",
+                     "no read this guide names shows a report earlier than the newest one ([reading a host report]"
+                     "(README.md#reading-a-host-report))"):
+            with self.subTest("the reads a later report is compared with", mark=mark):
+                self.assertIn(mark, read)
+        with self.subTest("the row takes no field from a report the operator cannot read"):
+            self.assertNotIn("each from the report that fired the alarm", read)
         for mark in ("An owner whose duties hold a capture policy and a roll cap starts the bound roll itself once "
                      "its local checks hold, which need a named standby",
                      # The roll's local checks need an idle capture pass, and the gate refuses the standby's restart
@@ -7146,13 +7279,44 @@ class Runbooks(unittest.TestCase):
                      "(`owner_ready` in `failover/rollout/gate.rs`",
                      "An owner whose duties hold no capture policy or no roll cap starts no bound roll",
                      "`entries.roll_due` stays true for the rest of the tenure",
-                     "the tenure refuses mutations at the bound and serves hits",
+                     "the tenure serves hits",
+                     "its log refuses a mutation only at its own bound (`record` in `storage/recovery/suffix.rs`)",
+                     "which a tenure flagged by a capture start with no free checkpoint slot or a stage refused for "
+                     "placement may not have reached",
                      "the gate keeps refusing its standby's restart with `roll`",
                      "A restart of an owner with no capture policy lowers the flag and leaves the bound",
-                     "the next tenure reports the flag unavailable until a suffix step samples its log",
+                     "no Publish moved the floor the log's capacity counts from",
+                     "The next tenure's suffix reservation is refused where the ended tenure's reserved end stood "
+                     "less than one reservation step under that capacity, as every due publication leaves it, or "
+                     "where the record's chain is full (`reserve_suffix` in `storage/checkpoint.rs`)",
+                     "The refusal stops that tenure's open (`settle` in `host/duties.rs`)",
+                     "it runs no suffix step, reports the flag unavailable on every report, and its log stays closed "
+                     "and refuses each mutation",
+                     "the gate, which refuses `roll` only on a flag that reads true, holds its standby's restart no "
+                     "longer",
+                     "Where the reservation is admitted, the next tenure reports the flag unavailable until a suffix "
+                     "step samples its log",
                      "its log admits no record past the same bound",
-                     "a flag that clears with no later checkpoint in `entries.checkpoint` shows no repair",
-                     "Only a Publish by a tenure with a capture policy moves the bound",
+                     "So for an owner whose `entries.captures.refused` reads unavailable on an entry that a "
+                     "tenure's duties published, a flag that clears with no later checkpoint in "
+                     "`entries.checkpoint` shows no repair",
+                     "An entry of phase `held` or `standby` reads `entries.roll_due`, `entries.captures.refused` "
+                     "and `entries.checkpoint` unavailable and shows neither a missing capture policy nor a repair",
+                     "step G1 reads the entry's phase first",
+                     "For an owner whose `entries.captures.refused` reads a count, a flag that reads unavailable or "
+                     "false at a later `entries.tenure` shows that a restart ended the tenure the alarm fired for",
+                     "A later checkpoint in `entries.checkpoint` there shows a Publish",
+                     "The same checkpoint shows a restart that published nothing, and by itself no bound left standing",
+                     "the owner's own roll publishes nothing when it starts after a capture start with no free "
+                     "checkpoint slot or a stage refused for placement (`publish` in `roll_start` of "
+                     "`host/duties_roll.rs`)",
+                     "The next tenure's fence ends the quarantine that left the ended tenure no free checkpoint slot "
+                     "(`PossiblyNamed::new` in `storage/checkpoint.rs`), with no Publish",
+                     "a layout below its floor, or a cut of more rows than a slot holds, outlives the restart, and "
+                     "the next tenure's capture that meets it raises that tenure's flag",
+                     "A Publish moves the record's cut, and with it the floor the log's capacity counts from",
+                     "the `publication-stuck` row of [RB-route-recovery](RB-route-recovery.md) reads what the new "
+                     "tenure owes",
                      "No deployed owner is built without a capture policy or a roll cap ([RB-activation]("
                      "RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
                      "))",
@@ -7160,21 +7324,117 @@ class Runbooks(unittest.TestCase):
                      "no report field shows a missing roll cap"):
             with self.subTest("what the operator does", mark=mark):
                 self.assertIn(mark, procedure)
-        for gone in ("The owner starts an eligible bound roll itself", "placement, or a due publication."):
-            with self.subTest("no sentence gives every owner a roll", gone=gone):
+        for gone in ("So for an owner whose `entries.captures.refused` reads unavailable, a flag that clears",
+                     # A held entry holds its recovery part, which the duties report too: the row names the three
+                     # fields step G1 names and no wider set.
+                     "reads each field the duties report unavailable",
+                     "The owner starts an eligible bound roll itself", "placement, or a due publication.",
+                     "bound, so a flag that clears with no later checkpoint",
+                     "Only a Publish by a tenure with a capture policy moves the bound",
+                     "the tenure refuses mutations at the bound and serves hits"):
+            with self.subTest("no sentence gives every owner a roll or reads every cleared flag as no repair",
+                              gone=gone):
                 self.assertNotIn(gone, " ".join((means, procedure)))
         step = STEP_G1.search((ROOT / rd.RUNBOOKS / "RB-route-deploy.md").read_text(encoding="utf-8"))
         cleared = " ".join(STEP_DEVIATION.search(step.group()).group(1).split())
         for mark in ("the field no longer reads it: the condition ended; record it.",
                      "For `handoff-due`, an `entries.roll_due` that no longer reads true does not show by itself "
                      "that the bound ended",
-                     "a restart of an owner with no capture policy lowers the flag and leaves the bound",
-                     "each tenure starts with the flag down (`Duties::new` in `host/duties.rs`) and reports it "
-                     "unavailable until a suffix step samples its log",
-                     "Read `entries.checkpoint`: with no later checkpoint there the cleared flag shows no repair, "
-                     "as the row says; go to step G2."):
+                     "each tenure starts with the flag down (`Duties::new` in `host/duties.rs`), so the flag reads "
+                     "unavailable or false after any restart of the owner",
+                     "Read `entries.phase` first.",
+                     "An entry of phase `held` or `standby` is none that a tenure's duties published",
+                     "the final status of a restart or a bring-up that held (`held_status` and `held_load_status` in "
+                     "`host/recover.rs`) and the status of a waiting process (`standing` in `host/recover.rs`) are "
+                     "each built on `VolumeEntry::unobserved` (`failover/report.rs`)",
+                     "so `entries.roll_due`, `entries.captures.refused` and `entries.checkpoint` read unavailable "
+                     "there whatever the ended tenure's duties held",
+                     "a held restart's `entries.tenure` can equal the earlier tenure's",
+                     "Such an entry shows neither a missing capture policy nor a repair.",
+                     "Phase `held` or `parked`: the reconciler reads an owner's entry of that phase as class "
+                     "`blocked` (`entry_class` in `failover/report/status/build.rs`)",
+                     "record it and open [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for "
+                     "the shard, whose steps 2 and 3 read the hold by `entries.recovery` and `entries.metadata`",
+                     "Phase `standby`: this host's process waits and holds no tenure of the shard",
+                     "record the entry, read whether a fresh report holds an entry of the shard that reads "
+                     "`entries.serving` `serving`, as the `exit-stuck` row does, and escalate to "
+                     "`{escalation_owner}` when none does.",
+                     "Phase `starting`: read the next report.",
+                     "The readings below are of an entry that a tenure's duties published, of phase `recovering`, "
+                     "`serving`, `withdrawn` or `closing` (`publish` in `host/duties_status.rs`).",
+                     "Read `entries.captures.refused`, `entries.tenure` and `entries.checkpoint` on the report, and "
+                     "compare the last two with those recorded from the first report read for the ticket that still "
+                     "read the flag true, as the row's \"Read first\" says",
+                     "No such record, as where the flag had cleared by the first read: the comparison is `TBD - "
+                     "BLOCKS EXECUTION`.",
+                     "The alarm record names the row, the series, the time and the severity and carries neither "
+                     "field (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`)",
+                     "no read this guide names shows a report earlier than the newest one",
+                     "Record the alarm record and that the report that fired the alarm was not read.",
+                     "`entries.captures.refused` unavailable on the report: go to step G2, since the row names such "
+                     "an owner in the escalation whatever its checkpoint reads.",
+                     "A count: record the report in the place of the missing one, then read `entries.roll_due` on "
+                     "the next reports and the `publication-stuck` row of [RB-route-recovery](RB-route-recovery.md) "
+                     "for what the tenure owes.",
+                     "a later checkpoint reads a higher `entries.checkpoint.session`, or the same session with a "
+                     "higher `entries.checkpoint.capture`",
+                     "`entries.captures.refused` unavailable: the owner holds no capture policy, and a restart of "
+                     "such an owner lowers the flag and leaves the bound",
+                     "with no later checkpoint the cleared flag shows no repair, as the row says; go to step G2.",
+                     "`entries.captures.refused` a count at a later `entries.tenure`: a restart ended the tenure "
+                     "the alarm fired for",
+                     "A later checkpoint shows a Publish by the tenure whose `g * 2^32 + a` reads in "
+                     "`entries.checkpoint.session`, for the `g` and the `a` of an `entries.tenure`.",
+                     "The ended tenure's shows that the ended tenure published after the recorded report, as its "
+                     "roll does where it publishes.",
+                     "A later tenure's shows a capture of that tenure: the report holds one checkpoint, the one the "
+                     "shard record names, so it then shows nothing on whether the ended tenure's roll published.",
+                     "The same checkpoint shows a restart that published nothing, as the owner's roll does after a "
+                     "capture start with no free checkpoint slot or a stage refused for placement (`bound_refused` "
+                     "in `host/duties_capture.rs`, `publish` in `roll_start` of `host/duties_roll.rs`)",
+                     "that is no failed roll and by itself no bound left standing",
+                     "Either way the condition ended for the tenure the alarm fired for: record both reports",
+                     "read the new tenure's `entries.roll_due` on its next reports and the `publication-stuck` row "
+                     "of [RB-route-recovery](RB-route-recovery.md) for what that tenure owes",
+                     "`entries.captures.refused` a count at the same `entries.tenure`: read the next report."):
             with self.subTest("step G1 reads a flag that cleared", mark=mark):
                 self.assertIn(mark, cleared)
+        for gone in ("Read `entries.checkpoint`: with no later checkpoint there the cleared flag shows no repair",
+                     "and reports it unavailable until a suffix step samples its log"):
+            with self.subTest("the step reads no cleared flag as no repair before it reads the capture count",
+                              gone=gone):
+                self.assertNotIn(gone, cleared)
+        # A later checkpoint is the capturing tenure's, which the session names: the new tenure's own capture is
+        # no Publish of the ended tenure's roll. And the compared report is one the operator read.
+        for gone in ("the ended tenure's after a roll that published",
+                     "with those of the report that fired the alarm"):
+            with self.subTest("the step gives no Publish to a tenure the session does not name, and compares no "
+                              "report the operator cannot read", gone=gone):
+                self.assertNotIn(gone, cleared)
+        with self.subTest("the phase is read ahead of each reading of the capture count"):
+            self.assertEqual(lacking(cleared, ("Read `entries.phase` first.",
+                                               "Phase `held` or `parked`:",
+                                               "Phase `standby`:",
+                                               "The readings below are of an entry that a tenure's duties published",
+                                               "Read `entries.captures.refused`, `entries.tenure` and",
+                                               "`entries.captures.refused` unavailable on the report: go to step G2",
+                                               "`entries.captures.refused` unavailable: the owner holds no capture")),
+                             [])
+        with self.subTest("the missing record is read ahead of the comparison's branches"):
+            self.assertEqual(lacking(cleared, ("those recorded from the first report read for the ticket",
+                                               "No such record, as where the flag had cleared by the first read",
+                                               "`entries.captures.refused` unavailable on the report: go to step G2",
+                                               "A count: record the report in the place of the missing one",
+                                               "`entries.captures.refused` unavailable: the owner holds no capture",
+                                               "The ended tenure's shows that the ended tenure published",
+                                               "A later tenure's shows a capture of that tenure",
+                                               "The same checkpoint shows a restart that published nothing")), [])
+        with self.subTest("the capture count and the tenure are read ahead of the checkpoint's verdict"):
+            self.assertEqual(lacking(cleared, ("Read `entries.captures.refused`, `entries.tenure` and",
+                                               "`entries.captures.refused` unavailable:",
+                                               "the cleared flag shows no repair",
+                                               "`entries.captures.refused` a count at a later `entries.tenure`:",
+                                               "The same checkpoint shows a restart that published nothing")), [])
         with self.subTest("the step of RB-activation the row links"):
             self.assertIn("step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake",
                           rd.anchors((ROOT / rd.RUNBOOKS / "RB-activation.md").read_text(encoding="utf-8")))
@@ -7189,16 +7449,154 @@ class Runbooks(unittest.TestCase):
                            ("host/duties_status.rs",
                             "roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),"),
                            ("net/owner.rs", "captures: observed.captures,"),
+                           ("net/owner.rs", "checkpoint: recorded.named_since.map(|(checkpoint, _)| checkpoint),"),
+                           ("host/duties_capture.rs", "self.roll_unpublished |= bound;"),
+                           ("host/duties_capture.rs", "session: owner.tenure().get(),"),
+                           ("storage/recovery/session.rs",
+                            "session_of(self.generation.get() as u32, self.epoch.get())"),
+                           ("net/owner_view.rs",
+                            "self.named_since = record.checkpoint.map(|checkpoint| match self.named_since {"),
+                           ("failover/report/alarm_tests/mod.rs",
+                            'format!("{host}/{}/{}", entry["shard"], entry["volume"]),'),
+                           ("host/agent.rs", "phase: Some(status.phase),"),
+                           ("failover/report/status/build.rs",
+                            "if matches!(entry.phase, Some(Phase::Held | Phase::Parked))"),
+                           ("host/duties_roll.rs", "let publish = !self.roll_unpublished && !self.open_again;"),
+                           ("failover/planned/machine.rs",
+                            "ExitKind::Roll { publish: false } => self.stop_mutations(),"),
+                           ("host/duties.rs",
+                            "if self.open != Open::Opened || self.lane.outstanding() > 0 || now < self.step_at {"),
+                           ("storage/recovery/suffix.rs", "self.reserved >= self.capacity"),
+                           ("storage/volume/placement.rs",
+                            "layout.check_floor().map_err(PlacementRefusal::Layout)?;"),
+                           ("storage/volume/placement.rs", "if entries > u64::from(layout.entries) {"),
+                           ("storage/checkpoint.rs", "cut: cut.cut(),"),
                            ("failover/rollout/gate.rs",
                             "if entry.roll_due == Some(true) || entry.roll_active == Some(true) {")):
             with self.subTest("the code the row is written from", path=path, code=code):
                 self.assertIn(code, (source / path).read_text(encoding="utf-8"))
+        # The stopped open of a tenure with no capture policy, the quarantine a tenure starts without, the bounds a
+        # record is refused at and the two refusals that leave a roll unpublished, each in its own function.
+        duties = (source / "host/duties.rs").read_text(encoding="utf-8")
+        named = (source / "storage/checkpoint.rs").read_text(encoding="utf-8")
+        log = (source / "storage/recovery/suffix.rs").read_text(encoding="utf-8")
+        capture = (source / "host/duties_capture.rs").read_text(encoding="utf-8")
+        for name, body, marks in (
+                ("a refused reservation stops the open of duties that cannot publish",
+                 duties.partition("    fn settle(")[2].partition("\n    #[inline(never)]\n")[0],
+                 ("Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {",
+                  "| WriteRefused::Chain\n", ") => self.open = Open::Stopped,", "fn reopens(&self) -> bool {",
+                  "        self.capture.is_some()\n    }")),
+                ("a reservation past the capacity over the floor is refused",
+                 named.partition("pub fn reserve_suffix<")[2].partition("\npub fn certify<")[0],
+                 ("let (session, floor) = (possible.tenure.1, suffix_floor(read.value()));",
+                  "(last.end <= floor.min(last.start).saturating_add(region)).then_some(())")),
+                ("the open reserves one step from the end of the last suffix",
+                 named.partition("pub fn open_suffix<")[2].partition("\npub struct SuffixDue")[0],
+                 ("let start = suffix_start(read.value());",
+                  "end: start.saturating_add(bounds.step).min(super::LSN_LIMIT + 1),",
+                  "read = reserve_suffix(client, possible, (&read, own), suffix)?;")),
+                ("a tenure starts with no slot quarantined",
+                 named.partition("    pub fn new(tenure: (Shard, u64), layout: Layout, named: ")[2].partition("\n    }\n")[0],
+                 ("quarantined: Vec::new(),",)),
+                ("the log refuses a record at its bounds",
+                 log.partition("    pub fn record(")[2].partition("\n    fn collect(")[0],
+                 ("let (limits, j) = self.open.ok_or(SuffixRefusal::Closed)?;",
+                  "return Err(SuffixRefusal::Exhausted);", "return Err(SuffixRefusal::Capacity);",
+                  "return Err(SuffixRefusal::Reserved);")),
+                ("a start with no free slot leaves the roll unpublished",
+                 capture.partition("    fn start<")[2].partition("\n    fn bound_refused(")[0],
+                 ("let slot = refusal == CaptureError::NoFreeCheckpointSlot;", "self.bound_refused(None, slot);")),
+                ("a stage refused for placement leaves the roll unpublished",
+                 capture.partition("    pub(super) fn stage_refused(")[2].partition("\n    }\n")[0],
+                 ("let placement = matches!(refusal, StageRefusal::Reserve(ReserveRefusal::Placement(_)));",
+                  "self.bound_refused(Some(counter), placement);"))):
+            with self.subTest("the code the row's readings are written from", name=name):
+                self.assertEqual(lacking(body, marks), [])
+        # The entries a serving tenure's duties do not publish. `unobserved` leaves each field the duties report
+        # unavailable, the three statuses of a held restart, a held bring-up and a waiting process are built on
+        # it, and the duties publish under four other phases.
+        report = (source / "failover/report.rs").read_text(encoding="utf-8")
+        recover = (source / "host/recover.rs").read_text(encoding="utf-8")
+        status = (source / "host/duties_status.rs").read_text(encoding="utf-8")
+        built = "..VolumeEntry::unobserved(holder.volume, shard)"
+        for name, body, marks in (
+                ("an unobserved entry reads the duties' fields unavailable",
+                 report.partition("    pub fn unobserved(volume: VolumeId, shard: Shard) -> Self {")[2]
+                 .partition("\n    }\n")[0],
+                 ("checkpoint: None,", "captures: Captures {\n                refused: None,", "phase: None,",
+                  "roll_due: None,")),
+                ("a waiting process's entry is built on it",
+                 recover.partition("pub(crate) fn standing(")[2].partition("\n}\n")[0],
+                 (built, "..Status::idle(shard, holder.volume, run, Phase::Standby)")),
+                ("a held restart's entry is built on it, with its recovery part",
+                 recover.partition("pub fn held_status(")[2].partition("\n}\n")[0],
+                 ("phase: Some(Phase::Held),", "recovery: recovery.recovery(now_us),", built,
+                  "..Status::idle(shard, holder.volume, run, Phase::Held)")),
+                ("a held bring-up's entry is built on it, with its recovery part",
+                 recover.partition("pub fn held_load_status(")[2].partition("\n}\n")[0],
+                 ("phase: Some(Phase::Held),", "recovery: recovery.recovery(now_us),", built,
+                  "..Status::idle(shard, holder.volume, run, Phase::Held)")),
+                ("the duties publish under four phases",
+                 status.partition("pub(super) fn publish<")[2].partition("\n    }\n")[0],
+                 ("State::PreBoundary | State::Recovering => Phase::Recovering,",
+                  "State::Serving => Phase::Serving,", "State::Withdrawn => Phase::Withdrawn,",
+                  "State::Closed => Phase::Closing,", "entry: owner.report_entry_at(authority, now, &observed),"))):
+            with self.subTest("the code the phase read is written from", name=name):
+                self.assertEqual(lacking(body, marks), [])
+        # Every line of code under `host/` that builds a status or an entry of phase held or standby: a fourth
+        # builder, which might carry the duties' fields, fails here until step G1's phase read is read again.
+        phased = [(path.name, line.strip()) for path in sorted((source / "host").glob("*.rs"))
+                  if not path.name.endswith("_tests.rs")
+                  for line in path.read_text(encoding="utf-8").splitlines()
+                  if re.search(r"Phase::(Held|Standby)\b", line) and re.search(r"Status::idle\(|phase: ", line)
+                  and not line.lstrip().startswith("//")]
+        with self.subTest("each statement that builds a status or an entry of phase held or standby"):
+            self.assertEqual(phased, [
+                ("recover.rs", "..Status::idle(shard, holder.volume, run, Phase::Standby)"),
+                ("recover.rs", "phase: Some(Phase::Held),"),
+                ("recover.rs", "..Status::idle(shard, holder.volume, run, Phase::Held)"),
+                ("recover.rs", "phase: Some(Phase::Held),"),
+                ("recover.rs", "..Status::idle(shard, holder.volume, run, Phase::Held)")])
+        with self.subTest("the step of RB-blocker the phase read opens"):
+            self.assertIn("step-1-find-the-blocked-shard",
+                          rd.anchors((ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8")))
+        with self.subTest("the read of the `exit-stuck` row the phase read names"):
+            self.assertIn("holds an entry of the shard that reads `entries.serving` `serving`",
+                          self.guide_row("RB-route-deploy.md", "exit-stuck")[3])
+        # A firing holds the row, the series, the time and the severity: neither the tenure nor the checkpoint of
+        # the report that fired. The README's host-report read names one viewer, still blocked, and no earlier
+        # report.
+        fired = re.search(r"^pub\(crate\) struct Fired \{\n(.*?)^\}", committed(FIRED), re.M | re.S)
+        assert fired is not None
+        with self.subTest("a firing carries neither the tenure nor the checkpoint"):
+            self.assertEqual(re.findall(r"^\s*pub\(crate\) (\w+):", fired.group(1), re.M),
+                             ["row", "series", "at_us", "severity"])
+        reading = committed(f"{rd.RUNBOOKS}README.md").partition("### Reading a host report\n")[2]
+        reading = " ".join(reading.partition("\n### ")[0].split())
+        with self.subTest("the host-report read names one blocked viewer and no earlier report"):
+            self.assertIn("The tool that shows an operator a host report: `TBD - BLOCKS EXECUTION` "
+                          "(`{report_viewer}`).", reading)
+            self.assertEqual([word for word in ("earlier", "histor", "previous", "retain")
+                              if word in reading], [])
         contract = json.loads((source / "failover/report/contract.json").read_text(encoding="utf-8"))
         with self.subTest("the report's fields the row reads"):
             self.assertEqual(sorted(field for field in contract["units"] if "roll" in field),
                              ["entries.roll_active", "entries.roll_due"])
             self.assertIn("entries.captures.refused", contract["nullable"])
-            self.assertIn("entries.checkpoint", contract["units"])
+            self.assertIn("entries.tenure", contract["nullable"])
+            for field in ("entries.checkpoint", "entries.checkpoint.session", "entries.checkpoint.capture",
+                          "entries.tenure.g", "entries.tenure.a"):
+                self.assertIn(field, contract["units"])
+        with self.subTest("the phases an entry reads, and the tenure a held restart's entry can repeat"):
+            self.assertEqual(contract["labels"]["phase"], ["starting", "recovering", "held", "standby", "serving",
+                                                           "withdrawn", "closing", "parked"])
+            self.assertIn("can equal the tenure of the earlier session whose bump set E",
+                          contract["units"]["entries.tenure.a"])
+        with self.subTest("the session a checkpoint names is its capturing tenure's"):
+            self.assertEqual(contract["units"]["entries.checkpoint.session"], "capturing session (g * 2^32 + a)")
+            self.assertEqual(contract["units"]["entries.checkpoint.capture"],
+                             "capture number within the capturing session")
 
     def test_a_committed_handoff_runbook_reads_handoff_due_as_a_bound_and_gives_no_owner_a_roll_it_starts_not(self):
         # The header's entry points tell the planned handoff from the bound the deploy row `handoff-due` reads.
