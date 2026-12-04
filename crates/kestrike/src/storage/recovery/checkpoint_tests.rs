@@ -2728,7 +2728,10 @@ pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
 /// Asserts that `units` report the content damage of unit [`DAMAGED`] alone and load warm exactly the entries of the
 /// intact unit: a routed row of the damaged unit would add its entry or refuse the load for the slot it shares.
 fn assert_adds_no_row(units: &[Box<[u8; UNIT_LEN]>], case: &str) {
-    let slot = decode(units, 0..units.len()).finish();
+    adds_no_row(decode(units, 0..units.len()).finish(), case);
+}
+
+fn adds_no_row(slot: SlotLoad, case: &str) {
     let load = slot.load();
     let unit = DAMAGED as u32;
     let Some(damage) = slot.damage else {
@@ -2813,6 +2816,24 @@ fn a_unit_with_a_nonzero_byte_after_its_rows_adds_no_row() {
     assert_adds_no_row(&units, "the last byte of the payload");
     let units = resealed(|payload| *payload.last_mut().unwrap() = 0x80);
     assert_adds_no_row(&units, "the high bit of the last byte of the payload");
+}
+
+#[test]
+fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
+    let window = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::new(units.len(), 4);
+        fed.land_window(0, units);
+        fed.finish()
+    };
+    let intact = whole(window(&resealed(|_| ())));
+    let cold = super::GuardedLoad::Cold {
+        entries: canonical(two_full_units()),
+        refusal: super::LoadRefusal::Slot,
+    };
+    assert_eq!(intact, cold, "both intact units in one window");
+    let units = resealed(|payload| payload[8 + (ROWS - 1) * ROW_LEN + 74] = 1);
+    assert_adds_no_row(&units, "each unit in a window of its own");
+    adds_no_row(window(&units), "both units in one window");
 }
 
 /// Members with every field varied and one to five extents, then one member of `large` extents.

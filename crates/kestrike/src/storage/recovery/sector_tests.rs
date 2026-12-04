@@ -222,15 +222,11 @@ fn unit_collision() -> Result<(), String> {
     let torn = landing(high);
     assert!(torn != new[1][..] && torn != older(high)[1][..]);
     assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
-    let read = |unit: &[u8]| {
-        let mut fed = Fed::of_sectored(2, 6);
-        fed.land(0, &new[0][..]);
-        fed.land(1, unit);
-        let slot = fed.finish();
-        (slot.damage.clone().map(|damage| damage.first), slot.load())
-    };
-    assert_eq!(read(&new[1][..]), (None, GuardedLoad::Warm(entries)));
-    match read(&torn) {
+    assert_eq!(
+        unit_load(&new[0][..], &new[1][..]),
+        (None, GuardedLoad::Warm(entries))
+    );
+    match unit_load(&new[0][..], &torn) {
         (Some(UnitDamage::Chunk { unit: 1 }), GuardedLoad::Warm(kept)) if kept.is_empty() => Ok(()),
         other => Err(format!(
             "a whole-sector mix of two checkpoint units was read: {other:?}"
@@ -1155,6 +1151,34 @@ fn a_slice_shorter_than_the_head_reads_invalid_through_the_sealed_opener_at_ever
             "a 4096-byte block under a unit of {unit}"
         );
     }
+}
+
+/// With the root magic and version 1, `open_sectored` returns `Invalid` at 144 to 151 bytes, where the 8-byte trailer
+/// overlaps the 144-byte head.
+#[test]
+fn a_block_of_144_to_151_bytes_with_the_root_magic_and_another_version_reads_invalid_through_the_sealed_opener()
+ {
+    use super::block::{HEAD, MAGIC, Role, TRAILER, open_sectored};
+    let crc = Crc32c::detect();
+    let read = |len: usize| {
+        let mut block = vec![0; len];
+        block[..8].copy_from_slice(&MAGIC);
+        block[8..10].copy_from_slice(&1u16.to_le_bytes());
+        block[10] = Role::Root as u8;
+        let layout = Layout {
+            unit: len as u32,
+            metadata_units: LAYOUT.metadata_units,
+        };
+        open_sectored(crc, layout, &block, Role::Root, 0)
+    };
+    for len in HEAD..HEAD + TRAILER {
+        assert_eq!(read(len), Err(Undecodable::Invalid), "a {len}-byte block");
+    }
+    assert_eq!(
+        read(HEAD + TRAILER),
+        Err(Undecodable::Unsupported { version: 1 }),
+        "a 152-byte block"
+    );
 }
 
 #[test]
