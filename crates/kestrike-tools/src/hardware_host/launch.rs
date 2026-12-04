@@ -67,8 +67,11 @@ pub fn git_revision(top: &Path, environ: &Environ) -> Result<String, RevisionErr
 }
 
 /// `git_revision_until` reads the revision as [`git_revision`] does and calls `raised` on every
-/// turn of its wait, including the turn that observes `git`'s exit and the end of both streams, so
-/// an error from `raised` takes precedence over a completed read. When `raised` returns an error,
+/// turn of its wait. Each turn first samples whether `git` has exited and both streams have ended,
+/// then calls `raised`, and returns the read only where that sample was complete. An error from
+/// `raised` therefore takes precedence over a completed read whenever the signal was recorded
+/// before the wait observed the completion; a signal recorded after the last call of `raised` is
+/// left for the caller's next read of its record. When `raised` returns an error,
 /// `git_revision_until` sends SIGKILL to a `git` it has not reaped, waits for that exit with no
 /// bound whether or not the kill succeeded, and returns the error. The two reader threads then end
 /// when their streams end, which a descendant of `git` that holds a stream can delay. A failed
@@ -118,6 +121,7 @@ pub fn git_revision_until<E>(
                 Err(error) => return Ok(Err(RevisionError::Start(error))),
             }
         }
+        let completed = exited.filter(|_| out.is_finished() && err.is_finished());
         if let Err(stop) = raised() {
             if exited.is_none() {
                 let _ = child.kill();
@@ -125,10 +129,7 @@ pub fn git_revision_until<E>(
             }
             return Err(stop);
         }
-        if let Some(status) = exited
-            && out.is_finished()
-            && err.is_finished()
-        {
+        if let Some(status) = completed {
             break status;
         }
         thread::sleep(pause);

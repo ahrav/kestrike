@@ -6,6 +6,8 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{RevisionError, git_revision, git_revision_until, mappings_facts};
 use crate::environ::Environ;
@@ -551,34 +553,67 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
     );
 }
 
+/// The stand-in leaves a descendant that holds both streams until the release file exists, so
+/// neither reader can end before the check writes that file. The check first sees `git`'s process
+/// record gone on one turn and writes the file on its next call, a turn behind the reap on which
+/// both streams are still open. The wait runs on a thread named `WAITER`, and the two reader
+/// threads inherit that name. The releasing call returns only when no other thread carries the
+/// name, so both readers have ended before the next turn starts, and that turn's call raises the
+/// signal.
 #[test]
 fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+    const WAITER: &str = "last-turn-wait";
     let scratch = Scratch::new("launch-last-turn");
     let body = format!(
-        "state=\"${{0%/*}}/..\"; printf '%s\\n' \"$$\" > \"$state/pid\"; {WAITS}; \
+        "state=\"${{0%/*}}/..\"; ({WAITS}) & printf '%s\\n' \"$$\" > \"$state/pid\"; \
          printf 'abc123\\n'"
     );
     let ends = stand_in(&scratch, "ends", &body);
-    let zombie = |pid: &str| {
-        fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"))
-            .is_ok_and(|stat| stat.contains(") Z "))
+    let reaped =
+        || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
+    let named = || {
+        fs::read_dir("/proc/self/task")
+            .expect("the process lists its threads")
+            .filter_map(Result::ok)
+            .filter(|task| {
+                fs::read_to_string(task.path().join("comm"))
+                    .is_ok_and(|name| name.trim_end() == WAITER)
+            })
+            .count()
     };
-    let mut ended = false;
-    let found = git_revision_until(Path::new("/top"), &ends, || {
-        if ended {
-            return Err(15);
-        }
-        if let Some(pid) = whole(&scratch, "pid") {
-            fs::write(scratch.0.join("release"), b"").expect("the release file is written");
-            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !zombie(&pid) && std::time::Instant::now() < limit {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+    let (mut behind, mut gated, mut complete) = (0, 0, false);
+    let wait = || {
+        git_revision_until(Path::new("/top"), &ends, || {
+            if complete {
+                return Err(15);
             }
-            assert!(zombie(&pid), "git {pid:?} ended and stands unreaped");
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            ended = true;
-        }
-        Ok(())
+            if reaped() {
+                behind += 1;
+            }
+            if behind == 2 {
+                gated = named();
+                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+                let limit = Instant::now() + Duration::from_secs(20);
+                while named() > 1 && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(named(), 1, "both reader threads have ended");
+                complete = true;
+            }
+            Ok(())
+        })
+    };
+    let found = thread::scope(|scope| {
+        thread::Builder::new()
+            .name(WAITER.into())
+            .spawn_scoped(scope, wait)
+            .expect("the waiting thread starts")
+            .join()
+            .expect("the wait returns")
     });
+    assert_eq!(
+        gated, 3,
+        "the waiter and its two readers stood behind the gate a turn behind the reap"
+    );
     assert!(matches!(found, Err(15)), "{found:?}");
 }

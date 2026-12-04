@@ -808,6 +808,9 @@ fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
 }
 
+/// The read runs on a worker, and the test waits up to 20 seconds for its result, so an open that
+/// waits for a writer fails the case. The test's thread holds the FIFO's read end until it has read
+/// the queued bytes back.
 #[test]
 fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
     let scratch = Scratch::new("fis-receipt-queued");
@@ -820,8 +823,21 @@ fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
         .expect("the writer opens");
     io::Write::write_all(&mut writer, receipt).expect("the bytes are queued");
     drop(writer);
-    let name = Text::from_os(path.as_os_str());
-    assert!(read_receipt(Some(&name), close).is_none());
+    let (sent, done) = mpsc::channel();
+    let reader = {
+        let path = path.clone();
+        thread::spawn(move || {
+            let name = Text::from_os(path.as_os_str());
+            let _ = sent.send(read_receipt(Some(&name), close).is_none());
+        })
+    };
+    let found = done.recv_timeout(Duration::from_secs(20));
+    if found.is_err() {
+        release(&path, &reader);
+    }
+    let refused = found.expect("the read returns within its deadline");
+    reader.join().expect("the reader returns");
+    assert!(refused, "the FIFO reads as no receipt");
     let mut queued = Vec::new();
     io::Read::read_to_end(&mut &holder, &mut queued).expect("the holder reads the queue");
     assert_eq!(
