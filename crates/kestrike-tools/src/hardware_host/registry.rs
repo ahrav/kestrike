@@ -1,5 +1,14 @@
 //! One Python child checks the hardware lane's registry rows against a manifest's profiles. The child
-//! runs the checkout's `scripts/hardware-lane.py` with the caller's authority.
+//! loads `scripts/hardware-lane.py`.
+//!
+//! The child runs in `root` and takes `root` joined with `scripts/hardware-lane.py` as its argument,
+//! so a caller of `registry_rows` passes an absolute `root`; `registry_rows_recorded` resolves its
+//! `root` against the caller's working directory. The call is
+//! the child's one waiter: until the child is reaped, its caller keeps SIGCHLD at its default
+//! disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases, and keeps SIGPIPE ignored
+//! while the profiles are written. `profiles` nests at most [`json::MAX_DEPTH`] levels deep:
+//! [`json::text`] recurses once for each level. The child runs the checkout's own lane file with the
+//! caller's authority.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
