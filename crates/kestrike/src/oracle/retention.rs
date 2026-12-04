@@ -603,22 +603,36 @@ impl Member<'_> {
         hit.acquired_key() == self.entry.key() && hit.label == self.entry.label
     }
 
-    /// Whether `activation`'s tenure holds the member behind the drop
-    /// before a bound. A live publication of the member holds it when the
-    /// publication may take hold in that tenure, above the dropping tenure,
-    /// `later` is false for it, and every live hit of the member responds
-    /// after the publication's invocation. A restore of the member from
-    /// `activation`'s cut, tagged with that tenure and responding before
-    /// `until`, holds it when the cut's capture of the member responded
-    /// before the drop or satisfies [`Member::carried`].
+    /// [`Member::held_while`] with every publication and restore counted.
     fn held(&self, activation: &Activation, later: &dyn Fn(&Row) -> bool, until: u32) -> bool {
+        self.held_while(activation, later, until, &|_| true)
+    }
+
+    fn used(&self, row: &Row) -> bool {
+        match row.kind {
+            ActionKind::Lookup => {
+                matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)) && self.names_hit(row)
+            }
+            ActionKind::Restore
+            | ActionKind::Expire
+            | ActionKind::Evict
+            | ActionKind::VisibilityEnded => row.records_event() && self.names(row),
+            _ => false,
+        }
+    }
+
+    fn held_while(
+        &self,
+        activation: &Activation,
+        later: &dyn Fn(&Row) -> bool,
+        until: u32,
+        kept: &dyn Fn(&Row) -> bool,
+    ) -> bool {
         let tenure = activation.tenure;
         let served = |publication: &Row| {
-            self.live.iter().any(|hit| {
-                hit.kind == ActionKind::Lookup
-                    && hit.outcome == Some(Outcome::Hit)
-                    && self.names_hit(hit)
-                    && hit.interval().1 < publication.interval().0
+            self.live.iter().any(|used| {
+                self.used(used)
+                    && (used.interval().1 < publication.interval().0 || self.log.tag(used) < tenure)
             })
         };
         let published = self.live.iter().any(|publication| {
@@ -626,6 +640,7 @@ impl Member<'_> {
                 && self.names(publication)
                 && !served(publication)
                 && !later(publication)
+                && kept(publication)
                 && segments(self.live, publication, self.log)
                     .is_some_and(|(low, high)| high > self.dropper && low == tenure)
         });
@@ -639,6 +654,8 @@ impl Member<'_> {
             from_cut(&restore, ActionKind::Restore)
                 && self.log.tag(restore) == tenure
                 && restore.interval().1 < until
+                && !later(restore)
+                && kept(restore)
         });
         let captured = self.rows.iter().any(|capture| {
             from_cut(&capture, ActionKind::Captured)
@@ -653,15 +670,28 @@ impl Member<'_> {
     /// each publication against the capture's response.
     fn carried(&self, capture: &Row) -> bool {
         let tenure = self.log.tag(capture);
-        let until = capture.interval().1;
+        let (invoked, until) = capture.interval();
+        let kept = |hold: &Row| {
+            !self.live.iter().any(|removal| {
+                matches!(
+                    removal.kind,
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+                ) && removal.records_event()
+                    && self.names(removal)
+                    && self.log.tag(removal) == tenure
+                    && removal.interval().1 < invoked
+                    && removal.interval().1 >= hold.interval().0
+            })
+        };
         self.log.activations().iter().any(|recorder| {
             recorder.tenure == tenure
                 && recorder.at > self.dropped
                 && recorder.at.0 < until
-                && self.held(
+                && self.held_while(
                     recorder,
                     &|publication| until < publication.interval().0,
                     until,
+                    &kept,
                 )
         })
     }
@@ -712,7 +742,7 @@ fn revived(
                     dropper: dropped.tenure,
                     dropped: at,
                 };
-                member.names_hit(hit) && !member.held(activation, &later, hit.interval().0)
+                member.names_hit(hit) && !member.held(activation, &later, hit.interval().1)
             })
     })?;
     Some(fail(hit.op, REVIVED))

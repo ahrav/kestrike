@@ -357,6 +357,12 @@ impl Script {
         self.instant(Self::row(op, ActionKind::Evict, key, Some(label)));
     }
 
+    /// `begin_evict` records the invocation now. Closing the returned `Open` records the response.
+    pub(crate) fn begin_evict(&mut self, key: KeyId, label: Label) -> Open {
+        let op = self.fresh();
+        self.open(op, ActionKind::Evict, key, Some(label))
+    }
+
     pub(crate) fn begin_invalidate(&mut self, key: KeyId) -> Open {
         let op = self.fresh();
         self.open(op, ActionKind::Invalidate, key, None)

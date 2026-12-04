@@ -730,6 +730,106 @@ fn a_publication_of_the_hits_tenure_explains_the_hit_only_in_a_legal_order_befor
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Earlier {
+    Expired,
+    Evicted,
+    Expiry,
+    Ended,
+    UninformedEviction,
+    Restored,
+    OverlappingHit,
+}
+
+fn retried_behind(earlier: Earlier) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let dated = matches!(earlier, Earlier::Expired | Earlier::Expiry);
+    let (dropper, cold) = match earlier {
+        Earlier::Restored => (T1_SECOND, T1_THIRD),
+        _ => (T1, T1_SECOND),
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, dated.then_some(1));
+    s.close_custody(first, timed_out);
+    let mut early = None;
+    match earlier {
+        Earlier::Expired => {
+            s.lookup(K, Outcome::Expired, Some(A));
+        }
+        Earlier::Evicted => s.evict(K, A),
+        Earlier::Expiry => s.expire(K, A, 1),
+        Earlier::Ended => s.ended(K, A, VisibilityCause::Eviction),
+        Earlier::UninformedEviction => {
+            s.without_information_next();
+            s.evict(K, A);
+        }
+        Earlier::Restored => {
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+        }
+        Earlier::OverlappingHit => early = Some(s.begin_lookup(K, ClockSample::Seconds(1))),
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(dropper), Some(CUT));
+    s.dropped(RECOVERED, (dropper, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(cold), None);
+    let second = s.begin_publish(K, A, BODY, None);
+    if let Some(early) = early {
+        let early = s.end_lookup(early, HIT, Some(A));
+        s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
+    s.close_custody(second, timed_out);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_use_of_the_member_ahead_of_the_retry_leaves_the_cold_hit_unexplained() {
+    let mut explained = Vec::new();
+    for earlier in [
+        Earlier::Expired,
+        Earlier::Evicted,
+        Earlier::Expiry,
+        Earlier::Ended,
+        Earlier::Restored,
+        Earlier::OverlappingHit,
+    ] {
+        let (served, hit) = retried_behind(earlier);
+        let retry = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let used = (served.rows().iter())
+            .find(|row| match earlier {
+                Earlier::Expired => row.outcome == Some(Outcome::Expired),
+                Earlier::Evicted => row.kind == ActionKind::Evict,
+                Earlier::Expiry => row.kind == ActionKind::Expire,
+                Earlier::Ended => row.kind == ActionKind::VisibilityEnded,
+                Earlier::Restored => row.kind == ActionKind::Restore,
+                _ => row.kind == ActionKind::Lookup && row.op != hit,
+            })
+            .expect("the earlier use");
+        assert!(
+            !used.evidence.is_recovery() && used.records_event(),
+            "{earlier:?}"
+        );
+        match earlier {
+            Earlier::OverlappingHit => {
+                assert!(used.invoked < retry.invoked && used.responded > retry.invoked);
+                assert_eq!(used.outcome, Some(Outcome::Hit));
+            }
+            _ => assert!(used.responded < retry.invoked, "{earlier:?}"),
+        }
+        if !revived_at(&served, hit) {
+            explained.push(format!("{earlier:?}: {:?}", check(&served)));
+        }
+    }
+    assert!(explained.is_empty(), "{explained:#?}");
+    let uninformed = check(&retried_behind(Earlier::UninformedEviction).0);
+    assert!(matches!(uninformed, Verdict::Pass(_)), "{uninformed:?}");
+}
+
 /// A live publication of `A` in the cold tenure explains the cold hit on `(K, A)`. The same fill and publication
 /// recorded under one abstract hypothesis is recovery evidence, and the hit fails as a revived exclusion.
 #[test]
@@ -844,22 +944,47 @@ enum Shape {
     EarlierCapture,
     /// `EarlierCapture` with the restore behind the hit's response.
     RestoredBehindTheHit,
+    RestoredInsideTheHit,
     /// `EarlierCapture` up to the restore in `T1_SECOND`, where `THIRD_CUT` then captures the pair. `T1_THIRD`
     /// activates `THIRD_CUT` and restores the pair before the hit.
-    Chained,
+    Chained(Between),
+    Removed(Removal),
     /// A cut record follows the drop, and whole-volume damage admits the cold start of `T1_SECOND`.
     ColdBehindACutRecord,
     /// `CUT` captures the pair between `T1`'s activation and the drop. `T1_SECOND` starts cold.
     CapturedInTheDroppingTenure,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Nothing,
+    Evicted,
+    EvictedThenRestored,
+    EvictedInTheFirstTenure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Evicted,
+    Expiry,
+    Ended,
+    Uninformed,
+    Overlapping,
+}
+
 fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
     let earlier = matches!(
         shape,
-        Shape::EarlierCapture | Shape::RestoredBehindTheHit | Shape::Chained
+        Shape::EarlierCapture
+            | Shape::RestoredBehindTheHit
+            | Shape::RestoredInsideTheHit
+            | Shape::Chained(_)
     );
     let mut s = Script::new();
-    if matches!(shape, Shape::HeldCapture | Shape::UnheldCapture) {
+    if matches!(
+        shape,
+        Shape::HeldCapture | Shape::UnheldCapture | Shape::Removed(_)
+    ) {
         let pending = s.begin_publish(K, A, BODY, None);
         s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
     } else {
@@ -883,21 +1008,59 @@ fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
             s.cut_recorded(RECOVERED, OTHER_CUT);
             s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
         }
-        Shape::HeldCapture | Shape::UnheldCapture => {
+        Shape::HeldCapture | Shape::UnheldCapture | Shape::Removed(_) => {
             s.activate(RECOVERED, Some(T1_SECOND), None);
-            if shape == Shape::HeldCapture {
-                s.publish(K, A, BODY);
+            match shape {
+                Shape::UnheldCapture => {}
+                Shape::Removed(Removal::Expiry) => {
+                    let dated = s.begin_publish(K, A, BODY, Some(1));
+                    s.close(dated, Some(Outcome::Acknowledged));
+                }
+                _ => {
+                    s.publish(K, A, BODY);
+                }
+            }
+            let mut overlapping = None;
+            match shape {
+                Shape::Removed(Removal::Evicted) => s.evict(K, A),
+                Shape::Removed(Removal::Expiry) => s.expire(K, A, 1),
+                Shape::Removed(Removal::Ended) => s.ended(K, A, VisibilityCause::Eviction),
+                Shape::Removed(Removal::Uninformed) => {
+                    s.without_information_next();
+                    s.evict(K, A);
+                }
+                Shape::Removed(Removal::Overlapping) => overlapping = Some(s.begin_evict(K, A)),
+                _ => {}
             }
             s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            if let Some(open) = overlapping {
+                s.close(open, None);
+            }
             s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
             s.restore(K, A, OTHER_CUT);
         }
-        Shape::EarlierCapture | Shape::RestoredBehindTheHit | Shape::Chained => {
+        Shape::EarlierCapture
+        | Shape::RestoredBehindTheHit
+        | Shape::RestoredInsideTheHit
+        | Shape::Chained(_) => {
             s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
-            if shape != Shape::RestoredBehindTheHit {
+            if matches!(shape, Shape::EarlierCapture | Shape::Chained(_)) {
                 s.restore(K, A, OTHER_CUT);
             }
-            if shape == Shape::Chained {
+            if let Shape::Chained(between) = shape {
+                match between {
+                    Between::Nothing => {}
+                    Between::Evicted => s.evict(K, A),
+                    Between::EvictedThenRestored => {
+                        s.evict(K, A);
+                        s.restore(K, A, OTHER_CUT);
+                    }
+                    Between::EvictedInTheFirstTenure => {
+                        s.in_tenure(Some(Tenure::INITIAL));
+                        s.evict(K, A);
+                        s.in_tenure(None);
+                    }
+                }
                 s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
                 s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
                 s.restore(K, A, THIRD_CUT);
@@ -912,7 +1075,13 @@ fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
             s.activate(RECOVERED, Some(T1_SECOND), None);
         }
     }
-    let hit = s.lookup(K, HIT, Some(A));
+    let hit = if shape == Shape::RestoredInsideTheHit {
+        let open = s.begin_lookup(K, ClockSample::Seconds(1));
+        s.restore(K, A, OTHER_CUT);
+        s.end_lookup(open, HIT, Some(A))
+    } else {
+        s.lookup(K, HIT, Some(A))
+    };
     let payload = bytes(K, A, BODY);
     s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
     if shape == Shape::RestoredBehindTheHit {
@@ -956,7 +1125,11 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
         .expect("the hit of the dropped cut's other member");
     assert_eq!((hit.outcome, hit.label), (Some(Outcome::Hit), Some(C)));
     revived(&other, hit.op, "PublishedThenWarmServed");
-    for shape in [Shape::HeldCapture, Shape::EarlierCapture, Shape::Chained] {
+    for shape in [
+        Shape::HeldCapture,
+        Shape::EarlierCapture,
+        Shape::Chained(Between::Nothing),
+    ] {
         let held = check(&served_behind_the_drop(shape).0);
         assert!(matches!(held, Verdict::Pass(_)), "{shape:?}: {held:?}");
     }
@@ -972,6 +1145,86 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
             restart(&again, 1)
         )
     );
+}
+
+fn revived_at(served: &History, hit: OpId) -> bool {
+    let Verdict::Violation(failed) = check(served) else {
+        return false;
+    };
+    let revived = "a recovery-safe exclusion was revived after restart";
+    (failed.obligation, failed.rule, failed.op) == (Obligation::Restart, revived, hit)
+}
+
+#[test]
+fn a_restore_that_completes_inside_the_lookup_holds_the_member_before_the_hit() {
+    let (served, hit) = served_behind_the_drop(Shape::RestoredInsideTheHit);
+    let lookup = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+        .expect("the hit");
+    let restore = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Restore)
+        .expect("the restore");
+    assert!(lookup.invoked < restore.responded && restore.responded < lookup.responded);
+    let inside = check(&served);
+    assert!(matches!(inside, Verdict::Pass(_)), "{inside:?}");
+    let (behind, hit) = served_behind_the_drop(Shape::RestoredBehindTheHit);
+    assert!(revived_at(&behind, hit), "{:?}", check(&behind));
+}
+
+#[test]
+fn a_capture_behind_the_drop_carries_the_member_only_while_the_capturing_tenure_holds_it() {
+    let mut unexpected = Vec::new();
+    for shape in [
+        Shape::Removed(Removal::Evicted),
+        Shape::Removed(Removal::Expiry),
+        Shape::Removed(Removal::Ended),
+        Shape::Chained(Between::Evicted),
+    ] {
+        let (served, hit) = served_behind_the_drop(shape);
+        let capture = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let removal = (served.rows().iter())
+            .find(|row| {
+                matches!(
+                    row.kind,
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+                )
+            })
+            .expect("the removal");
+        assert!(
+            !removal.evidence.is_recovery() && removal.records_event(),
+            "{shape:?}"
+        );
+        assert!(removal.responded < capture.responded, "{shape:?}");
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{shape:?}: {:?}", check(&served)));
+        }
+    }
+    for shape in [
+        Shape::HeldCapture,
+        Shape::Chained(Between::Nothing),
+        Shape::Chained(Between::EvictedThenRestored),
+        Shape::Chained(Between::EvictedInTheFirstTenure),
+        Shape::Removed(Removal::Uninformed),
+        Shape::Removed(Removal::Overlapping),
+    ] {
+        let (served, _) = served_behind_the_drop(shape);
+        if shape == Shape::Removed(Removal::Overlapping) {
+            let capture = (served.rows().iter())
+                .rfind(|row| row.kind == ActionKind::Captured)
+                .expect("the capture behind the drop");
+            let eviction = (served.rows().iter())
+                .find(|row| row.kind == ActionKind::Evict)
+                .expect("the eviction");
+            assert!(eviction.invoked < capture.responded && capture.responded < eviction.responded);
+        }
+        let held = check(&served);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{shape:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
 const S1: Tenure = Tenure { g: 3, a: 10 };
