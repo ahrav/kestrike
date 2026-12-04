@@ -600,8 +600,9 @@ starts with `/` or holds an empty component, `.` or `..`, or one entry listed tw
 the admissions file and then each manifest in the listing's order, and the first it cannot read gives
 the line. Exit 1 with one line on standard error is also Git that cannot start or
 whose wait fails, a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
-top that cannot be entered, or a `git grep` record of no form Git writes; Git that cannot start for a
-blob's read names the path ahead of `git: <system error>`. Exit 120 is a write that
+top that cannot be entered, or a `git grep` record of no form Git writes, where a counted line's number
+is ASCII digits behind an optional `-`, as Git's `%d` writes a line past `i32::MAX`; Git that cannot
+start for a blob's read names the path ahead of `git: <system error>`. Exit 120 is a write that
 failed: after a failed write to standard output the tool tries one line on standard error, and after a
 failed write to standard error it writes nothing more. In a refusal line, a path, a target's name, a
 crate or a table that holds a
@@ -610,9 +611,11 @@ escape. A line with no verdict on standard error writes a path or a value as it 
 that is no UTF-8 as its surrogate escape.
 
 The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
-`scan` judges one commit and writes its lines to two descriptors it is given; the root
-`crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
-command. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
+`scan` judges one commit and writes its lines to two descriptors it is given; its caller catches or
+ignores SIGXFSZ, ignores SIGPIPE and leaves SIGCHLD at a disposition that keeps a child's status. The
+root `crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
+command; a caller of the root ignores SIGPIPE for each of its writes, the line it writes where SIGXFSZ
+cannot be caught among them. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
 `scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
 head to the seven classes in each run of the tools test executable that selects it, as the workspace
 lane's `cargo test` does.

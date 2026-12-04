@@ -142,9 +142,9 @@ fn git_that_cannot_start_exits_1_with_one_line() {
 }
 
 /// `git grep` runs under `LC_ALL=C`, so selections and verdicts stay the same across caller locales.
-/// `git grep` selects the lines beginning with a space, a tab, U+3000, U+0085 or `0xff`, and both
-/// lines of `near.rs`. The scanner reports the four bench attributes behind white space and the bench
-/// attribute on line 2 of `near.rs`. `git grep` skips the `x`-prefixed line in `letter.rs`.
+/// `git grep` selects the lines beginning with a space, a tab, U+3000, U+0085, U+001F or `0xff`, and
+/// both lines of `near.rs`. The scanner reports the five bench attributes behind white space and the
+/// bench attribute on line 2 of `near.rs`. `git grep` skips the `x`-prefixed line in `letter.rs`.
 #[test]
 fn a_bench_line_opened_by_any_space_is_refused_whatever_the_caller_s_locale() {
     let repo = Repo::new("locale");
@@ -156,6 +156,7 @@ fn a_bench_line_opened_by_any_space_is_refused_whatever_the_caller_s_locale() {
         ("crates/demo/src/tab.rs", line(b"\t")),
         ("crates/demo/src/wide.rs", line("\u{3000}".as_bytes())),
         ("crates/demo/src/next.rs", line("\u{85}".as_bytes())),
+        ("crates/demo/src/unit.rs", line(b"\x1f")),
         ("crates/demo/src/byte.rs", line(b"\xff")),
         ("crates/demo/src/letter.rs", line(b"x")),
         ("crates/demo/src/near.rs", near.into_bytes()),
@@ -165,6 +166,7 @@ fn a_bench_line_opened_by_any_space_is_refused_whatever_the_caller_s_locale() {
         "bench-line:crates/demo/src/next.rs line 1 holds #[bench]",
         "bench-line:crates/demo/src/space.rs line 1 holds #[bench]",
         "bench-line:crates/demo/src/tab.rs line 1 holds #[bench]",
+        "bench-line:crates/demo/src/unit.rs line 1 holds #[bench]",
         "bench-line:crates/demo/src/wide.rs line 1 holds #[bench]",
     ];
     let selected: Vec<String> = [
@@ -174,6 +176,7 @@ fn a_bench_line_opened_by_any_space_is_refused_whatever_the_caller_s_locale() {
         "next.rs 1",
         "space.rs 1",
         "tab.rs 1",
+        "unit.rs 1",
         "wide.rs 1",
     ]
     .iter()
@@ -205,18 +208,27 @@ fn a_bench_line_opened_by_any_space_is_refused_whatever_the_caller_s_locale() {
 }
 
 /// `selections` names each record of `git grep -z -n` output over the tree `head` by its path and its
-/// line's number, sorted.
+/// line's number, sorted. A record's path ends at its first NUL and its line at the first line feed
+/// behind the number, so a path that holds a line feed stays one record.
 fn selections(records: &[u8], head: &str) -> Vec<String> {
-    let mut named: Vec<String> = records
-        .split(|&byte| byte == b'\n')
-        .filter(|record| !record.is_empty())
-        .map(|record| {
-            let mut fields = record[head.len() + 1..].splitn(3, |&byte| byte == 0);
-            let path = String::from_utf8_lossy(fields.next().expect("a record holds a path"));
-            let number = String::from_utf8_lossy(fields.next().expect("a record holds a number"));
-            format!("{path} {number}")
-        })
-        .collect();
+    let mut named = Vec::new();
+    let mut rest = records;
+    while !rest.is_empty() {
+        let mut fields = rest.splitn(3, |&byte| byte == 0);
+        let path = fields.next().expect("a record holds a path");
+        let number = fields.next().expect("a record holds a number");
+        let tail = fields.next().expect("a record holds a line");
+        let end = tail
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .expect("a record ends with a line feed");
+        named.push(format!(
+            "{} {}",
+            String::from_utf8_lossy(&path[head.len() + 1..]),
+            String::from_utf8_lossy(number)
+        ));
+        rest = &tail[end + 1..];
+    }
     named.sort();
     named
 }
@@ -343,7 +355,8 @@ const PATTERN: &str = "^[^[:graph:]]*#.*(bench|feature)";
 
 /// The Git stand-in logs its first argument and `LC_ALL` to `STAND_IN_LOG` on every start. For `grep`,
 /// `tee` records and replays the output of `REAL_GIT`, and `malformed` appends a malformed record; the
-/// modes `failed` and `cdup` give failures for `grep` and `--show-cdup`.
+/// modes `failed` and `cdup` give failures for `grep` and `--show-cdup`, and `named` answers
+/// `rev-parse --verify` with a byte that is no UTF-8 and exit 0.
 const STAND_IN: &str = "#!/bin/sh
 printf '%s %s\\n' \"$1\" \"${LC_ALL-unset}\" >> \"$STAND_IN_LOG\"
 for word in \"$@\"; do
@@ -356,6 +369,8 @@ for word in \"$@\"; do
       esac ;;
     --show-cdup)
       if [ \"$STAND_IN_MODE\" = cdup ]; then echo 'fatal: stand-in' >&2; exit 128; fi ;;
+    --verify)
+      if [ \"$STAND_IN_MODE\" = named ]; then printf 'v\\377\\n'; exit 0; fi ;;
   esac
 done
 exec \"$REAL_GIT\" \"$@\"
@@ -390,6 +405,7 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
         "profile-output:a.folded is named as folded stacks",
     ]);
     let complete = format!("{second}:crates/demo/src/hot.rs\01\0{bench}").len();
+    repo.git(&["tag", "v\u{fffd}", &repo.base]);
     let failed = |head: &str| {
         format!(
             "{TOOL}: git grep --no-color --no-column --text -z -n -E -e {PATTERN} {head}: \
@@ -410,6 +426,13 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
             "0",
             Some(2),
             format!("{TOOL}: git rev-parse --show-cdup: fatal: stand-in\n"),
+        ),
+        (
+            "named",
+            &first,
+            "0",
+            Some(1),
+            format!("{TOOL}: git rev-parse: the commit's name is no UTF-8\n"),
         ),
     ];
     for (index, (mode, head, status, code, line)) in arms.into_iter().enumerate() {
@@ -432,6 +455,10 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
         let starts = fs::read_to_string(&log).expect("the stand-in's log reads");
         let starts: Vec<&str> = starts.lines().collect();
         let (last, before) = starts.split_last().expect("Git started");
+        if mode == "named" {
+            assert_eq!(starts, ["--no-replace-objects POSIX"], "{mode} {index}");
+            continue;
+        }
         let grep_last = if mode == "cdup" { "POSIX" } else { "C" };
         assert!(!before.is_empty(), "{mode} {index}: {starts:?}");
         assert!(

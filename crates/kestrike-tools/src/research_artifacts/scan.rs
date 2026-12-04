@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -21,7 +22,8 @@ const HINT: &str = "AGENTS.md states the rule under \"What gets committed\", and
                     its reason";
 
 /// What `git grep` selects under `LC_ALL=C`: a line whose bytes ahead of its first `#` are ASCII
-/// spaces, ASCII control bytes or bytes from 0x80 up, with `bench` or `feature` behind that `#`. Each
+/// spaces, ASCII control bytes or bytes from 0x80 up, with `bench` or `feature` behind that `#` and no
+/// NUL between them. Each
 /// character of Python's `\s` encodes in UTF-8 to such bytes, so the selection holds every line the
 /// attribute patterns can refuse. The `^` gives each line one match attempt, so the search time grows
 /// with a line's length alone.
@@ -40,13 +42,17 @@ enum Unjudged {
 
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
 /// for a Git command that exits with a status its step rejects or a manifest or an admissions file the
-/// scan cannot read, 1 for the conditions that [`Unjudged::Uncaught`] lists, and 120 for a write that
-/// failed. When the tree holds no refusal,
-/// `scan` returns 0 without writing. Otherwise it joins the refusal lines, writes them to `refusals`,
-/// then writes the summary to `summary`. The line of a scan with no verdict goes to `summary`, and so
-/// does the error of a failed write to `refusals`.
+/// scan cannot read, 1 for Git that cannot start or whose wait fails, a name of the commit that is no
+/// UTF-8, a work tree's top that cannot be entered or a `git grep` record of no form Git writes (a
+/// counted line's number is ASCII digits behind an optional `-`), and 120 for a write that failed.
+/// When the tree holds no
+/// refusal, `scan` returns 0 without writing. Otherwise it joins the refusal lines, writes them to
+/// `refusals`, then writes the summary to `summary`. The line of a scan with no verdict goes to
+/// `summary`, and so does the error of a failed write to `refusals`.
 ///
-/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`. The
+/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; where the
+/// `PATH` of `environ` differs from the process's, the scan tries to start the first candidate with
+/// execute permission, and a start that fails there returns 1. The
 /// `git grep` child alone takes a copy of `environ` with `LC_ALL=C`, so its pattern reads bytes: it
 /// selects lines with `bench` or `feature` after the first `#` when the bytes before `#` are ASCII
 /// spaces, ASCII control bytes or bytes from 0x80 up, and `scan` then judges each selected line from
@@ -225,17 +231,29 @@ fn over(path: &Text, size: u64) -> Unjudged {
 /// cannot change to `top`: a missing path, an entry that is no directory, or a directory this process
 /// may not search.
 fn entered(top: &OsStr) -> Result<(), Unjudged> {
-    std::fs::metadata(Path::new(top).join("."))
-        .map(|_| ())
-        .map_err(|error| {
-            let top = Text::from_os(top);
-            let shown = if top.is_printable() {
-                top.to_string()
-            } else {
-                top.repr()
-            };
-            Unjudged::Uncaught(format!("the work tree's top {shown}: {error}"))
-        })
+    match std::fs::metadata(Path::new(top).join(".")) {
+        Ok(_) => Ok(()),
+        // Joining `.` adds one byte where `top` ends in `/` and two otherwise, so a `top` that fits
+        // the path length limit can still give `ENAMETOOLONG` here; a `top` that resolves to a
+        // directory then goes to `git -C`.
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => {
+            match std::fs::metadata(top) {
+                Ok(status) if status.is_dir() => Ok(()),
+                Ok(_) => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
+                Err(own) => Err(own),
+            }
+        }
+        Err(error) => Err(error),
+    }
+    .map_err(|error| {
+        let top = Text::from_os(top);
+        let shown = if top.is_printable() {
+            top.to_string()
+        } else {
+            top.repr()
+        };
+        Unjudged::Uncaught(format!("the work tree's top {shown}: {error}"))
+    })
 }
 
 /// `top` strips the answer of `git rev-parse --show-cdup` as `str.strip` strips its `surrogateescape`
