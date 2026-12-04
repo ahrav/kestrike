@@ -4,20 +4,22 @@
 //! fresh scratch top and a fresh directory of its own, runs the writer with each marker replaced by its
 //! directory, and compares the outcome with each directory written back as its marker.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch as Owned;
 use crate::python::{hexdigest, truthy};
-use crate::qualified_envelope::records::checkout_path;
+use crate::qualified_envelope::records::{checkout_path, exhausted};
 use crate::qualified_envelope::{
     ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, deadline_gaps,
     envelope, envelope_text, measurement_gaps,
 };
-use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -127,23 +129,33 @@ fn rows() -> Vec<Row> {
         .collect()
 }
 
+/// `top` and `case` stand side by side inside `owned`, which the case made and removes.
 struct Scratch {
     top: PathBuf,
     case: PathBuf,
     locked: Vec<PathBuf>,
+    _owned: Owned,
 }
 
 impl Scratch {
     fn new() -> Self {
-        let parent = std::env::temp_dir();
-        let made = |prefix: &str| {
-            let made = make_temp_dir(prefix, &parent).expect("a scratch directory is made");
-            fs::canonicalize(made).expect("a scratch directory resolves")
+        Self::within(Owned::new("envelope"))
+    }
+
+    fn within(owned: Owned) -> Self {
+        let made = |name: &str| {
+            let made = owned.0.join(name);
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&made)
+                .expect("a scratch directory is made");
+            made
         };
         Self {
-            top: made("envelope-top-"),
-            case: made("envelope-case-"),
+            top: made("top"),
+            case: made("case"),
             locked: Vec::new(),
+            _owned: owned,
         }
     }
 
@@ -153,7 +165,23 @@ impl Scratch {
             .replace(&Text::from("<case>"), &Text::from_os(self.case.as_os_str()))
     }
 
+    /// `path` panics for a planted path outside the two directories or with a `..` step.
     fn path(&self, written: &Text) -> PathBuf {
+        let inside = ["<top>/", "<case>/"]
+            .iter()
+            .any(|marker| written.as_bytes().starts_with(marker.as_bytes()));
+        let stepped = written
+            .as_bytes()
+            .split(|&byte| byte == b'/')
+            .any(|name| name == b"..");
+        assert!(
+            inside && !stepped,
+            "a plant stays in its directories: {written}"
+        );
+        self.target(written)
+    }
+
+    fn target(&self, written: &Text) -> PathBuf {
         PathBuf::from(
             self.place(written)
                 .to_os()
@@ -161,11 +189,26 @@ impl Scratch {
         )
     }
 
-    fn mark(&self, written: &str) -> String {
-        let spelled = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+    /// `mark` writes each directory back as its marker in a sentence or a returned path. A fault that
+    /// writes its path through `repr` matches the raw spelling where the directories' names hold no
+    /// quote and no backslash.
+    fn mark(&self, written: &Text) -> String {
         written
-            .replace(&spelled(&self.top), "<top>")
-            .replace(&spelled(&self.case), "<case>")
+            .replace(&Text::from_os(self.top.as_os_str()), &Text::from("<top>"))
+            .replace(&Text::from_os(self.case.as_os_str()), &Text::from("<case>"))
+            .to_string()
+    }
+
+    /// `mark_json` writes each directory back as its marker in an envelope's text, which spells the
+    /// directories as JSON escapes them.
+    fn mark_json(&self, written: &str) -> String {
+        let escaped = |path: &Path| {
+            let quoted = json::text(&Value::String(Text::from_os(path.as_os_str())));
+            quoted[1..quoted.len() - 1].to_owned()
+        };
+        written
+            .replace(&escaped(&self.top), "<top>")
+            .replace(&escaped(&self.case), "<case>")
     }
 
     fn plant(&mut self, plant: &Value) {
@@ -181,6 +224,11 @@ impl Scratch {
                 .mode(0o700)
                 .create(parent)
                 .expect("a plant's parent is made");
+        };
+        let set = |key: &str| match plant.get(key) {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            Some(other) => panic!("the plant's {key} is true, not {other:?}"),
         };
         if let Some(bytes) = plant
             .get("text")
@@ -198,14 +246,14 @@ impl Scratch {
                 .open(&path)
                 .and_then(|mut file| file.write_all(&bytes))
                 .expect("a planted file is written");
-        } else if plant.get("remove").is_some() {
+        } else if set("remove") {
             let status = fs::symlink_metadata(&path).expect("a removed entry stands");
             if status.is_dir() {
                 fs::remove_dir_all(&path).expect("a directory is removed");
             } else {
                 fs::remove_file(&path).expect("a file is removed");
             }
-        } else if plant.get("directory").is_some() {
+        } else if set("directory") {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -213,7 +261,7 @@ impl Scratch {
                 .expect("a planted directory is made");
         } else if let Some(target) = plant.get("link") {
             directories();
-            symlink(self.path(text(target, "a link's target")), &path).expect("a link is made");
+            symlink(self.target(text(target, "a link's target")), &path).expect("a link is made");
         } else if let Some(Value::Integer(mode)) = plant.get("mode") {
             let mode = mode.to_string().parse().expect("a mode fits a u32");
             fs::set_permissions(&path, Permissions::from_mode(mode)).expect("a mode is set");
@@ -229,13 +277,12 @@ impl Drop for Scratch {
         for path in &self.locked {
             let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
         }
-        let _ = fs::remove_dir_all(&self.top);
-        let _ = fs::remove_dir_all(&self.case);
     }
 }
 
 fn unhex(written: &Text) -> Vec<u8> {
     let digits = utf8(written).as_bytes();
+    assert!(digits.len().is_multiple_of(2), "hex digits come in pairs");
     digits
         .chunks(2)
         .map(|pair| {
@@ -303,11 +350,8 @@ fn arguments(row: &Row, scratch: &Scratch) -> Args {
             host_kernel: word("host_kernel"),
             host_machine: word("host_machine"),
             runner: word("runner"),
-            accel: match utf8(&word("accel")) {
-                "kvm" => Accel::Kvm,
-                "tcg" => Accel::Tcg,
-                other => panic!("a recorded accelerator is kvm or tcg, not {other}"),
-            },
+            accel: Accel::from_name(utf8(&word("accel")))
+                .expect("a recorded accelerator is kvm or tcg"),
             inputs: word("inputs"),
             executable: word("executable"),
             initrd: word("initrd"),
@@ -330,7 +374,10 @@ fn found(row: &Row) -> Option<Found> {
         );
         return None;
     }
-    let mut scratch = Scratch::new();
+    Some(found_in(row, Scratch::new()))
+}
+
+fn found_in(row: &Row, mut scratch: Scratch) -> Found {
     let layout = document()
         .get("layout")
         .expect("the document holds its layout");
@@ -348,18 +395,48 @@ fn found(row: &Row) -> Option<Found> {
         &run,
         &scratch.place(row.measurement),
     );
-    Some(match outcome {
-        Ok(written) => Found::Envelope(scratch.mark(&envelope_text(&written))),
-        Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence.to_string())),
-        Err(Refusal::Fault(fault)) => Found::Fault(scratch.mark(&fault.to_string())),
-    })
+    match outcome {
+        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written))),
+        Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
+        Err(Refusal::Fault(fault)) => {
+            Found::Fault(scratch.mark(&Text::from(fault.to_string().as_str())))
+        }
+    }
 }
+
+const LONG_NAME: &str = concat!(
+    "the status of <case>/",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+    " is unread: File name too long (os error 36)"
+);
 
 /// The rows on which the writer's outcome differs from the script's, each with the writer's outcome: a
 /// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
 /// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
 /// written as itself.
-const OTHERWISE: [(&str, &str, Expected); 32] = [
+const OTHERWISE: [(&str, &str, Expected); 35] = [
+    (
+        "an inventory member nested past 1000 levels",
+        "RecursionError: ",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json is no JSON: nesting deeper than the reader takes at byte 2041",
+        ),
+    ),
+    (
+        "a handshake deadline gap and an inventory member nested past 1000 levels",
+        "RecursionError: ",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json is no JSON: nesting deeper than the reader takes at byte 2041",
+        ),
+    ),
+    (
+        "a runtime path whose last name is 256 bytes",
+        "OSError: ",
+        Expected::Fault(LONG_NAME),
+    ),
     (
         "an installs directory that cannot be searched",
         "PermissionError: ",
@@ -591,7 +668,15 @@ enum Expected {
 }
 
 /// `TAILS` maps row names to the text the writer places behind the colon: the JSON reader's error.
-const TAILS: [(&str, &str); 3] = [
+const TAILS: [(&str, &str); 5] = [
+    (
+        "a measurement path holding a NUL",
+        "the path holds a code point the file system cannot encode",
+    ),
+    (
+        "an artifact path holding a NUL",
+        "the path holds a code point the file system cannot encode",
+    ),
     (
         "an unreadable artifact reference",
         "expected a key at byte 1",
@@ -628,7 +713,10 @@ fn script(recorded: &Recorded) -> &'static str {
 /// requires the script's outcome to start with the entry's second member and the writer's to equal
 /// the entry's third.
 fn checked(row: &Row) -> Option<Result<Found, String>> {
-    let found = found(row)?;
+    found(row).map(|found| judged(row, found))
+}
+
+fn judged(row: &Row, found: Found) -> Result<Found, String> {
     let otherwise = OTHERWISE.iter().find(|(name, _, _)| *name == row.name);
     let agrees = match (otherwise, &row.recorded, &found) {
         (Some((_, start, expected)), recorded, found) => {
@@ -665,14 +753,14 @@ fn checked(row: &Row) -> Option<Result<Found, String>> {
         }
         (None, _, _) => false,
     };
-    Some(if agrees {
+    if agrees {
         Ok(found)
     } else {
         Err(format!(
             "the row {} ({}) gives {found:?} where the script gives {:?}",
             row.name, row.group, row.recorded
         ))
-    })
+    }
 }
 
 fn group(group: &str) -> Vec<(&'static str, Option<Found>)> {
@@ -693,13 +781,23 @@ fn group(group: &str) -> Vec<(&'static str, Option<Found>)> {
 #[test]
 fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
     let rows = rows();
-    let differences: Vec<String> = rows
-        .iter()
-        .filter_map(checked)
+    let outcomes: Vec<Option<Result<Found, String>>> = rows.iter().map(checked).collect();
+    let skipped = outcomes.iter().filter(|outcome| outcome.is_none()).count();
+    let differences: Vec<String> = outcomes
+        .into_iter()
+        .flatten()
         .filter_map(Result::err)
         .collect();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
-    assert_eq!(rows.len(), 192);
+    if superuser() {
+        assert_eq!(skipped, rows.iter().filter(|row| locks(row)).count());
+    } else {
+        assert_eq!(
+            skipped, 0,
+            "every row runs for a user other than the superuser"
+        );
+    }
+    assert_eq!(rows.len(), 222);
     for (name, _, _) in OTHERWISE {
         let named = rows.iter().filter(|row| row.name == name).count();
         assert_eq!(named, 1, "the row {name} stands once");
@@ -709,9 +807,49 @@ fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
         .filter(|row| matches!(row.recorded, Recorded::Raises(raised) if !raised.is_empty()))
         .count();
     assert_eq!(
-        raised, 30,
+        raised, 33,
         "every row the script raised on stands in OTHERWISE"
     );
+}
+
+/// A row run under a scratch parent whose name JSON escapes, or whose name is no UTF-8, gives the
+/// script's outcome with each directory written back as its marker.
+#[test]
+fn the_markers_stand_for_directories_whose_names_need_escapes() {
+    let rows = rows();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("the document holds the row {name}"))
+    };
+    let undecoded = Owned::new("envelope-undecoded");
+    let parent = undecoded.0.join(OsStr::from_bytes(b"n\xff"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the parent is made");
+    for name in [
+        "the asan envelope",
+        "the qemu envelope",
+        "a missing runtime",
+    ] {
+        for owned in [
+            Owned::new("envelope-\"quoted\\back\u{e9}"),
+            Owned::under(&parent, "envelope"),
+        ] {
+            let shown = owned.0.display().to_string();
+            let found = found_in(row(name), Scratch::within(owned));
+            judged(row(name), found).unwrap_or_else(|difference| panic!("{shown}: {difference}"));
+        }
+    }
+}
+
+/// An allocation failure carries no errno and faults; the system's `ENOMEM` reads as a failed read.
+#[test]
+fn a_read_buffer_that_cannot_be_allocated_is_told_from_the_system_s_enomem() {
+    assert!(exhausted(&io::Error::from(io::ErrorKind::OutOfMemory)));
+    assert!(!exhausted(&io::Error::from_raw_os_error(libc::ENOMEM)));
+    assert!(!exhausted(&io::Error::from_raw_os_error(libc::EIO)));
 }
 
 const HEADER: &str = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -1187,8 +1325,8 @@ fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() 
             "a path",
         );
         let found = checkout_path(&scratch.place(path), &scratch.top)
-            .map(|resolved| scratch.mark(&resolved.to_string()))
-            .map_err(|refusal| scratch.mark(&refusal.to_string()));
+            .map(|resolved| scratch.mark(&resolved))
+            .map_err(|refusal| scratch.mark(&Text::from(refusal.to_string().as_str())));
         match (member("returns"), member("raises")) {
             (Some(returned), None) => {
                 assert_eq!(found.as_ref().map(String::as_str), Ok(returned), "{name}")
@@ -1210,6 +1348,7 @@ fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() 
         }
     }
     assert_eq!(faults, UNRESOLVED.len());
+    assert_eq!(list(resolved, "the resolved rows").len(), 7);
 }
 
 #[test]
@@ -1221,7 +1360,7 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 fn the_recorded_documents_first_member_names_its_recording() {
     const COMMIT: &str = "at commit 2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "59d78bf6c06a0f868b4f1f94d44bba42e3b5189633c49fc5add27dcc8df4ca04";
+    const RECORDER: &str = "e194f9ed8eb38948de4435d5ef58d2da251e20b334e1388550cb5aaec166b6e3";
     let (key, value) = document()
         .iter()
         .next()

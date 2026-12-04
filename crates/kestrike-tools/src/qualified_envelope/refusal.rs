@@ -24,6 +24,8 @@ pub enum WriterFault {
     Undecoded { path: Text },
     /// A NUL or a surrogate outside U+DC80 to U+DCFF makes `path` invalid as a file system path.
     Unencodable { path: Text },
+    /// The reader lacks enough memory to buffer the file at `path`.
+    Exhausted { path: Text },
     /// A status lookup of `path` failed with an error other than `ENOENT`, `ENOTDIR`, `EBADF` and
     /// `ELOOP`.
     Unchecked { path: Text, error: String },
@@ -52,6 +54,12 @@ impl fmt::Display for WriterFault {
                 "the path {} holds a code point the file system cannot encode",
                 path.repr()
             ),
+            Self::Exhausted { path } => {
+                write!(
+                    f,
+                    "the bytes of {path} exceed the memory the reader can allocate"
+                )
+            }
             Self::Unchecked { path, error } => write!(f, "the status of {path} is unread: {error}"),
             Self::Unresolved { path, error } => {
                 write!(f, "the resolution of {path} fails: {error}")
