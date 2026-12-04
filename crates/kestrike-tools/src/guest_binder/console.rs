@@ -79,14 +79,14 @@ fn piece_end(text: &str) -> usize {
 
 /// One `(kind, report)` pair for each line that holds [`PREFIX`], in the lines' order.
 pub fn console_entries<'a>(lines: &[&'a str]) -> Vec<(Kind, &'a str)> {
-    entries(lines).collect()
+    entries(lines.iter().copied()).collect()
 }
 
 /// The pairs of [`console_entries`], classified as they are drawn, so a caller that reads a prefix of
 /// them classifies no line behind it.
-fn entries<'a>(lines: &[&'a str]) -> impl Iterator<Item = (Kind, &'a str)> {
+fn entries<'a>(lines: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = (Kind, &'a str)> {
     let mut ready = false;
-    lines.iter().filter_map(move |line| {
+    lines.into_iter().filter_map(move |line| {
         let report = line_report(line)?;
         let found = kind(report, ready);
         ready |= found == Kind::Ready;
@@ -94,7 +94,7 @@ fn entries<'a>(lines: &[&'a str]) -> impl Iterator<Item = (Kind, &'a str)> {
     })
 }
 
-fn counted<'a>(lines: &[&'a str]) -> impl Iterator<Item = &'a str> {
+fn counted<'a>(lines: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
     entries(lines).filter_map(|(found, report)| (found == Kind::Report).then_some(report))
 }
 
@@ -103,7 +103,8 @@ pub fn line_report(line: &str) -> Option<&str> {
 }
 
 /// `report` is a handshake, whose first word is `ready`. The facts are `report` behind its first five
-/// code points, stripped of white space, so white space ahead of `ready` moves the cut into the word.
+/// code points, stripped of white space. White space ahead of `ready` counts among the five: one to
+/// four such code points leave the end of `ready` in the facts, and five or more leave the whole word.
 pub fn ready_facts(report: &str) -> &str {
     let facts = report
         .char_indices()
@@ -145,10 +146,16 @@ pub fn passing_summary<S: AsRef<str>>(summary: &[S]) -> bool {
 
 /// The reports of [`Kind::Report`], in order; a record keeps the first [`REPORT_BOUND`] of them.
 pub fn console_reports<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    counted(lines).collect()
+    counted(lines.iter().copied()).collect()
 }
 
+/// The first handshake's facts: `Some("")` for a handshake whose facts are empty, `None` where no
+/// report is a handshake.
 pub fn console_ready<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    first_ready(lines.iter().copied())
+}
+
+pub(super) fn first_ready<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let (_, report) = entries(lines).find(|&(found, _)| found == Kind::Ready)?;
     Some(ready_facts(report))
 }
@@ -156,15 +163,20 @@ pub fn console_ready<'a>(lines: &[&'a str]) -> Option<&'a str> {
 /// The code of the one exit report, where [`exit_value`] reads it; `None` for no exit report, two or
 /// more, or a code of another form.
 pub fn console_exit(lines: &[&str]) -> Option<i32> {
-    let mut codes = entries(lines)
-        .filter(|&(found, _)| found == Kind::Exit)
-        .map(|(_, report)| exit_code(report));
-    match (codes.next(), codes.next()) {
-        (Some(code), None) => exit_value(code),
-        _ => None,
-    }
+    one_exit(lines.iter().copied())
 }
 
+/// A malformed first exit report decides `None` with no line behind it drawn; a well-formed one holds
+/// only once every later line is drawn and none is an exit report.
+pub(super) fn one_exit<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<i32> {
+    let mut exits =
+        entries(lines).filter_map(|(found, report)| (found == Kind::Exit).then_some(report));
+    let value = exit_value(exit_code(exits.next()?))?;
+    exits.next().is_none().then_some(value)
+}
+
+/// The first four lines that [`summary_line`] admits, in their order. [`passing_summary`] holds for
+/// the result only where it is two lines, `running 1 test` and a line that starts with [`PASSING`].
 pub fn console_summary<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     lines
         .iter()
@@ -176,5 +188,9 @@ pub fn console_summary<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 
 /// Whether `lines` hold more than [`REPORT_BOUND`] reports of [`Kind::Report`].
 pub fn overflowed(lines: &[&str]) -> bool {
+    over_bound(lines.iter().copied())
+}
+
+pub(super) fn over_bound<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
     counted(lines).nth(REPORT_BOUND).is_some()
 }

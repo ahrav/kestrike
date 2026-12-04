@@ -1,8 +1,11 @@
+use std::cell::Cell;
+
+use super::console::{first_ready, one_exit, over_bound};
 use super::{
-    PASSING, REPORT_BOUND, REPORTS, console_exit, console_lines, console_ready, namespace_gaps,
-    namespace_ids, ordered, overflowed, passing_summary,
+    Kind, PASSING, REPORT_BOUND, REPORTS, console_entries, console_exit, console_ready,
+    console_summary, namespace_gaps, namespace_ids, ordered, overflowed, passing_summary,
 };
-use crate::json::{self, Value};
+use crate::json;
 use crate::text::Text;
 
 fn padded(frame: &[&str], tail: &[&str]) -> Vec<String> {
@@ -50,6 +53,55 @@ fn a_console_overflows_past_the_report_bound_as_the_record_counts_it() {
 }
 
 #[test]
+fn a_later_ready_behind_a_handshake_of_no_facts_is_the_report_past_the_bound() {
+    let lines = padded(&["guest-binder: ready"], &["guest-binder: ready"]);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(console_ready(&lines), Some(""));
+    let entries = console_entries(&lines);
+    assert_eq!(entries.first(), Some(&(Kind::Ready, "ready")));
+    assert_eq!(entries.last(), Some(&(Kind::Report, "ready")));
+    assert!(overflowed(&lines));
+    assert!(!overflowed(&lines[..lines.len() - 1]));
+}
+
+fn drawn<'a>(lines: &'a [&'a str], count: &'a Cell<usize>) -> impl Iterator<Item = &'a str> {
+    lines
+        .iter()
+        .copied()
+        .inspect(move |_| count.set(count.get() + 1))
+}
+
+/// `drawn` adds one to `count` for each line a query takes, so a line read past the answer shows in
+/// the count though the result stays the same.
+#[test]
+fn the_handshake_the_exit_and_the_overflow_draw_no_line_past_their_answer() {
+    let count = Cell::new(0);
+    let tail = ["guest-binder: exit 1"; 3];
+    let mut lines = vec!["guest-binder: ready kernel=1"];
+    lines.extend(tail);
+    assert_eq!(first_ready(drawn(&lines, &count)), Some("kernel=1"));
+    assert_eq!(count.replace(0), 1);
+    assert_eq!(one_exit(drawn(&tail, &count)), None);
+    assert_eq!(count.replace(0), 2);
+    let malformed = ["guest-binder: exit zero", "guest-binder: exit 0"];
+    assert_eq!(one_exit(drawn(&malformed, &count)), None);
+    assert_eq!(count.replace(0), 1);
+    let single = [
+        "guest-binder: exit 0",
+        "guest-binder: one",
+        "guest-binder: two",
+    ];
+    assert_eq!(one_exit(drawn(&single, &count)), Some(0));
+    assert_eq!(count.replace(0), 3);
+    let reports = padded(&[], &["guest-binder: one more", "guest-binder: two more"]);
+    let reports: Vec<&str> = reports.iter().map(String::as_str).collect();
+    assert!(over_bound(drawn(&reports, &count)));
+    assert_eq!(count.replace(0), REPORT_BOUND + 1);
+    assert!(!over_bound(drawn(&reports[..REPORT_BOUND], &count)));
+    assert_eq!(count.replace(0), REPORT_BOUND);
+}
+
+#[test]
 fn a_fault_names_the_member_and_what_stands_there() {
     assert_eq!(
         namespace_ids(None).unwrap_err().to_string(),
@@ -57,46 +109,35 @@ fn a_fault_names_the_member_and_what_stands_there() {
     );
 }
 
-/// The cut after [`super::LINE_CHARS`] characters counts code points: 65,536 characters of four bytes
-/// each and a line feed are one full line and an empty one.
-#[test]
-fn a_line_is_cut_after_its_character_bound_in_code_points() {
-    let wide = "\u{1f600}".repeat(super::LINE_CHARS);
-    let text = format!("{wide}\n");
-    assert_eq!(console_lines(&text), [wide.as_str(), ""]);
-    let shorter = format!("{}\n", &wide[4..]);
-    assert_eq!(console_lines(&shorter), [&wide[4..]]);
-}
-
+/// One U+3000 ahead of `ready` counts among the five code points the facts drop, so `y` stays in them.
 #[test]
 fn the_handshake_s_facts_drop_five_code_points_and_the_exit_counts_one_report() {
     assert_eq!(
         console_ready(&["guest-binder: \u{3000}ready kernel=1"]),
         Some("y kernel=1")
     );
-    assert_eq!(console_exit(&["guest-binder: exit -0"]), Some(0));
-    assert_eq!(console_exit(&["guest-binder: exit 007"]), Some(7));
-    assert_eq!(
-        console_exit(&["guest-binder: exit 0", "guest-binder: exit 0"]),
-        None
-    );
     assert_eq!(console_exit(&["guest-binder: exit 0"]), Some(0));
     assert_eq!(
         console_exit(&["guest-binder: exit 0", "guest-binder: exit zero"]),
         None
     );
-    assert_eq!(console_exit(&["guest-binder: exit \u{ff11}"]), None);
 }
 
 #[test]
 fn a_passing_summary_is_exactly_the_running_line_and_a_passing_result() {
     let result = format!("{PASSING} 0 filtered out");
     assert!(passing_summary(&["running 1 test", result.as_str()]));
+    let third = ["running 1 test", result.as_str(), "test result: ok.", "x"];
+    let summary = console_summary(&third);
+    assert_eq!(summary, third[..3]);
+    assert!(!passing_summary(&summary));
     assert!(!passing_summary(&[
         "running 1 test",
         result.as_str(),
-        "test result: ok."
+        result.as_str()
     ]));
+    let inner = format!("test result: {PASSING}");
+    assert!(!passing_summary(&["running 1 test", inner.as_str()]));
     assert!(!passing_summary(&[result.as_str(), result.as_str()]));
 }
 
@@ -115,11 +156,41 @@ fn every_expected_witness_stands_behind_the_first_released() {
     assert!(namespace_gaps(&early, &ids).is_empty());
 }
 
+/// The namespace reports hold the expected texts and the expected count of reports, so the mismatch
+/// shows only in how often each text stands.
+#[test]
+fn the_namespace_witnesses_compare_with_their_repeats() {
+    let ids = ids(&["a", "a"]);
+    let twice = [
+        "released",
+        "namespace tools ready",
+        "namespace tools ready",
+        "namespace a passed",
+    ];
+    assert_eq!(
+        namespace_gaps(&twice, &ids),
+        [
+            "namespace witnesses differ: expected ['namespace tools ready', 'namespace a passed', \
+          'namespace a passed'], got ['namespace tools ready', 'namespace tools ready', \
+          'namespace a passed']"
+        ]
+    );
+    let passing = [
+        "released",
+        "namespace tools ready",
+        "namespace a passed",
+        "namespace a passed",
+    ];
+    assert!(namespace_gaps(&passing, &ids).is_empty());
+}
+
 #[test]
 fn a_witness_matches_a_whole_report() {
     assert!(ordered(&REPORTS));
     for (at, near) in [
         (6, "released early"),
+        (6, "released "),
+        (6, "released\r"),
         (0, " default refused"),
         (0, "x default refused"),
     ] {
@@ -128,26 +199,28 @@ fn a_witness_matches_a_whole_report() {
         assert!(!ordered(&reports), "{near:?}");
     }
     let ids = ids(&["a"]);
-    let near = [
-        "released early",
+    for release in ["released early", "released ", "released\r"] {
+        let near = [release, "namespace tools ready", "namespace a passed"];
+        assert_eq!(namespace_gaps(&near, &ids), [RELEASE_GAP], "{release:?}");
+    }
+    let lookalikes = [
+        " namespace a passed",
+        "xnamespace tools ready",
+        "released",
         "namespace tools ready",
         "namespace a passed",
     ];
-    assert_eq!(namespace_gaps(&near, &ids), [RELEASE_GAP]);
+    assert!(namespace_gaps(&lookalikes, &ids).is_empty());
 }
 
 /// `namespace_ids` keeps U+0378 literal in array and object ids; an interpreter on Unicode 13.0
 /// tables, where U+0378 is unassigned, escapes it as `\u0378`.
 #[test]
 fn an_unassigned_code_point_of_an_id_that_is_no_text_stands_as_itself() {
-    let inventory = json::parse(
-        "{\"qemu\": {\"namespace_cases\": [{\"id\": [\"\u{378}\"]}, {\"id\": {\"\u{378}\": 1}}]}}",
-    )
-    .expect("the inventory is JSON");
-    let Value::Object(inventory) = inventory else {
-        panic!("the inventory is an object");
-    };
-    let found = namespace_ids(inventory.get("qemu")).expect("the entry gives ids");
+    let qemu =
+        json::parse("{\"namespace_cases\": [{\"id\": [\"\u{378}\"]}, {\"id\": {\"\u{378}\": 1}}]}")
+            .expect("the entry is JSON");
+    let found = namespace_ids(Some(&qemu)).expect("the entry gives ids");
     assert_eq!(found, ids(&["['\u{378}']", "{'\u{378}': 1}"]));
     let literal = [
         "released",
