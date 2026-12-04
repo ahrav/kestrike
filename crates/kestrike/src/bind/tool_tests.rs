@@ -305,7 +305,7 @@ fn stop_record(error: &std::io::Error) -> Option<Stopped> {
 
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
-fn refuse(call: libc::c_long, errno: libc::c_int) {
+pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
     let errno = u32::try_from(errno).expect("an errno");
     filter(call, None, libc::SECCOMP_RET_ERRNO | errno);
 }

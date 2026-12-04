@@ -259,8 +259,8 @@ fn the_inotify_premise_names_the_errno_and_the_instance_limit() {
     );
 }
 
-/// `Fixture::drop` keeps its thread's panic where `RLIMIT_NOFILE` is zero
-/// and every write to standard error fails.
+/// `Fixture::drop` keeps its thread's panic and removes its tree where
+/// `inotify_init1` fails and every write to standard error fails.
 #[test]
 fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
     let id =
@@ -272,34 +272,22 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
             .write(true)
             .open("/dev/full")
             .unwrap();
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: each call takes descriptors this process holds or a valid `rlimit`.
+        // SAFETY: each call takes descriptors this process holds.
         let saved = unsafe {
             let saved = libc::dup(2);
             assert!(saved > 2 && libc::dup2(full.as_raw_fd(), 2) == 2);
-            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-            let none = libc::rlimit {
-                rlim_cur: 0,
-                ..limit
-            };
-            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &none), 0);
             saved
         };
+        super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
         let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
             let _fixture = fixture;
             panic!("the case's own panic")
         }));
-        // SAFETY: `limit` holds what `getrlimit` returned, and `saved` is open.
-        unsafe {
-            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-            assert_eq!(libc::dup2(saved, 2), 2);
-        }
-        if let Err(error) = fs::remove_dir_all(root) {
-            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-        }
+        // SAFETY: `saved` is open.
+        unsafe { assert_eq!(libc::dup2(saved, 2), 2) };
+        let left = fs::symlink_metadata(&root).is_ok();
+        let _ = fs::remove_dir_all(&root);
+        assert!(!left, "the fixture's drop left its tree");
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
         let payload = caught.unwrap_err();
         assert_eq!(payload.downcast_ref(), Some(&"the case's own panic"));
