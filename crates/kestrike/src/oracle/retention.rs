@@ -526,6 +526,11 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
         let live = !row.evidence.is_recovery();
         let answered = live && row.kind == ActionKind::Lookup;
+        let removed = live
+            && matches!(
+                row.kind,
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+            );
         let wrote = live
             && matches!(
                 row.kind,
@@ -533,7 +538,9 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
             );
         let filled =
             live && row.kind == ActionKind::Fill && row.outcome == Some(Outcome::Acknowledged);
-        (restored || answered || wrote || filled) && row.records_event() && log.tag(row) == tenure
+        (restored || answered || removed || wrote || filled)
+            && row.records_event()
+            && log.tag(row) == tenure
     });
     if used {
         return None;

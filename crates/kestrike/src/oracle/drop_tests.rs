@@ -8,7 +8,7 @@ use super::golden::*;
 use super::history::History;
 use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
-use super::outcome::{LoadCause, NoInformation, Outcome};
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::ownership::{O3, Step, judge};
 use super::preservation::preserved;
 use super::script::Script;
@@ -44,6 +44,9 @@ enum Refused {
     FilledOne,
     PendingInvalidation,
     ExpiredOne,
+    EvictedOne,
+    ExpiryOfOne,
+    EndedOne(VisibilityCause),
     RecoveredMiss,
     UninformedLookup,
     RecordedThenDropped,
@@ -101,6 +104,18 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
         }
         Refused::ExpiredOne => {
             s.lookup(K, Outcome::Expired, Some(A));
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::EvictedOne => {
+            s.evict(K, A);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ExpiryOfOne => {
+            s.expire(K, A, 1);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::EndedOne(cause) => {
+            s.ended(K, A, cause);
             s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
         }
         Refused::RecoveredMiss => {
@@ -328,6 +343,45 @@ fn a_tenure_that_restored_answered_a_lookup_or_wrote_keeps_its_retained_set() {
     // With both entries restored `T1`'s own activation passes, so the verdict is the cold start's.
     let restored = history(Refused::RestoredBoth, None, After::Served);
     assert_eq!(violated(&restored), COLD);
+}
+
+/// A live eviction, expiry or visibility end of `(K, A)` counts as a use of `T1`, so `T1`'s subsequent drop leaves
+/// the retained set whole. The outstanding restore of `(K, A)` fails `Obligation::Restart` at the pair's capture.
+#[test]
+fn a_tenure_that_removed_an_entry_keeps_its_retained_set() {
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for (refused, rule) in [
+        (Refused::EvictedOne, stale),
+        (Refused::ExpiryOfOne, LOST),
+        (Refused::EndedOne(VisibilityCause::Eviction), stale),
+        (Refused::EndedOne(VisibilityCause::Expiry), LOST),
+        (
+            Refused::EndedOne(VisibilityCause::CollisionCollateral),
+            LOST,
+        ),
+        (Refused::EndedOne(VisibilityCause::GraceEnd), LOST),
+    ] {
+        let used = history(refused, None, After::Served);
+        let removal = (used.rows().iter())
+            .find(|row| {
+                matches!(
+                    row.kind,
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+                )
+            })
+            .expect("the removal row");
+        assert!(!removal.evidence.is_recovery(), "{refused:?}");
+        let captured = (used.rows().iter()).find(|row| row.kind == ActionKind::Captured);
+        let entry = captured.expect("the capture of (K, A)").op;
+        let Verdict::Violation(failed) = check(&used) else {
+            panic!("{refused:?}: {:?}", check(&used));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (Obligation::Restart, rule, entry),
+            "{refused:?}"
+        );
+    }
 }
 
 #[test]

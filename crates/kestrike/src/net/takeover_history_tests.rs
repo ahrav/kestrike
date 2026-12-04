@@ -1002,6 +1002,7 @@ impl World {
     /// A qualifying event counts as use across key groups when its tenure matches the drop's tenure. An untagged
     /// publication or invalidation counts as use in the most recently activated tenure, or in `Tenure::INITIAL`
     /// before the first activation.
+    /// A durable eviction counts as use in the active tenure.
     fn unused(&self, event: &Event) -> bool {
         let Event::Dropped { tenure, cut, .. } = event else {
             return true;
@@ -1024,6 +1025,7 @@ impl World {
                 Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
                     by.unwrap_or(active)
                 }
+                Event::Evict { durable: true, .. } => active,
                 _ => continue,
             };
             if by == *tenure {
@@ -3189,6 +3191,31 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
                 (Obligation::Restart, lost),
                 "{group:?}"
             );
+        }
+    }
+    // A durable eviction of object 1 by the refusing tenure is a use in every group. A nondurable eviction leaves
+    // the drop counted.
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for durable in [true, false] {
+        let mut world = refused();
+        world.events.push(Event::Evict {
+            n: 1,
+            label: first(1),
+            durable,
+        });
+        world.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        for (group, rule) in [([1, 2], stale), ([3, 4], lost)] {
+            let judged = world.judged_group(&group);
+            if durable {
+                assert_eq!(violated(judged), (Obligation::Restart, rule), "{group:?}");
+            } else {
+                let accounts = judged.expect("a counted drop");
+                assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+            }
         }
     }
 }
