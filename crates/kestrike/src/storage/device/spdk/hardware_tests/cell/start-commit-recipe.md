@@ -286,7 +286,13 @@ printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
 awk '/^\[\[package\]\]$/ { own = 0 } /^name = "unit-test-attribute"$/ { own = 1 }
   own && /^dependencies = / { print "Cargo.lock lists a dependency of unit-test-attribute"; exit 1 }' \
   Cargo.lock >&2
+awk '/^\[\[package\]\]$/ { own = 0 } /^name = "kept-threads"$/ { own = held = 1 }
+  own && /^ "/ { gsub(/[ ",]/, ""); set = set " " $0 }
+  END { if (held && set != " libc loom") {
+    print "Cargo.lock lists another dependency set of kept-threads than libc and loom"; exit 1 } }' \
+  Cargo.lock >&2
 grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
   | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -412,17 +418,24 @@ sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt"
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
   repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
-- A later build prints the SHA-256 of its whole listing and then takes one line out of it ahead of the `cmp`,
-  by a whole-line, fixed-text filter: `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`
-  is the one line a later tree may hold beyond the first build's listing, since that crate is the `#[test]`
-  attribute of the library's unit-test targets, a dev-dependency with no dependency of its own, which the
-  start commit's manifest does not name. Another version, path or feature of that crate leaves a line the
-  filter does not take, so the `cmp` ends the build there. A dependency the crate gains is held by the lock
-  file: the listing holds each package once, so a dependency on a package it already names with the features
-  it lists, such as `quote`, leaves every line as it stood. Ahead of the filter the build reads the crate's
-  entry in the tracked `Cargo.lock`, which every Cargo command of the block resolves under, and ends where
-  the entry lists a dependency. Each such change asks a ruling of its own. The first block and a further tree
-  of the start form compare the whole listing.
+- A later build prints the SHA-256 of its whole listing and then takes two lines out of it ahead of the `cmp`,
+  each by a whole-line, fixed-text filter of its own:
+  `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)` and
+  `kept-threads v0.1.0 (crates/kept-threads) child`. They are the two lines a later tree may hold beyond the
+  first build's listing. The first crate is the `#[test]` attribute of the library's unit-test targets. The
+  second is the supervisor that runs one case alone in a child process, taken with the feature `child` alone.
+  Both are dev-dependencies of the library's test targets, which the start commit's manifest does not name.
+  The two lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
+  compares every other line of the listing. Another version, path or feature of either crate leaves a line
+  that neither filter takes, and so does a third crate's line, so the `cmp` ends the build there. A
+  dependency either crate gains is held by the lock file: the listing holds each package once, so a
+  dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
+  it stood. Ahead of the filters the build reads both crates' entries in the tracked `Cargo.lock`, which every
+  Cargo command of the block resolves under. It ends where the entry of `unit-test-attribute` lists a
+  dependency, and where the entry of `kept-threads` lists another set than `libc` and `loom`, and it prints a
+  line that names the crate. A lock file that holds no entry of a crate passes that crate's read. Each such
+  change asks a ruling of its own. The first block and a further tree of the start form compare the whole
+  listing.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
   candidate is built only with a record that names each package that differs.

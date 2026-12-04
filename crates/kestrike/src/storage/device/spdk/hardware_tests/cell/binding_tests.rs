@@ -927,6 +927,14 @@ const LEAF: [&str; 3] = [
     "  own && /^dependencies = / { print \"Cargo.lock lists a dependency of unit-test-attribute\"; exit 1 }' \\",
     "  Cargo.lock >&2",
 ];
+const SECOND: &str = "  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\";
+const KEPT: [&str; 5] = [
+    "awk '/^\\[\\[package\\]\\]$/ { own = 0 } /^name = \"kept-threads\"$/ { own = held = 1 }",
+    "  own && /^ \"/ { gsub(/[ \",]/, \"\"); set = set \" \" $0 }",
+    "  END { if (held && set != \" libc loom\") {",
+    "    print \"Cargo.lock lists another dependency set of kept-threads than libc and loom\"; exit 1 } }' \\",
+    "  Cargo.lock >&2",
+];
 const LISTING: &str = concat!(
     "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
@@ -1001,7 +1009,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
         ]);
         keys.extend(LEAF);
-        keys.extend([FILTER, r#"  | cmp - "$kind/closure.txt""#]);
+        keys.extend(KEPT);
+        keys.extend([FILTER, SECOND, r#"  | cmp - "$kind/closure.txt""#]);
     }
     keys.extend([
         "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
@@ -1036,7 +1045,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if block.matches(VARIABLE).count() != 2 {
         return Err("the variable stands in another place".to_owned());
     }
-    if block.matches("grep -v").count() != usize::from(!first) {
+    if block.matches("grep -v").count() != 2 * usize::from(!first) {
         return Err("a filter of the listing stands in another place".to_owned());
     }
     let resolving = |line: &&str| line.contains("cargo metadata ");
@@ -1114,6 +1123,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     );
     let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
     let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
+    let compare = "  | cmp - \"$kind/closure.txt\"\n";
+    let third = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
     for (block, first, old, planted, refusal) in [
         (
             later,
@@ -1150,6 +1161,49 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "of unit-test-attribute\"; exit 0 }",
             "the block's key lines",
         ),
+        (
+            later,
+            false,
+            "(crates/kept-threads) child'",
+            "(crates/kept-threads) chile'",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "| grep -v -x -F 'kept-threads",
+            "| grep -v -F 'kept-threads",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "/^name = \"kept-threads\"$/",
+            "/^name = \"kept\"$/",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "{ own = held = 1 }",
+            "{ own = 1 }",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "set != \" libc loom\"",
+            "set !~ /^ libc loom/",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "than libc and loom\"; exit 1 }",
+            "than libc and loom\"; exit 0 }",
+            "the block's key lines",
+        ),
+        (later, false, compare, third, "a filter of the listing"),
         (first, true, listing, filtered, "a filter of the listing"),
     ] {
         let changed = block.replacen(old, planted, 1);
