@@ -297,7 +297,9 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
             assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
             assert_eq!(libc::dup2(saved, 2), 2);
         }
-        let _ = fs::remove_dir_all(root);
+        if let Err(error) = fs::remove_dir_all(root) {
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+        }
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
         let payload = caught.unwrap_err();
         assert_eq!(payload.downcast_ref(), Some(&"the case's own panic"));
