@@ -87,7 +87,8 @@ standalone summary, which are summed. After its arguments parse, each command
 prints one JSON report on stdout with `cfg`, `baseline`, `code`, `verdict`,
 `credited`, `reason`, `policy_gaps` and per-target counts: `listed`, `runnable`, `declared_ignored` and, after a
 run, `executed`, `failed`, `observed_ignored` and `filtered`, plus `witnesses` for
-a target that declares them. Loom reports are
+a target that declares them and `mixed` for a target with a case counted from
+a mixed outcome line. Loom reports are
 keyed by module, ordinary reports by target. An ordinary run names no filter,
 so its summaries must report zero filtered out: the same `--skip` on both
 listings and the run would otherwise drop a runnable test from each and keep
@@ -103,6 +104,43 @@ doc-test, while both listings carry the bare name, so the outcome parser
 drops the suffix before the comparison. A selection with zero
 runnable tests is refused as a zero selection. The identity check ties a run to its listing
 when another selection matches its counts.
+
+A run's two streams are one file or one pipe, so a writer on one can write
+into a line of the other. libtest writes an outcome line in three writes,
+`test NAME ... `, the word and the line break, and a child of some case that
+writes on the standard error it inherits can write ahead of the first and
+between any two: the run holds `campaign disposetest NAME ... : okthe record
+is no JSON` where the case passed. Each of libtest's three writes stands whole
+in such a line. The judge counts a listed case with no outcome line that
+reads, as passed, or as ignored where the listings ignore it, when three
+things hold. libtest's write of its name stands on a line of its target. The
+word, `ok` or `ignored`, stands behind the name, on that line or on a later
+one ahead of libtest's next line: an outcome line, another line that may
+hold such a write, one with `test ` and ` ...` in it, a summary or a target
+header. And the names that read plus the names found so equal the count of
+the target's summaries. The report names each such case under its target's
+`mixed`. A case no line names, a name with no word behind it and a case the
+summaries do not count are refused as a missing outcome is, so a run that
+skipped or filtered a test, or lost a case's outcome, is refused: only a
+count of libtest's own, for a case libtest named, stands in for the word.
+The run's text is read a second time for such lines, and only where a
+listed case lacks an outcome. A failed case is not read so: a
+summary that counts a failure refuses the run. A summary line with another
+writer's text in it is refused as malformed, and a target header with text
+ahead of it is no header, so the lines behind it count for the target ahead
+and that run is refused. The qualified cfg counts no mixed line: its rows
+give a case the lines up to its outcome line, and a mixed line bounds no
+case. The qemu cfg counts none either. The word is read by its letters,
+because another writer's text can stand against it on both sides, so text
+that holds those letters reads as the word, and the summary's count is what
+holds a counted case to libtest. On a guest console under `--nocapture` the
+case's own lines and the kernel's stand between a name and its word, and a
+console can lose the word and keep the summary: a case whose outcome never
+arrived there is refused whatever the lines behind its name hold. A listing
+line is one write of libtest. Under `--list` no case runs,
+so no child of a case writes, and Cargo writes each header between two test
+binaries. A listed line with text ahead of its name names a test the run
+does not execute, and that run is refused.
 
 The miri cfg judges one scoped selection: the inventory's `miri` entry names
 one crate, its library target, the exact test IDs the interpreter runs and the
@@ -237,6 +275,11 @@ OUTCOME = re.compile(r"^test (.+?)( - (?:should panic|compile fail|compile))? \.
 # that line and the following ones, and the outcome alone on a later line.
 STARTED = re.compile(r"^test (.+?)( - (?:should panic|compile fail|compile))? \.\.\.(?: (.*))?$")
 FINISHED = re.compile(r"^(ok|FAILED|ignored)(?:, .*)?$")
+# The outcome words that count a case; `read_mixed` looks for each behind a case's name.
+COUNTED = ("ok", "ignored")
+# The close of libtest's write of a case's name, and the mode libtest appends to a name ahead of it.
+CLOSE = re.compile(r" \.\.\.")
+MODE = re.compile(r" - (?:should panic|compile fail|compile)$")
 # The line a harness prints before a target's first case.
 BANNER = re.compile(r"^running [0-9]+ tests?$")
 SUMMARY = re.compile(
@@ -303,7 +346,8 @@ def parse_listing(text, source):
 
 
 def new_summary():
-    return {"lines": 0, "passed": 0, "failed": 0, "ignored": 0, "filtered": 0, "ok": [], "FAILED": [], "ignored_names": []}
+    return {"lines": 0, "passed": 0, "failed": 0, "ignored": 0, "filtered": 0, "ok": [], "FAILED": [], "ignored_names": [],
+            "mixed": []}
 
 
 def parse_summaries(text):
@@ -361,6 +405,78 @@ def parse_summaries(text):
             counts[key] += int(summary.group(group))
     commit()
     return summaries
+
+
+def named_on(line, longest):
+    """Each name of at most `longest` characters that `line` may hold in libtest's write `test NAME ... `, without
+    the mode suffix libtest appends, and the place in the line where the text behind that write starts. A name
+    longer than the longest one sought is none of them, so each `test ` is read for the ` ...` within that reach
+    alone: the names of a line grow with its length and not with the pairs of its `test ` and ` ...`."""
+    reach = longest + len(" - should panic ...")
+    for start in (found.end() for found in re.finditer("test ", line)):
+        for close in CLOSE.finditer(line, start, start + reach):
+            if line[close.end():close.end() + 1] in ("", " "):
+                yield MODE.sub("", line[start:close.start()]), close.end() + 1
+
+
+def unread_lines(text):
+    """Each target's lines of the run `text` that may hold libtest's `test NAME ... ` for some name, a line with
+    `test ` and ` ...` in it, and are no outcome line, each with the words of `COUNTED` that stand on the lines
+    behind it up to libtest's next line: an outcome line, the next such line, a summary or a target header."""
+    unread, current, behind = {}, DEFAULT_TARGET, None
+    for line in text.splitlines():
+        stripped = line.strip()
+        header = target_of(stripped)
+        if header is not None:
+            current, behind = header, None
+        elif OUTCOME.match(stripped) or stripped.startswith("test result:"):
+            behind = None
+        elif " ..." in stripped and "test " in stripped:
+            behind = set()
+            unread.setdefault(current, []).append((stripped, behind))
+        elif behind is not None:
+            behind.update(word for word in COUNTED if word in stripped)
+    return unread
+
+
+def read_mixed(text, summaries, identities):
+    """Count each case of `identities` whose outcome line in the run `text` another writer wrote into, in the
+    `summaries` parsed from that text. libtest writes an outcome line in three writes, `test NAME ... `, the word
+    and the line break, and a writer that shares its file or pipe, a child of some case on the standard error it
+    inherits, can write ahead of the first and between any two. Each of the three then stands whole and the line
+    reads as no outcome.
+
+    A listed case with no outcome that reads counts as passed, or as ignored where the listing ignores it, when
+    three things hold. Its name stands in libtest's own write on an unread line of its target. The word stands
+    behind the name, on that line or a line up to libtest's next. And the names that read plus the names found so
+    equal the count of the target's summaries, so no case is counted that libtest did not count: a case whose
+    word was `FAILED` leaves the passed count one short of the names, and none of them counts. The summary's
+    `mixed` names each case counted here. The text is read a second time only where a listed case lacks an
+    outcome."""
+    unread = None
+    for target, listed in identities.items():
+        summary = summaries.get(target)
+        if summary is None:
+            continue
+        read = {*summary["ok"], *summary["FAILED"], *summary["ignored_names"]}
+        if all(expected <= read for expected in listed):
+            continue
+        unread = unread_lines(text) if unread is None else unread
+        missing = set().union(*listed) - read
+        longest = max(map(len, missing))
+        words = {}
+        for line, behind in unread.get(target, []):
+            last = {word: line.rfind(word) for word in COUNTED}
+            for name, rest in named_on(line, longest):
+                if name in missing:
+                    words.setdefault(name, set()).update(
+                        word for word in COUNTED if last[word] >= rest or word in behind)
+        for word, names, count, expected in zip(COUNTED, (summary["ok"], summary["ignored_names"]),
+                                                (summary["passed"], summary["ignored"]), listed):
+            found = sorted(name for name in expected - read if word in words.get(name, ()))
+            if found and len(names) + len(found) == count:
+                names += found
+                summary["mixed"] += found
 
 
 def names_list(value):
@@ -1346,11 +1462,13 @@ def judge_sweep(text, seeds, report, identities, exit_code):
     executions = 0
     for seed, lines in blocks:
         counts = dict(report[target])
-        summaries = parse_summaries("\n".join(lines))
+        printed = "\n".join(lines)
+        summaries = parse_summaries(printed)
         stray = sorted(set(summaries) - {DEFAULT_TARGET})
         if stray:
             raise Refusal(EXECUTION_MISMATCH, f"seed {seed} reports other targets {stray}", report)
         block = {target: summaries.get(DEFAULT_TARGET, new_summary())}
+        read_mixed(printed, summaries, {DEFAULT_TARGET: identities[target]})
         try:
             judged = judge_run({target: counts}, identities, block, 0, unfiltered=False)
             check_scoped_filter(judged)
@@ -1403,6 +1521,8 @@ def judge_run(report, identities, summaries, exit_code, unfiltered):
             observed_ignored=summary["ignored"],
             filtered=summary["filtered"],
         )
+        if summary["mixed"]:
+            counts["mixed"] = sorted(summary["mixed"])
     stray = sorted(set(summaries) - set(report))
     if stray:
         raise Refusal(EXECUTION_MISMATCH, f"summaries from unlisted targets {stray}", report)
@@ -1542,8 +1662,15 @@ def judge(args):
                 args.rows = [{"id": row["id"], "kind": row["kind"], "credited": False, "reasons": [str(refusal)]}
                              for row in inventory["qualified"][args.module]["rows"]]
             raise
+        # A qualified lane's rows give a case the lines up to its outcome line, and a mixed line bounds no case.
+        # A guest console holds the case's own lines and the kernel's between a name and its word and can lose
+        # the word, so no letters there stand for it. A loom run's summary stands under its target until
+        # `loom_summaries` keys it by module.
         if args.cfg == "loom":
+            read_mixed(text, summaries, {report[args.module]["target"]: identities[args.module]})
             summaries = loom_summaries(summaries, args.module, report)
+        elif args.cfg not in ("qualified", "qemu"):
+            read_mixed(text, summaries, identities)
         if args.cfg == "qualified":
             args.rows = judge_rows(inventory["qualified"][args.module], text, summaries)
         report = judge_run(report, identities, summaries, args.exit, unfiltered=args.cfg in ("ordinary", ASAN))

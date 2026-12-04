@@ -5,7 +5,9 @@ Each case runs the script as a caller does, in a directory of its own, with two 
 real ones on `PATH` and a `TMPDIR` of its own. The stand-in `uname` prints `aarch64`, so the judge is asked for an
 aarch64 build on any host. The stand-in Cargo reads a plan: what the suite prints on each stream and how it ends,
 and the same for the two listings. It prints as Cargo does, the target headers on standard error and the rest on
-standard output, and records each call: its arguments, its target directory and the file its two streams are.
+standard output, and records each call: its arguments, its target directory and the file its two streams are. A
+plan may give a text to the stand-in's child, a process that writes it on the standard error it inherits, as the
+child of a test does.
 
 The plan of a passing run is derived from an inventory as the judge loads it: every declared target with its
 required controls less those of the modules the inventory declares unbuilt for aarch64, a case of each required
@@ -55,8 +57,19 @@ LIMIT = 120
 LONG = 5 * LIMIT
 CLOSING = "suite-with-selection: exit {}: the suite ended {}, the listing {}, the ignored listing {}, the selection judge {}\n"
 
+# The stand-in Cargo's child: it writes each text it reads a line of on the standard error it inherits, in one
+# `write`, and answers on its standard output once the write has returned.
+STAND_IN_CHILD = """import json, os, sys
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    os.write(2, json.loads(line).encode())
+    os.write(1, b"+")
+"""
+
 STAND_IN_CARGO = f"""#!{sys.executable}
-import json, os, signal, sys, time
+import json, os, signal, subprocess, sys, time
 plan = json.load(open(os.environ["STAND_IN_PLAN"]))
 step = "ignored" if "--ignored" in sys.argv else "list" if "--list" in sys.argv else "suite"
 with open(os.environ["STAND_IN_CALLS"], "a") as calls:
@@ -75,7 +88,19 @@ if plan[step].get("trap"):
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, trapped)
 chunks = plan[step]["chunks"]
+child = None
 for number, (stream, text, *times) in enumerate(chunks):
+    if stream == "child":
+        # The step goes on once the child has answered, so the child's write stands in the file ahead of the
+        # step's next one. A child that ends unanswered ends the step 96.
+        if child is None:
+            child = subprocess.Popen([sys.executable, "-c", {STAND_IN_CHILD!r}], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE)
+        child.stdin.write(json.dumps(text).encode() + b"\\n")
+        child.stdin.flush()
+        if child.stdout.read(1) != b"+":
+            sys.exit(96)
+        continue
     out = sys.stderr if stream == "err" else sys.stdout
     for _ in range(times[0] if times else 1):
         out.write(text)
@@ -97,6 +122,9 @@ for number, (stream, text, *times) in enumerate(chunks):
                 sys.exit(0)
             if os.getppid() != parent:
                 sys.exit(98)
+if child is not None:
+    child.stdin.close()
+    child.wait()
 if plan[step].get("signal"):
     os.kill(os.getpid(), plan[step]["signal"])
 sys.exit(plan[step]["exit"])
@@ -161,6 +189,17 @@ def plan(targets=None, failed=(), status=0):
 def printed(step):
     """What a step of a plan prints, both streams in the order it writes them."""
     return "".join(text * (times[0] if times else 1) for _, text, *times in step["chunks"])
+
+
+def written_into(planned, name, pieces):
+    """`planned` with the passing outcome line of `name` in the suite's run replaced by `pieces`, each a write of
+    the suite (`out`) or of its child (`child`), in that order, and the text around the line as it was."""
+    line = f"test {name} ... ok\n"
+    chunks = planned["suite"]["chunks"]
+    at = next(index for index, (stream, text, *_) in enumerate(chunks) if stream == "out" and line in text)
+    ahead, behind = chunks[at][1].split(line, 1)
+    chunks[at:at + 1] = [["out", ahead], *pieces, ["out", behind]]
+    return planned
 
 
 class SuiteWithSelection(unittest.TestCase):
@@ -341,6 +380,49 @@ class SuiteWithSelection(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertEqual(self.report(planned, out)["reason"], f"{LIBRARY} omits required controls {sorted(gated)}")
         self.assertTrue(err.endswith(CLOSING.format(1, 0, 0, 0, 1)), err[-300:])
+
+    def test_a_child_s_line_on_standard_error_inside_a_passing_outcome_line_leaves_the_run_credited(self):
+        """libtest writes a passing case's outcome line in three writes: `test NAME ... `, `ok` and the line break.
+        A child of another case that writes on the standard error it inherits writes into the same file, so its
+        writes can stand between those three. Here the stand-in suite and its child write the seven pieces of the
+        line a landing gate's log holds, each once the one ahead of it has returned: the stand-in flushes each of
+        its own, and waits for its child's answer to each of the child's. The file therefore holds the mixed line
+        on every run, whatever the scheduler does. The suite passed and ran every test, so the script ends 0 and
+        the judge credits the run, for a required control of the library and for a case no witness names. The
+        report names the case whose word the judge took from its summary's count."""
+        last = list(workspace())[-1]
+        for target, name in ((LIBRARY, self.control()), (last, workspace()[last][0][0])):
+            with self.subTest(target=target):
+                self.calls.unlink(missing_ok=True)
+                planned = written_into(plan(), name, [
+                    ["child", "campaign dispose"], ["out", f"test {name} ... "], ["child", ": "], ["out", "ok"],
+                    ["child", "the record is no JSON of the record domain"], ["child", "\n"], ["out", "\n"]])
+                mixed = f"campaign disposetest {name} ... : okthe record is no JSON of the record domain\n\n"
+                self.assertIn(mixed, printed(planned["suite"]))
+                code, out, err, _ = self.judged(planned)
+                self.assertEqual(code, 0, err)
+                report = self.report(planned, out)
+                self.assertTrue(report["credited"], report["reason"])
+                self.assertEqual(report["targets"][target]["executed"], len(workspace()[target][0]))
+                self.assertEqual(report["targets"][target]["mixed"], [name])
+                self.assertTrue(err.endswith(CLOSING.format(0, 0, 0, 0, 0)), err[-300:])
+
+    def test_a_child_s_line_in_the_place_of_a_case_s_name_ends_with_the_judge_s_refusal(self):
+        """The judge counts a mixed line for the case libtest's own write names on it. Here the suite's file holds
+        the child's pieces and the word, and no write that names the case: the summary counts a test more than the
+        run names, so the suite ends 0, the judge refuses the run as an execution mismatch and the script ends 4."""
+        name = self.control()
+        planned = written_into(plan(), name, [
+            ["child", "campaign dispose"], ["child", ": "], ["out", "ok"],
+            ["child", "the record is no JSON of the record domain"], ["child", "\n"], ["out", "\n"]])
+        self.assertIn("campaign dispose: okthe record is no JSON of the record domain\n\n", printed(planned["suite"]))
+        code, out, err, _ = self.judged(planned)
+        self.assertEqual(code, 4, err)
+        ran = len(workspace()[LIBRARY][0])
+        reason = f"{LIBRARY} reports {ran - 1} executed outcomes for a summary of {ran}"
+        self.assertEqual((self.report(planned, out)["credited"], self.report(planned, out)["reason"]), (False, reason))
+        self.assertIn(f"select-tests: {reason}\n", err)
+        self.assertTrue(err.endswith(CLOSING.format(4, 0, 0, 0, 4)), err[-300:])
 
     def test_one_skipped_required_test_ends_with_the_judge_s_status_and_line(self):
         """A required control that the build ignores is in both listings and the run reports it ignored, so the suite

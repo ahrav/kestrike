@@ -13,7 +13,12 @@ the toolchain are the caller's. It runs four commands in order, each with the ca
    file to its standard output every tenth of a second while the suite runs and once more when it has ended.
    A caller's log therefore holds the suite's text as the suite wrote it, the two streams in the order of their
    writes, and holds the lines a hung suite printed. The script reads the file 64 KiB at a time, so its memory
-   does not grow with what the suite prints.
+   does not grow with what the suite prints. The order is of writes and not of lines: libtest writes an outcome
+   line in three writes, and a child of a test that writes on the standard error it inherits can write between
+   them, so a line of the file can hold text of both streams. The file stays one all the same. Cargo names each
+   target on standard error ahead of what the target's binary prints on standard output, and the judge gives a
+   line to the target named last ahead of it, an order two files would not keep. The judge counts a passing
+   case from such a line as `select-tests.py` states.
 2. `cargo test --workspace -- --list`, both streams into a second file.
 3. `cargo test --workspace -- --list --ignored`, both streams into a third file.
    Each listing gets the arguments the caller gave ahead of `--`, so that it reads the build the suite ran and

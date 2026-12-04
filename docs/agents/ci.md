@@ -184,7 +184,9 @@ jobs ran on the test merge of the head with the base of their run. The list
 holds `rustfmt --check` over every tracked Rust file,
 `cargo check --workspace`,
 `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace --no-fail-fast`, the script commands of the
+the suite as `python3 scripts/suite-with-selection.py --locked --`, which
+runs `cargo test --workspace --no-fail-fast --locked` and judges the
+selection that run made, the script commands of the
 `comment-policy` and `lane-script` jobs, and the two script commands the
 table gives the `workspace` and `rust-gate` jobs at every landing. The
 script commands of `comment-policy` hold
@@ -256,7 +258,7 @@ yet is named as one, with the commands it takes.
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustfmt --check` over the files `git ls-files -z '*.rs'` lists, with the rustfmt the gate's host carries. No line of the gate's pass text names a toolchain, so the pinned stable's rustfmt has on record the workflow's own runs alone |
 | `workspace` | the lane's own format, check and clippy steps, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, whose check and clippy on the run's aarch64 hosts read no code that an aarch64 build leaves out. The receipt's credit: the workflow's own runs alone |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`. Each receipt's credit: the workflow's own runs alone |
-| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `python3 scripts/suite-with-selection.py` as its suite command in place of `cargo test --workspace --no-fail-fast`. The script runs the suite, its two listings and then `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
+| `workspace` | the selection judge's listing and execution checks | every landing: the gate's suite command, `python3 scripts/suite-with-selection.py --locked --`, in place of `cargo test --workspace --no-fail-fast`. The script runs the suite, its two listings and then `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status. Every two hours: a step of the workspace lane's run |
 | `workspace` | the clippy lints of the code that an aarch64 build leaves out, under `cfg(target_arch = "x86_64")` or `cfg(not(target_arch = "aarch64"))`, `mod avx512` of `crates/kestrike/src/index/lanes.rs` and the libc `getrandom` path of `crates/kestrike/src/entropy.rs` among it, and the run of the tests under those attributes | the workflow's own runs alone; the `fuzz-smoke`, `campaigns` and `search` jobs compile that code on x64 runners inside the verdict. Not run by the gate today: the entry it takes next is a `cargo check` and a `cargo clippy` for the target `x86_64-unknown-linux-gnu` on its aarch64 host, each with `SPDK_SYS_BINDINGS_ONLY` naming an install record of that target, as `SPDK_SYS_BINDINGS_ONLY=x86_64-unknown-linux-gnu-x86-64-v2 CUSTOM_LIBFUZZER_PATH="$PWD/Cargo.lock" cargo check --locked --workspace --all-targets --exclude kestrike-aws --exclude kestrike-reconciler --target x86_64-unknown-linux-gnu` and the same line with `cargo clippy` and `-- -D warnings`. Under the variable the build script of `spdk-sys` reads no install, compiles no shim and emits the named record's generated bindings, as `crates/spdk-sys/src/lib.rs` states under "Bindings-only build", so of that target the host needs the x86_64 standard library alone (`rustup target add x86_64-unknown-linux-gnu`): no x86_64 SPDK install, C compiler or `nm`. `CUSTOM_LIBFUZZER_PATH` names a file that exists, so `libfuzzer-sys` compiles no C++ for the target, and the two excluded packages depend on `ring`, which compiles C for it. Without the variable the script ends at "no install record names" with the host's own install. A third command reads the build script's `output` file under the record `x86_64-unknown-linux-gnu-native-asan` for the line `cargo::rustc-cfg=spdk_sys_asan`. The mode names a library that does not exist, so it builds no test: the tests under those attributes keep the workflow's own runs |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | every landing: the `rc11` job as one command of the gate's list, `bash scripts/rust-lane.sh rc11`, whose first step holds the host's herd7 to the pin, with the job's credit command. The command ran green at landings; no red run of the lane on the gate's host is on record, so that the list stops a landing on this command's refusal remains to be shown by one run of the lane red with its herd7. Every two hours: `bash scripts/rust-lane.sh rc11` |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
@@ -273,7 +275,25 @@ which makes the three files itself. The script runs
 `cargo test --workspace --no-fail-fast` with the
 arguments and the environment the gate gives it, prints the suite's output as
 the suite writes it, takes the listings in the same target directory and
-profile so that they build nothing, and runs the judge. It ends with the
+profile so that they build nothing, and runs the judge. Each file holds
+both streams because the judge gives a line to the target named last ahead
+of it, and Cargo names a target on standard error while the target's binary
+prints on standard output. A write of one stream can therefore stand inside
+a line of the other. libtest writes an outcome line in three writes, the
+case's name, the word and the line break, and a child of a test that writes
+on the standard error it inherits can write between them: at the landing
+gate of 00:17:30 on 4 December a suite that passed read one outcome short of
+its summary for such a line, and the judge refused it. The judge counts
+a passing or ignored case from such a line where libtest's write of its name
+stands in the run with the word behind it and the target's summary counts
+the case, as the header of `scripts/select-tests.py` states, and its report
+names the case under the target's `mixed`. A lane's run reaches the judge
+through a pipe that holds both streams and is read the same way, but for two
+judgments that count no mixed line and refuse such a run. The qualified
+lanes, `campaigns` and `search` among them: a row gives a case the lines up
+to its outcome line. The qemu lane: on a guest console the case's own lines
+and the kernel's stand between a case's name and its word, so letters behind
+the name do not show that the case ended. The script ends with the
 suite's exit status where that is nonzero, else with the status of a listing
 that failed, else with the judge's: a suite that passed is red where its
 build lacks a required test, ignores a test that has no registry row, or ran

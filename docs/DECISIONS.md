@@ -627,6 +627,41 @@ every figure of spend.
   a zone of eight shards with four enrolling it saved 24 instructions a tick
   more, for a field and two branches more in the builder and a compare more
   for each shard that holds no run.
+- 2026-12-04 01:20. The selection judge counts a passing or ignored case
+  whose outcome line another writer wrote into, and
+  `scripts/suite-with-selection.py` keeps the suite's two streams one file.
+  The judge counts the case where libtest's write of its name stands whole
+  on a line of its target, the word stands behind the name ahead of
+  libtest's next line, and the names that read plus the names found so
+  equal the count of the target's summaries. Reason: libtest writes an
+  outcome line in three writes, and a child of a case that writes on the
+  standard error it inherits writes between them, so at the landing gate of
+  00:17:30 on 4 December a suite that passed read one outcome short of its
+  summary and was refused. The other cure, two files with standard output
+  alone for the judge, was not taken: Cargo names each target on standard
+  error and the target's binary prints on standard output, so standard
+  output alone names no target, and two files do not keep the order of a
+  header and the lines behind it. The lanes hand the judge a pipe with both
+  streams, and a cure in the judge reads their runs the same way. The judge
+  asks for the word beside the count, so that a name with nothing of the
+  word behind it counts no case; and it asks for the count, so that a
+  failed, skipped or filtered case is counted by no line that names it. The
+  word is read by its letters, because another writer's text can stand
+  against it on both sides, so the count is what holds a counted case to
+  libtest. The cost: two judgments count no mixed line and refuse such a
+  run as before. The qualified judgment's rows give a case the lines up to
+  its outcome line, so a qualified lane with a writer that outlives its case
+  is refused. The qemu judgment reads a guest console, where under
+  `--nocapture` the case's own lines and the kernel's stand between a name
+  and its word and the console can lose the word and keep the summary:
+  letters behind a name there do not show the word, so a kernel line
+  written into the outcome line refuses the run, and the control of a case
+  whose outcome never arrived stays refused whatever the case printed. The
+  first form of this change read the console too and credited that control
+  where a line of the case held the letters `ok`; a review of pull request
+  2946 found it. The gate's list holds the script as its suite
+  command since 23:35 on 3 December, as the campaign's driver stated to the
+  change that wrote this entry, and `docs/agents/ci.md` names that cover.
 - 2026-12-04 01:25. The rollout gate keeps its reading of a zone host that
   holds an unreleased restart: the host is exempt from the unknown-build hold
   whatever its report reads, a fresh report that names no build as well as a

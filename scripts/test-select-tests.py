@@ -1701,7 +1701,8 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("declares ignores absent from the --ignored listing ['storage::extra_tests::a_stale_row']", report["reason"])
 
-    def sweep(self, blocks=None, exit_code=0, tail=""):
+    def sweep(self, blocks=None, exit_code=0, tail="", edit=lambda text: text):
+        """Judge a many-seeds run of `blocks`, or of every seed, with `tail` behind it, as `edit` returns its text."""
         declared, sweep = INVENTORY["miri"], INVENTORY["miri_sweep"]
         lines = [MIRI_HEADER]
         for seed, ran in (blocks if blocks is not None else [(seed, sweep["tests"]) for seed in range(sweep["seeds"])]):
@@ -1711,7 +1712,7 @@ class SelectTests(unittest.TestCase):
             "run", "--cfg", "miri-sweep",
             "--list", self.file("list", listing(sweep["tests"] + declared["ignored"], MIRI_HEADER)),
             "--ignored", self.file("ignored", listing(declared["ignored"], MIRI_HEADER)),
-            "--output", self.file("output", "\n".join(lines) + "\n" + tail), "--exit", str(exit_code),
+            "--output", self.file("output", edit("\n".join(lines) + "\n" + tail)), "--exit", str(exit_code),
         )
 
     def test_a_complete_sweep_credits_every_kernel_at_every_seed(self):
@@ -2240,6 +2241,15 @@ class SelectTests(unittest.TestCase):
             ("a failed case", self.qemu_output(failed=INVENTORY["qemu"]["tests"]), 101, "failed 1 tests"),
             ("a cut console", f"{self.GUEST_HEADER}\nguest-binder: ready\nrunning 1 test\n", 124, "produced no summary"),
             ("a case that never finished", self.qemu_output().replace("released\nok\n", "released\n"), 0,
+             "kestrike reports 0 executed outcomes for a summary of 1"),
+            ("a case that never finished, with the letters of the word in a report of its own",
+             self.qemu_output().replace("released\nok\n", "released\nguest-binder: lookup done\n"), 0,
+             "kestrike reports 0 executed outcomes for a summary of 1"),
+            ("a case that never finished, with the letters of the word on the line of its name",
+             self.qemu_output().replace("default refused", "lookup refused").replace("released\nok\n", "released\n"), 0,
+             "kestrike reports 0 executed outcomes for a summary of 1"),
+            ("a case that never finished, with the letters of the word in a line of the kernel",
+             self.qemu_output().replace("released\nok\n", "released\n[    4.1] nvme nvme0: token released\n"), 0,
              "kestrike reports 0 executed outcomes for a summary of 1"),
             ("a nonzero exit", self.qemu_output(), 6, "the run exited 6"),
         ):
@@ -3773,6 +3783,234 @@ class SelectTests(unittest.TestCase):
         code, report = self.ordinary(output=ordinary_run(runnable=ORDINARY_RUNNABLE[:1] * 2 + ORDINARY_RUNNABLE[2:]))
         self.assertEqual(code, 4, report)
         self.assertIn("omits listed executed tests", report["reason"])
+
+    def written_into(self, name, pieces, word="ok", run=None):
+        """An ordinary run whose outcome line of `name`, its word `word`, reads `pieces` instead."""
+        run = ordinary_run() if run is None else run
+        line = f"test {name} ... {word}\n"
+        self.assertEqual(run.count(line), 1, name)
+        return run.replace(line, pieces)
+
+    def test_an_outcome_line_another_writer_wrote_into_counts_with_its_summary(self):
+        """libtest writes an outcome line in three writes: `test NAME ... `, the word and the line break. Another
+        writer on the same file or pipe, a child of some case on the standard error it inherits, can write ahead
+        of the first and between any two, so the line no longer reads as an outcome while each of libtest's three
+        writes stands whole. The shapes here are those the three writes admit: the other writer's text ahead of
+        the name, between the name and the word and behind the word, with a line break of its own and without.
+        The judge counts such a case where the name's write stands on a line of its target, the word stands behind
+        it ahead of libtest's next line, and the summary counts the case: it credits the run and names the case
+        under `mixed`."""
+        control, plain, ignored = REQUIRED["tests"][0], UNRELATED[0], ORDINARY_IGNORED[0]
+        foreign = "the record is no JSON of the record domain"
+        for shape, name, word, pieces in (
+            ("ahead of the name, between it and the word, and behind the word", plain, "ok",
+             f"campaign disposetest {plain} ... : ok{foreign}\n\n"),
+            ("the same in a required control", control, "ok", f"campaign disposetest {control} ... : ok{foreign}\n\n"),
+            ("ahead of the name alone", control, "ok", f"campaign disposetest {control} ... ok\n"),
+            ("behind the word alone", plain, "ok", f"test {plain} ... ok{foreign}\n\n"),
+            ("between the name and the word", plain, "ok", f": test {plain} ... {foreign}ok\n"),
+            ("a line break between the name and the word", control, "ok", f"{foreign}test {control} ... \nok\n"),
+            ("a line break and text between the name and the word", plain, "ok",
+             f"campaign disposetest {plain} ... : {foreign}\ncampaign disposeok: {foreign}\n\n"),
+            ("an ignored case", ignored, "ignored, needs the fence",
+             f"campaign disposetest {ignored} ... : ignored, needs the fence{foreign}\n\n"),
+        ):
+            with self.subTest(shape=shape):
+                code, report = self.ordinary(output=self.written_into(name, pieces, word))
+                self.assertEqual((code, report["reason"]), (0, None))
+                counts = report["targets"]["kestrike"]
+                self.assertEqual((counts["executed"], counts["observed_ignored"], counts["mixed"]),
+                                 (len(ORDINARY_RUNNABLE), len(ORDINARY_IGNORED), [name]))
+        both = self.written_into(plain, f"campaign disposetest {plain} ... ok\n",
+                                 run=self.written_into(control, f"test {control} ... ok{foreign}\n\n"))
+        code, report = self.ordinary(output=both)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], sorted([control, plain]))
+        code, report = self.ordinary(output=ordinary_run())
+        self.assertEqual(code, 0, report)
+        self.assertNotIn("mixed", report["targets"]["kestrike"], "a run of whole lines reports none")
+
+    def test_a_mixed_outcome_line_counts_only_with_its_name_its_word_and_its_summary(self):
+        """Each rule of `read_mixed` and of the lines `unread_lines` keeps for it refuses a run of its own. The
+        name must stand in libtest's write, `test NAME ... `, on a line of its own target. The word must stand
+        behind the name and ahead of libtest's next line: an outcome line, another line that holds such a write,
+        a summary or a target header. The summary must count the case, so a failed case and a case the run
+        filtered out stay uncounted. A case with an outcome that reads is not counted again from a line that
+        quotes it."""
+        control, plain, second = REQUIRED["tests"][0], UNRELATED[0], UNRELATED[1]
+        ignored, last = ORDINARY_IGNORED[0], ORDINARY_IGNORED[-1]
+        foreign = "the record is no JSON of the record domain"
+        ran, ignores = len(ORDINARY_RUNNABLE), len(ORDINARY_IGNORED)
+        short = f"kestrike reports {ran - 1} executed outcomes for a summary of {ran}"
+        lost = self.written_into(plain, "")
+        whole = summary(ran, 0, ignores)
+        for rule, output, reason in (
+            ("the name stands outside libtest's write",
+             self.written_into(plain, f"campaign dispose{plain} ... : ok{foreign}\n\n"), short),
+            ("no ` ...` closes the name", self.written_into(plain, f"campaign disposetest {plain}: ok{foreign}\n\n"), short),
+            ("no word stands behind the name, and the next outcome line holds one",
+             self.written_into(plain, f"campaign disposetest {plain} ... : {foreign}\n\n"), short),
+            ("the word stands ahead of the name",
+             self.written_into(plain, f"ok campaign disposetest {plain} ... : {foreign}\n\n"), short),
+            ("the word is the other side's",
+             self.written_into(plain, f"campaign disposetest {plain} ... : ignored{foreign}\n\n"), short),
+            ("an ignored case's word is the other side's",
+             self.written_into(ignored, f"campaign disposetest {ignored} ... : ok{foreign}\n\n", "ignored, needs the fence"),
+             f"kestrike reports {ignores - 1} ignored outcomes for a summary of {ignores}"),
+            ("the word stands behind the next outcome line",
+             self.written_into(second, f"test {second} ... ok\ncampaign dispose: ok\n",
+                               run=self.written_into(plain, f"campaign disposetest {plain} ... : {foreign}\n")), short),
+            ("the word stands in the summary alone",
+             self.written_into(last, f"campaign disposetest {last} ... : {foreign}\n", "ignored, needs the fence"),
+             f"kestrike reports {ignores - 1} ignored outcomes for a summary of {ignores}"),
+            ("the word stands behind the summary",
+             self.written_into(last, f"campaign disposetest {last} ... : {foreign}\n", "ignored, needs the fence")
+             + "campaign dispose: ignored\n",
+             f"kestrike reports {ignores - 1} ignored outcomes for a summary of {ignores}"),
+            ("the word stands behind the next line that holds a name",
+             self.written_into(second, f"campaign disposetest {second} ... ok\n",
+                               run=self.written_into(plain, f"campaign disposetest {plain} ... : {foreign}\n")),
+             f"kestrike reports {ran - 2} executed outcomes for a summary of {ran}"),
+            ("the word stands under the next target's header",
+             f"{lost}campaign disposetest {plain} ... : {foreign}\n{WORKER_HEADER}\ncampaign dispose: ok\n", short),
+            ("the line stands under another target's header",
+             f"{lost}{WORKER_HEADER}\ncampaign disposetest {plain} ... : ok{foreign}\n", short),
+            ("the run filtered the case out",
+             self.written_into(plain, f"campaign disposetest {plain} ... ok\n").replace(whole, summary(ran - 1, 0, ignores, 1)),
+             f"kestrike executed {ran - 1} of {ran} runnable tests"),
+        ):
+            with self.subTest(rule=rule):
+                code, report = self.ordinary(output=output)
+                self.assertEqual((code, report["reason"]), (4, reason))
+                self.assertNotIn("mixed", report["targets"]["kestrike"])
+        failed = self.written_into(plain, f"campaign disposetest {plain} ... : FAILEDlook {foreign}\n\n")
+        failed = failed.replace(whole, summary(ran - 1, 1, ignores))
+        code, report = self.ordinary(output=failed, exit_code=101)
+        self.assertEqual((code, report["reason"]), (4, "kestrike failed 1 tests"))
+        summaries = select_tests.parse_summaries(failed)
+        select_tests.read_mixed(failed, summaries, {"kestrike": (set(ORDINARY_RUNNABLE), set(ORDINARY_IGNORED))})
+        counted = summaries["kestrike"]
+        self.assertEqual((plain in counted["ok"], counted["mixed"], len(counted["ok"])), (False, [], ran - 1),
+                         "a failed case whose line holds `ok` is no passed case of the run's summaries")
+        quoted = self.written_into(plain, f"campaign dispose: saw test {control} ... ok\ncampaign disposetest {plain} ... ok\n")
+        code, report = self.ordinary(output=quoted)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [plain], "the quoted control read once")
+        alone = self.written_into(second, f"{foreign}test {second} ... \nok\n",
+                                  run=self.written_into(plain, f"test {plain} ... ok{foreign}\n\n"))
+        code, report = self.ordinary(output=alone)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [second],
+                         "a word alone on its line ends the case that started its line and stands behind the next name")
+
+    def test_a_mixed_outcome_line_counts_in_each_cfg_that_reads_no_row(self):
+        """The loom cfg keys its cases by module, the miri cfg reads a `should_panic` case's mode suffix behind its
+        name, and the many-seeds cfg judges each seed's block apart: each counts a case whose word another writer
+        wrote beside. The qemu cfg counts none. A guest console holds the case's own lines and the kernel's
+        between a name and its word, so letters there do not show the word, and a console with a kernel line
+        written against the word is refused as one that lost the outcome is. The qualified cfg counts none. Its
+        rows give a case the lines up to its outcome line, a mixed line bounds no case, and so the lane's run is
+        refused as a run with one outcome fewer is."""
+        foreign = "the record is no JSON of the record domain"
+        ran = [name for name in INVENTORY["loom"]["credit_model"]["tests"] if name not in INVENTORY["loom"]["credit_model"]["ignored"]]
+        code, report = self.loom(output=loom_run().replace(f"test {ran[0]} ... ok\n", f"campaign disposetest {ran[0]} ... : ok{foreign}\n\n"))
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["credit_model"]["mixed"], [ran[0]])
+        panics = next(name for name in INVENTORY["miri"]["tests"] if "nic_tests" in name)
+        line = f"test {panics} - should panic ... ok\n"
+        self.assertIn(line, self.miri_run())
+        code, report = self.miri(output=self.miri_run().replace(line, f"campaign disposetest {panics} - should panic ... ok{foreign}\n\n"))
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [panics])
+        kernel = INVENTORY["miri_sweep"]["tests"][0]
+        code, report = self.sweep(edit=lambda text: text.replace(f"test {kernel} ... ok\n", f"campaign disposetest {kernel} ... ok\n", 1))
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["executed"], 192)
+        code, report = self.sweep(edit=lambda text: text.replace(f"test {kernel} ... ok\n", f"campaign disposetest {kernel} ... \n", 1))
+        self.assertEqual((code, report["reason"]), (4, "seed 0: kestrike reports 2 executed outcomes for a summary of 3"))
+        code, report = self.qemu(output=self.qemu_output().replace("released\nok\n", "released\n[    4.1] nvme nvme0: shutdownok\n"))
+        self.assertEqual((code, report["reason"]), (4, "kestrike reports 0 executed outcomes for a summary of 1"))
+        self.assertNotIn("mixed", report["targets"]["kestrike"])
+        shallow = select_tests.selection_of(INVENTORY["qualified"]["search"])[0]
+        for lane, name, output, reason in (
+            ("search", shallow, self.qualified_output("search").replace("\nok\n", "\ncampaign disposeok\n"),
+             f"{INVENTORY['qualified']['search']['target']} reports 0 executed outcomes for a summary of 1"),
+            ("campaigns", CAMPAIGNS[0], self.qualified_output("campaigns").replace(
+                f"test {CAMPAIGNS[0]} ... ok\n", f"campaign disposetest {CAMPAIGNS[0]} ... ok\n"),
+             f"sim_worker reports {len(CAMPAIGNS) - 1} executed outcomes for a summary of {len(CAMPAIGNS)}"),
+        ):
+            with self.subTest(lane=lane):
+                self.assertNotEqual(output, self.qualified_output(lane))
+                code, report = self.qualified(lane, output=output)
+                self.assertEqual((code, report["reason"]), (4, reason))
+                self.assertIn(f"tests ['{name}'] did not pass", [text for row in report["rows"] for text in row["reasons"]])
+                self.assertNotIn("mixed", next(iter(report["targets"].values())))
+
+    def test_a_line_that_holds_many_names_costs_the_judge_its_length(self):
+        """A line another writer wrote can hold `test ` and ` ...` many times, as a case that prints a nested
+        run's lines as one does. `named_on` reads each `test ` for the ` ...` within the reach of the longest name
+        sought, so the names it yields grow with the line's length and not with the pairs of its `test ` and
+        ` ...`. A case whose name stands behind such text is found all the same."""
+        plain = UNRELATED[0]
+        many = "campaign dispose: " + "saw test nested::case ... ok, " * 400
+        text = self.written_into(plain, f"{many}\n{many}test {plain} ... ok\n")
+        yielded, original = [], select_tests.named_on
+
+        def counting(*arguments):
+            for found in original(*arguments):
+                yielded.append(found)
+                yield found
+
+        summaries = select_tests.parse_summaries(text)
+        with unittest.mock.patch.object(select_tests, "named_on", counting):
+            select_tests.read_mixed(text, summaries, {"kestrike": (set(ORDINARY_RUNNABLE), set(ORDINARY_IGNORED))})
+        self.assertEqual(summaries["kestrike"]["mixed"], [plain])
+        fit = (len(plain) + len(" - should panic ...")) // len(" ...")
+        self.assertLessEqual(len(yielded), (2 * many.count("test ") + 1) * fit,
+                             "each `test ` yields at most the names that end within the longest name sought")
+        code, report = self.ordinary(output=text)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [plain])
+
+    def test_text_ahead_of_a_listed_name_a_header_or_in_a_summary_refuses_the_run(self):
+        """The judge reads a mixed outcome line and no other mixed line. A listing line is one write of libtest, so
+        another writer's text can stand ahead of a listed name alone: the listing then names a test the run does
+        not execute, or lacks a required control. A target header with text ahead of it is no header, so the
+        target's lines count for the target ahead of it, and a summary with text in it is malformed. Each run is
+        refused."""
+        control, plain = REQUIRED["tests"][0], UNRELATED[0]
+
+        def listed(name):
+            return listing(ORDINARY_RUNNABLE + ORDINARY_IGNORED, ORDINARY_HEADER).replace(f"{name}: test\n", f"warning: unused{name}: test\n")
+
+        def judged(*files):
+            return self.select("run", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike", *files,
+                               "--ignored", self.file("ignored", listing(ORDINARY_IGNORED, ORDINARY_HEADER)), "--exit", "0")
+
+        whole = ("--list", self.file("whole", listing(ORDINARY_RUNNABLE + ORDINARY_IGNORED, ORDINARY_HEADER)))
+        for name, code, reason in (
+            (plain, 4, f"kestrike executed tests outside the listing ['{plain}']"),
+            (control, 1, f"kestrike omits required controls ['{control}']"),
+        ):
+            with self.subTest(listed=name):
+                self.assertEqual(listed(name).count("warning: unused"), 1)
+                found, report = judged("--list", self.file("mixed", listed(name)), "--output", self.file("output", ordinary_run()))
+                self.assertEqual((found, report["reason"]), (code, reason))
+        worker = f"{WORKER_HEADER}\n{outcomes(WORKER_CASES, WORKER_IGNORED)}{summary(len(WORKER_CASES), 0, len(WORKER_IGNORED))}\n"
+        both = ["run", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike", "--target", "sim_worker",
+                "--list", self.file("l", listing(ORDINARY_RUNNABLE + ORDINARY_IGNORED, ORDINARY_HEADER)
+                                    + listing(WORKER_CASES + WORKER_IGNORED, WORKER_HEADER)),
+                "--ignored", self.file("i", listing(ORDINARY_IGNORED, ORDINARY_HEADER) + listing(WORKER_IGNORED, WORKER_HEADER)),
+                "--exit", "0"]
+        code, report = self.select(*both, "--output", self.file("o", ordinary_run() + worker))
+        self.assertEqual(code, 0, report)
+        code, report = self.select(*both, "--output", self.file("o", ordinary_run() + "campaign dispose" + worker))
+        self.assertEqual((code, report["reason"]), (4, "kestrike produced 2 summaries"))
+        mixed = ordinary_run().replace("test result: ok. ", "test result: campaign disposeok. ")
+        self.assertNotEqual(mixed, ordinary_run())
+        code, report = judged(*whole, "--output", self.file("output", mixed))
+        self.assertEqual(code, 4, report)
+        self.assertIn("malformed summary in kestrike", report["reason"])
 
     def test_strips_cargo_color_from_every_input(self):
         def colored(text):
