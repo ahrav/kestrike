@@ -719,6 +719,39 @@ fn an_empty_history_earns_no_witness_and_fails_each_rule_that_reads_it() {
     );
 }
 
+#[test]
+fn a_stall_window_of_a_shard_that_did_not_stall_fails_the_stalled_volume_rule() {
+    let brief = run_shared(&Config::impaired_brief(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&brief), Verdict::Pass);
+    let stalled = brief.volumes.stalled[0];
+    let [(of, ..)] = brief.volumes.stall_versions[..] else {
+        panic!("one stall window: {:?}", brief.volumes.stall_versions);
+    };
+    assert_eq!((of, brief.volumes.stalled.len()), (stalled, 1));
+    let healthy = (1..=brief.shards.len() as u32)
+        .find(|shard| *shard != stalled)
+        .expect("a shard whose volume is healthy");
+    let window = (healthy, 0, None);
+    assert_eq!(hosts::moved_in_stall(&brief, window), Some(0));
+    let mut elsewhere = brief.clone();
+    elsewhere.volumes.stall_versions[0] = window;
+    let mut twice = brief.clone();
+    twice.volumes.stall_versions.push(window);
+    let mut unwindowed = brief.clone();
+    unwindowed.volumes.stall_versions.clear();
+    for (name, report) in [
+        ("the window on a healthy shard", &elsewhere),
+        ("a second window, on a healthy shard", &twice),
+        ("no window", &unwindowed),
+    ] {
+        assert_eq!(
+            hosts::expected(report),
+            Verdict::Unrun(hosts::VOLUME_STALLED),
+            "{name}"
+        );
+    }
+}
+
 /// `WAIT_EXIT` requires exactly one history row for the shard.
 #[test]
 fn a_doubled_history_whose_first_row_holds_the_transfer_scripts_no_wait_exit() {

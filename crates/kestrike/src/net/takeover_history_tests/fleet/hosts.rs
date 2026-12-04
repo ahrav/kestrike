@@ -2672,6 +2672,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             format!("volume {}", volume.as_str()),
         ));
     }
+    let windows = volumes.stall_versions.iter().map(|&(shard, ..)| shard);
+    let windowed = windows.eq(volumes.stalled.iter().copied());
     let stalled_moves = volumes.stall_versions.first().and_then(in_stall);
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
     // stalled shard at one move inside its stall.
@@ -2901,7 +2903,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::Crash(_) => vec![(!recon.crashed.is_empty(), CRASH_CELL)],
         Scenario::Impaired => vec![
-            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (
@@ -2910,7 +2912,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::ImpairedBrief => vec![
-            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(0), NO_TAKEOVER),
             (stalled_rows.iter().all(|&row| warm(row)), WARM_AFTER_STALL),
@@ -2921,7 +2923,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::HandoffFault(fault) => super::waves::fault_witnesses(report, fault),
         Scenario::SharedStall => vec![
-            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
             (
@@ -2934,7 +2936,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::Stall => vec![
-            (!volumes.stalled.is_empty(), VOLUME_STALLED),
+            (windowed && !volumes.stalled.is_empty(), VOLUME_STALLED),
             (stalled_taken, STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
         ],
