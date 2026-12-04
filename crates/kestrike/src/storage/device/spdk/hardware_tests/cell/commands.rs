@@ -17,8 +17,8 @@ use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
     admit, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
-    held_to, inside, kernel_read, mark_written, marked, placed, release, released_then, state_rule,
-    tagged, unrecorded_read,
+    held_to, inside, kernel_read, mark_written, marked, placed, released_then, state_rule, tagged,
+    unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -480,14 +480,29 @@ pub(crate) fn settled_on(
     let dir = binder.state_dir();
     let (step, read) = settle_held(dir, serial, binder.host().instance_and_boot(), binder);
     let whole = caller.or(read.as_ref().filter(|_| binder.releases_whole()));
+    let clock = std::cell::RefCell::new(clock);
+    let tick = || {
+        let mut clock = clock.borrow_mut();
+        (*clock)()
+    };
+    let (mut waited, mut settled) = (tick, tick);
+    let release = || {
+        released_then(
+            || binder.release(serial, whole),
+            || limit_us,
+            |admitted| recorded(binder, serial, admitted),
+            &mut waited,
+            || std::thread::sleep(NODE_POLL),
+        )
+    };
     settled_by(
         step,
-        || release(serial, whole, binder, || limit_us),
+        release,
         || match caller {
             Some(expected) => recorded(binder, serial, expected),
             None => unrecorded(binder, serial),
         },
-        (clock, limit_us),
+        (&mut settled, limit_us),
     )
 }
 
