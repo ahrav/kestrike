@@ -3,7 +3,9 @@ use super::super::super::device::sim::media;
 use super::super::super::device::{
     AtomicsRefusal, DeriveRefusal, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
 };
-use super::super::super::recovery::{FormatId, LoadRefusal, MetadataOutcome, Root, Slot};
+use super::super::super::recovery::{
+    FormatId, LoadCause, LoadRefusal, MetadataOutcome, Root, Slot,
+};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, device_with};
 use super::super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach, over, place, run, writes};
@@ -430,13 +432,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
+        OpenReason::Caused(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 17] {
+fn samples() -> [OpenReason; 18] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -452,6 +455,7 @@ fn samples() -> [OpenReason; 17] {
         OpenReason::Load(LoadRefusal::Memory),
         OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock),
         OpenReason::SingleReach(crate::failover::single_reach::SingleReachCheck::Mint),
+        OpenReason::Caused(LoadRefusal::StaleWrite, LoadCause::Saved),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -768,5 +772,23 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     assert_eq!(
         sampled, carrying,
         "one sample for each code that carries a value, in the order of the coded lists"
+    );
+}
+
+#[test]
+fn a_caused_reason_prints_its_refusal_code_then_its_cause() {
+    for (cause, word) in [
+        (LoadCause::Saved, "Saved"),
+        (LoadCause::Limit, "Limit"),
+        (LoadCause::Clock, "Clock"),
+    ] {
+        assert_eq!(
+            OpenReason::unloadable(LoadRefusal::Units, Some(cause)).to_string(),
+            format!("LoadRefusal::Units cause={word}")
+        );
+    }
+    assert_eq!(
+        OpenReason::unloadable(LoadRefusal::Limits, None).to_string(),
+        "LoadRefusal::Limits"
     );
 }

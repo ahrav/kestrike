@@ -54,8 +54,8 @@ use super::capture::CaptureEntry;
 use super::delta::{Identity, identity_of};
 use super::delta_replay::{Fate, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
-    LoadLimits, LoadRefusal, checked, entry_in_bounds, extent_range, fingerprint, key_high,
-    last_fits, shared_key,
+    LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
+    fingerprint, key_high, last_fits, shared_key,
 };
 use super::sector::{self, WriteId};
 
@@ -771,6 +771,10 @@ pub struct Damage {
     pub failed: Vec<u32>,
     /// Units the device could not read; a later read of the slot may load them.
     pub unread: Vec<u32>,
+    /// `other` is true when `failed` is nonempty and every unit in `failed` decodes under the other block-write
+    /// encoding: its header, its chunk crc, its sector stamps under `Sealed`, and its counts or rows pass that
+    /// encoding's unit checks.
+    pub other: bool,
 }
 
 impl Damage {
@@ -780,6 +784,15 @@ impl Damage {
         match self.first {
             UnitDamage::Unread { .. } => LoadRefusal::Unreadable,
             _ => LoadRefusal::StaleWrite,
+        }
+    }
+
+    /// Returns `Limit` when `failed` is nonempty and every unit in `failed` verifies under the other block-write
+    /// encoding. Otherwise returns `Saved`.
+    pub fn cause(&self) -> LoadCause {
+        match self.other {
+            true => LoadCause::Limit,
+            false => LoadCause::Saved,
         }
     }
 }
@@ -969,6 +982,7 @@ pub struct SlotLoad {
     /// `Ok` when the final entries pass the load guard, else the refusal by the precedence [`SlotDecode::finish`]
     /// states; the warm install also refuses an `Ok` load that withheld a slot or suffix entry.
     pub verdict: Result<(), LoadRefusal>,
+    pub cause: Option<LoadCause>,
     /// Each destination's final entries: the slot's whole entries of sessions the reader admits that the suffix left in
     /// place, in unit order, then the suffix's live entries, in replay order. Element `d` is destination `d`, which
     /// holds every entry whose fingerprint the index's shard reduction routes to the `d`th enabled shard; `d` is that
@@ -994,6 +1008,7 @@ impl SlotLoad {
     pub(crate) fn handed(shards: Vec<Vec<Chunk>>) -> Self {
         Self {
             verdict: Ok(()),
+            cause: None,
             shards,
             damage: None,
             suffix: SuffixReport::default(),
@@ -1275,33 +1290,48 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
     gone
 }
 
-/// The guard's refusal, as [`SlotDecode::finish`] states it, of the `found` whole slot entries in the batch guard's
-/// order, then of the final set of `entries` entries over `units` in-bounds units. The row checks and the guards' slot
-/// and unit bitmaps cover every decoded row, the rows of an entry a damaged unit cut included; each guard's seal
-/// compares the keys of the whole entries routed to it.
+/// `verdict` checks `found` before the per-entry rules and checks `entries` and `units` after them. The first failure
+/// determines both the refusal and its cause.
 fn verdict(
     context: &Context,
     tally: Tally,
     (found, entries, units): (u64, u64, u64),
     guards: &[DestGuard],
-) -> Result<(), LoadRefusal> {
-    let (_, capacity) = context.checked?;
+) -> Result<(), (LoadRefusal, Option<LoadCause>)> {
+    let (_, capacity) = context.checked.map_err(|refusal| (refusal, None))?;
     let slot = guards.iter().any(|g| g.slot);
     let key = guards.iter().find_map(|g| g.key);
     let n_max = context.limits.n_max as u64;
+    let (saved, limit) = (Some(LoadCause::Saved), Some(LoadCause::Limit));
     let rules = [
-        (found > n_max, LoadRefusal::Entries),
-        (tally.shape, LoadRefusal::Bounds),
-        (key.is_some(), key.unwrap_or(LoadRefusal::Key)),
-        (tally.slot || slot, LoadRefusal::Slot),
-        (tally.bounds, LoadRefusal::Bounds),
-        (tally.total > capacity, LoadRefusal::Units),
-        (guards.iter().any(|g| g.overlap), LoadRefusal::Overlap),
-        (entries > n_max, LoadRefusal::Entries),
-        (units > capacity, LoadRefusal::Units),
+        (found > n_max, LoadRefusal::Entries, limit),
+        (tally.shape, LoadRefusal::Bounds, saved),
+        (
+            key.is_some(),
+            key.unwrap_or(LoadRefusal::Key),
+            saved.filter(|_| key == Some(LoadRefusal::Key)),
+        ),
+        (
+            tally.slot || slot,
+            LoadRefusal::Slot,
+            if slot { saved } else { limit },
+        ),
+        (
+            tally.bounds,
+            LoadRefusal::Bounds,
+            if tally.indirect { saved } else { limit },
+        ),
+        (tally.total > capacity, LoadRefusal::Units, limit),
+        (
+            guards.iter().any(|g| g.overlap),
+            LoadRefusal::Overlap,
+            saved,
+        ),
+        (entries > n_max, LoadRefusal::Entries, limit),
+        (units > capacity, LoadRefusal::Units, limit),
     ];
-    let first = rules.into_iter().find(|(fails, _)| *fails);
-    first.map_or(Ok(()), |(_, refusal)| Err(refusal))
+    let first = rules.into_iter().find(|(fails, _, _)| *fails);
+    first.map_or(Ok(()), |(_, refusal, cause)| Err((refusal, cause)))
 }
 
 fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
@@ -1387,6 +1417,10 @@ struct Tally {
     last: Option<usize>,
     shape: bool,
     bounds: bool,
+    /// A row's extent failed [`direct`], which selects `Saved` over `Limit` when `bounds` refuses.
+    indirect: bool,
+    /// A unit failed [`Context::unit`] under the reader's block-write encoding and under the other one.
+    damaged: bool,
     slot: bool,
     total: u64,
 }
@@ -1401,6 +1435,8 @@ impl Tally {
         self.last = self.last.or(later.last);
         self.shape |= later.shape;
         self.bounds |= later.bounds;
+        self.indirect |= later.indirect;
+        self.damaged |= later.damaged;
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
     }
@@ -1637,7 +1673,8 @@ impl ReplayJob {
 }
 
 impl Window {
-    /// Decodes each unit, checks and routes every decoded row, and regroups the rows.
+    /// Checks, routes, and regroups each unit's decoded rows. If decoding fails, the decoder checks the unit against
+    /// the other block-write encoding. If both checks fail, it sets the tally's `damaged` flag.
     fn decode(self) -> WindowOut {
         #[cfg(test)]
         assert!(!WINDOW_PANIC.with(std::cell::Cell::get));
@@ -1650,8 +1687,12 @@ impl Window {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
                 let decoded = match self.bytes.get(at..at + UNIT_LEN) {
                     Some(bytes) => context
-                        .unit(unit, bytes, &mut tally, &mut rows)
-                        .map_err(Some),
+                        .unit(context.write, unit, bytes, &mut tally, &mut rows)
+                        .map_err(|failed| {
+                            let other = context.write.other();
+                            tally.damaged |= !context.verifies(other, unit, bytes, &mut rows);
+                            Some(failed)
+                        }),
                     None => Err(None),
                 };
                 decoded
@@ -2097,11 +2138,23 @@ impl SlotDecode {
 }
 
 impl Context {
+    /// Whether `bytes` decode as unit `unit` under `write` by every check of [`Context::unit`]. The decode's counts
+    /// go to a scratch tally, and `rows` keeps its length.
+    #[cold]
+    #[inline(never)]
+    fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8], rows: &mut Vec<Row>) -> bool {
+        let (from, mut scratch) = (rows.len(), Tally::default());
+        let decoded = self.unit(write, unit, bytes, &mut scratch, rows);
+        rows.truncate(from);
+        decoded.is_ok() && scratch.short.is_none()
+    }
+
     /// Decodes unit `unit` from `bytes`: its rows onto the end of `rows`, or for unit 0 its counts in `tally`. A unit
     /// that fails its identity, crc or content check adds no row (CHECK-BEFORE-ROUTE).
     #[inline(never)]
     fn unit(
         &self,
+        write: BlockWrite,
         unit: u32,
         bytes: &[u8],
         tally: &mut Tally,
@@ -2110,7 +2163,7 @@ impl Context {
         let content = UnitDamage::Content { unit };
         let named = self.named;
         let expected = ExpectedHeader {
-            identity: self.checkpoint.identity_under(self.write, unit),
+            identity: self.checkpoint.identity_under(write, unit),
             reader: self.reader,
             position: ExtentPosition::FIRST,
             len_units: 1,
@@ -2123,7 +2176,7 @@ impl Context {
             return Err(UnitDamage::Chunk { unit });
         }
         let gathered: [u8; UNIT_LEN];
-        let payload = match self.write {
+        let payload = match write {
             BlockWrite::Atomic => &bytes[start..],
             BlockWrite::Sealed => {
                 if !sector::stamped(bytes, self.checkpoint.write(unit)) {
@@ -2137,7 +2190,7 @@ impl Context {
                 &gathered[start..]
             }
         };
-        let stride = row_stride(self.write);
+        let stride = row_stride(write);
         let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
         if unit == 0 {
             let recorded = u32::from_le_bytes(payload[16..20].try_into().unwrap());
@@ -2162,7 +2215,7 @@ impl Context {
             }
             let from = rows.len();
             let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
-            if self.write == BlockWrite::Atomic {
+            if write == BlockWrite::Atomic {
                 rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
             } else {
                 rows.extend(packed.chunks_exact(stride).map_while(|packed| {
@@ -2223,7 +2276,10 @@ impl Context {
                     at = edge;
                 }
             }
-            Err(_) => tally.bounds = true,
+            Err(_) => {
+                tally.indirect |= !direct(row.extent);
+                tally.bounds = true;
+            }
         }
         if row.index + 1 == row.count
             && let Ok((record, _)) = &self.checked
@@ -2312,12 +2368,19 @@ impl SlotDecode {
         let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         let entries = found - sum(|g| g.gone.dropped) + live;
         let units = sum(|g| g.units).saturating_add(suffix);
-        let verdict = match verdict(&self.context, self.tally, (found, entries, units), &guards) {
-            _ if inconsistent => Err(LoadRefusal::StaleWrite),
-            verdict => verdict,
-        };
+        let unchecked = self.context.checked.is_err();
+        let (verdict, cause) =
+            match verdict(&self.context, self.tally, (found, entries, units), &guards) {
+                _ if inconsistent => (
+                    Err(LoadRefusal::StaleWrite),
+                    (!unchecked).then_some(LoadCause::Saved),
+                ),
+                Err((refusal, cause)) => (Err(refusal), cause),
+                Ok(()) => (Ok(()), None),
+            };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
+        let other = !failed.is_empty() && !self.tally.damaged;
         // Each destination's chunk list takes the suffix's chunk in place, so the load allocates no new list.
         let shards = (guards.into_iter().zip(chunks))
             .map(|(guard, live)| {
@@ -2328,11 +2391,13 @@ impl SlotDecode {
             .collect();
         Some(SlotLoad {
             verdict,
+            cause,
             shards,
             damage: first.map(|first| Damage {
                 first,
                 failed,
                 unread,
+                other,
             }),
             suffix: report,
             slot_superseded,

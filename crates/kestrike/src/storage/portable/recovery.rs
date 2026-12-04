@@ -88,7 +88,7 @@ impl Recovery {
     /// The local whole-second deadline of `(deadline_ns, lifetime_ms)`, refusing by the first [`Withheld`] cause in its order.
     pub(crate) fn deadline(&self, (deadline_ns, lifetime_ms): (u64, u32)) -> Result<u32, Withheld> {
         let span = u128::from(lifetime_ms) * u128::from(NANOS_PER_MILLI);
-        if lifetime_ms == 0 || u128::from(deadline_ns) <= span {
+        if malformed((deadline_ns, lifetime_ms)) {
             return Err(Withheld::Malformed);
         }
         let shared = self.shared?;
@@ -150,6 +150,11 @@ impl Recovery {
             .filter(|second| *second < u32::MAX)
             .ok_or(Withheld::Overflow)
     }
+}
+
+pub(crate) fn malformed((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
+    let span = u128::from(lifetime_ms) * u128::from(NANOS_PER_MILLI);
+    lifetime_ms == 0 || u128::from(deadline_ns) <= span
 }
 
 /// The per-reading checks of [`Recovery::new`]: `ContractMismatch`, `Untrusted` and `WidthExceeded` in that order, then the bounds and rate a pair's conversion reads.
