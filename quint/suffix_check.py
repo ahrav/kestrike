@@ -26,7 +26,7 @@ prefixed = tenure_checks.prefixed
 CONSTANTS = {"BOUND": "12", "UNCERTIFIED": "4"}
 INVARIANTS = ("OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained", "NoConflict",
               "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing", "UncertifiedBounded",
-              "DroppedNeverReturns", "UnnamedHoldsNothing")
+              "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty")
 # Cases whose cap binds: the default `UNCERTIFIED` of `J` never refuses inside one tenure.
 TIGHT = {"UNCERTIFIED": "2"}
 WITNESSES = ("witnessRecovered", "witnessDamage", "witnessRefused", "witnessWrapped", "witnessFallBack",
@@ -230,6 +230,13 @@ MUTANTS["fallback-keeps-chain"] = ("coldFallback", "DroppedNeverReturns", [(
 MUTANTS["fallback-leaves-suffix"] = ("fallBackUnnames", "UnnamedHoldsNothing", [(
     DROP, "base' = Set(), cut' = cut, "
           "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),")])
+# The cold open of an unnamed record loads the lost cold tenure's durable entries while the base and the chain stay
+# empty.
+MUTANTS["cold-open-reloads-durable"] = ("coldAgain", "ColdOpenIsEmpty", [
+    ("recovered' = loaded.map(p => p._2), damage' = damaged,",
+     "recovered' = if (cold) durableLive else loaded.map(p => p._2), damage' = damaged,"),
+    ("live' = loaded.map(p => p._2), ever' = ever,",
+     "live' = if (cold) durableLive else loaded.map(p => p._2), ever' = ever,")])
 # The replay of a published pass starts at the head when it publishes, not at the cut its start sealed: the
 # snapshot's X, whose REMOVE lies below that head, resurrects on the unit Y's payload took.
 MUTANTS["cut-at-publish"] = ("publishAfterRecordedRemoval", "RecoveredIntact",

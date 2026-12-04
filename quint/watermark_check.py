@@ -2,7 +2,7 @@
 
 CONSTANTS = {"BOUND": "9"}
 INVARIANTS = ("NoAdoptionBelowMark", "RefusalWithdraws", "WithdrawnIsSilent", "MarkIsDurable", "NoAdoptionBelowFloor",
-              "ClearIsAdmitted", "ClearFollowsPresence", "DropKeepsValue")
+              "ClearIsAdmitted", "ClearFollowsPresence", "DropKeepsValue", "NameFollowsUnnamed")
 WITNESSES = ("witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "witnessUnavailable", "witnessBumped",
              "witnessRefused", "witnessLostAcknowledged", "witnessLostRegression", "witnessLostThenRead",
              "witnessDoubleWinRegression", "witnessDoubleWinCommitted", "witnessUnknownCommitted",
@@ -12,7 +12,7 @@ WITNESSES = ("witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "w
              "witnessLogMend", "witnessDropped", "witnessDropRefused", "witnessDropUnknownCommitted",
              "witnessClearAdmitted", "witnessEarlyClearRefused", "witnessUnsteppedClearRefused", "witnessOtherPublishes",
              "witnessOtherDrops", "witnessOtherClearsEarly", "witnessOtherRenames", "witnessMarkedClearRefused",
-             "witnessUnnamedBeneathFloor", "witnessOtherBumpsUnnamed")
+             "witnessUnnamedBeneathFloor", "witnessOtherBumpsUnnamed", "witnessRenamedBehindUnnamed")
 # Six versions: two published checkpoints, the client's bump and drop, and a checkpoint named behind the clear.
 SIX_VERSIONS = ("pure val VERSIONS = 4", "pure val VERSIONS = 6")
 # Two checkpoints are published, the client reads the second, adopts it by its bump and drops it.
@@ -28,6 +28,10 @@ ONE_VERSION_CLEAR = ["other", "readPass", "otherPublishes", "bumpDoubleWin", "re
 # The client's lost bump marks version 4 at value 2 with the named checkpoint. Another writer's bump commits an
 # UNNAMED record at the same version and value.
 MARKED_CLEAR = ["otherPublishes", "other", "readPass", "bumpLost", "otherBumpsUnnamed", "readPass"]
+RENAMED_BEHIND_FLIP = ["otherPublishes", "otherFlips", "readPass", RENAMES_FIRST, "readPass"]
+RENAMED_BEHIND_FLIP_OUTCOME = ('ev.res == "Checkpoint" and withdrawn and floor == UNNAMED and pres == UNNAMED and obs '
+                               'and mark == {ver: 3, e: 10} and seen == {ver: 4, e: 10, ck: {at: 0, n: 1}}')
+UNNAMED_FLOOR = ("o and p.n == 0 and got.ck.n > 0 and got.ver > m.ver and got.e >= m.e and got.ck.at < m.e", "false")
 # The client's lost bump adopts the checkpoint as its floor. Version 3 then holds an UNNAMED record at the
 # capturing value.
 BENEATH_FLOOR = ["otherPublishes", "readPass", "bumpLost", "otherClearsEarly", "readPass"]
@@ -82,10 +86,21 @@ RUNS = {
     "watermark-run-older-behind-the-clear": (DROPPED_SECOND + [RENAMES_FIRST, "readPass"],
                                              'ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 0, n: 1} '
                                              'and floor == {at: 0, n: 2}'),
-    # The dropped checkpoint named again at a higher version passes the floor: the version mark alone covers that
-    # record.
     "watermark-run-dropped-named-again": (DROPPED_SECOND + [RENAMES_SECOND, "readPass"],
-                                          'ev.res == "Ok" and seen.ck == {at: 0, n: 2} and floor == {at: 0, n: 2}'),
+                                          'ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 0, n: 2} '
+                                          'and floor == {at: 0, n: 2} and pres == UNNAMED and obs '
+                                          'and mark == {ver: 5, e: 1}'),
+    "watermark-run-restarted-reader-admits-the-dropped-name": (DROPPED_SECOND + ["restart", RENAMES_SECOND, "readPass"],
+                                                               'ev.res == "Ok" and seen.ck == {at: 0, n: 2} '
+                                                               'and floor == {at: 0, n: 2} and mark == {ver: 6, e: 1}'),
+    "watermark-run-renamed-behind-an-observed-flip-refused": (RENAMED_BEHIND_FLIP, RENAMED_BEHIND_FLIP_OUTCOME),
+    "watermark-run-published-behind-an-observed-flip-admitted": (
+        ["otherPublishes", "otherFlips", "readPass", "otherPublishes", "readPass"],
+        'ev.res == "Ok" and seen == {ver: 4, e: 10, ck: {at: 10, n: 2}} and floor == UNNAMED and was == UNNAMED '
+        'and had'),
+    "watermark-run-named-behind-an-observed-record-at-zero-admitted": (
+        ["readPass", "otherPublishes", "readPass"],
+        'ev.res == "Ok" and seen == {ver: 2, e: 0, ck: {at: 0, n: 1}} and was == UNNAMED and had'),
     # A clear keeps the record's value. An UNNAMED record one version and one value above the observed named record
     # is a bump's write.
     "watermark-run-one-version-clear-refused": (ONE_VERSION_CLEAR,
@@ -94,10 +109,11 @@ RUNS = {
                                                 'and seen == {ver: 4, e: 2, ck: UNNAMED}'),
     # Another writer's bump and another tenure's drop stand two versions and one value above the observed named
     # record.
-    "watermark-run-two-version-clear-admitted": (["otherPublishes", "readPass", "other", "otherDrops", "readPass"],
-                                                 'ev.res == "Ok" and seen == {ver: 4, e: 1, ck: UNNAMED} '
-                                                 'and was == {at: 0, n: 1} and under == {ver: 2, e: 0} '
-                                                 'and mark == {ver: 4, e: 1}'),
+    "watermark-run-two-version-clear-admitted": (["other", "otherPublishes", "readPass", "other", "otherDrops",
+                                                  "readPass"],
+                                                 'ev.res == "Ok" and seen == {ver: 5, e: 2, ck: UNNAMED} '
+                                                 'and was == {at: 1, n: 1} and under == {ver: 3, e: 1} '
+                                                 'and mark == {ver: 5, e: 2}'),
     # The presence rule refuses the UNNAMED record at the marked version and value.
     "watermark-run-marked-version-clear-refused": (MARKED_CLEAR,
                                                    'ev.res == "Checkpoint" and withdrawn '
@@ -108,7 +124,9 @@ RUNS = {
 }
 # The mutations of the model's text a run's instance takes beside its recipe.
 RUN_MUTATIONS = {"watermark-run-older-behind-the-clear": [SIX_VERSIONS],
-                 "watermark-run-dropped-named-again": [SIX_VERSIONS]}
+                 "watermark-run-dropped-named-again": [SIX_VERSIONS],
+                 "watermark-run-restarted-reader-admits-the-dropped-name": [SIX_VERSIONS],
+                 "watermark-run-two-version-clear-admitted": [SIX_VERSIONS]}
 # Each mutation, the invariant it breaks, and the one replacement of the model's text.
 MUTANTS = {
     "observe-accepts-any-result": ("NoAdoptionBelowMark", ("val regresses = below(r, mark)", "val regresses = false")),
@@ -134,13 +152,14 @@ FLOOR_MUTANTS = {
                                [("pure def clears(c: Ck, e: int): bool = e > c.at",
                                  "pure def clears(c: Ck, e: int): bool = true")]),
     # The adopted checkpoint is erased by the client's own drop: the older checkpoint named behind it then passes.
-    "clear-erases-floor": ("NoAdoptionBelowFloor", RUNS["watermark-run-older-behind-the-clear"][0],
+    "clear-erases-floor": ("NoAdoptionBelowFloor", DROPPED_SECOND + ["restart", RENAMES_FIRST, "readPass"],
                            [SIX_VERSIONS, ("if (got.ck.n > 0) got.ck else f", "got.ck")]),
     # No record without a checkpoint is a clear, as before the fallback: a process that observed the dropped
     # checkpoint withdraws on the record another tenure cleared.
-    "floor-refuses-the-clear": ("ClearIsAdmitted", ["otherPublishes", "other", "readPass", "otherDrops", "readPass"],
-                                [("pure def clears(c: Ck, e: int): bool = e > c.at",
-                                  "pure def clears(c: Ck, e: int): bool = false")]),
+    "floor-refuses-the-clear": ("ClearIsAdmitted",
+                                ["other", "otherPublishes", "other", "readPass", "otherDrops", "readPass"],
+                                [SIX_VERSIONS, ("pure def clears(c: Ck, e: int): bool = e > c.at",
+                                                "pure def clears(c: Ck, e: int): bool = false")]),
     # Because got.e exceeds p.at, the mutated rule admits the UNNAMED record that stands one version and one value
     # above the named record the process observed.
     "presence-ignores-the-step": ("ClearFollowsPresence", ONE_VERSION_CLEAR,
@@ -150,6 +169,9 @@ FLOOR_MUTANTS = {
     "presence-ignores-the-marked-version": ("ClearFollowsPresence", MARKED_CLEAR,
                                             [("p.n > 0 and got.ck.n == 0 and (conflicts or unclear)",
                                               "p.n > 0 and got.ck.n == 0 and unclear")]),
+    "stepped-admits-an-equal-rise": ("ClearFollowsPresence", ONE_VERSION_CLEAR,
+                                     [("got.ver - m.ver > got.e - m.e", "got.ver - m.ver >= got.e - m.e")]),
+    "presence-ignores-the-observed-unnamed": ("NameFollowsUnnamed", RENAMED_BEHIND_FLIP, [UNNAMED_FLOOR]),
 }
 # The mutated floor admits every UNNAMED record: the read of `BENEATH_FLOOR` ends as a regression of the mark.
 FLOOR_IGNORES_UNNAMED = ("val early = got.ck.n == 0 and not(clears(f, got.e))", "val early = false")
@@ -184,6 +206,11 @@ def cases(Case):
                family="watermark", recipe=BENEATH_FLOOR, settings={"BOUND": str(len(BENEATH_FLOOR))},
                mutations=[FLOOR_IGNORES_UNNAMED], trace=len(BENEATH_FLOOR) + 1,
                extra=f"  val runSafety = safety and (turn == {len(BENEATH_FLOOR)} implies ({BENEATH_FLOOR_OUTCOME}))\n")
+    flip = len(RENAMED_BEHIND_FLIP)
+    yield Case("watermark-mutant-unnamed-floor-alone-refuses-the-renaming", invariant="runOutcome",
+               expected="violation", family="watermark", recipe=RENAMED_BEHIND_FLIP, settings={"BOUND": str(flip)},
+               mutations=[UNNAMED_FLOOR], trace=flip + 1,
+               extra=f"  val runOutcome = turn == {flip} implies ({RENAMED_BEHIND_FLIP_OUTCOME})\n")
     # The committed-timeout witness holds only where the bump commits: with a timeout that never commits, no state
     # meets it.
     yield Case("watermark-uncommitted-timeout-is-unwitnessed", invariant="unreached", family="watermark",

@@ -494,9 +494,12 @@ module suffix {
   /// A record that names no checkpoint holds no entry and no suffix: a record with a suffix and no checkpoint is one
   /// no warm load replays.
   val UnnamedHoldsNothing = not(named) implies (base.size() == 0 and chain.length() == 0)
+  /// A cold open loads no entry and leaves none live.
+  val ColdOpenIsEmpty = ev == "coldOpen" implies (recovered == Set() and live == Set())
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
+    and ColdOpenIsEmpty
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
@@ -511,6 +514,7 @@ module suffix {
   /// A cold tenure that acknowledged an entry and published no checkpoint is lost, and the next incarnation opens
   /// cold again.
   val witnessColdAgain = ev == "coldOpen" and dropFloor > 0 and nextId > dropFloor and prior._1 != Set()
+    and recovered == Set() and live == Set()
   /// A recovery after a planned transfer loads a nonempty membership, and one reports damage.
   val witnessHandoffRecovered = ev == "handoffRecover" and recovered.size() >= 1
   val witnessHandoffDamage = ev == "handoffRecover" and damage
