@@ -554,9 +554,13 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let judge =
         || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
     let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
+    let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
+    let shared = serde_json::json!({"share": 3, "arena": 1, "free": 5});
     let run = Provenance {
         samples_sha256: stored,
         wc_manifest_sha256: Some(sha256_of(manifest)),
+        generator: made.clone(),
+        hugepages: Some(shared.clone()),
         ..provenance()
     };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
@@ -599,6 +603,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
+    let shares = (record.get("generator"), record.get("hugepages"));
+    assert_eq!(shares, (Some(&made), Some(&shared)));
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
@@ -658,6 +664,9 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
         (0, [line.to_owned()].as_slice())
     );
     assert_eq!(end.record["kernel_read"], "Uncategorized");
+    let null = Some(&serde_json::Value::Null);
+    let shares = (end.record.get("generator"), end.record.get("hugepages"));
+    assert_eq!(shares, (null, null));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&0.into(), &1.into())
