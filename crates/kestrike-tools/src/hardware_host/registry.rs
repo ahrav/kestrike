@@ -35,7 +35,8 @@ const LANE_FILE: &str = "hardware-lane.py";
 /// traceback. What the lane file writes to standard output, and what a child it starts writes to
 /// descriptor 1, reaches the child's standard error. The duplicate closes on exec, and a process
 /// forked through `os.fork` closes its copy. A line that the lane's own process writes to the
-/// duplicate's number makes the reply two lines, which [`registry_rows`] reads as a malformed reply.
+/// duplicate's number makes the reply two lines, which [`registry_rows`] and
+/// [`registry_rows_recorded`] reject as malformed.
 /// Where the number is closed or names another file than the one the program duplicated, the
 /// program raises `OSError` ahead of its write and exits nonzero. Otherwise it writes one line
 /// to the duplicate and exits 0: `{}` where `registry_rows` of the loaded lane file returns,
@@ -215,12 +216,10 @@ impl fmt::Display for Checked {
 
 impl std::error::Error for Checked {}
 
-impl From<Said> for Checked {
-    fn from(said: Said) -> Self {
-        match said {
-            Said::Refused(said) => Self::Refused(said),
-            Said::Fault(sentence) => Self::Fault(sentence),
-        }
+fn checked(said: Said) -> Checked {
+    match said {
+        Said::Refused(said) => Checked::Refused(said),
+        Said::Fault(sentence) => Checked::Fault(sentence),
     }
 }
 
@@ -234,7 +233,10 @@ fn fault(words: impl fmt::Display) -> Checked {
 /// [`host_stop::output`] waits for the child under `record` and `limit`. At the limit or a raised
 /// signal `output` sends SIGKILL to the child and reaps it. The wait for the writer behind `output`
 /// lasts at most `WRITER_GRACE`, and each receive of its result waits at most one [`SLICE`] behind
-/// a read of `record`.
+/// a read of `record`. `root` and the path that the `PATH` search gives take their absolute form
+/// against the caller's working directory ahead of the spawn, since the child runs in `root`. The
+/// reply that `registry_rows_recorded` reads is the reply text `output` returns, with `\r\n` and
+/// `\r` read as `\n`.
 ///
 /// If the calling process ignores `SIGPIPE` or its handler returns, a `write_all` to a pipe whose
 /// last reader has closed returns `EPIPE` to the writer; under the default action of `SIGPIPE` that
@@ -244,7 +246,8 @@ fn fault(words: impl fmt::Display) -> Checked {
 ///
 /// [`Checked::Interrupted`] for a signal a read of `record` raised, [`Checked::Refused`] with the
 /// text of a `refused` reply, and [`Checked::Fault`] for a `fault` or malformed reply, no `python3`
-/// on the `PATH`, a pipe or writer that fails to start, an `Ended::Failed` error from `output`, and
+/// on the `PATH`, a `root` or program path with no absolute form, a pipe or writer that fails to
+/// start, a [`host_stop::Ended::Failed`] error from `output`, and
 /// a reply behind a write of the profiles that failed or did not end in the grace.
 pub fn registry_rows_recorded(
     record: &mut Record<'_>,
@@ -257,12 +260,24 @@ pub fn registry_rows_recorded(
     let Some(program) = host_stop::find(environ, PYTHON) else {
         return Err(fault("no directory of PATH holds an executable python3"));
     };
+    let program = std::path::absolute(&program).map_err(|error| {
+        fault(format_args!(
+            "the path {} has no absolute form: {error}",
+            program.display()
+        ))
+    })?;
+    let root = std::path::absolute(root).map_err(|error| {
+        fault(format_args!(
+            "the root {} has no absolute form: {error}",
+            root.display()
+        ))
+    })?;
     let (reader, writer) =
         io::pipe().map_err(|error| fault(format_args!("the profiles' pipe failed: {error}")))?;
     let mut command = Command::new(program);
     command
-        .args(argv(root))
-        .current_dir(root)
+        .args(argv(&root))
+        .current_dir(&root)
         .env_clear()
         .stdin(reader);
     environ::give(&mut command, environ);
@@ -301,7 +316,7 @@ pub fn registry_rows_recorded(
         (Ok(_), Some(write)) => Err(fault(format_args!(
             "the profiles did not reach the registry's check whole: the write {write}"
         ))),
-        (Ok(reply), None) => replied(reply.as_bytes()).map_err(Checked::from),
+        (Ok(reply), None) => replied(reply.as_bytes()).map_err(checked),
     }
 }
 

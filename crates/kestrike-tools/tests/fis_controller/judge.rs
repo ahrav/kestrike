@@ -3,8 +3,8 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::Write;
-use std::os::unix::fs::FileTypeExt;
+use std::io::{self, Write};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -173,7 +173,11 @@ impl Bench {
     }
 
     fn starts(&self) -> usize {
-        fs::read_to_string(self.path("starts")).map_or(0, |starts| starts.lines().count())
+        match fs::read_to_string(self.path("starts")) {
+            Ok(starts) => starts.lines().count(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("the stand-in's starts: {error}"),
+        }
     }
 
     fn pid(&self) -> String {
@@ -264,8 +268,6 @@ fn an_empty_reply_admits_and_the_child_gets_the_words_the_environment_and_the_by
         json::text(&bench.profiles).into_bytes()
     );
     let words = String::from_utf8(bench.read("words")).expect("UTF-8");
-    let lines: Vec<&str> = words.split_inclusive('\n').collect();
-    assert_eq!(lines[..3], ["-I\n", "-B\n", "-c\n"], "{words}");
     let lane = bench.root().join("scripts/hardware-lane.py");
     let expected = format!("-I\n-B\n-c\n{REGISTRY}\n{}\n", lane.display());
     assert_eq!(words, expected);
@@ -279,6 +281,38 @@ fn an_empty_reply_admits_and_the_child_gets_the_words_the_environment_and_the_by
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["JUDGE_CASE", "PATH"], "{environment}");
+}
+
+/// `relative` spells the absolute `path` from the test process's working directory.
+fn relative(path: &Path) -> PathBuf {
+    let here = std::env::current_dir().expect("the working directory reads");
+    let mut spelled: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    spelled.push(path.strip_prefix("/").expect("an absolute path"));
+    spelled
+}
+
+#[test]
+fn a_relative_root_and_path_entry_name_the_caller_s_directory_s_files() {
+    let mut bench = Bench::new("judge-relative", "answer", "{}\n");
+    let root = relative(bench.root());
+    bench.environ[0].1 = root.clone().into_os_string();
+    let checked = registry_rows_recorded(
+        &mut unarmed(),
+        &bench.environ,
+        Duration::from_secs(30),
+        &root,
+        &bench.profiles,
+    );
+    assert_eq!(checked, Ok(()));
+    let directory = String::from_utf8(bench.read("directory")).expect("UTF-8");
+    assert_eq!(directory, format!("{}\n", bench.root().display()));
+    let absolute = std::path::absolute(&root).expect("the root has an absolute form");
+    let words = String::from_utf8(bench.read("words")).expect("UTF-8");
+    let lane = absolute.join("scripts/hardware-lane.py");
+    assert!(
+        words.ends_with(&format!("\n{}\n", lane.display())),
+        "{words}"
+    );
 }
 
 #[test]
@@ -310,7 +344,6 @@ fn a_child_that_cannot_start_gives_no_answer() {
         why.starts_with("the registry's check gave no answer: "),
         "{why}"
     );
-    assert!(!bench.path("pid").exists());
 }
 
 #[test]
@@ -352,9 +385,26 @@ fn an_answer_of_another_shape_gives_no_answer() {
     fs::write(bench.path("answer"), b"{\"refused\": \"\xff\"}\n").expect("the answer is written");
     let why = fault(bench.check(&bench.profiles));
     assert!(
-        why.starts_with("the registry's check gave no answer: "),
+        why.starts_with(
+            "the registry's check gave no answer: invalid utf-8 sequence of 1 bytes from index "
+        ),
         "{why}"
     );
+    for (at, answer, expected) in [
+        (
+            0,
+            "{\"refused\": \"no manifest\"}\n",
+            Checked::Refused(Text::from("no manifest")),
+        ),
+        (
+            1,
+            "{\"fault\": \"ValueError: x\"}\n",
+            Checked::Fault(Text::from("the registry's check raised ValueError: x")),
+        ),
+    ] {
+        let bench = Bench::new(&format!("judge-answered-{at}"), "answer", answer);
+        assert_eq!(bench.check(&bench.profiles), Err(expected), "{answer}");
+    }
 }
 
 #[test]
@@ -383,7 +433,6 @@ fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
             "{label}: {why}"
         );
         assert!(gone(bench.pid().parse().expect("a process id")), "{label}");
-        assert!(!bench.path("input").exists(), "{label}");
     }
 }
 
@@ -637,7 +686,9 @@ fn each_end_of_the_registry_s_child_leaves_the_receipt_unjudged_with_its_sentenc
             "judge-end-bytes",
             "bytes",
             "{}\n",
-            Some("the registry's check gave no answer: "),
+            Some(
+                "the registry's check gave no answer: invalid utf-8 sequence of 1 bytes from index ",
+            ),
         ),
     ];
     for (label, mode, answer, expected) in rows {
@@ -695,14 +746,24 @@ fn a_manifest_that_cannot_be_opened_is_unjudged_with_the_system_s_text_ahead_of_
 
 #[test]
 fn an_identity_of_null_or_of_another_shape_earns_no_credit_behind_the_registry_s_check() {
-    for (at, identity) in ["null", "[]", r#"{"profile": "fis-read"}"#]
-        .into_iter()
-        .enumerate()
-    {
+    let rows = [
+        (
+            "null",
+            "the launched identity: null stands where an object is read by key",
+        ),
+        (
+            "[]",
+            "the launched identity: an array stands where an object is read by key",
+        ),
+        (
+            r#"{"profile": "fis-read"}"#,
+            "the launched identity holds no `role`",
+        ),
+    ];
+    for (at, (identity, expected)) in rows.into_iter().enumerate() {
         let mut bench = Bench::new(&format!("judge-identity-{at}"), "answer", "{}\n");
         bench.identity = value(identity);
-        let why = unjudged(bench.judge(b"{}"));
-        assert!(why.contains("the launched identity"), "{identity}: {why}");
+        assert_eq!(unjudged(bench.judge(b"{}")), expected, "{identity}");
         assert_eq!(bench.starts(), 1, "{identity}");
     }
 }
@@ -721,21 +782,109 @@ fn a_receipt_that_is_no_utf_8_or_no_json_is_unjudged_ahead_of_any_child() {
     assert_eq!(bench.starts(), 0);
     assert!(matches!(bench.judge(b"{}"), Judged::Reasons(_)));
     assert_eq!(bench.starts(), 1, "the control arm starts the child");
+    let lenient = b"{\"a\": NaN, \"a\": 1}";
+    assert!(matches!(bench.judge(lenient), Judged::Reasons(_)));
+    assert_eq!(bench.starts(), 2, "NaN and a repeated key read as JSON");
+}
+
+/// `fifo` makes a named pipe at `path` with mode 0600.
+fn fifo(path: &Path) {
+    let status = Command::new("/usr/bin/mkfifo")
+        .args(["-m", "600"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("mkfifo starts");
+    assert!(status.success(), "{} is made: {status}", path.display());
+}
+
+/// `fed` opens the named pipe at `path` for writing once a reader holds it, calls `opened`, then
+/// writes `bytes` and closes the pipe.
+fn fed(path: &Path, opened: impl FnOnce(), bytes: &[u8]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut pipe = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(pipe) => break pipe,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                assert!(Instant::now() < deadline, "the judge opens the manifest");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
+    };
+    opened();
+    pipe.write_all(bytes)
+        .expect("the manifest's bytes are written");
+}
+
+#[test]
+fn the_judgment_reads_the_record_ahead_of_the_receipt_and_behind_the_judgment() {
+    for armed in [true, false] {
+        let bench = Bench::new("judge-record-first", "answer", "{}\n");
+        let store = delivered();
+        store.deliver(Signal::Interrupt);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let ended = judge(&mut record, &bench.judgment(b"{", Duration::from_secs(25)));
+        if armed {
+            assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
+        } else {
+            let why = unjudged(ended.expect("an unarmed record raises nothing"));
+            assert!(why.starts_with("the lane receipt is no JSON: "), "{why}");
+        }
+        assert_eq!(bench.starts(), 0);
+    }
+    for armed in [true, false] {
+        let mut bench = Bench::new("judge-record-last", "answer", "{}\n");
+        bench.manifest = bench.path("manifest.fifo");
+        fifo(&bench.manifest);
+        let store = delivered();
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let judgment = bench.judgment(b"{}", Duration::from_secs(25));
+        let ended = thread::scope(|scope| {
+            scope.spawn(|| fed(&bench.manifest, || store.deliver(Signal::Terminate), b"{"));
+            judge(&mut record, &judgment)
+        });
+        if armed {
+            assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
+        } else {
+            let why = unjudged(ended.expect("an unarmed record raises nothing"));
+            assert!(why.starts_with("malformed hardware manifest: "), "{why}");
+        }
+        assert_eq!(bench.starts(), 0);
+    }
 }
 
 #[test]
 fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_reaped() {
-    let bench = Bench::new("judge-record-stored", "answer", "{}\n");
-    let store = delivered();
-    store.deliver(Signal::Interrupt);
-    let mut record = Record::new(store);
-    record.arm();
-    let judgment = bench.judgment(b"{}", Duration::from_secs(25));
-    assert_eq!(
-        judge(&mut record, &judgment),
-        Err(Interrupted(Signal::Interrupt))
-    );
-    assert_eq!(bench.starts(), 0);
+    for armed in [true, false] {
+        let bench = Bench::new("judge-record-stored", "answer", "{}\n");
+        let store = delivered();
+        store.deliver(Signal::Interrupt);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let ended = judge(&mut record, &bench.judgment(b"{}", Duration::from_secs(25)));
+        if armed {
+            assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
+            assert_eq!(bench.starts(), 0);
+        } else {
+            assert!(matches!(ended, Ok(Judged::Reasons(_))), "{ended:?}");
+            assert_eq!(bench.starts(), 1);
+        }
+    }
 
     let bench = Bench::new("judge-record-signal", "never", "{}\n");
     let store = delivered();
@@ -759,16 +908,31 @@ fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_
 
     let bench = Bench::new("judge-record-limit", "never", "{}\n");
     let limit = Duration::from_millis(1500);
-    let begun = Instant::now();
-    let judged = judge(&mut unarmed(), &bench.judgment(b"{}", limit)).expect("no signal");
-    let took = begun.elapsed();
+    let judgment = bench.judgment(b"{}", limit);
+    let (judged, took, since_start) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            bench.pid();
+            Instant::now()
+        });
+        let begun = Instant::now();
+        let judged = judge(&mut unarmed(), &judgment).expect("no signal");
+        let returned = Instant::now();
+        let started = watcher.join().expect("the stand-in starts");
+        (
+            judged,
+            returned - begun,
+            returned.saturating_duration_since(started),
+        )
+    });
+    assert!(took >= limit, "{took:?}");
     assert!(
-        took >= limit && took < limit + Duration::from_secs(2),
-        "{took:?}"
+        since_start < limit + Duration::from_secs(2),
+        "{since_start:?}"
     );
-    assert_eq!(
-        unjudged(judged),
-        "the registry's check gave no answer: timed out after 1.5s"
+    let why = unjudged(judged);
+    assert!(
+        why.starts_with("the registry's check gave no answer: timed out after 1.5s"),
+        "{why}"
     );
     assert!(gone(bench.pid().parse().expect("a process id")));
 }

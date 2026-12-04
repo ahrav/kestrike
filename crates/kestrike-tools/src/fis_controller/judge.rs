@@ -49,7 +49,9 @@ pub enum Judged {
 /// manifest, the receipt, the launch's identity and [`registry_rows_recorded`] in `top` under
 /// `record` and `limit`. `judge` reads `record` again only if parsing succeeds and the registry
 /// check does not return `Checked::Interrupted`. Between those two reads only the registry check
-/// reads `record` or a clock.
+/// reads `record` or a clock. A signal stored behind the first read of a judgment that returns
+/// before the second stays in `record`, which [`Episode::finish`](super::Episode::finish) reads
+/// after the judge.
 ///
 /// # Errors
 ///
