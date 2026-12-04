@@ -102,7 +102,7 @@ impl<C: Clocks> Lane<'_, C> {
         })
     }
 
-    fn status(&self, child: &Child) -> Result<Held, Error> {
+    pub(super) fn status(&self, child: &Child) -> Result<Held, Error> {
         match held(child.id()).map_err(Error::Process)? {
             Held::Gone => Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD))),
             state => Ok(state),

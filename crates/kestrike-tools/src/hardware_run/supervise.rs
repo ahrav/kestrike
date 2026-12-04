@@ -73,6 +73,10 @@ impl Supervised {
         self.child.id()
     }
 
+    pub(super) fn open_in(&self, lane: u64) -> bool {
+        self.lane == lane && self.ending == Ending::Open
+    }
+
     /// Why the case ended, or the error that left it to the ending step.
     ///
     /// # Errors

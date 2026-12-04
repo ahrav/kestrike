@@ -25,6 +25,7 @@ const REAP: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Controller {
+    program: OsString,
     words: Vec<OsString>,
     seconds: f64,
     window: Duration,
@@ -48,7 +49,7 @@ impl Controller {
         if words.is_empty() {
             return Err(Error::refused(Text::from("--controller names no command")));
         }
-        let words = words
+        let mut words = words
             .iter()
             .map(Text::to_os)
             .collect::<Option<Vec<_>>>()
@@ -56,6 +57,7 @@ impl Controller {
                 let encodes = "--controller holds a word that no byte string encodes";
                 Error::refused(Text::from(encodes))
             })?;
+        let program = words.remove(0);
         let window = Duration::try_from_secs_f64(seconds).map_err(|_| {
             Error::refused(text!(
                 repr_float(seconds),
@@ -63,6 +65,7 @@ impl Controller {
             ))
         })?;
         Ok(Self {
+            program,
             words,
             seconds,
             window,
@@ -101,39 +104,54 @@ pub fn ask(
     if let Err(reason) = process::refuse_ignored_sigchld() {
         return Ok(Asked::Unanswered(text!("unavailable: ", reason)));
     }
-    let Some((program, words)) = controller.words.split_first() else {
-        return Err(Error::refused(Text::from("--controller names no command")));
-    };
-    let mut command = Command::new(program);
+    let mut command = Command::new(&controller.program);
     command
-        .args(words)
+        .args(&controller.words)
         .arg(verb)
         .arg(json::line(request))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     session(&mut command);
-    let mut child = match command.spawn() {
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             return Ok(Asked::Unanswered(text!("unavailable: ", error.to_string())));
         }
     };
-    let answer = answered(&mut child, controller, clocks);
-    let ended = ended(&mut child);
+    let mut started = Started { child, armed: true };
+    let answer = answered(&mut started.child, controller, clocks);
+    started.armed = false;
+    let ended = ended(&mut started.child);
     answer.and_then(|answer| ended.map(|()| answer))
+}
+
+/// While `armed`, dropping `Started` calls [`ended`] even if the caller's clock unwinds. `ended`
+/// attempts to send SIGKILL to the controller's group and then attempts to reap the controller.
+struct Started {
+    child: Child,
+    armed: bool,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = ended(&mut self.child);
+        }
+    }
 }
 
 fn session(command: &mut Command) {
     let handled = process::handled_set();
-    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid` and
-    // `child_defaults`, which are async-signal-safe; the error path reads `errno` alone. The closure
-    // owns its initialized `handled` set.
+    // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults`
+    // and `file_size_signal_default`, which are async-signal-safe; the error path reads `errno`
+    // alone. The closure owns its initialized `handled` set.
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            process::child_defaults(&handled)
+            process::child_defaults(&handled)?;
+            process::file_size_signal_default()
         });
     }
 }
@@ -149,6 +167,9 @@ fn answered(
     let mut record = Record::new(&delivered);
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
+    for end in [fd(out.as_ref()), fd(err.as_ref())] {
+        nonblocking(end).map_err(Error::Process)?;
+    }
     let mut output = Vec::new();
     loop {
         let open = out.is_some() || err.is_some();
@@ -179,6 +200,10 @@ fn answered(
         }
         let fds = [fd(out.as_ref()), fd(err.as_ref())];
         let [from_out, from_err] = readable(fds, pause).map_err(Error::Process)?;
+        let now = clocks.monotonic_ns().map_err(Error::Clock)?;
+        if u128::from(now) >= deadline {
+            continue;
+        }
         if from_out {
             pull(&mut out, Some(&mut output)).map_err(Error::Process)?;
         }
@@ -190,6 +215,26 @@ fn answered(
 
 fn fd(stream: Option<&impl AsRawFd>) -> RawFd {
     stream.map_or(-1, AsRawFd::as_raw_fd)
+}
+
+/// `nonblocking` adds `O_NONBLOCK` to the open file description of a read end, so a read behind a
+/// `poll` returns `WouldBlock` when the pipe is empty and a writer remains open. An empty pipe at
+/// EOF returns zero bytes.
+fn nonblocking(end: RawFd) -> io::Result<()> {
+    if end < 0 {
+        return Ok(());
+    }
+    // SAFETY: `F_GETFL` takes no third argument; `F_SETFL` takes integer flags. Neither call accesses
+    // memory of the caller, and `end` is a pipe end this function's caller holds open.
+    let set = unsafe {
+        let flags = libc::fcntl(end, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(end, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn readable(fds: [RawFd; 2], pause: Duration) -> io::Result<[bool; 2]> {
@@ -223,7 +268,11 @@ fn pull(stream: &mut Option<impl Read>, into: Option<&mut Vec<u8>>) -> io::Resul
                 into.extend_from_slice(&chunk[..read]);
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) => {}
         Err(error) => return Err(error),
     }
     Ok(())
