@@ -488,11 +488,11 @@ impl Ended {
 
 impl Case {
     fn new() -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        let dir = make_temp_dir("kestrike-suite-with-selection-", &parent)
-            .expect("the case's directory is made");
+        let dir = make_temp_dir(
+            "suite-with-selection-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the case's directory is made");
         for name in ["bin", "tmp", "caller"] {
             DirBuilder::new()
                 .mode(0o700)
