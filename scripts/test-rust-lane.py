@@ -3148,11 +3148,11 @@ class LaneCancellation(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
                 lines = calls.read_text().splitlines()
                 self.assertEqual([line for line in lines if " tree " in line],
-                                 [f"encoded unset +1.99.0 tree -p {crate} -i loom --target all --depth 0 --prefix none"])
+                                 [f"encoded unset +1.99.0 tree --locked -p {crate} -i loom --target all --depth 0 --prefix none"])
                 listings = [line for line in lines if " test " in line]
                 self.assertEqual(listings, [
-                    f"encoded unset +1.99.0 test -p {crate} --lib --release {module} -- --list",
-                    f"encoded unset +1.99.0 test -p {crate} --lib --release {module} -- --list --ignored",
+                    f"encoded unset +1.99.0 test --locked -p {crate} --lib --release {module} -- --list",
+                    f"encoded unset +1.99.0 test --locked -p {crate} --lib --release {module} -- --list --ignored",
                 ])
 
     def test_the_loom_lane_refuses_a_module_no_crate_holds(self):

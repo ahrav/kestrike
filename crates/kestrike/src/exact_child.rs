@@ -40,8 +40,8 @@ pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
 }
 
 /// One supervised child of this crate running one test ID: a
-/// [`child::ExactChild`] that spawned through [`spawn_quiet`]. Dropping it
-/// kills and reaps a child that has not been reaped.
+/// [`child::ExactChild`] that spawned through [`spawn_quiet`]. Dropping an
+/// unsettled supervisor attempts to kill and reap its child.
 pub(crate) struct ExactChild(child::ExactChild);
 
 impl ExactChild {
