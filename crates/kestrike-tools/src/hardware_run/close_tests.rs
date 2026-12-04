@@ -6,6 +6,7 @@
 //! recorder started; each case here replays one section of them on the live `/proc`, or on a
 //! written process table where the recorder replaced the script's stop proof or group check.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -102,7 +103,9 @@ fn role_of_the_closed_cases() {
         }
         "exit-0" | "fork-exit" => {
             if mode == "fork-exit" {
-                std::mem::forget(start_member(false));
+                let member = start_member(false);
+                fs::write(directory.join("member"), member.id().to_string()).expect("member");
+                std::mem::forget(member);
             }
             ran();
             std::process::exit(0);
@@ -764,4 +767,47 @@ fn every_recorded_containment_sets_the_script_s_members_and_sentences() {
             replay(&row, Fast::default(), contained);
         }
     }
+}
+
+fn state(pid: u32) -> String {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the record reads");
+    let (_, rest) = stat.rsplit_once(')').expect("the record names its command");
+    rest.split_whitespace().next().expect("a state").to_owned()
+}
+
+/// The control arm's `exit-0` leaves an empty group, so `survivors` preserves the entry.
+#[test]
+fn the_census_of_an_exited_leader_s_group_reads_it_behind_a_proved_stop() {
+    let place = Place::new("close-census");
+    let interrupt = Interrupt::new();
+    let host = place.host(Path::new("/proc"), OsStr::new(""));
+    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, System).expect("a lane");
+    let kept = started(&place, "fork-exit");
+    let member: u32 = fs::read_to_string(kept.directory.join("member"))
+        .expect("the member's pid")
+        .parse()
+        .expect("a pid");
+    until("the member sleeps", || state(member) == "S");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    assert!(
+        lane.survivors(&kept.child, &mut entry)
+            .expect("the census reads")
+    );
+    assert_eq!(state(member), "T", "the member stopped ahead of the read");
+    let left = string("left running after the case exited");
+    assert_eq!(entry.get("descendants"), Some(&left));
+    assert_eq!(entry.get("stopped"), None);
+    let place = Place::new("close-census-empty");
+    let kept = started(&place, "exit-0");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    assert!(
+        !lane
+            .survivors(&kept.child, &mut entry)
+            .expect("the census reads")
+    );
+    assert_eq!(
+        entry,
+        crate::hardware_run::lane::tests::entry(),
+        "an empty group's entry"
+    );
 }

@@ -9,8 +9,10 @@ use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, group_alive, read, unmark_sentinel, write_custody_marker,
+    Clocks, GroupSignal, Leader, Marked, POLL, group_alive, read, send, stopped, unmark_sentinel,
+    write_custody_marker,
 };
+use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths::pure_bytes;
@@ -348,14 +350,28 @@ impl<C: Clocks> Lane<'_, C> {
         stop
     }
 
-    pub(super) fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
-        let leader = Leader::new(child).map_err(Error::Custody)?;
-        let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
+    pub(super) fn survivors(&mut self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
+        let alive = self.census(child)?;
         if alive {
             let left = Text::from("left running after the case exited");
             entry.insert("descendants", Value::String(left));
         }
         Ok(alive)
+    }
+
+    /// `census` sends SIGSTOP to `child`'s group and waits up to [`STOP_SECONDS`] for the members to
+    /// stop. It calls [`group_alive`] only after the stop proof succeeds. If a member still runs at
+    /// the limit, `census` returns `Ok(true)`.
+    fn census(&mut self, child: &Child) -> Result<bool, Error> {
+        let leader = Leader::new(child).map_err(Error::Custody)?;
+        send(&leader, GroupSignal::Stop).map_err(Error::Custody)?;
+        let limit = Duration::from_secs_f64(STOP_SECONDS);
+        let running =
+            stopped(child.id(), limit, &self.proc, &mut self.clocks).map_err(Error::Custody)?;
+        if !running.is_empty() {
+            return Ok(true);
+        }
+        group_alive(&leader, &self.proc).map_err(Error::Processes)
     }
 
     /// When the monotonic clock read succeeds and `supervised.started` is `Some`, `end` records the
@@ -439,14 +455,11 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    /// `reap` reaps an exited leader whose group [`group_alive`] finds empty. Where the group holds
+    /// `reap` reaps an exited leader whose group [`Lane::census`] finds empty. Where the group holds
     /// another member or cannot be read, `reap` holds it, and reaps the leader only where that hold
     /// finds the group gone.
     fn reap(&mut self, child: &mut Child, entry: &mut Object) -> Result<(), Error> {
-        let alive = {
-            let leader = Leader::new(child).map_err(Error::Custody)?;
-            group_alive(&leader, &self.proc).map_err(Error::Processes)
-        };
+        let alive = self.census(child);
         if matches!(alive, Ok(false)) {
             return self.reaped(child);
         }
