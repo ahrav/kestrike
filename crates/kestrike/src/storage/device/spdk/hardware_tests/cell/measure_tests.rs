@@ -560,7 +560,12 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, lines.map(|line| membered(line, 1 << 20)).as_slice())
+        (0, [
+            r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
+            r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#,
+        ]
+        .map(str::to_owned)
+        .as_slice())
     );
     let handed = std::fs::read(&seen).unwrap();
     assert_eq!(handed, ran.samples.text().as_bytes());
@@ -657,7 +662,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     let end = ended((&inputs, "made"), Ok(&ran), unread, judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, [membered(line, 1 << 20)].as_slice())
+        (0, [r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#.to_owned()].as_slice())
     );
     assert_eq!(end.record["kernel_read"], "Uncategorized");
     assert_eq!(
@@ -1371,7 +1376,10 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
-    let [first, second] = lines.map(|line| membered(line, 1 << 20));
+    let [first, second] = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#,
+    ];
     let expected = format!("\n{first}\n\n{second}\n\nRECORD {}\n", end.record);
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 
@@ -1696,7 +1704,12 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
-        (0, lines.map(|line| membered(line, 1 << 20)).as_slice())
+        (0, [
+            r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
+            r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#,
+        ]
+        .map(str::to_owned)
+        .as_slice())
     );
     assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
     assert_eq!(
