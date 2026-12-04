@@ -1365,8 +1365,9 @@ impl Fleet<'_> {
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
                 let cell = &mut self.cells[at];
-                cell.world.a.media =
+                let fresh =
                     crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+                cell.world.replace_media(fresh);
                 cell.world.reservation =
                     std::rc::Rc::new(std::cell::RefCell::new(Reservation::default()));
                 // KEY-PER-ATTACH: the owner's local record stands under the key `Fresh::run` hands its `persist`,

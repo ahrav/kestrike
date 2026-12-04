@@ -956,8 +956,7 @@ fn resolved_refuses_a_nul_a_surrogate_and_a_link_loop_beside_paths_that_resolve(
 /// words, the recorded bare options and the recorded last word, `--identity`. Once the rerun has
 /// returned, the build path names no entry and the bench's `target` is empty. `guard_output`
 /// treats the evidence directory as a tree: it refuses an output inside the directory and admits a
-/// sibling. The rerun opens its output files with `O_TMPFILE`, so the scratch root stands on a file
-/// system that supports it.
+/// sibling.
 #[test]
 fn the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it() {
     let handed = members(head("handed"));
@@ -1554,8 +1553,6 @@ fn spelled_state(row: &Object, root: &Path, adapters: &Adapters<'_>) {
     );
 }
 
-/// The rerun opens its output files with `O_TMPFILE`, so the scratch root stands on a file system
-/// that supports it.
 #[test]
 fn a_rerun_of_evidence_named_by_escaped_bytes_records_the_tree_of_those_bytes() {
     let row = named("an evidence directory named by escaped bytes");
