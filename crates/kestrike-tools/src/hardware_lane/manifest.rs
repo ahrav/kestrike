@@ -551,7 +551,10 @@ fn predecessors<'a>(
 #[cfg(any(test, target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WaitFault {
+    /// The requested name where `roles` lacks it, and otherwise the role whose entry or `after`
+    /// the chain read when it failed.
     pub(crate) role: Text,
+    /// The `Display` text of the `Fault` that `waits` encountered.
     pub(crate) sentence: Text,
 }
 

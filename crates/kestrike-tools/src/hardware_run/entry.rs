@@ -111,9 +111,11 @@ impl<'w, W: Write> Said<'w, W> {
 /// How the role ends ahead of its lane.
 #[derive(Debug)]
 enum Short {
-    /// The event `end` with status 2, then `rejected input: <sentence>` and exit 2.
+    /// `run` attempts the event `end` with status 2, ignores a failed append, then writes
+    /// `rejected input: <sentence>` and exits 2.
     Rejected(Text),
-    /// The role writes one line `hardware-lane: <message>` to standard error and exits with status 1.
+    /// The role writes one line `hardware-lane: <message>` to standard error and exits with status 1;
+    /// that line is the sole report of the failure.
     Unhandled(Text),
 }
 
@@ -127,35 +129,49 @@ pub struct Made {
 }
 
 impl Made {
-    /// `environment` is the `environ` given to [`made`], with the pairs of the role's environment
-    /// file over it.
+    /// `environment` is the first variable of each name of the `environ` given to [`made`], with
+    /// the pairs of the role's environment file over it.
     pub fn environment(&self) -> &Environ {
         &self.environment
     }
 }
 
-/// `resolved` is the absolute form of `path` with every link it reaches resolved.
+/// `resolved` is the absolute form of `path` with every link it reaches resolved. A NUL in `path` is
+/// rejected if `walks_whole` completes the components ahead of the one that holds it, or if the
+/// resolved path contains a NUL.
 ///
 /// # Errors
 ///
-/// [`Short::Rejected`] with the `os_fault` text of an error that `raw_os_error` names, and
-/// [`Short::Unhandled`] with the error's own text otherwise.
+/// [`Short::Rejected`] with `ValueError: embedded null byte` for a rejected NUL and with the
+/// `os_fault` text of an error that `raw_os_error` names, and [`Short::Unhandled`] with the error's
+/// own text otherwise.
 fn resolved(path: &OsStr) -> Result<PathBuf, Short> {
-    if path.as_bytes().contains(&0) {
-        return Err(Short::Rejected(Text::from(
-            "ValueError: embedded null byte",
-        )));
-    }
-    crate::paths::resolve(Path::new(path)).map_err(|error| match error.raw_os_error() {
+    let failed = |error: io::Error| match error.raw_os_error() {
         Some(_) => Short::Rejected(os_fault(&error, &[])),
         None => Short::Unhandled(Text::from(error.to_string())),
-    })
+    };
+    let refused = || Short::Rejected(Text::from("ValueError: embedded null byte"));
+    let raw = path.as_bytes();
+    if let Some(nul) = raw.iter().position(|&byte| byte == 0) {
+        let before = raw[..nul]
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1);
+        if crate::paths::walks_whole(&raw[..before]).map_err(failed)? {
+            return Err(refused());
+        }
+    }
+    let resolved = crate::paths::resolve(Path::new(path)).map_err(failed)?;
+    if resolved.as_os_str().as_bytes().contains(&0) {
+        return Err(refused());
+    }
+    Ok(resolved)
 }
 
 /// `made` reads and checks the manifest, finds the profile, the role and the platform row, checks
-/// `--controller`, the readiness wait and the role's environment file, and builds the run's request,
-/// the observer, the receipt's first ten members and the role's environment over `environ`, in the
-/// order of those steps.
+/// `--controller` and the readiness wait, reads the role's environment file and lays its pairs over
+/// `environ`, and builds the run's request, the observer and the receipt's first ten members, in
+/// the order of those steps.
 fn made(options: &Options, environ: &Environ) -> Result<Made, Short> {
     let pure = crate::paths::pure_os(options.manifest.as_os_str().as_bytes());
     let (document, digest) = read_checked(&options.manifest, close).map_err(|error| {
@@ -199,15 +215,17 @@ fn made(options: &Options, environ: &Environ) -> Result<Made, Short> {
     }
     readiness_wait(profile, &options.role).map_err(Short::Rejected)?;
     let label = options.label();
-    let mut environment = overlaid(environ, Vec::new());
-    if let Some(path) = &options.environment {
-        let supplied = Supplied {
-            role,
-            label: &label,
-        };
-        let pairs = role_environment(path, Some(supplied)).map_err(Short::Rejected)?;
-        environment = overlaid(environ, pairs);
-    }
+    let pairs = match &options.environment {
+        Some(path) => {
+            let supplied = Supplied {
+                role,
+                label: &label,
+            };
+            role_environment(path, Some(supplied)).map_err(Short::Rejected)?
+        }
+        None => Vec::new(),
+    };
+    let environment = overlaid(environ, pairs);
     let request = Request {
         test: options.role.clone(),
         package: Text::from("kestrike"),
@@ -311,7 +329,10 @@ struct Carried<'r> {
 
 /// How [`execute`] ends short of its code.
 enum Exit {
+    /// A step's refusal or fault, the role's first failure.
     Stop(Stop),
+    /// After the role creates the run directory and saves the run record, it handles this error
+    /// like [`Short::Unhandled`].
     Unhandled(Text),
 }
 
@@ -402,10 +423,12 @@ fn relative(path: &Path, start: &Path) -> Text {
     Text::from_os(OsStr::from_bytes(&parts.join(&b'/')))
 }
 
-/// `execute` opens the run directory and goes through these stages in order: the tree record, the
-/// host's facts and the platform check, the toolchain and the dependencies, the clean tree, the
-/// untracked files outside the artifacts, and the build. It returns the code of a role that a check
-/// ends, with its first failure set. If execution reaches the build, `execute` returns `1` afterward.
+/// `execute` reads the CPU model. Invalid UTF-8 in `/proc/cpuinfo` ends the role with code 2 ahead
+/// of the run directory. `execute` then opens the run directory and goes through these stages in
+/// order: the tree record, the host's facts and the platform check, the toolchain and the
+/// dependencies, the clean tree, the untracked files outside the artifacts, and the build. It
+/// returns 1 for a role that a check ends, with `first_failure` set, and 1 with `first_failure`
+/// still null after a successful build; a failed build or step propagates as [`Exit::Stop`].
 fn execute(
     carried: &mut Carried<'_>,
     document: &Object,
@@ -414,7 +437,7 @@ fn execute(
 ) -> Result<u8, Exit> {
     let kernel = sources.kernel;
     let cpu = cpu_model(None, sources.proc, kernel.machine(), kernel.processor())
-        .map_err(|error| Stop::Fault(super::making::undecodable(error.as_bytes(), &error)))?;
+        .map_err(|error| Stop::Fault(super::making::undecodable(&error)))?;
     let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -429,16 +452,23 @@ fn execute(
         cpu,
     };
     carried.run.open(&fallback, host)?;
-    if let Some(Value::Object(environment)) = carried.run.record_mut().get_mut("environment") {
-        let kept: Vec<(Text, Value)> = environment
-            .iter()
-            .filter(|(name, _)| !name.starts_with(&Text::from("KESTRIKE_")))
-            .cloned()
-            .collect();
-        *environment = Object::new();
-        for (name, value) in kept {
-            environment.insert(name, value);
+    let Some(Value::Object(environment)) = carried.run.record_mut().get_mut("environment") else {
+        return Err(Exit::Stop(Stop::Fault(Text::from(
+            "the run's record holds no environment object",
+        ))));
+    };
+    let kept: Vec<(Text, Value)> = environment
+        .iter()
+        .filter(|(name, _)| !name.starts_with(&Text::from("KESTRIKE_")))
+        .cloned()
+        .collect();
+    *environment = Object::new();
+    let mut build_environment = Object::new();
+    for (name, value) in kept {
+        if BUILD_ENVIRONMENT.iter().any(|listed| name == *listed) {
+            build_environment.insert(name.clone(), value.clone());
         }
+        environment.insert(name, value);
     }
     carried.run.save()?;
     let name = options
@@ -459,14 +489,6 @@ fn execute(
         false => Exit::Unhandled(Text::from(fault.to_string())),
     })?;
     let revision = carried.recorded("revision")?;
-    let mut build_environment = Object::new();
-    if let Some(Value::Object(environment)) = carried.run.record().get("environment") {
-        for (key, value) in environment.iter() {
-            if BUILD_ENVIRONMENT.iter().any(|listed| key == listed) {
-                build_environment.insert(key.clone(), value.clone());
-            }
-        }
-    }
     let dirty = carried.recorded("dirty")?;
     let mut platform = Object::new();
     platform.insert("row", Value::String(name.clone()));
@@ -523,11 +545,13 @@ fn execute(
 
 /// `install` registers handlers that record the number of a SIGTERM or a SIGINT in [`LANE`],
 /// whatever disposition the process inherited, and unblocks the two in the calling thread. The two
-/// stay blocked while the handlers register; the unblock lets a signal pending in the thread arrive.
+/// stay blocked while the handlers register and while `handled` reads each disposition back; the
+/// unblock lets a signal pending in the thread arrive.
 ///
 /// # Errors
 ///
-/// A mask change or a registration fails; once the block succeeds, the unblock runs either way.
+/// A mask change or a registration fails, or `handled` reads a default or ignored disposition after
+/// a registration; once the block succeeds, the unblock runs either way.
 fn install() -> io::Result<()> {
     // SAFETY: `sigemptyset` initializes `set`, and `sigaddset` adds two valid signal numbers to it.
     let set = unsafe {
@@ -544,10 +568,30 @@ fn install() -> io::Result<()> {
             // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded
             // increment on the static `LANE`, so the action is async-signal-safe.
             unsafe { signal_hook::low_level::register(signal, move || LANE.record(signal)) }
-                .map(drop)
+                .map(drop)?;
+            handled(signal)
         });
     let unblocked = process::mask(libc::SIG_UNBLOCK, &set);
     registered.and(unblocked)
+}
+
+/// `handled` fails where the disposition of `signal` reads as `SIG_DFL` or `SIG_IGN`.
+fn handled(signal: libc::c_int) -> io::Result<()> {
+    // SAFETY: `sigaction` with a null new action only writes the present action of `signal` into
+    // `old`, a zeroed `sigaction` this frame owns.
+    let old = unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(signal, std::ptr::null(), &mut old) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        old
+    };
+    if old.sa_sigaction == libc::SIG_DFL || old.sa_sigaction == libc::SIG_IGN {
+        return Err(io::Error::other(format!(
+            "signal {signal} keeps its default or ignored disposition behind its registration"
+        )));
+    }
+    Ok(())
 }
 
 /// `close_on_exec` sets `FD_CLOEXEC` on every descriptor from 3 up and keeps each open, so the role
@@ -594,6 +638,44 @@ fn started(made: Made) -> Result<Made, Short> {
     Ok(made)
 }
 
+fn finished(
+    carried: &mut Carried<'_>,
+    observer: &Observer,
+    interrupt: &Interrupt,
+    label: &Text,
+    code: u8,
+) -> u8 {
+    let mut code = code;
+    if let Some(signal) = interrupt.recorded() {
+        carried.fail(text!("interrupted by signal ", signal));
+        code = INTERRUPTED;
+    }
+    if code != 0 {
+        carried.fail(text!(
+            "no case of ",
+            label,
+            " ran: this library does not run a role's cases yet"
+        ));
+    }
+    if let Err(error) = ended(observer, code) {
+        carried.fail(text!(
+            "the role could not record its end: ",
+            error.to_string()
+        ));
+        if code == 0 {
+            code = REJECTED;
+        }
+    }
+    if code == 0
+        && let Some(signal) = interrupt.recorded()
+    {
+        carried.fail(text!("interrupted by signal ", signal));
+        code = INTERRUPTED;
+    }
+    carried.section().insert("credited", Value::Bool(code == 0));
+    code
+}
+
 fn unhandled(err: &mut dyn Write, message: &Text) -> io::Result<u8> {
     err.write_all(format!("hardware-lane: {message}\n").as_bytes())?;
     err.flush()?;
@@ -601,11 +683,13 @@ fn unhandled(err: &mut dyn Write, message: &Text) -> io::Result<u8> {
 }
 
 /// `run` builds the hardware role named by the lane's `run` arguments and returns the exit code: 0
-/// for `-h`, 1 for a role a check ends or whose build succeeds, 2 for a usage fault, rejected input
-/// and a failed step, 5 for a recorded SIGTERM or SIGINT. An artifacts path in a link loop and an
-/// unhandled host fact return 1 behind one line `hardware-lane: <message>` on `err`, with the `end`
-/// event and `receipt.json` left unwritten. `top` holds the manifest that `--manifest` defaults to;
-/// the Git probes, Cargo and a relative `--artifacts` use the process's working directory. `sources`
+/// for `-h`, with the help on `out`; 1 for a role a check ends or whose build succeeds; 2 for a
+/// usage fault, written to `err`, rejected input, a failed step and a failed save of the receipt; 5
+/// for a SIGTERM or SIGINT the role's record holds when its steps end. If resolving the artifacts
+/// path fails with an error whose `raw_os_error()` is `None`, as for a link loop, or `run` meets an
+/// unhandled host fact, `run` writes one line `hardware-lane: <message>` to `err` as its sole
+/// failure report and returns 1. `top` contains the default manifest for `--manifest`; the Git
+/// probes, Cargo and a relative `--artifacts` use the process's working directory. `sources`
 /// supplies the host facts. After `made` and `started` succeed, `run` calls `registry` with the
 /// manifest's `profiles`; its error is the role's first failure.
 ///
@@ -658,7 +742,10 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
         run: Run::new(made.request.clone(), &LANE, &environ),
         receipt: made.receipt.clone(),
     };
-    let profiles = made.document.get("profiles").unwrap_or(&Value::Null);
+    let profiles = made
+        .document
+        .get("profiles")
+        .expect("the making checked the manifest's profiles");
     let mut code = match registry(profiles) {
         Err(error) => {
             carried.fail(Text::from(error.to_string()));
@@ -674,31 +761,7 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
             Err(Exit::Unhandled(message)) => return unhandled(err, &message),
         },
     };
-    if let Some(signal) = LANE.recorded() {
-        carried.fail(text!("interrupted by signal ", signal));
-        code = INTERRUPTED;
-    }
-    carried.fail(text!(
-        "no case of ",
-        options.label(),
-        " ran: this library does not run a role's cases yet"
-    ));
-    if let Err(error) = ended(&made.observer, code) {
-        carried.fail(text!(
-            "the role could not record its end: ",
-            error.to_string()
-        ));
-        if code == 0 {
-            code = REJECTED;
-        }
-    }
-    if code == 0
-        && let Some(signal) = LANE.recorded()
-    {
-        carried.fail(text!("interrupted by signal ", signal));
-        code = INTERRUPTED;
-    }
-    carried.section().insert("credited", Value::Bool(code == 0));
+    code = finished(&mut carried, &made.observer, &LANE, &options.label(), code);
     match carried.save() {
         Err(error) => {
             said.line(&text!(

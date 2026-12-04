@@ -65,6 +65,9 @@ fn episode(text: &Text) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// `seconds` accepts the spellings Python's `float` reads for `--controller-seconds`: each Unicode
+/// 13.0 decimal digit as its ASCII digit and an underscore between two digits, then a finite value
+/// of zero or more. Both refusals quote `text` as given.
 fn seconds(text: &Text) -> Result<(), String> {
     let unspelled = || format!("invalid finite_seconds value: {}", text.repr());
     let digits = ascii_digits(text.to_str().ok_or_else(unspelled)?);
@@ -109,6 +112,9 @@ const OPTIONS: [Opt; 14] = [
     valued(&["--run-id"], false, any),
 ];
 
+/// The options of one `run` with their defaults filled in. An empty `--environment` reads as none,
+/// and `--platform` falls back to `KESTRIKE_HARDWARE_PLATFORM`; `--custody` and
+/// `--controller-seconds` affect argument validation only.
 #[derive(Clone, Debug)]
 pub(super) struct Options {
     pub(super) manifest: PathBuf,
@@ -124,6 +130,9 @@ pub(super) struct Options {
     pub(super) run_id: Option<Text>,
 }
 
+/// `parsed` reads `args` into [`Parsed::Run`] with the options, [`Parsed::Help`] with the help text,
+/// or [`Parsed::Refused`] with the usage fault's code and text. The default `--episode` reads the
+/// process id and the wall clock.
 pub(super) fn parsed(top: &Path, args: &[OsString]) -> Parsed<Options> {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS);
     reader.parse(args).map(|values| {

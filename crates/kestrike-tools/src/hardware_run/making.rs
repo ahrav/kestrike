@@ -2,7 +2,7 @@
 //! before it makes the run directory.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -16,8 +16,9 @@ use crate::hardware_lane::{CHANNEL, OBSERVER_SECONDS, is_environment_name, waits
 use crate::host_stop_controller::os_error_class;
 use crate::json::{Object, Value};
 use crate::paths;
-use crate::python::{hexdigest, iterated};
+use crate::python::{hex, iterated};
 use crate::text::{Text, newlines, text};
+use sha2::{Digest, Sha256};
 
 /// The observer operations a case may wait on, each bounded by [`OBSERVER_SECONDS`]: the readiness
 /// poll that overruns its deadline, the acknowledgement, the start, the readiness and the exit events.
@@ -76,8 +77,7 @@ pub(super) fn role_environment(
     let closed = close(file);
     read.and(closed)
         .map_err(|error| unreadable(SystemError::of(&error, &[])))?;
-    let decoded =
-        String::from_utf8(bytes).map_err(|error| undecodable(error.as_bytes(), &error))?;
+    let decoded = String::from_utf8(bytes).map_err(|error| undecodable(&error))?;
     let mut pairs: Vec<(Text, Text)> = Vec::new();
     let mut places: HashMap<Text, usize> = HashMap::new();
     for (number, line) in newlines(decoded).split('\n').enumerate() {
@@ -112,14 +112,27 @@ pub(super) fn role_environment(
     Ok(pairs)
 }
 
+/// `overlaid` keeps the first variable of each name in `environ`; a pair of `pairs` replaces its
+/// name's value in place, and `overlaid` appends pairs with new names.
 pub(super) fn overlaid(environ: &Environ, pairs: Vec<(Text, Text)>) -> Environ {
     let mut overlaid = first_of_each(environ.clone());
+    let mut places: HashMap<OsString, usize> = overlaid
+        .iter()
+        .enumerate()
+        .map(|(at, (name, _))| (name.clone(), at))
+        .collect();
     for (name, value) in pairs {
-        let name = OsStr::from_bytes(name.as_bytes()).to_os_string();
-        let value = OsStr::from_bytes(value.as_bytes()).to_os_string();
-        match overlaid.iter_mut().find(|(held, _)| *held == name) {
-            Some((_, held)) => *held = value,
-            None => overlaid.push((name, value)),
+        let os = |text: Text| {
+            text.to_os()
+                .expect("a pair decoded from UTF-8 holds no surrogate")
+        };
+        let (name, value) = (os(name), os(value));
+        match places.get(&name) {
+            Some(&at) => overlaid[at].1 = value,
+            None => {
+                places.insert(name.clone(), overlaid.len());
+                overlaid.push((name, value));
+            }
         }
     }
     overlaid
@@ -159,10 +172,11 @@ fn missing(role: &Object, places: &HashMap<Text, usize>) -> Result<Vec<Text>, Te
         .collect())
 }
 
-/// `undecodable` formats the first UTF-8 error in `bytes` as a Python `UnicodeDecodeError`. The
-/// message gives a single invalid byte in hex with its zero-based offset, or an inclusive offset
+/// `undecodable` formats the first UTF-8 error of `error`'s bytes as a Python `UnicodeDecodeError`.
+/// The message gives a single invalid byte in hex with its zero-based offset, or an inclusive offset
 /// range for several bytes.
-pub(super) fn undecodable(bytes: &[u8], error: &std::string::FromUtf8Error) -> Text {
+pub(super) fn undecodable(error: &std::string::FromUtf8Error) -> Text {
+    let bytes = error.as_bytes();
     let fault = error.utf8_error();
     let start = fault.valid_up_to();
     let (end, reason) = match fault.error_len() {
@@ -203,11 +217,19 @@ pub(super) fn environment_digest(path: &OsStr) -> Result<Text, Text> {
     let pure = paths::pure_os(path.as_bytes());
     let pure = Path::new(OsStr::from_bytes(&pure));
     let mut file = File::open(pure).map_err(|error| os_fault(&error, &[pure]))?;
-    let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let mut digest = Sha256::new();
+    let mut block = vec![0_u8; 1 << 20];
+    let read = loop {
+        match file.read(&mut block) {
+            Ok(0) => break Ok(()),
+            Ok(count) => digest.update(&block[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => break Err(error),
+        }
+    };
     let closed = close(file);
     read.and(closed).map_err(|error| os_fault(&error, &[]))?;
-    Ok(Text::from(hexdigest(&bytes)))
+    Ok(Text::from(hex(&digest.finalize())))
 }
 
 /// `readiness_wait` returns the maximum readiness wait for the role `name` of `profile`: for each
