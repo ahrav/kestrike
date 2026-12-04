@@ -1263,6 +1263,49 @@ fn a_capture_behind_the_drop_carries_the_member_only_while_the_capturing_tenure_
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+fn restored_through(tenures: u64) -> (History, OpId) {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(Tenure { g: 2, a: 0 }), None);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    for warm in 1..=tenures {
+        s.activate(
+            RECOVERED,
+            Some(Tenure { g: 2, a: 2 * warm }),
+            Some(OTHER_CUT),
+        );
+        s.restore(K, A, OTHER_CUT);
+        if warm < tenures {
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+        }
+    }
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
+    let tenures = 35;
+    let (served, hit) = restored_through(tenures);
+    assert!(served.rows().len() <= super::bounds::HISTORY_BOUND);
+    let captures = (served.rows().iter())
+        .filter(|row| row.kind == ActionKind::Captured && row.cut == Some(OTHER_CUT))
+        .count() as u64;
+    assert_eq!(captures, tenures);
+    super::retention::CARRIED_EVALUATIONS.with(|count| count.set(0));
+    let revived = revived_at(&served, hit);
+    let evaluations = super::retention::CARRIED_EVALUATIONS.with(std::cell::Cell::get);
+    assert!(revived, "{:?}", check(&served));
+    assert!(
+        evaluations <= captures,
+        "{evaluations} evaluations of {captures} captures"
+    );
+}
+
 const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };

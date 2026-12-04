@@ -586,6 +586,10 @@ fn behind_drop<'l>(
     (!ended).then_some(named)
 }
 
+thread_local! {
+    pub(super) static CARRIED_EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// One labelled entry of a dropped cut, with the rows that decide which
 /// tenures behind the drop hold the entry's key and label.
 struct Member<'r> {
@@ -597,6 +601,7 @@ struct Member<'r> {
     dropper: Tenure,
     /// The response ordinal of the drop.
     dropped: Ordinal,
+    carried: std::cell::RefCell<std::collections::BTreeMap<usize, bool>>,
 }
 
 impl Member<'_> {
@@ -656,18 +661,31 @@ impl Member<'_> {
                 && !later(restore)
                 && kept(restore)
         });
-        let captured = self.rows.iter().any(|capture| {
-            from_cut(&capture, ActionKind::Captured)
-                && capture.responded < Some(activation.at)
-                && (capture.responded < Some(self.dropped) || self.carried(capture))
-        });
-        published || restored && captured
+        let captured = || {
+            self.rows.iter().any(|capture| {
+                from_cut(&capture, ActionKind::Captured)
+                    && capture.responded < Some(activation.at)
+                    && (capture.responded < Some(self.dropped) || self.carried(capture))
+            })
+        };
+        published || restored && captured()
     }
 
     /// Whether `capture` was recorded in a tenure activated behind the drop
     /// that held the member before `capture` responded. Real time orders
     /// each publication against the capture's response.
     fn carried(&self, capture: &Row) -> bool {
+        let row = std::ptr::from_ref(capture) as usize;
+        if let Some(&known) = self.carried.borrow().get(&row) {
+            return known;
+        }
+        CARRIED_EVALUATIONS.with(|count| count.set(count.get() + 1));
+        let carried = self.carries(capture);
+        self.carried.borrow_mut().insert(row, carried);
+        carried
+    }
+
+    fn carries(&self, capture: &Row) -> bool {
         let tenure = self.log.tag(capture);
         let (invoked, until) = capture.interval();
         let kept = |hold: &Row| {
@@ -744,6 +762,7 @@ fn revived(
                     entry,
                     dropper: dropped.tenure,
                     dropped: at,
+                    carried: Default::default(),
                 };
                 member.names_hit(hit) && !member.held(activation, &later, hit.interval().1)
             })
