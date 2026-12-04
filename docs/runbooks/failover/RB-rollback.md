@@ -149,7 +149,8 @@ generations only rise across it.
   and can stand `Held` on it, so such a host keeps running its build with the device attached and written (What
   the code does). A device that comes under the earlier artifact is refused under it ahead of any root read, with
   its roots unwritten by that artifact, and serves again only under an artifact that attaches its kind.
-  An earlier artifact that reads volume format 4 and names no shard passes this step. Where a shard's row of
+  An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format
+  stop. The second list's stop and the comparison in both directions still apply. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have
   stored that volume's record naming the shard with its receipt still `Issued`, and the earlier artifact's create
   refuses that record on every retry (What the code does). The rollback changes no record of it. Where a
