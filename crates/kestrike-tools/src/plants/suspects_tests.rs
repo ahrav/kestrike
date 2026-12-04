@@ -1126,6 +1126,8 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     const MACRO: &str = "as a closure, an async block or a nested fn does, or the input of a macro, \
                          whose expansion can make one";
     const CLOSED: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        } };";
+    const NESTED: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        } }\n        \
+                          let summary = run(self);";
     let live = seeds();
     let held = |plants: &[(&str, &str)]| {
         class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
@@ -1165,7 +1167,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str); 7] = [
+    let refused: [(&str, &[Plant], &str); 13] = [
         (
             "a brace group followed by in starts no statement",
             &[
@@ -1184,10 +1186,28 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                     SUMMARY,
                     "fn run<T>(seed: &T) -> summary!{} where T: Seed { match &seed.run {",
                 ),
+                (SUMMARY_END, NESTED),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a sibling , continues the statement",
+            &[
+                (
+                    SUMMARY,
+                    "fn run<T, U>(seed: &T) -> &Summary { match &seed.run {",
+                ),
+                (SUMMARY_END, NESTED),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a comma list whose earlier element holds a closure is refused",
+            &[
+                (SUMMARY, "let summary = (|| 0, match &self.run {"),
                 (
                     SUMMARY_END,
-                    "None => return Ending::Suspect(\"no terminal\".into()),\n        } }\n        \
-                     let summary = run(self);",
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        })\n        .1;",
                 ),
             ],
             LEFT_ENDING,
@@ -1214,6 +1234,43 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
             MACRO,
         ),
         (
+            "the input of a macro's call in parentheses is refused",
+            &[
+                (SUMMARY, "let summary = wrap!(match &self.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        });",
+                ),
+            ],
+            MACRO,
+        ),
+        (
+            "the input of a macro's call in square brackets is refused",
+            &[
+                (SUMMARY, "let summary = wrap![match &self.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        }];",
+                ),
+            ],
+            MACRO,
+        ),
+        (
+            "the body of a macro_rules in parentheses is refused",
+            &[
+                (
+                    SUMMARY,
+                    "macro_rules! wrap ( () => { let summary = match &self.run {",
+                ),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        }; } );\n        \
+                     let summary = wrap!();",
+                ),
+            ],
+            MACRO,
+        ),
+        (
             "the body of a macro_rules is refused",
             &[
                 (
@@ -1223,6 +1280,21 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                 (
                     SUMMARY_END,
                     "None => return Ending::Suspect(\"no terminal\".into()),\n        }; } }\n        \
+                     let summary = wrap!();",
+                ),
+            ],
+            MACRO,
+        ),
+        (
+            "the body of a macro_rules in square brackets is refused",
+            &[
+                (
+                    SUMMARY,
+                    "macro_rules! wrap [ () => { let summary = match &self.run {",
+                ),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        }; } ];\n        \
                      let summary = wrap!();",
                 ),
             ],
