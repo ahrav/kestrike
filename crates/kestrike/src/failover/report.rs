@@ -398,8 +398,6 @@ labels! {
         Regression,
         /// The log failed to record a raised watermark.
         Log,
-        /// A shard record named no checkpoint, an older one or another one with the adopted checkpoint's identity at
-        /// the adopted checkpoint's generation.
         Checkpoint,
         /// A record named another store instance than the store's.
         Namespace,
