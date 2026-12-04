@@ -187,6 +187,42 @@ fn the_authority_report_judges_every_field_at_one_clock_reading() {
     dev.volume.close();
 }
 
+/// The report reads one GET gate for its refusal and its withhold. While the availability withhold holds over an
+/// open window, that gate refuses `Withheld` and the read gate admits: the report names the withhold and no
+/// refusal.
+#[test]
+fn the_authority_report_of_a_withheld_tenure_names_no_refusal() {
+    use crate::failover::serving::{Denial, Operation};
+    use crate::failover::withhold::{M_US, W_US};
+    let storage = storage_with(|_| {});
+    let arena = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &arena);
+    let time = clock(&mut dev);
+    let token = dev
+        .volume
+        .serving_token()
+        .expect("the fixture holds a token");
+    dev.volume.authority_event(Event::Refresh { at: 1 });
+    dev.volume.authority_event(Event::ReadFailed { sent_at: 2 });
+    dev.volume.authority_event(Event::Peer {
+        read_at: Some(2 + M_US + 1),
+    });
+    time.set(1 + W_US + 1);
+    let report = dev.volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            report.withheld,
+            dev.volume.admit_authority(Operation::Read, Some(token)),
+            dev.volume.admit_authority(Operation::Get, Some(token)),
+        ),
+        (State::Serving, None, true, Ok(token), Err(Denial::Withheld)),
+        "a withheld tenure admits a read, refuses a GET and reports the withhold alone"
+    );
+    dev.volume.close();
+}
+
 #[test]
 fn authority_report_carries_the_freshness_age() {
     let storage = storage_with(|_| {});
