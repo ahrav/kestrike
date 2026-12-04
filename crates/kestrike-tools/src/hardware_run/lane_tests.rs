@@ -64,10 +64,9 @@ impl Place {
         &self.err
     }
 
-    pub(crate) fn host<'p>(&'p self, proc: &'p Path, observer: &'p OsStr) -> Host<'p> {
+    pub(crate) fn host<'p>(&'p self, observer: &'p OsStr) -> Host<'p> {
         Host {
             custody: &self.custody,
-            proc,
             boot: &self.boot,
             observer,
         }
@@ -219,8 +218,8 @@ pub(crate) fn lane_in<'a, C: Clocks>(
     interrupt: &'a Interrupt,
     clocks: C,
 ) -> Lane<'a, C> {
-    let host = place.host(&place.proc, place.observer.as_os_str());
-    match Lane::new(&host, role, interrupt, clocks) {
+    let host = place.host(place.observer.as_os_str());
+    match Lane::new_over(&host, &place.proc, role, interrupt, clocks) {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     }
@@ -522,8 +521,8 @@ fn a_process_table_of_another_pid_namespace_is_refused_before_any_file() {
     let status = format!("NStgid:\t{}\t1\n", std::process::id());
     fs::write(foreign.join("self/status"), status).expect("the status is written");
     let interrupt = Interrupt::new();
-    let host = place.host(&foreign, place.observer.as_os_str());
-    match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+    let host = place.host(place.observer.as_os_str());
+    match Lane::new_over(&host, &foreign, role("owner", "{}"), &interrupt, System) {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(code, REJECTED);
             let reason = reason.to_string();
@@ -537,9 +536,9 @@ fn a_process_table_of_another_pid_namespace_is_refused_before_any_file() {
         !place.custody.exists() && place.markers().is_empty(),
         "the refusal writes no marker"
     );
-    let own = place.host(&place.proc, place.observer.as_os_str());
+    let own = place.host(place.observer.as_os_str());
     assert!(
-        Lane::new(&own, role("owner", "{}"), &interrupt, System).is_ok(),
+        Lane::new_over(&own, &place.proc, role("owner", "{}"), &interrupt, System).is_ok(),
         "a table whose NStgid line holds this process's one id is admitted"
     );
 }
@@ -658,8 +657,14 @@ fn refusal<C: Clocks>(made: Result<Lane<'_, C>, Error>) -> String {
 fn an_empty_process_table_path_is_refused_before_any_file() {
     let place = Place::new("lane-unnamed-table");
     let interrupt = Interrupt::new();
-    let host = place.host(Path::new(""), place.observer.as_os_str());
-    let reason = refusal(Lane::new(&host, role("owner", "{}"), &interrupt, System));
+    let host = place.host(place.observer.as_os_str());
+    let reason = refusal(Lane::new_over(
+        &host,
+        Path::new(""),
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    ));
     assert!(reason.contains("path is empty"), "{reason}");
     assert!(!place.custody.exists(), "the refusal writes no marker");
 }
@@ -670,9 +675,9 @@ fn an_empty_custody_path_is_refused_beside_a_valid_table() {
     let interrupt = Interrupt::new();
     let host = Host {
         custody: Path::new(""),
-        ..place.host(&place.proc, place.observer.as_os_str())
+        ..place.host(place.observer.as_os_str())
     };
-    match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+    match Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System) {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(code, REJECTED);
             assert!(reason.to_string().contains("path is empty"), "{reason}");
@@ -701,9 +706,15 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     ] {
         let host = Host {
             custody: &spelled,
-            ..place.host(&place.proc, place.observer.as_os_str())
+            ..place.host(place.observer.as_os_str())
         };
-        let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+        let reason = refusal(Lane::new_over(
+            &host,
+            &place.proc,
+            role("client", "{}"),
+            &interrupt,
+            System,
+        ));
         assert!(
             reason.contains("held by another lane"),
             "{spelled:?}: {reason}"
@@ -712,24 +723,42 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     let missing = place.scratch.0.join("absent/../custody");
     let host = Host {
         custody: &missing,
-        ..place.host(&place.proc, place.observer.as_os_str())
+        ..place.host(place.observer.as_os_str())
     };
-    let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+    let reason = refusal(Lane::new_over(
+        &host,
+        &place.proc,
+        role("client", "{}"),
+        &interrupt,
+        System,
+    ));
     assert!(reason.contains("cannot be resolved"), "{reason}");
     let dangling = place.scratch.0.join("dangling");
     std::os::unix::fs::symlink(place.scratch.0.join("later"), &dangling).expect("the link is made");
     let host = Host {
         custody: &dangling,
-        ..place.host(&place.proc, place.observer.as_os_str())
+        ..place.host(place.observer.as_os_str())
     };
-    let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+    let reason = refusal(Lane::new_over(
+        &host,
+        &place.proc,
+        role("client", "{}"),
+        &interrupt,
+        System,
+    ));
     assert!(reason.contains("cannot be resolved"), "{reason}");
     let slashed = PathBuf::from(format!("{}/", dangling.display()));
     let host = Host {
         custody: &slashed,
-        ..place.host(&place.proc, place.observer.as_os_str())
+        ..place.host(place.observer.as_os_str())
     };
-    let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+    let reason = refusal(Lane::new_over(
+        &host,
+        &place.proc,
+        role("client", "{}"),
+        &interrupt,
+        System,
+    ));
     assert!(
         reason.contains("cannot be resolved"),
         "{slashed:?}: {reason}"
@@ -737,10 +766,10 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     let other = place.scratch.0.join("spare");
     let host = Host {
         custody: &other,
-        ..place.host(&place.proc, place.observer.as_os_str())
+        ..place.host(place.observer.as_os_str())
     };
     assert!(
-        Lane::new(&host, role("client", "{}"), &interrupt, System).is_ok(),
+        Lane::new_over(&host, &place.proc, role("client", "{}"), &interrupt, System).is_ok(),
         "another directory is admitted beside the first lane"
     );
     drop(first);
@@ -751,17 +780,23 @@ fn two_lanes_of_one_process_over_one_custody_directory_are_refused() {
     let place = Place::new("lane-claimed");
     let interrupt = Interrupt::new();
     let first = lane_in(&place, role("owner", "{}"), &interrupt, System);
-    let host = place.host(&place.proc, place.observer.as_os_str());
+    let host = place.host(place.observer.as_os_str());
     let spelled = place.custody.join(".");
     let again = Host {
         custody: &spelled,
         ..host
     };
-    let reason = refusal(Lane::new(&again, role("client", "{}"), &interrupt, System));
+    let reason = refusal(Lane::new_over(
+        &again,
+        &place.proc,
+        role("client", "{}"),
+        &interrupt,
+        System,
+    ));
     assert!(reason.contains("held by another lane"), "{reason}");
     drop(first);
     assert!(
-        Lane::new(&host, role("client", "{}"), &interrupt, System).is_ok(),
+        Lane::new_over(&host, &place.proc, role("client", "{}"), &interrupt, System).is_ok(),
         "the claim goes with the lane that held it"
     );
 }
@@ -896,11 +931,11 @@ fn with_no_log_the_wait_runs_to_its_limit() {
     let place = Place::new("lane-wait-unlogged");
     let interrupt = Interrupt::new();
     let waiter = role("client", r#"{"after": "owner"}"#);
-    let host = place.host(&place.proc, OsStr::new(""));
+    let host = place.host(OsStr::new(""));
     let mut clocks = Hooked::new();
     clocks.step = Some(poll_ns());
     clocks.sleeps = false;
-    let mut lane = match Lane::new(&host, waiter, &interrupt, clocks) {
+    let mut lane = match Lane::new_over(&host, &place.proc, waiter, &interrupt, clocks) {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     };

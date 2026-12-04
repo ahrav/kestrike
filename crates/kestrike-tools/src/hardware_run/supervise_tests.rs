@@ -456,7 +456,7 @@ fn live<'a, C: crate::hardware_host::Clocks>(
     interrupt: &'a Interrupt,
     clocks: C,
 ) -> Lane<'a, C> {
-    let host = place.host(Path::new("/proc"), observer.as_os_str());
+    let host = place.host(observer.as_os_str());
     match Lane::new(&host, role, interrupt, clocks) {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made over the live table: {error}"),
@@ -1901,7 +1901,11 @@ fn a_failed_ending_step_behind_a_written_marker_refuses_the_lane_s_next_case() {
     assert_eq!(ended(&reaped, Held::Running), stop);
     let pid = reaped.0.pid();
     let marker = format!("{pid}.json");
-    assert_eq!(place.markers(), [marker.clone()], "the marker was written");
+    assert_eq!(
+        place.markers(),
+        std::slice::from_ref(&marker),
+        "the marker was written"
+    );
     assert!(run.armed(), "the role arms its parent-death signal");
     let ending = lane.end(&mut reaped.0, &mut Object::new());
     assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
@@ -2357,14 +2361,28 @@ fn one_file_for_both_streams_relays_its_observation_once() {
     }
 }
 
-/// `end_the_group` sends SIGKILL to the group of `pid` and waits within [`LIMIT`] until the leader
-/// has exited and no member stands beside it.
+/// `end_the_group` lists the members beside the leader `pid`, sends SIGKILL to the group, reaps
+/// each listed member that is a child of this process, and waits within [`LIMIT`] until the leader
+/// has exited and no member stands beside it. A member whose parent exited is a child of this
+/// process where this process is a subreaper.
 fn end_the_group(pid: u32) {
+    let members = members_of(pid);
     let group = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
     // SAFETY: `killpg` takes two integers. The case holds the leader `pid` unreaped, so `group`
     // names its group.
     unsafe { libc::killpg(group, libc::SIGKILL) };
     let begun = Instant::now();
+    for member in members {
+        let member = libc::pid_t::try_from(member).expect("a pid fits pid_t");
+        // SAFETY: `waitpid` takes a PID, a null status pointer and an option word. `member` was
+        // listed in the held leader's group ahead of the signal; as this process's child its PID
+        // stays reserved until this wait, and as another's the call fails with `ECHILD`.
+        while unsafe { libc::waitpid(member, std::ptr::null_mut(), libc::WNOHANG) } == 0
+            && begun.elapsed() < LIMIT
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
     let gone = || matches!(held(pid), Ok(Held::Ended(_))) && beside(pid).is_empty();
     while !gone() && begun.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(2));
@@ -2418,6 +2436,27 @@ fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it(
 
 #[test]
 fn a_hold_that_finds_an_exited_leader_s_member_gone_lets_the_ending_step_reap_it() {
+    crate::restart::passes_under(
+        module_path!(),
+        "member_gone_under_a_subreaper",
+        &[&format!("{SUBREAPER}=1")],
+    );
+}
+
+const SUBREAPER: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_SUBREAPER";
+
+/// The case runs in a test process of its own, which it makes a subreaper: the `fork` role's member
+/// becomes this process's child at the role's exit, and `end_the_group` reaps it by its PID.
+#[test]
+fn member_gone_under_a_subreaper() {
+    if std::env::var_os(SUBREAPER).is_none() {
+        return;
+    }
+    let (one, zero): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads its four `c_ulong` operands after the option and no memory of the
+    // caller.
+    let set = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, one, zero, zero, zero) };
+    assert_eq!(set, 0, "this process is made a subreaper");
     let place = Place::new("run-member-gone");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "fork");
@@ -2451,8 +2490,9 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
     let place = Place::new("run-reap-silent");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "fork");
-    let host = place.host(&place.proc, place.observer.as_os_str());
-    let mut lane = match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+    let host = place.host(place.observer.as_os_str());
+    let mut lane = match Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System)
+    {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     };
@@ -2493,9 +2533,8 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
         }
     };
     let silent = ended_within(1_000);
-    assert_eq!(send(libc::SIGTERM), 0, "the member takes a signal");
+    assert_eq!(send(libc::SIGKILL), 0, "the member takes a signal");
     let signalled = ended_within(i32::try_from(LIMIT.as_millis()).expect("the limit fits"));
-    send(libc::SIGKILL);
     assert_eq!(silent, 0, "the member runs on for a second behind the reap");
     assert_eq!(
         signalled, 1,
@@ -2508,8 +2547,14 @@ fn a_census_that_fails_outranks_the_hold_that_fails_behind_it() {
     let place = Place::new("run-census-fails");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "exit");
-    let host = place.host(&place.proc, place.observer.as_os_str());
-    let mut lane = match Lane::new(&host, role("owner", "{}"), &interrupt, Hooked::new()) {
+    let host = place.host(place.observer.as_os_str());
+    let mut lane = match Lane::new_over(
+        &host,
+        &place.proc,
+        role("owner", "{}"),
+        &interrupt,
+        Hooked::new(),
+    ) {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     };
@@ -2564,7 +2609,7 @@ fn a_noted_marker_guards_the_lane_through_a_passing_hold_and_keeps_its_claim() {
     for spelled in [place.custody.join("."), link] {
         let host = Host {
             custody: &spelled,
-            ..place.host(Path::new("/proc"), place.observer.as_os_str())
+            ..place.host(place.observer.as_os_str())
         };
         match Lane::new(&host, role("client", "{}"), &interrupt, System) {
             Err(Error::Refused { reason, .. }) => {
@@ -2611,7 +2656,7 @@ fn a_noted_marker_guards_the_lane_through_a_passing_hold_and_keeps_its_claim() {
     );
     assert_eq!(state(reaped.0.pid()), "T", "the first group stays stopped");
     drop(lane);
-    let host = place.host(Path::new("/proc"), place.observer.as_os_str());
+    let host = place.host(place.observer.as_os_str());
     match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
         Err(Error::Refused { reason, .. }) => {
             assert!(
@@ -2641,7 +2686,7 @@ fn a_lane_dropped_with_its_case_open_keeps_its_custody_directory_claimed() {
     let stop = Ended::Stopped(Text::from("deadline"));
     assert_eq!(ended(&reaped, Held::Running), stop);
     drop(lane);
-    let host = place.host(Path::new("/proc"), place.observer.as_os_str());
+    let host = place.host(place.observer.as_os_str());
     match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
         Err(Error::Refused { reason, .. }) => {
             assert!(
@@ -2690,8 +2735,9 @@ fn a_leader_that_runs_past_the_reap_s_bound_stays_unreaped_and_fails_the_ending_
     let mut clocks = Hooked::new();
     clocks.step = Some(1_000_000_000);
     clocks.sleeps = false;
-    let host = place.host(&place.proc, place.observer.as_os_str());
-    let mut lane = match Lane::new(&host, role("owner", "{}"), &interrupt, clocks) {
+    let host = place.host(place.observer.as_os_str());
+    let mut lane = match Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, clocks)
+    {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     };
@@ -2893,7 +2939,8 @@ fn members_of(leader: u32) -> Vec<u32> {
 
 /// The driver runs the `fork` case to its hold, writes the member's id to `member` in its start
 /// directory, waits within [`LIMIT`] for `pinned` there, and then raises SIGKILL, so it ends with
-/// the member stopped, bypassing `Reaped::drop`.
+/// the member stopped, bypassing `Reaped::drop`. Where `pinned` is missing at the limit, the driver
+/// panics, and `Reaped::drop` ends the group.
 #[test]
 fn driver_of_an_abrupt_end() {
     let Some(directory) = started_again(DRIVER) else {
@@ -2924,6 +2971,10 @@ fn driver_of_an_abrupt_end() {
     while !directory.join("pinned").exists() && begun.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(2));
     }
+    assert!(
+        directory.join("pinned").exists(),
+        "the outer case pinned the member"
+    );
     // SAFETY: `raise` takes a signal number and reads no memory of the caller; SIGKILL ends the
     // driver immediately, bypassing the `killpg` call in `Reaped::drop`.
     unsafe { libc::raise(libc::SIGKILL) };

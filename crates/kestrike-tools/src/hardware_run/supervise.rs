@@ -162,13 +162,7 @@ impl<C: Clocks> Lane<'_, C> {
         let after = std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.mark_and_watch(case, entry, &child, start, &sentinel, &mut started)
         }));
-        let ended = after.unwrap_or_else(|payload| {
-            let error = panicked(&*payload);
-            // A panic payload's destructor can panic. Forgetting the payload skips its destructor so
-            // this call can return the started child.
-            std::mem::forget(payload);
-            Err(error)
-        });
+        let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
             child,
             started,
@@ -515,12 +509,17 @@ impl<C: Clocks> Lane<'_, C> {
     }
 }
 
-fn panicked(payload: &(dyn Any + Send)) -> Error {
+/// If dropping `payload` panics, `panicked` forgets the second payload and returns the message of
+/// the first.
+fn panicked(payload: Box<dyn Any + Send>) -> Error {
     let message = payload
         .downcast_ref::<&str>()
         .map(|message| (*message).to_owned())
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_default();
+    if let Err(second) = std::panic::catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(second);
+    }
     Error::Panicked(Text::from(message))
 }
 

@@ -26,12 +26,12 @@ static CLAIMED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
 static LANES: AtomicU64 = AtomicU64::new(0);
 
-/// The custody directory, the process table, the boot identity's path and the observer directory
-/// that a [`Lane`] reads and writes. An empty `observer` names no log.
+/// The custody directory, the boot identity's path and the observer directory that a [`Lane`] reads
+/// and writes. An empty `observer` names no log. The lane reads the kernel's process table,
+/// `/proc`.
 #[derive(Clone, Copy, Debug)]
 pub struct Host<'p> {
     pub custody: &'p Path,
-    pub proc: &'p Path,
     pub boot: &'p Path,
     pub observer: &'p OsStr,
 }
@@ -234,39 +234,50 @@ impl<C: Clocks> Drop for Lane<'_, C> {
 }
 
 impl<'a, C: Clocks> Lane<'a, C> {
-    /// `new` checks that `host.proc` is the process table of this process's PID namespace, resolves
-    /// `host.custody` and claims it for this lane, then makes the role's custody over `host`'s
-    /// paths, with the resolved custody directory, and its observer log under `host.observer`,
-    /// whose lock waits last [`OBSERVER_SECONDS`]. The resolved directory is the longest leading
-    /// part of `std::path::absolute(host.custody)` that exists, resolved through its links by
+    /// `new` checks that `self/status` of the kernel's process table, `/proc`, names this process's
+    /// one id, and the lane's censuses read that table. It resolves `host.custody` and claims it
+    /// for this lane, then makes the role's custody over `host`'s paths, with the resolved custody
+    /// directory, and its observer log under `host.observer`, whose lock waits last
+    /// [`OBSERVER_SECONDS`]. The resolved directory is the longest leading part of
+    /// `std::path::absolute(host.custody)` that exists, resolved through its links by
     /// `fs::canonicalize`, with the names behind it appended; the claim is `pure_bytes` of it, and
     /// every marker the lane writes or removes stands in it. `new` computes the claim once, from
-    /// the path as it resolves during the call. A relative `host.proc` resolves against the
-    /// working directory at each use.
+    /// the path as it resolves during the call.
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal before it writes any file: for an empty `host.proc` or
-    /// `host.custody`; one that names `host.proc` where `own_view` refuses its
-    /// `self/status` (unreadable, with no `NStgid` line, or with a line other than this process's one
-    /// id); one that names `host.custody` where it cannot be resolved, a `..` among the names behind
-    /// its existing part included; and one that names `host.custody` where another lane of this
-    /// process holds the resolved directory.
+    /// `new` returns a [`REJECTED`] refusal before it writes any file: for an empty `host.custody`;
+    /// one that names `/proc` where `own_view` refuses its `self/status` (unreadable, with no
+    /// `NStgid` line, or with a line other than this process's one id); one that names
+    /// `host.custody` where it cannot be resolved, a `..` among the names behind its existing part
+    /// included; and one that names `host.custody` where another lane of this process holds the
+    /// resolved directory.
     pub fn new(
         host: &Host<'_>,
         role: Role,
         interrupt: &'a Interrupt,
         clocks: C,
     ) -> Result<Self, Error> {
-        if host.proc.as_os_str().is_empty() || host.custody.as_os_str().is_empty() {
+        Self::new_over(host, Path::new("/proc"), role, interrupt, clocks)
+    }
+
+    /// `new_over` is [`Lane::new`] over the process table `table`, which the module's cases build.
+    pub(super) fn new_over(
+        host: &Host<'_>,
+        table: &Path,
+        role: Role,
+        interrupt: &'a Interrupt,
+        clocks: C,
+    ) -> Result<Self, Error> {
+        if table.as_os_str().is_empty() || host.custody.as_os_str().is_empty() {
             return Err(Error::refused(Text::from(
                 "the process table's or the custody directory's path is empty",
             )));
         }
-        own_view(host.proc, std::process::id()).map_err(|error| {
+        own_view(table, std::process::id()).map_err(|error| {
             Error::refused(text!(
                 "the process table ",
-                host.proc,
+                table,
                 " is refused: ",
                 error.to_string()
             ))
@@ -293,7 +304,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
         }
         let custody = Custody::new(
             &directory,
-            host.proc,
+            table,
             host.boot,
             Text::from_os(&role.episode),
             role.profile.clone(),
@@ -309,7 +320,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
         Ok(Self {
             custody,
             directory,
-            proc: host.proc.to_owned(),
+            proc: table.to_owned(),
             boot: host.boot.to_owned(),
             role,
             observer,
