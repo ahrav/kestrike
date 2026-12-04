@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -534,53 +534,58 @@ fn stop_command(var: Var<'_>) -> i32 {
 
 const NOTE: &str = "\
 The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme) or an st1
-volume (kind hdd): run its ignored case, one of measure, owner, start and stop, in place of the case that text names:
+volume (kind hdd): run its own ignored case in place of the case that text names:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
 with that text's variables and two of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd
   KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd";
 
-fn noted(status: i32) -> i32 {
+fn told(line: std::fmt::Arguments<'_>) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_fmt(line).and_then(|()| err.flush());
+}
+
+fn noted(status: i32, case: &str) -> i32 {
     if status == 2 {
-        eprintln!("{NOTE}");
+        told(format_args!("{}\n", NOTE.replace("<case>", case)));
     }
     status
 }
 
-fn run(command: fn(Var<'_>) -> i32) -> ! {
+fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => {
-            eprintln!("cell: {reason}\n{USAGE}");
+            told(format_args!("cell: {reason}\n{USAGE}\n"));
             2
         }
     };
-    std::process::exit(noted(status))
+    std::process::exit(noted(status, case))
 }
 
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn measure() {
     let status = measure_command(&|name| std::env::var_os(name));
-    std::process::exit(noted(status));
+    std::process::exit(noted(status, "measure"));
 }
 
 #[test]
 #[ignore = "needs a cell: root, a bound local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme; start runs it as a unit"]
 fn owner() {
-    run(owner_command);
+    run("owner", owner_command);
 }
 
 #[test]
 #[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn start() {
-    run(start_command);
+    run("start", start_command);
 }
 
 #[test]
 #[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn stop() {
-    run(stop_command);
+    run("stop", stop_command);
 }
 
 #[cfg(test)]

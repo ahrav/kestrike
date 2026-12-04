@@ -1585,8 +1585,10 @@ fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bou
         }
         assert_eq!(read(&other), "(null)\n");
         found.write(&bind, BDF).unwrap();
-        let unlinked = found.write(&handed.attribute, "\n").unwrap_err();
-        assert_eq!(unlinked.kind(), std::io::ErrorKind::InvalidData, "{row}");
+        for value in ["\n", "nvme"] {
+            let unlinked = found.write(&handed.attribute, value).unwrap_err();
+            assert_eq!(unlinked.kind(), std::io::ErrorKind::InvalidData, "{row}");
+        }
         if !linked {
             std::os::unix::fs::symlink(&driver, &link).unwrap();
         }
@@ -1620,6 +1622,9 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
         assert_eq!(refused(&handed.attribute, value), unshown, "{value:?}");
     }
     std::fs::remove_file(&link).unwrap();
+    for value in ["\n", "vfio-pci"] {
+        assert_eq!(refused(&handed.attribute, value), unshown, "{value:?}");
+    }
     let drivers = sys.join("bus/pci/drivers");
     std::fs::create_dir_all(drivers.join("vfio-pci")).unwrap();
     std::os::unix::fs::symlink(drivers.join("vfio-pci"), &link).unwrap();
@@ -1693,8 +1698,7 @@ fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
 fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
     let _quiet = spawn_quiet();
     let cases = OWNER_CASE.strip_suffix("owner").unwrap();
-    let own = format!("  <test executable> --ignored --exact {cases}<case> --nocapture");
-    for case in ["measure", "owner", "start", "stop"] {
+    let entry = |case: &str| {
         let mut entry = std::process::Command::new(std::env::current_exe().unwrap());
         entry.args(["--ignored", "--exact", &format!("{cases}{case}")]);
         entry.args(["--nocapture", "--test-threads=1"]);
@@ -1703,7 +1707,12 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
                 entry.env_remove(name);
             }
         }
-        let ended = entry.stdin(std::process::Stdio::null()).output().unwrap();
+        entry.stdin(std::process::Stdio::null());
+        entry
+    };
+    for case in ["measure", "owner", "start", "stop"] {
+        let own = format!("  <test executable> --ignored --exact {cases}{case} --nocapture");
+        let ended = entry(case).output().unwrap();
         assert_eq!(ended.status.code(), Some(2), "{case}: {ended:?}");
         let told = String::from_utf8(ended.stderr).unwrap();
         let lines: Vec<&str> = told.lines().collect();
@@ -1720,6 +1729,13 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
         let serial = ["the disk's serial under nvme", "unset under hdd"];
         assert!(held(SERIAL, serial), "{case}: {told}");
     }
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let unwritten = entry("measure").stderr(full.unwrap()).status().unwrap();
+    assert_eq!(
+        unwritten.code(),
+        Some(2),
+        "an error stream that takes no byte"
+    );
 }
 
 #[test]
@@ -1740,7 +1756,7 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     );
     assert_eq!(run.matches("command(").count(), 1, "{run}");
     for case in ["owner", "start", "stop"] {
-        let call = format!("    run({case}_command);");
+        let call = format!("    run(\"{case}\", {case}_command);");
         assert!(body(&format!("\nfn {case}() {{")).contains(&call), "{case}");
         assert_eq!(kinds.matches(&call).count(), 1, "{case}");
     }
