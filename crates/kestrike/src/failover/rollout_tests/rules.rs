@@ -2,7 +2,7 @@ use super::gate::{admitted_pairs, solo, tick};
 use super::*;
 use crate::net::ownership::ShardGeneration;
 
-fn handoff(world: &World, at: u32, id: u8) -> Command {
+pub(super) fn handoff(world: &World, at: u32, id: u8) -> Command {
     let record = &world.records[&shard(at)];
     Command::Handoff {
         id: operation(id),
@@ -12,7 +12,7 @@ fn handoff(world: &World, at: u32, id: u8) -> Command {
     }
 }
 
-fn gate_with(hosts: u32, handoffs: u32) -> Gate {
+pub(super) fn gate_with(hosts: u32, handoffs: u32) -> Gate {
     let mut gate = Gate::new(Bounds::new(hosts, handoffs, 10, 10_000, 5_000, 100, 0).unwrap());
     gate.rebuild([], 0).unwrap();
     gate
@@ -1544,6 +1544,164 @@ fn a_takeover_by_a_transfer_s_target_after_the_owner_s_unread_restart_halts_and_
     );
 }
 
+/// A wave restart whose own host holds the shard again by a takeover. The restart is admitted at the record's tenure.
+/// The host's standby takes the shard over one attempt up and the host takes it back one attempt above that, and no
+/// tick reads the record between the two writes. The record the gate reads next names the owner it held, at the
+/// admitted generation and above the floor of the restart's own bump, so no owner change shows. Each case reads one
+/// tick on such a record with the host's entry at the record's tenure, serving at the release's build, a standby
+/// enrolled and the window passed; the cases differ in the attempt count and the kind of the entry's last recovery
+/// alone. A takeover recovery above the admitted tenure halts `Takeover` and keeps the slot. The kinds of the
+/// restart's own bump, a plain restart and the lineage arm's, are released, and so are the two entries the kind
+/// cannot tell from the restart: one that reports no kind, and one whose host restarted after its takeover.
+#[test]
+fn a_takeover_by_a_wave_restart_s_own_host_above_the_admitted_tenure_halts_and_keeps_the_slot() {
+    use crate::failover::report::RecoveryKind::{Lineage, Restart, Takeover};
+    let halted = (State::Halted, Some(Reason::Takeover), true);
+    let released = (State::Verifying, Some(Reason::Canary), false);
+    let cases = [
+        ("a takeover two attempts up", 2, Some(Takeover), halted),
+        ("a takeover one attempt up", 1, Some(Takeover), halted),
+        ("a restart one attempt up", 1, Some(Restart), released),
+        (
+            "the lineage arm's restart two up",
+            2,
+            Some(Lineage),
+            released,
+        ),
+        ("a restart two up", 2, Some(Restart), released),
+        ("no kind two up", 2, None, released),
+    ];
+    let read = cases.map(|(name, above, kind, _)| {
+        let mut world = solo();
+        let mut gate = gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert_eq!(action.release(), Some(1), "{name}: a restart");
+        world.later(20);
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.attempts += above;
+        let record = *record;
+        world.entries.insert(shard(1), serving_entry(&record));
+        world.entry(1).recovery.kind = kind;
+        world.renew(host(1));
+        let read = tick(&mut gate, &mut world, Vec::new());
+        let kept = gate.unreleased().any(|held| held.id == action.id);
+        (name, (read.state, read.reason, kept))
+    });
+    assert_eq!(read, cases.map(|(name, .., expected)| (name, expected)));
+}
+
+/// The takeover reading of a wave restart is of its own host's entry at the record's tenure, on a record that names
+/// the host owner at the admitted generation above the admitted count. Each case grades the restart once, on a later
+/// report of its host at the release's build with a standby enrolled and the window passed. Above the admitted
+/// tenure a restart, the lineage arm's restart and an entry with no kind grade healthy, and a takeover recovery
+/// grades `Takeover`. A takeover recovery grades nothing at the admitted tenure, on an entry the host sealed one
+/// attempt below the record, at the next generation, or on an entry by which the host claims the tenure of a
+/// record that names another owner.
+#[test]
+fn a_wave_restart_s_takeover_is_read_from_its_host_s_entry_at_the_record_s_tenure_above_the_admitted_one_alone()
+ {
+    use crate::failover::report::RecoveryKind::{self, Lineage, Restart, Takeover};
+    type Arrange = fn(&mut World);
+    // The record `above` attempts up on the restart's host, whose entry stands at that tenure and reports `kind`.
+    fn taken_back(world: &mut World, above: u32, kind: Option<RecoveryKind>) {
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.attempts += above;
+        let record = *record;
+        world.entries.insert(shard(1), serving_entry(&record));
+        world.entry(1).recovery.kind = kind;
+        world.renew(host(1));
+    }
+    let healthy = Grade::Healthy { full: false };
+    let cases: [(&str, Arrange, Grade); 8] = [
+        (
+            "a restart one attempt up",
+            |world| taken_back(world, 1, Some(Restart)),
+            healthy,
+        ),
+        (
+            "the lineage arm's restart two up",
+            |world| taken_back(world, 2, Some(Lineage)),
+            healthy,
+        ),
+        (
+            "no kind two up",
+            |world| taken_back(world, 2, None),
+            healthy,
+        ),
+        (
+            "a takeover two attempts up",
+            |world| taken_back(world, 2, Some(Takeover)),
+            Grade::Unhealthy(Reason::Takeover),
+        ),
+        (
+            "a takeover at the admitted tenure",
+            |world| taken_back(world, 0, Some(Takeover)),
+            Grade::Inconclusive,
+        ),
+        (
+            "a takeover on an entry one attempt below the record",
+            |world| {
+                taken_back(world, 1, Some(Takeover));
+                world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+            },
+            Grade::Inconclusive,
+        ),
+        (
+            "a takeover at the next generation",
+            |world| {
+                let record = world.records.get_mut(&shard(1)).unwrap();
+                record.generation = ShardGeneration::new(record.generation.get() + 1).unwrap();
+                taken_back(world, 2, Some(Takeover));
+            },
+            Grade::Inconclusive,
+        ),
+        (
+            "a takeover claimed on a record that names another owner",
+            |world| {
+                taken_back(world, 1, Some(Takeover));
+                let claim = world.entries[&shard(1)];
+                world.departed.push((host(1), claim));
+                world.records.get_mut(&shard(1)).unwrap().owner = host(3);
+            },
+            Grade::Inconclusive,
+        ),
+    ];
+    let read = cases.map(|(name, arrange, _)| {
+        let mut world = solo();
+        let mut gate = gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        world.later(20);
+        arrange(&mut world);
+        (name, grade(&action, &world.observation(), &bounds()))
+    });
+    assert_eq!(read, cases.map(|(name, _, expected)| (name, expected)));
+}
+
+/// A host that holds its shard by an earlier takeover reports that kind until its restart. At the admitted tenure the
+/// kind halts nothing: the wave restart waits for its bump, and the restart's own tenure releases it.
+#[test]
+fn a_wave_restart_of_a_host_that_holds_its_shard_by_an_earlier_takeover_waits_for_its_bump_and_is_released()
+ {
+    use crate::failover::report::RecoveryKind::{Restart, Takeover};
+    let mut world = solo();
+    world.entry(1).recovery.kind = Some(Takeover);
+    let mut gate = gate();
+    let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(20);
+    let before = tick(&mut gate, &mut world, Vec::new());
+    let kept = gate.unreleased().any(|held| held.id == action.id);
+    assert_eq!(
+        (before.state, before.reason, kept),
+        (State::Verifying, Some(Reason::Canary), true)
+    );
+    world.later(20);
+    world.complete(&action);
+    world.entry(1).recovery.kind = Some(Restart);
+    let after = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((admitted_pairs(&after), gate.halt()), (vec![(1, 5)], None));
+    assert!(gate.unreleased().all(|held| held.id != action.id));
+}
+
 /// Above the tenure a transfer wrote, the kind of its target's last recovery is the gate's one reading of a
 /// takeover. Each case reads one tick on a record that names the target at the admitted generation, with a standby
 /// enrolled again, the window passed and the owner's exit held; the cases differ in the attempt count and the kind
@@ -1837,7 +1995,7 @@ fn a_replayed_rebuild_of_a_row_whose_stamp_was_read_as_now_repeats_it() {
     assert_eq!(restarted.unreleased().count(), 1);
 }
 
-fn logged(world: &World, id: u8, at: u32) -> Action {
+pub(super) fn logged(world: &World, id: u8, at: u32) -> Action {
     let record = &world.records[&shard(at)];
     Action {
         id: operation(id),
@@ -4552,7 +4710,15 @@ fn second_restart_between_basic_and_full_evidence(spacing_us: u64) -> (World, Ga
 fn each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_that_finds_it_cleared()
  {
     type Spoil = fn(&mut World, u32);
-    let cases: [(&str, Spoil, Reason); 6] = [
+    let cases: [(&str, Spoil, Reason); 7] = [
+        (
+            "takeover recovery",
+            |world, at| {
+                world.entry(at).recovery.kind =
+                    Some(crate::failover::report::RecoveryKind::Takeover);
+            },
+            Reason::Takeover,
+        ),
         (
             "refused recovery",
             |world, at| world.entry(at).recovery.outcome = Some(RecoveryOutcome::Refused),
