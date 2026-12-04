@@ -1702,3 +1702,188 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
     );
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
 }
+
+const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;
+
+#[test]
+fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase_beside_its_other_members()
+ {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let (e, f, a, c) = (
+        "e".repeat(64),
+        "f".repeat(64),
+        "a".repeat(64),
+        "c".repeat(64),
+    );
+    let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
+    let workload = digest();
+    let ahead = format!(
+        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"#
+    );
+    let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
+    let behind = format!(
+        r#""io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+    );
+    assert_eq!(
+        end.record.to_string(),
+        format!("{ahead}{NONE_DRAINED}{behind}")
+    );
+
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
+    let text = end.record.to_string();
+    assert_eq!(text.matches(NONE_DRAINED).count(), 1, "{text}");
+}
+
+#[test]
+fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_count_and_no_line() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = super::phases_tests::drained_in_saturation(&scratch, true)
+        .1
+        .ran;
+    assert!(ran.samples.whole(), "every begun phase is closed");
+    let started = std::cell::Cell::new(false);
+    let judge = || {
+        started.set(true);
+        Ok::<_, Unjudged>(vec!["MEASURE {}".to_owned()])
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!((end.exit, end.measures.len(), started.get()), (1, 0, false));
+    let record = &end.record;
+    assert_eq!(
+        record["cut"],
+        "saturation: 1 of its hits reported from the draining state"
+    );
+    let counted = serde_json::json!({
+        "load": {"hit": 0, "other": 0},
+        "steady": {"hit": 0, "other": 0},
+        "saturation": {"hit": 1, "other": 0},
+        "restart": {"hit": 0, "other": 0},
+        "refill": {"hit": 0, "other": 0},
+    });
+    assert_eq!(record["gets_reported_from_draining"], counted);
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into())
+    );
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 1);
+    let printed = String::from_utf8(printed).unwrap();
+    assert!(printed.starts_with("\nRECORD {") && !printed.contains("MEASURE"));
+}
+
+#[test]
+fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a_judged_run() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = super::phases_tests::drained_in_saturation(&scratch, false)
+        .1
+        .ran;
+    let line = r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#;
+    let judge = || Ok::<_, Unjudged>(vec![line.to_owned()]);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, &[line.to_owned()][..])
+    );
+    let record = &end.record;
+    let counted = serde_json::json!({
+        "load": {"hit": 0, "other": 0},
+        "steady": {"hit": 0, "other": 0},
+        "saturation": {"hit": 0, "other": 1},
+        "restart": {"hit": 0, "other": 0},
+        "refill": {"hit": 0, "other": 0},
+    });
+    assert_eq!(record["gets_reported_from_draining"], counted);
+    assert!(record["cut"].is_null());
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&0.into(), &1.into())
+    );
+}
+
+#[test]
+fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_state_at_its_largest() {
+    let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    let most = super::ops::Drained {
+        hit: u64::MAX,
+        other: u64::MAX,
+    };
+    ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
+    let long = "\u{e9}".repeat(40_000);
+    let noted = Provenance {
+        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
+        limit_reached: true,
+        unstopped: true,
+        teardown: Some(long.clone()),
+        ..provenance()
+    };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let refused = Err(long.clone());
+    let end = ended((&inputs, "made"), Ok(&ran), refused, unstarted, noted);
+    let counted = &end.record["gets_reported_from_draining"];
+    for phase in ["load", "steady", "saturation", "restart", "refill"] {
+        let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
+        assert_eq!(pair, (&u64::MAX.into(), &u64::MAX.into()), "{phase}");
+    }
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+    let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
+    let amended = sealed_by(end, failing, || {});
+    assert!(amended.record["unsynced"].is_string());
+    let line = format!("RECORD {}", amended.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+}
+
+#[test]
+fn the_usage_text_states_the_count_s_key_and_the_cut_of_a_hit_reported_from_the_draining_state() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = super::phases_tests::drained_in_saturation(&scratch, true)
+        .1
+        .ran;
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    let record = end.record.as_object().unwrap();
+    let counts = |value: &serde_json::Value| {
+        let phases = value.as_object()?;
+        let pair = |counts: &serde_json::Value| {
+            let counts = counts.as_object()?;
+            (counts.len() == 2).then_some(())?;
+            Some((counts.get("hit")?.as_u64()?, counts.get("other")?.as_u64()?))
+        };
+        let read: Option<Vec<(u64, u64)>> = phases.values().map(pair).collect();
+        read.filter(|read| read.len() == 5)
+    };
+    let keys: Vec<&String> = (record.iter())
+        .filter(|(_, value)| counts(value).is_some())
+        .map(|(key, _)| key)
+        .collect();
+    let [key] = keys.as_slice() else {
+        panic!("{keys:?}");
+    };
+    let cut = record["cut"].as_str().unwrap();
+    let form = cut.replace("saturation", "<phase>").replace('1', "<count>");
+    let sentence = format!(
+        "\nA get whose read ends while a command of it is still on the device is reported at the poll that finds the read
+drained. RECORD counts such gets under {key} for each of the five phases, as hit and
+other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
+line as `{form}`: exit 1 and no MEASURE line. A get
+that ended in error that way counts under other and cuts nothing.\n"
+    );
+    assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+}
