@@ -518,6 +518,9 @@ fn resolved(custody: &Path) -> io::Result<PathBuf> {
                 return Ok(real);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(existing).is_ok() {
+                    return Err(error);
+                }
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,

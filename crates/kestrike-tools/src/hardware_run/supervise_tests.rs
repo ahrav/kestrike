@@ -2679,7 +2679,9 @@ fn driver_of_an_abrupt_end() {
     let [member] = members_of(reaped.0.pid())[..] else {
         panic!("one member stands beside the leader");
     };
-    fs::write(directory.join("member"), member.to_string()).expect("the member is named");
+    let naming = directory.join("member.new");
+    fs::write(&naming, member.to_string()).expect("the member is named");
+    fs::rename(&naming, directory.join("member")).expect("the name is published");
     let begun = Instant::now();
     while !directory.join("pinned").exists() && begun.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(2));

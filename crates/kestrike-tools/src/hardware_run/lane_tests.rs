@@ -733,6 +733,14 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     };
     let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
     assert!(reason.contains("cannot be resolved"), "{reason}");
+    let dangling = place.scratch.0.join("dangling");
+    std::os::unix::fs::symlink(place.scratch.0.join("later"), &dangling).expect("the link is made");
+    let host = Host {
+        custody: &dangling,
+        ..place.host(&place.proc, place.observer.as_os_str())
+    };
+    let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+    assert!(reason.contains("cannot be resolved"), "{reason}");
     let other = place.scratch.0.join("spare");
     let host = Host {
         custody: &other,
