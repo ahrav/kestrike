@@ -1086,6 +1086,33 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
         workload.to_str().unwrap().to_owned(),
     );
     let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
+    let shallow = scratch.path().join("shape.json");
+    let depth_7 = serde_json::json!({
+        "read_ops": 2,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16384,
+        "table_depth": 7,
+        "metadata_commands": 1,
+    });
+    std::fs::write(&shallow, depth_7.to_string()).unwrap();
+    let shape = shallow.to_str().unwrap();
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let targets = [("CLASS", "candidate"), ("TARGETS", absent)];
+    let rows: [(&[(&str, &str)], &str); 5] = [
+        (&[("SHAPE", shape)], "shape-record: BurstAboveDepth"),
+        (&[("TOOLS", absent)], "KESTRIKE_CELL_TOOLS"),
+        (&targets, "KESTRIKE_CELL_TARGETS"),
+        (
+            &[("SHAPE", shape), targets[0], targets[1]],
+            "shape-record: BurstAboveDepth",
+        ),
+        (
+            &[("TOOLS", absent), targets[0], targets[1]],
+            "KESTRIKE_CELL_TOOLS",
+        ),
+    ];
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -1142,17 +1169,6 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 let alone =
                     format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
                 assert_eq!(refused, alone);
-                let shallow = scratch.path().join("shape.json");
-                let depth_7 = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":7,"metadata_commands":1}"#;
-                std::fs::write(&shallow, depth_7).unwrap();
-                let shape = shallow.to_str().unwrap();
-                let absent = scratch.path().join("absent");
-                let absent = absent.to_str().unwrap();
-                let rows: [(&[(&str, &str)], &str); 3] = [
-                    (&[("SHAPE", shape)], "shape-record: BurstAboveDepth"),
-                    (&[("TOOLS", absent)], "KESTRIKE_CELL_TOOLS"),
-                    (&[("CLASS", "candidate"), ("TARGETS", absent)], "KESTRIKE_CELL_TARGETS"),
-                ];
                 let first = rows.map(|(changes, _)| {
                     let bad = given(&whole, changes);
                     checked(&|var| bad.get(var).cloned().map(Into::into)).err()
@@ -1509,9 +1525,10 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     for phrase in &stated {
         assert!(USAGE.contains(phrase.as_str()), "{phrase}");
     }
-    let tried = "RECORD states under io the bounds the run's last attach was tried with, also where that\nattach was refused, and null where the run tried no attach;";
+    let tried = "RECORD states under io the bounds the run's last volume attach was tried with, also\nwhere that attach was refused, and null where the run tried no volume attach;";
     assert!(USAGE.contains(tried));
     let device = include_str!("device.rs");
+    assert_eq!(device.matches("self.io").count(), 3);
     let from = device.find("    fn try_attach<'s>(").unwrap();
     let body = &device[from..];
     let body = &body[..body.find("\n    }\n").unwrap()];
@@ -1523,7 +1540,6 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         at(body, "\n        let disk = self.start()?;\n"),
         at(body, "\n        self.io = "),
         at(body, "\n        match Volume::attach(\n"),
-        at(body, "\n            Ok(volume) => Ok(volume),\n"),
     ];
     assert!(order.is_sorted(), "{order:?}");
     assert_eq!(body.matches("self.io").count(), 1);
@@ -1532,7 +1548,16 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         .unwrap();
     let stretch = &device[from..];
     let stretch = &stretch[..stretch.find("\n    }\n").unwrap()];
-    at(stretch, "\n        self.io = io.or(self.io.take());\n");
+    let merged = [
+        at(
+            stretch,
+            "\n        let ended = run.stretch(&mut rig, stretch);\n",
+        ),
+        at(stretch, "\n        self.io = io.or(self.io.take());\n"),
+    ];
+    assert!(merged.is_sorted(), "{merged:?}");
+    assert!(stretch.ends_with("\n        ended"));
+    assert_eq!(stretch.matches("ended").count(), 2);
     let measure = include_str!("measure.rs");
     let from = measure.find("    let ran = run(&mut bench);\n").unwrap();
     let driven = &measure[from..];
@@ -1562,7 +1587,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     );
     let unbound = Err("bind: Posture".to_owned());
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
-    assert!(end.record["io"].is_null());
+    assert_eq!(end.record.get("io"), Some(&serde_json::Value::Null));
 }
 
 #[test]

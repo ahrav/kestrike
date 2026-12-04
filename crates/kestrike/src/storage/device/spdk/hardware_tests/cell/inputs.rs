@@ -23,10 +23,10 @@ Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE nam
 variable is unset, holds the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
-rates.concurrency and 2. RECORD states under io the bounds the run's last attach was tried with, also where that
-attach was refused, and null where the run tried no attach; under shape it states the record that was read: null for
-the default, else an object of the file's sha256 and its six members. Two runs compare by the six members; the
-digest names the file.
+rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
+where that attach was refused, and null where the run tried no volume attach; under shape it states the record
+that was read: null for the default, else an object of the file's sha256 and its six members. Two runs compare by
+the six members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -94,8 +94,9 @@ a record those checks refuse (a table_depth below 8, or above the 192 commands t
 I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
 charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
-warm load keeps, 8 bytes for each 64 key slots (one more than the keys) and for each 64 units of the payload, take
-at most 2^26 bytes; a tenure of such a shape can open warm. The dry charge is what the build's attach
+warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
+of the payload's 4096-byte units, each count rounded up to a multiple of 64; a tenure of such a shape can open
+warm. The dry charge is what the build's attach
 charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
 where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
