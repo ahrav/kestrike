@@ -1,6 +1,7 @@
 //! The tests run `registry_rows_recorded` and `judge` with a `PATH` that resolves `python3` to the
 //! stand-in.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -11,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::environ::Environ;
-use kestrike_tools::fis_controller::{Judged, Judgment, judge};
+use kestrike_tools::fis_controller::{Judged, Judgment, judge, judge_at};
 use kestrike_tools::hardware_host::{Checked, REGISTRY, registry_rows_recorded};
 use kestrike_tools::hardware_lane::judge_launch;
 use kestrike_tools::host_stop::{Interrupted, Record, Signal};
@@ -1309,4 +1310,143 @@ fn a_manifest_nested_to_the_reader_s_depth_outside_its_profiles_is_judged_behind
     );
     assert_eq!(bench.starts(), 1);
     assert_eq!(bench.read("input"), profiles_of(&bench.manifest));
+}
+
+/// `with_events` returns the JSON text of `receipt` as bytes, with `counts[at]` events set as the
+/// `observed` of its case `at`. Each event is of the role `owner`, the kind `observed` and the
+/// receipt's profile and episode, with an empty frontier; the ordinals count from 1 across the cases.
+fn with_events(receipt: &Value, counts: [usize; 2]) -> Vec<u8> {
+    let episode = json::text(member(receipt, &["hardware", "episode"]));
+    let profile = json::text(member(receipt, &["hardware", "profile"]));
+    let mut receipt = receipt.clone();
+    let Value::Array(cases) = member_mut(&mut receipt, &["hardware", "cases"]) else {
+        panic!("the receipt's cases are an array");
+    };
+    assert_eq!(cases.len(), counts.len());
+    let mut ordinal = 0;
+    for (case, count) in cases.iter_mut().zip(counts) {
+        let events: Vec<String> = (0..count)
+            .map(|_| {
+                ordinal += 1;
+                format!(
+                    r#"{{"ordinal": {ordinal}, "kind": "observed", "name": "idle", "detail": "observed 1 ms", "role": "owner", "profile": {profile}, "episode": {episode}, "after": {{}}}}"#
+                )
+            })
+            .collect();
+        let Value::Object(case) = case else {
+            panic!("a case of the receipt is an object");
+        };
+        case.insert("observed", value(&format!("[{}]", events.join(","))));
+    }
+    json::text(&receipt).into_bytes()
+}
+
+#[test]
+fn a_receipt_of_20_000_events_is_credited_and_one_event_more_is_unjudged_ahead_of_any_child() {
+    let (plain, receipt, identity) = credited_launch();
+    let bench = launched("judge-events", &plain, &identity);
+    assert_eq!(
+        bench.judge(&with_events(&receipt, [12_000, 8_000])),
+        Judged::Reasons(Vec::new())
+    );
+    assert_eq!(bench.starts(), 1);
+
+    let mut past =
+        value(std::str::from_utf8(&with_events(&receipt, [12_000, 7_999])).expect("UTF-8"));
+    first_case(&mut past).insert("killed", value(r#"{"unrecorded": "no observer"}"#));
+    first_case(&mut past).insert("ready", value("1"));
+    let bench = launched("judge-events-past", &plain, &identity);
+    assert_eq!(
+        unjudged(bench.judge(json::text(&past).as_bytes())),
+        "the lane receipt's cases hold 20001 events, above the 20000 that the controller judges"
+    );
+    assert_eq!(bench.starts(), 0);
+}
+
+/// A clock that gives its two readings in order and counts the readings given. A third reading
+/// panics.
+struct Readings {
+    readings: [Instant; 2],
+    given: Cell<usize>,
+}
+
+impl Readings {
+    fn of(readings: [Instant; 2]) -> Self {
+        Self {
+            readings,
+            given: Cell::new(0),
+        }
+    }
+
+    fn now(&self) -> Instant {
+        let at = self.given.get();
+        self.given.set(at + 1);
+        self.readings[at]
+    }
+}
+
+#[test]
+fn reasons_that_come_back_at_the_limit_are_unjudged_and_those_inside_it_stand() {
+    let (plain, receipt, identity) = credited_launch();
+    let receipt = json::text(&receipt).into_bytes();
+    let limit = Duration::from_secs(30);
+    let begun = Instant::now();
+    let inside = limit - Duration::from_nanos(1);
+    let timeout = "the hardware judge gave no answer: timed out after 30s";
+    for (spent, expected) in [
+        (inside, Judged::Reasons(Vec::new())),
+        (limit, Judged::Unjudged(Text::from(timeout))),
+    ] {
+        let bench = launched("judge-limit-behind", &plain, &identity);
+        let clock = Readings::of([begun, begun + spent]);
+        let judgment = bench.judgment(&receipt, limit);
+        let judged = judge_at(&mut unarmed(), &judgment, || clock.now());
+        assert_eq!(judged, Ok(expected), "{spent:?}");
+        assert_eq!(clock.given.get(), 2, "{spent:?}");
+        assert_eq!(bench.starts(), 1, "{spent:?}");
+    }
+
+    let mut failed = value(std::str::from_utf8(&receipt).expect("UTF-8"));
+    first_case(&mut failed).insert("exit", Value::Integer(101u64.into()));
+    let failed = json::text(&failed).into_bytes();
+    let bench = launched("judge-limit-reasons", &plain, &identity);
+    let Judged::Reasons(reasons) = bench.judge(&failed) else {
+        panic!("a failed exit gives reasons");
+    };
+    assert!(!reasons.is_empty());
+    let clock = Readings::of([begun, begun + limit]);
+    let judgment = bench.judgment(&failed, limit);
+    let judged = judge_at(&mut unarmed(), &judgment, || clock.now());
+    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(timeout))));
+    assert_eq!(clock.given.get(), 2);
+
+    let bench = launched("judge-limit-refused", &plain, &identity);
+    let refusal = format!("refused at {}", bench.root().display());
+    let answer = json::text(&Value::String(Text::from(refusal.as_str())));
+    fs::write(bench.path("answer"), format!("{{\"refused\": {answer}}}\n"))
+        .expect("the answer is written");
+    let clock = Readings::of([begun, begun + limit]);
+    let judgment = bench.judgment(&receipt, limit);
+    let judged = judge_at(&mut unarmed(), &judgment, || clock.now());
+    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(refusal.as_str()))));
+    assert_eq!(
+        clock.given.get(),
+        1,
+        "a refusal stands on the first reading"
+    );
+    assert_eq!(bench.starts(), 1);
+}
+
+#[test]
+fn a_limit_of_zero_leaves_a_creditable_receipt_unjudged_at_the_registry_s_check() {
+    let (plain, receipt, identity) = credited_launch();
+    let receipt = json::text(&receipt).into_bytes();
+    let bench = launched("judge-limit-zero", &plain, &identity);
+    let judged = judge(&mut unarmed(), &bench.judgment(&receipt, Duration::ZERO));
+    let why = unjudged(judged.expect("an unarmed record raises nothing"));
+    assert!(
+        why.starts_with("the registry's check gave no answer: timed out after 0ns"),
+        "{why}"
+    );
+    assert_eq!(bench.judge(&receipt), Judged::Reasons(Vec::new()));
 }
