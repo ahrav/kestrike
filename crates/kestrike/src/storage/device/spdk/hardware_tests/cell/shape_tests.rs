@@ -712,7 +712,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "again behind each turn's deliveries",
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
-        "where a refusal ends the run with exit 1 and its cut and no open's\nentry",
+        "Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its\nwrites, and checks the persistence profile and prefix area. It does not check the grant against the shape's\ntable depth before writing. Each volume attach checks that depth against the live grant and checks the plan\nagainst the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
         "a dry\ncharge above the 2^28 bytes of a tenure's attach budget (Envelope)",
     ];
     for word in words {

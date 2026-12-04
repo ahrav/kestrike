@@ -100,9 +100,12 @@ Where the shape has a warm guard the input check charges the warm attach at a ch
 checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
 restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
-its cut; the queue the driver grants and the device's largest transfer and atomic write unit, each read first
-at the zeroing ahead of the load's open, where a refusal ends the run with exit 1 and its cut and no open's
-entry, and again at each attach, where a refused record ends the run with that open's entry, exit 1 and its cut.
+its cut. Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its
+writes, and checks the persistence profile and prefix area. It does not check the grant against the shape's
+table depth before writing. Each volume attach checks that depth against the live grant and checks the plan
+against the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A
+refusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open
+ends it with exit 1, its cut and that open's entry.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
