@@ -257,9 +257,11 @@ fn unjudged(reasons: Vec<Value>) -> Object {
     result
 }
 
+/// A failed reservation yields the receipt reason `MemoryError: `.
 pub(crate) fn reason(refusal: &Refusal) -> Value {
     Value::String(match refusal.kind() {
         Kind::Refused => text!("Refusal: ", refusal.sentence()),
+        Kind::Fault if refusal.is_unfit() => Text::from("MemoryError: "),
         Kind::Fault => refusal.sentence().clone(),
     })
 }
@@ -321,10 +323,15 @@ pub fn judge(
 
 /// Returns `receipt` as JSON text with sorted keys, indented by one space, with a non-finite float
 /// written as `NaN`, `Infinity` or `-Infinity`, and a final line feed.
-pub fn render(receipt: &Value) -> String {
-    let mut text = json::indented_by_nonfinite(receipt, 1);
+///
+/// # Errors
+///
+/// [`Refusal::unfit`] where a reservation for the text fails.
+pub fn render(receipt: &Value) -> Result<String, Refusal> {
+    let mut text = json::try_indented_by_nonfinite(receipt, 1)?;
+    text.try_reserve(1).map_err(|_| Refusal::unfit())?;
     text.push('\n');
-    text
+    Ok(text)
 }
 
 enum Gate<'c> {

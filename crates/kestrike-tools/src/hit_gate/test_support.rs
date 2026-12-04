@@ -135,6 +135,20 @@ pub(crate) fn sparse(file: &File, len: u64) {
         .unwrap_or_else(|error| panic!("the file takes {len} bytes: {error}"));
 }
 
+/// The thread's limit under which a case runs a command whose reservation is to fail. The committed
+/// catalog, the largest file a command reads in place, is smaller.
+pub(crate) const UNFIT_LIMIT: usize = 4 << 20;
+
+/// The text of `object` with a first member `key` of an array of a million zeros. The zeros and
+/// commas occupy 1,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
+/// the limit takes the file, and the parsed array requires a reservation above the limit. Where
+/// `object` holds `key` again, a read that gives a repeated key its last value returns the value of
+/// `object`.
+pub(crate) fn padded(object: &str, key: &str) -> String {
+    let rest = object.strip_prefix('{').expect("an object's text");
+    format!("{{\"{key}\": [{}], {rest}", vec!["0"; 1_000_000].join(","))
+}
+
 #[cfg(test)]
 #[path = "test_support_tests.rs"]
 mod tests;

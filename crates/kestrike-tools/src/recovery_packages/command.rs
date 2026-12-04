@@ -12,7 +12,7 @@ use super::{check, judge, parse};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hardware_lane::judge_profile;
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
-use crate::json::{self, Object, Value};
+use crate::json::{Object, Value};
 use crate::judges;
 use crate::python::hexdigest;
 use crate::stream::Unbuffered;
@@ -181,8 +181,8 @@ fn checked(document: &Value) -> Result<(Option<String>, u8), Refusal> {
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    let text = json::indented_by_nonfinite(&Value::Object(printed), 1);
-    Ok((Some(format!("{text}\n")), 0))
+    let text = hit_gate::render(&Value::Object(printed))?;
+    Ok((Some(text), 0))
 }
 
 fn judged(
@@ -209,7 +209,7 @@ fn judged(
         Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;
-    let text = hit_gate::render(&receipt);
+    let text = hit_gate::render(&receipt)?;
     // The command prints the receipt when `--output` is omitted, empty, or exactly `--`.
     match values
         .get("--output")

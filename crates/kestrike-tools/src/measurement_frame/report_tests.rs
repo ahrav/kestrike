@@ -2643,7 +2643,7 @@ fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let receipt = taken(c.report(log(), &supported(), Seams::default().pair((result, runs))));
     let recorder = at(&RECORDED, "recorder");
     assert_eq!(at(recorder, "python"), &word("3.9.25"));
-    let rendered = crate::hit_gate::render(&receipt);
+    let rendered = crate::hit_gate::render(&receipt).expect("the text fits");
     let expected = string(at(&RECORDED, "receipt"));
     assert!(
         rendered == expected,
