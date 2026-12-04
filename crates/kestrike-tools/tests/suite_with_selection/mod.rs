@@ -1161,6 +1161,29 @@ fn the_judge_is_asked_for_the_architecture_that_uname_prints() {
     );
 }
 
+/// A `uname` whose output is no UTF-8 text ends the tool 1 behind one line, with its directory removed and
+/// no judge started: the judge is asked for the architecture `uname` printed and for no other. The suite
+/// and both listings have run by then, so the suite's text stands on standard output with no report
+/// behind it.
+#[test]
+fn an_architecture_that_is_no_utf_8_text_ends_the_tool_1_and_starts_no_judge() {
+    let case = Case::new();
+    case.stand_in("uname", "#!/bin/sh\nprintf '\\377\\n'\n");
+    let planned = passing();
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    assert!(
+        ended
+            .err
+            .starts_with("suite-with-selection: uname printed no UTF-8 text: "),
+        "{}",
+        ended.err
+    );
+    assert_eq!(ended.err.lines().count(), 1, "{}", ended.err);
+    assert_eq!(ended.out, planned.suite.printed());
+    assert_eq!(steps(&ended.records), ["suite", "list", "ignored"]);
+}
+
 /// A required control that the build ignores is in both listings and the run reports it ignored, so the
 /// suite ends 0 and only the judge refuses: the tool ends with the judge's status, 1 for an inventory
 /// mismatch, its report says so behind the suite's text, and standard error holds the judge's line and

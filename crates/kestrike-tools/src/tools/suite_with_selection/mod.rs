@@ -76,7 +76,8 @@
 //!
 //! A write that fails, as one does when the caller has closed standard output, ends the tool 1 behind a
 //! line that names the error. The tool first sends SIGTERM to the command that runs, waits for it and
-//! removes the directory. A command that cannot be started ends the tool the same way.
+//! removes the directory. A command that cannot be started ends the tool the same way, and so does a
+//! `uname` whose output is no UTF-8 text: the tool then starts no judge.
 //!
 //! The judgment is a caller's own and credits no record: only a lane's receipt does. Here a process of the
 //! suite holds a descriptor of the suite's file and the listings stand behind the run, where
@@ -129,7 +130,8 @@ mod linux {
         /// A stop signal arrived, and the command that ran then has ended or no command ran.
         Stop(i32),
         /// A write to a caller's stream failed; a command did not start, or the look at a running command
-        /// failed; or a file of the work directory could not be made, opened, read or shared with a command.
+        /// failed; `uname` printed no UTF-8 text; or a file of the work directory could not be made, opened,
+        /// read or shared with a command.
         /// The text is the tool's line without its name.
         Fault(String),
     }
@@ -289,14 +291,17 @@ mod linux {
         Ok(())
     }
 
-    /// What `uname -m` prints, without the space around it.
+    /// What `uname -m` prints, without the space around it. Output that is no UTF-8 is a fault: the judge
+    /// is asked for the architecture `uname` printed and for no other.
     fn architecture() -> Result<String, End> {
         let printed = Command::new("uname")
             .arg("-m")
             .stderr(Stdio::inherit())
             .output()
             .map_err(|error| End::Fault(format!("cannot start uname: {error}")))?;
-        Ok(String::from_utf8_lossy(&printed.stdout).trim().to_owned())
+        let text = String::from_utf8(printed.stdout)
+            .map_err(|error| End::Fault(format!("uname printed no UTF-8 text: {error}")))?;
+        Ok(text.trim().to_owned())
     }
 
     /// Runs the suite, the listings and the judge with their files under `work`, and returns the tool's status.
