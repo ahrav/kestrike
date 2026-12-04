@@ -1435,8 +1435,15 @@ fn a_repeated_key_of_a_full_index_takes_its_value_and_a_new_key_needs_room() {
     let members: Vec<String> = (0..full).map(|at| format!("\"k{at}\":null")).collect();
     let with = |last: &str| format!("{{{},{last}}}", members.join(","));
     let (repeated, added) = (with("\"k0\":1"), with("\"new\":1"));
-    let limit = 60_000;
-    assert!(1024 * size_of::<(Text, Value)>() < limit && limit < 2048 * size_of::<(Text, usize)>());
+    let (held, grown) = (
+        1024 * size_of::<(Text, Value)>(),
+        2048 * size_of::<(Text, usize)>(),
+    );
+    assert!(
+        held < grown,
+        "the members' list is smaller than the grown index"
+    );
+    let limit = held.midpoint(grown);
     let read = limited(limit, || try_parse(&repeated));
     let Ok(Ok(Value::Object(object))) = read else {
         panic!("the repeated key needs no room: {read:?}");
@@ -1455,29 +1462,28 @@ fn a_repeated_key_of_a_full_index_takes_its_value_and_a_new_key_needs_room() {
 
 #[test]
 fn an_escape_reserves_the_bytes_of_its_code_point() {
-    for (escape, width) in [
-        ("\\n", 1),
-        ("\\u00e9", 2),
-        ("\\ud800", 3),
-        ("\\ud83d\\ude00", 4),
+    for (escape, code, width) in [
+        ("\\n", 0xa, 1),
+        ("\\u00e9", 0xe9, 2),
+        ("\\ud800", 0xd800, 3),
+        ("\\ud83d\\ude00", 0x1_f600, 4),
     ] {
         let fitting = LIMIT / width;
         let read = |count: usize| {
             let text = format!("\"{}\"", escape.repeat(count));
-            limited(LIMIT, || {
-                try_parse(&text).map(|read| match read {
-                    Ok(Value::String(text)) => text.as_bytes().len(),
-                    other => panic!("a string, not {other:?}"),
-                })
-            })
+            limited(LIMIT, || try_parse(&text))
         };
+        let codes = std::iter::repeat_n(code, fitting);
+        let expected = Text::from_code_points(codes).expect("code points");
+        assert_eq!(expected.as_bytes().len(), fitting * width, "{escape}");
         assert_eq!(
             read(fitting),
-            Ok(fitting * width),
+            Ok(Ok(Value::String(expected))),
             "{escape}: a text at the limit"
         );
         let past = (LIMIT + 1).div_ceil(width);
-        assert_eq!(read(past).map_err(Unfit::bytes), Err(width), "{escape}");
+        let refused = read(past).map(|read| read.is_ok());
+        assert_eq!(refused.map_err(Unfit::bytes), Err(width), "{escape}");
     }
 }
 
@@ -1486,17 +1492,17 @@ fn a_written_escape_reserves_the_bytes_of_its_form() {
     let tabs = |count: usize| Value::String(Text::from("\t".repeat(count)));
     let at_limit = tabs(LIMIT / 2 - 1);
     let written = limited(LIMIT, || try_indented_by_nonfinite(&at_limit, 1));
-    assert_eq!(written.map(|text| text.len()), Ok(LIMIT));
+    let expected = format!("\"{}\"", "\\t".repeat(LIMIT / 2 - 1));
+    assert_eq!(expected.len(), LIMIT);
+    assert_eq!(written, Ok(expected));
     let past = tabs(LIMIT / 2);
     let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
     assert_eq!(refused.map_err(Unfit::bytes), Err(2), "a short escape");
     let controls = |count: usize| Value::String(Text::from("\u{1}".repeat(count)));
     let fitting = controls((LIMIT - 2) / 6);
     let written = limited(LIMIT, || try_indented_by_nonfinite(&fitting, 1));
-    assert_eq!(
-        written.map(|text| text.len()),
-        Ok(LIMIT - 2 - (LIMIT - 2) % 6 + 2)
-    );
+    let expected = format!("\"{}\"", "\\u0001".repeat((LIMIT - 2) / 6));
+    assert_eq!(written, Ok(expected));
     let past = controls((LIMIT - 2) / 6 + 1);
     let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
     assert_eq!(
