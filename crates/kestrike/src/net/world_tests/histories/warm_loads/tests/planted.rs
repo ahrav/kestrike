@@ -738,10 +738,14 @@ thread_local! {
     static OWNER_STARTED: Cell<bool> = const { Cell::new(true) };
 }
 
+fn note_owner(world: &Mixed<'_, '_, '_>) {
+    OWNER_STARTED.with(|started| started.set(!world.closed));
+}
+
 fn relaunch_wide_under_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |_| true);
     let ran = relaunched_under(world, now, CAPPED);
-    OWNER_STARTED.with(|started| started.set(world.history.marks.contains(&RELAUNCHED)));
+    note_owner(world);
     ran
 }
 
@@ -790,6 +794,7 @@ fn relaunched_covering_key_1(
     let coverage = crate::storage::volume_fixture::fenced(&[key(1)]);
     let inputs = (clock, Some(&coverage));
     let open = relaunched_covered(world, now, (&record, layout, session), inputs);
+    note_owner(world);
     let started = world.history.marks.contains(&LOADED_OPEN);
     let kept = resident_keys(world)(world.storage());
     let warm = world.history.warm.as_ref().expect("the warm-load state");
@@ -819,9 +824,11 @@ fn a_probe_under_the_successors_coverage_keeps_the_keys_the_successor_keeps() {
     for (name, script) in [("covering", &COVERING), ("clocked", &COVERING_CLOCKED)] {
         for root in ROOTS {
             COVERED.with(|covered| covered.set(None));
+            OWNER_STARTED.with(|started| started.set(false));
             let expect = Expect::Violation(Obligation::Restart, LOST);
             let first = run(name, script, expect, &[], 1, root);
             assert!(PLANTED.with(Cell::get), "{name} at {root}");
+            assert!(OWNER_STARTED.with(Cell::get), "{name} at {root}");
             assert_eq!(
                 COVERED.with(Cell::get),
                 Some((true, true, false)),
@@ -849,7 +856,7 @@ fn relaunch_over_a_cleared_record(world: &mut Mixed<'_, '_, '_>, now: u64) -> u6
         planted
     });
     let ran = relaunch_warm(world, now);
-    OWNER_STARTED.with(|started| started.set(world.history.marks.contains(&RELAUNCHED)));
+    note_owner(world);
     ran
 }
 
@@ -909,7 +916,7 @@ fn relaunch_near_the_clamp(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let refused = probed(world, clock) == Some(Err(refusal));
     CLAMPED.with(|clamped| clamped.set(Some((opened, refused))));
     let ran = relaunched_covered(world, now, (&record, layout, session), (Some(clock), None));
-    OWNER_STARTED.with(|started| started.set(world.history.marks.contains(&RELAUNCHED)));
+    note_owner(world);
     ran
 }
 
@@ -990,7 +997,7 @@ fn relaunch_after_an_unfinished_probe(world: &mut Mixed<'_, '_, '_>, now: u64) -
     let unfinished = Some(Err(MetadataOutcome::Bootstrapping));
     let named = (&record, layout, session);
     let ran = relaunched_after(world, now, named, (None, None), unfinished);
-    OWNER_STARTED.with(|started| started.set(world.history.marks.contains(&RELAUNCHED)));
+    note_owner(world);
     ran
 }
 
