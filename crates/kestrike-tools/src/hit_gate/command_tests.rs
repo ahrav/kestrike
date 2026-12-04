@@ -3,9 +3,11 @@ use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use super::{
     CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
@@ -132,7 +134,19 @@ fn document_text(name: &str) -> String {
     text
 }
 
+/// `fitting` panics when the soft file size limit forbids a file of `len` bytes at `path`. A write past
+/// that limit raises SIGXFSZ, whose default action ends the whole test process.
+fn fitting(path: &Path, len: usize) {
+    if let Err(error) = crate::fixtures::fits(len) {
+        panic!(
+            "{}: a fixture of {len} bytes needs a higher soft file size limit: {error}",
+            path.display()
+        );
+    }
+}
+
 fn file(path: &Path, bytes: &[u8]) {
+    fitting(path, bytes.len());
     let mut made = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -149,22 +163,107 @@ fn fifo(path: &Path) {
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
-    fs::set_permissions(path, Permissions::from_mode(0o600)).expect("the FIFO's mode is set");
+    let made = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let kind = made
+        .metadata()
+        .expect("the FIFO's status reads")
+        .file_type();
+    assert!(kind.is_fifo(), "{}", path.display());
+    made.set_permissions(Permissions::from_mode(0o600))
+        .expect("the FIFO's mode is set");
 }
 
-/// `Arranged` holds a row's scratch directory, built from the row's steps, and the name and bytes of
-/// each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote.
+/// `alone` gives the calling thread a file system context of its own, which holds the thread's umask,
+/// working directory and root directory, and sets that context's umask to `mask`.
+fn alone(mask: u32) {
+    // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its own umask.
+    let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `umask` takes no pointer and sets the mask of the context that `unshare` gave this thread.
+    unsafe { libc::umask(mask) };
+}
+
+/// `masked` runs `work` on a thread of its own under [`alone`] with `mask` and returns what `work`
+/// returns: `work` starts with `mask` as its thread's umask, independent of the test process's umask.
+/// A panic of `work` resumes on the caller.
+fn masked<T: Send>(mask: u32, work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                alone(mask);
+                work()
+            })
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// `scratch` makes a scratch directory of mode 0700.
+fn scratch(label: &str) -> Scratch {
+    masked(0o022, || Scratch::new(label))
+}
+
+fn mask_of(row: &Object) -> u32 {
+    let mask = match at(row, "mask") {
+        Value::Integer(mask) => mask.to_string().parse().expect("a mask fits a u32"),
+        other => panic!("a mask, not {other:?}"),
+    };
+    assert!(mask <= 0o777, "a mask of permission bits, not {mask:o}");
+    mask
+}
+
+/// `Arranged` holds a row's scratch directory, built from the row's steps under the umask 022, the
+/// recorder's own, the
+/// name and bytes of each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote, the
+/// row's arguments with `{dir}` naming the scratch directory, the row's umask and whether the row runs
+/// with the scratch directory as its working directory.
 struct Arranged {
     scratch: Scratch,
     written: Vec<(String, Vec<u8>)>,
+    args: Vec<OsString>,
+    mask: u32,
+    cwd: bool,
 }
 
 impl Arranged {
     fn of(row: &Object) -> Self {
+        let mask = mask_of(row);
+        let (scratch, written) = masked(0o022, || Self::built(row));
+        let (marker, dir) = (
+            Text::from("{dir}"),
+            Text::from(scratch.0.to_str().expect("the scratch path is UTF-8")),
+        );
+        let args = items(at(row, "args"))
+            .iter()
+            .map(|arg| {
+                string(arg)
+                    .replace(&marker, &dir)
+                    .to_os()
+                    .expect("an argument encodes")
+            })
+            .collect();
+        Self {
+            scratch,
+            written,
+            args,
+            mask,
+            cwd: match row.get("cwd") {
+                None => false,
+                Some(Value::Bool(cwd)) => *cwd,
+                Some(other) => panic!("a row's cwd is a boolean, not {other:?}"),
+            },
+        }
+    }
+
+    fn built(row: &Object) -> (Scratch, Vec<(String, Vec<u8>)>) {
         let scratch = Scratch::new("hit-gate-command");
         let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
         assert!(
-            !dir.contains(['\'', '"', '\\']),
+            !dir.contains('"') && Text::from(dir).repr() == format!("'{dir}'"),
             "the recorded sentences quote the scratch path as it stands"
         );
         let mut written = Vec::new();
@@ -195,8 +294,14 @@ impl Arranged {
                     let Value::Integer(times) = &step[3] else {
                         panic!("a repeated step holds a count");
                     };
-                    let times = times.to_string().parse().expect("a count fits a usize");
-                    Some(utf8(&step[2]).repeat(times).into_bytes())
+                    let times: usize = times.to_string().parse().expect("a count fits a usize");
+                    let piece = utf8(&step[2]);
+                    let length = piece
+                        .len()
+                        .checked_mul(times)
+                        .expect("a length fits a usize");
+                    fitting(&path, length);
+                    Some(piece.repeat(times).into_bytes())
                 }
                 "link" => {
                     symlink(utf8(&step[2]).replace("{dir}", dir), &path).expect("the link is made");
@@ -215,25 +320,27 @@ impl Arranged {
                 }
             }
         }
-        Self { scratch, written }
+        (scratch, written)
     }
 
     fn dir(&self) -> &str {
         self.scratch.0.to_str().expect("the scratch path is UTF-8")
     }
 
-    /// `args` is the row's arguments with `{dir}` naming the scratch directory.
-    fn args(&self, row: &Object) -> Vec<OsString> {
-        let (marker, dir) = (Text::from("{dir}"), Text::from(self.dir()));
-        items(at(row, "args"))
-            .iter()
-            .map(|arg| {
-                string(arg)
-                    .replace(&marker, &dir)
-                    .to_os()
-                    .expect("an argument encodes")
-            })
-            .collect()
+    /// `under` runs `work` over the row's arguments on a thread under [`alone`] with the row's umask;
+    /// for a row with `cwd` the thread's working directory is the scratch directory.
+    fn under<T: Send>(&self, work: impl FnOnce(&[OsString]) -> T + Send) -> T {
+        masked(self.mask, || {
+            if self.cwd {
+                std::env::set_current_dir(&self.scratch.0)
+                    .expect("the thread enters the scratch directory");
+            }
+            work(&self.args)
+        })
+    }
+
+    fn ran(&self, top: &Path) -> Ran {
+        self.under(|args| ran_under(top, args, self.dir()))
     }
 
     /// `after` lists the scratch tree in the recorder's form: each entry's path, kind and detail, and for
@@ -320,10 +427,6 @@ fn ran_under(top: &Path, args: &[OsString], dir: &str) -> Ran {
     }
 }
 
-fn ran(args: &[OsString], dir: &str) -> Ran {
-    ran_under(&top(), args, dir)
-}
-
 fn recorded_ran(row: &Object) -> Ran {
     let Value::Integer(exit) = at(row, "exit") else {
         panic!("a row records its exit");
@@ -350,7 +453,7 @@ fn recorded_after(row: &Object) -> Value {
 
 fn arranged_ran(row: &Object) -> (Arranged, Ran) {
     let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
+    let found = arranged.ran(&top());
     (arranged, found)
 }
 
@@ -402,6 +505,40 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
+/// The rows hold what the scripts of the recorded commit give: the checkout's `scripts/hit-gate.py`,
+/// `scripts/hardware-lane.py` and `scripts/reproduce-test.py` have the SHA-256 the recorded document
+/// names for each. The lane also loads `scripts/select-tests.py`; the digest check covers the three
+/// recorded scripts. When one of the three changes, regenerate the rows from the repository root at a
+/// clean commit with Python 3.9.25 and a `TMPDIR` outside the checkout:
+/// `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER` holds the text of `recorded.command`.
+/// Save stdout to a separate file and replace the document with that file once the program exits 0.
+#[test]
+fn the_checkouts_scripts_are_the_recorded_ones() {
+    let recorded = members(at(&RECORDED, "recorded"));
+    let checked: Vec<String> = items(at(recorded, "checked")).iter().map(utf8).collect();
+    let held = members(at(recorded, "scripts"));
+    let names: Vec<String> = held.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            "scripts/hardware-lane.py",
+            "scripts/hit-gate.py",
+            "scripts/reproduce-test.py"
+        ]
+    );
+    assert!(!utf8(at(recorded, "command")).is_empty());
+    for (name, digest) in held.iter() {
+        let name = name.to_string();
+        assert!(checked.contains(&name), "{checked:?}");
+        let script = fs::read(top().join(&name)).expect("the script reads");
+        assert_eq!(python::hexdigest(&script), utf8(digest), "{name}");
+    }
+    assert_eq!(
+        at(held, "scripts/hit-gate.py"),
+        at(recorded, "judge_sha256")
+    );
+}
+
 #[test]
 fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
@@ -409,7 +546,7 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
         committed == input("manifest"),
         "the committed manifest is the recorded one; the rows are recorded again where it changes"
     );
-    let catalog = Scratch::new("hit-gate-catalog");
+    let catalog = scratch("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
     let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
     let qualification = members(at(members(&manifest), "qualification"));
@@ -462,18 +599,19 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     assert_eq!(scheduled.exit, 2, "an undeclared protocol has no schedule");
 }
 
-#[test]
-fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
-    let found = held("the schedule of the filled manifest");
+/// `printed_schedule` is the text `schedule` prints for the cell request-weighted, idle, 0 of the
+/// document `filled` under the revisions `main` and [`CANDIDATE`]: the campaign line and one line per
+/// position, built from the judge's own seed, id and order.
+fn printed_schedule(main: &str) -> String {
     let filled = document_text("filled");
     let digest = Text::from(python::hexdigest(filled.as_bytes()));
-    let seed = campaign_seed(&digest, &Text::from(MAIN), &Text::from(CANDIDATE))
+    let seed = campaign_seed(&digest, &Text::from(main), &Text::from(CANDIDATE))
         .expect("the seed's key is UTF-8");
     let head = object_of(vec![
         ("campaign", text(&campaign_id(seed))),
         ("seed", integer(seed)),
     ]);
-    let filled = json::parse_unique(&filled).expect("the filled manifest is JSON");
+    let filled = json::parse_unique(&filled).expect("the document is JSON");
     let counts = counts(members(at(members(&filled), "qualification")));
     let cell = [
         &Text::from("request-weighted"),
@@ -493,12 +631,18 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
             ("null", Value::Bool(position.null)),
         ])
     }));
-    let printed: String = expected
+    expected
         .iter()
         .map(|line| json::line(line) + "\n")
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
+    let found = held("the schedule of the filled manifest");
     assert_eq!(
-        found.out, printed,
+        found.out,
+        printed_schedule(MAIN),
         "each line's keys stand in the printed order"
     );
     for name in ["equal revisions", "an undeclared cell"] {
@@ -507,15 +651,47 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
     }
 }
 
+const ROLE: &str = "KESTRIKE_HIT_GATE_ROLE";
+const HELD: &str = "hit-gate role: the FIFO row is held";
+const ROLE_ARGS: [&str; 4] = [
+    "--exact",
+    "hit_gate::command::tests::role_over_a_fifo",
+    "--test-threads=1",
+    "--nocapture",
+];
+
+/// The role holds the FIFO row in a process of its own, whose temporary directory is this case's scratch
+/// directory. `bounded` kills and reaps a role that runs past 60 seconds and then panics, and the scratch
+/// directory's drop removes the role's files.
 #[test]
 fn a_special_file_is_refused_instead_of_read() {
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(held("a campaign that is a FIFO")));
-    let found = received
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("the read of the FIFO ends");
+    let scratch = scratch("hit-gate-role");
+    let mut role = Command::new(std::env::current_exe().expect("the test executable is named"));
+    role.args(ROLE_ARGS)
+        .env(ROLE, "fifo")
+        .env("TMPDIR", &scratch.0);
+    let output = crate::restart::bounded(role, Duration::from_secs(60));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && err.lines().any(|line| line == HELD),
+        "{}{err}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn role_over_a_fifo() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ROLE_ARGS || std::env::var_os(ROLE).as_deref() != Some(OsStr::new("fifo")) {
+        return;
+    }
+    // SAFETY: `umask` takes no pointer. The mask takes the owner's read for this role's process alone,
+    // which runs the row behind the guard above.
+    unsafe { libc::umask(0o400) };
+    let found = held("a campaign that is a FIFO");
     assert_eq!(found.exit, 2);
     assert!(found.err.contains("not a regular file"), "{}", found.err);
+    eprintln!("{HELD}");
 }
 
 #[test]
@@ -525,37 +701,14 @@ fn a_manifest_the_lane_refuses_is_refused() {
     assert!(found.err.contains("top-level keys"), "{}", found.err);
 }
 
-/// `alone` gives the calling thread a file system context of its own and sets that context's umask
-/// to `mask`, so the process's umask stays as it is.
-fn alone(mask: u32) {
-    // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its own umask.
-    let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
-    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
-    // SAFETY: `umask` takes no pointer and sets the mask of the context that `unshare` gave this thread.
-    unsafe { libc::umask(mask) };
-}
-
-fn mask_of(name: &str) -> u32 {
-    match at(row(name), "mask") {
-        Value::Integer(mask) => mask.to_string().parse().expect("a mask fits a u32"),
-        other => panic!("a mask, not {other:?}"),
-    }
-}
-
 #[test]
 fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
     for (name, mode) in [
         ("a receipt over an earlier one under the mask 022", 0o644),
         ("a receipt over an earlier one under the mask 002", 0o664),
     ] {
-        let mask = mask_of(name);
-        assert_eq!(0o666 & !mask, mode, "{name}");
-        let found = std::thread::spawn(move || {
-            alone(mask);
-            held(name)
-        })
-        .join()
-        .expect("the row's thread ends");
+        assert_eq!(0o666 & !mask_of(row(name)), mode, "{name}");
+        let found = held(name);
         assert_eq!((found.exit, found.out.as_str()), (1, ""), "{name}");
         let after = items(at(row(name), "after"));
         let receipt = after
@@ -587,8 +740,13 @@ fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
 /// `credited_run` writes run 0's receipts under the profile `hit-gate`, the hardware lane's envelope and
 /// `manifest_sha256`, and returns the arrangement with the run named `r`.
 fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
+    masked(0o022, || credited(manifest_sha256))
+}
+
+fn credited(manifest_sha256: &str) -> (Campaign, Object) {
     let arranged = Campaign::new();
     let samples = arranged.samples_text(200, text("none"), None, &[]);
+    fitting(arranged.dir(), samples.len());
     let mut run = arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
     for role in ["owner", "client"] {
         arranged.edit_receipt(EPISODE, role, |hardware| {
@@ -957,8 +1115,18 @@ fn the_usage_and_help_texts_are_the_recorded_ones() {
             "usage: hit-gate check [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS]",
             CHECK_HELP,
         ),
-        ("help of schedule", usage(SCHEDULE_HELP), SCHEDULE_HELP),
-        ("help of judge", usage(JUDGE_HELP), JUDGE_HELP),
+        (
+            "help of schedule",
+            "usage: hit-gate schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] --main MAIN \
+             --candidate CANDIDATE --workload WORKLOAD --phase PHASE [--permille PERMILLE]",
+            SCHEDULE_HELP,
+        ),
+        (
+            "help of judge",
+            "usage: hit-gate judge [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] --campaign \
+             CAMPAIGN [--output OUTPUT]",
+            JUDGE_HELP,
+        ),
     ] {
         assert_eq!(help, recorded_ran(row(name)).out, "{name}");
         assert_eq!(super::usage(help), usage, "{name}");
@@ -1031,10 +1199,12 @@ fn an_empty_output_prints_the_receipt_and_creates_no_file() {
             .all(|entry| utf8(&items(entry)[0]) != "receipt.json")
     );
     let arranged = Arranged::of(row);
-    let mut args = arranged.args(row);
-    *args.last_mut().expect("the row names an output") =
-        OsString::from(format!("{}/receipt.json", arranged.dir()));
-    let named = ran(&args, arranged.dir());
+    let named = arranged.under(|args| {
+        let mut args = args.to_vec();
+        *args.last_mut().expect("the row names an output") =
+            OsString::from(format!("{}/receipt.json", arranged.dir()));
+        ran_under(&top(), &args, arranged.dir())
+    });
     assert_eq!((named.exit, named.out.as_str()), (1, ""));
     let written =
         fs::read_to_string(arranged.scratch.0.join("receipt.json")).expect("the receipt stands");
@@ -1103,12 +1273,12 @@ impl Write for Failing {
 fn a_failed_write_of_either_stream_exits_120() {
     let name = "check over the filled manifest";
     let arranged = Arranged::of(row(name));
-    let args = arranged.args(row(name));
+    let args = &arranged.args;
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(command(&top(), &args, &mut out, &mut err), 0);
+    assert_eq!(command(&top(), args, &mut out, &mut err), 0);
     for at_flush in [false, true] {
         let mut err = Vec::new();
-        let exit = command(&top(), &args, &mut Failing { at_flush }, &mut err);
+        let exit = command(&top(), args, &mut Failing { at_flush }, &mut err);
         assert_eq!(
             (exit, String::from_utf8(err).expect("UTF-8")),
             (
@@ -1127,15 +1297,9 @@ fn a_failed_write_of_either_stream_exits_120() {
             command(&top(), &unknown, &mut Vec::new(), &mut Failing { at_flush }),
             120
         );
-        let refused = row("equal revisions");
-        let arranged = Arranged::of(refused);
+        let refused = Arranged::of(row("equal revisions"));
         let mut out = Vec::new();
-        let exit = command(
-            &top(),
-            &arranged.args(refused),
-            &mut out,
-            &mut Failing { at_flush },
-        );
+        let exit = command(&top(), &refused.args, &mut out, &mut Failing { at_flush });
         assert_eq!((exit, out.len()), (120, 0), "{at_flush}");
     }
 }
@@ -1250,8 +1414,23 @@ fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
 #[test]
 fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
     let (found, recorded) = apart("a main revision that is the end marker");
-    assert_eq!((recorded.exit, found.exit, found.err.as_str()), (2, 0, ""));
-    assert_eq!(found.out.lines().count(), 17);
+    assert_eq!(recorded.exit, 2);
+    let key = format!(
+        "{}/--/{CANDIDATE}",
+        python::hexdigest(document_text("filled").as_bytes())
+    );
+    let seed = u64::from_str_radix(&python::hexdigest(key.as_bytes())[..16], 16)
+        .expect("sixteen hexadecimal digits are a u64");
+    let head = format!("{{\"campaign\": \"hit-gate-{seed:016x}\", \"seed\": {seed}}}\n");
+    assert!(found.out.starts_with(&head), "{}", found.out);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 0,
+            out: printed_schedule("--"),
+            err: String::new(),
+        }
+    );
     for (name, help, tool) in [
         ("an empty attachment to -h", HELP, "hit-gate"),
         (
@@ -1318,24 +1497,61 @@ fn a_scheduled_campaign_reaches_the_real_lane_through_the_entry() {
     );
 }
 
+/// The schedule's first run targets main. Receipts naming the candidate satisfy every real-lane rule
+/// except the revision check, which leaves the run uncredited. The control's receipts name main and
+/// pass the lane; the episode check rejects them because they belong to another episode.
+#[test]
+fn receipts_of_another_revision_are_uncredited_through_the_entry() {
+    let named = held("a scheduled campaign whose first run's receipts name the candidate");
+    let reason = format!("is uncredited: the receipts name revision ['{CANDIDATE}'], not {MAIN}");
+    assert_eq!(named.exit, 1);
+    assert!(named.out.contains(&reason), "{}", named.out);
+    let control = held("a scheduled campaign whose first run's receipts name main");
+    assert_eq!(control.exit, 1);
+    assert!(
+        control.out.contains("-r0 ran in another episode") && !control.out.contains("uncredited"),
+        "{}",
+        control.out
+    );
+}
+
+/// The script's refusal holds the missing key's name alone; the entry's sentence names the member.
+#[test]
+fn a_manifest_without_a_qualification_has_no_schedule() {
+    held_to(
+        "schedule over a manifest without a qualification",
+        "refused: ",
+        "hit-gate: refused: manifest.qualification is missing\n",
+    );
+}
+
+/// `Untouched` panics on every write and every flush.
+struct Untouched;
+
+impl Write for Untouched {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        panic!("the stream takes no write");
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        panic!("the stream takes no flush");
+    }
+}
+
 #[test]
 fn a_receipt_written_to_its_output_writes_nothing_to_standard_output() {
     let name = "a receipt over an earlier one under the mask 022";
     let row = row(name);
-    for at_flush in [false, true] {
-        let arranged = Arranged::of(row);
+    let arranged = Arranged::of(row);
+    let (exit, err) = arranged.under(|args| {
         let mut err = Vec::new();
-        let exit = command(
-            &top(),
-            &arranged.args(row),
-            &mut Failing { at_flush },
-            &mut err,
-        );
-        assert_eq!((exit, err.len()), (1, 0), "{at_flush}");
-        let written = fs::read_to_string(arranged.scratch.0.join("receipt.json"))
-            .expect("the receipt stands");
-        assert!(written.contains("\"verdict\": \"handoff\""), "{written}");
-    }
+        let exit = command(&top(), args, &mut Untouched, &mut err);
+        (exit, err)
+    });
+    assert_eq!((exit, err.len()), (1, 0));
+    let written =
+        fs::read_to_string(arranged.scratch.0.join("receipt.json")).expect("the receipt stands");
+    assert!(written.contains("\"verdict\": \"handoff\""), "{written}");
 }
 
 /// `top` and the thread's working directory are distinct directories: the bare names resolve in the
@@ -1346,16 +1562,8 @@ fn bare_names_are_read_and_written_in_the_working_directory() {
     let row = row(name);
     assert_eq!(*at(row, "cwd"), Value::Bool(true));
     let arranged = Arranged::of(row);
-    let empty = Scratch::new("hit-gate-top");
-    let (args, dir) = (arranged.args(row), arranged.dir().to_owned());
-    let (cwd, top) = (arranged.scratch.0.clone(), empty.0.clone());
-    let found = std::thread::spawn(move || {
-        alone(mask_of(name));
-        std::env::set_current_dir(&cwd).expect("the thread enters the scratch directory");
-        ran_under(&top, &args, &dir)
-    })
-    .join()
-    .expect("the row's thread ends");
+    let empty = scratch("hit-gate-top");
+    let found = arranged.ran(&empty.0);
     assert_eq!(found, recorded_ran(row));
     assert_eq!(arranged.after(), recorded_after(row));
     assert_eq!(
@@ -1365,35 +1573,38 @@ fn bare_names_are_read_and_written_in_the_working_directory() {
     );
 }
 
-/// `--output=--` prints the receipt to standard output and leaves the working directory unchanged.
-/// The control `--output=receipt.json` writes the receipt in the working directory.
+/// `--output=--` prints the receipt to standard output and leaves the working directory unchanged, a
+/// path named ahead of it included. The controls `--output=receipt.json` and `--output=--/` write the
+/// receipt in the working directory, as `receipt.json` and as `--`. `top` is an empty directory apart
+/// from the working directory and stays empty.
 #[test]
 fn an_output_of_the_end_marker_prints_the_receipt() {
     for (name, file) in [
         ("an output of the end marker", None),
+        ("an output of the end marker behind a path", None),
         ("an output of a plain name", Some("receipt.json")),
+        ("an output of the end marker and a slash", Some("--")),
     ] {
         let row = row(name);
         assert_eq!(*at(row, "cwd"), Value::Bool(true), "{name}");
         let arranged = Arranged::of(row);
-        let (args, dir) = (arranged.args(row), arranged.dir().to_owned());
-        let cwd = arranged.scratch.0.clone();
-        let found = std::thread::spawn(move || {
-            alone(mask_of(name));
-            std::env::set_current_dir(&cwd).expect("the thread enters the scratch directory");
-            ran(&args, &dir)
-        })
-        .join()
-        .expect("the row's thread ends");
+        let empty = scratch("hit-gate-top");
+        let found = arranged.ran(&empty.0);
         assert_eq!(found, recorded_ran(row), "{name}");
         assert_eq!(arranged.after(), recorded_after(row), "{name}");
-        assert!(!arranged.scratch.0.join("--").exists(), "{name}");
-        assert_eq!(
-            file.is_some_and(|file| arranged.scratch.0.join(file).exists()),
-            file.is_some(),
-            "{name}"
-        );
+        for written in ["--", "receipt.json"] {
+            assert_eq!(
+                arranged.scratch.0.join(written).exists(),
+                file == Some(written),
+                "{name}: {written}"
+            );
+        }
         assert_eq!(found.out.is_empty(), file.is_some(), "{name}");
+        assert_eq!(
+            fs::read_dir(&empty.0).expect("the top lists").count(),
+            0,
+            "{name}: the top stays empty"
+        );
     }
 }
 
@@ -1441,4 +1652,64 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
         2
     );
     assert!(out.is_empty());
+}
+
+/// The recorded script run uses the arguments from `a schedule of 96 positions` with standard output on
+/// the full device: the script exits 0 and leaves standard error empty. The 96-position schedule's output
+/// is longer than the recorded block size of that device and shorter than 8,192 bytes. `command`, with
+/// the full device as its standard output, returns 120 and names the failed write on standard error.
+#[test]
+fn a_schedule_on_a_standard_output_that_refuses_the_write_exits_120() {
+    let printed = row("a schedule of 96 positions");
+    let row = row("a schedule on a standard output that refuses the write");
+    for member in ["args", "steps", "mask", "cwd"] {
+        assert_eq!(row.get(member), printed.get(member), "{member}");
+    }
+    assert_eq!(*at(row, "refusing"), text("/dev/full"));
+    let legend = members(at(members(at(&RECORDED, "recorded")), "differs"));
+    assert!(legend.get(&utf8(at(row, "differs"))).is_some());
+    assert_eq!(
+        recorded_ran(row),
+        Ran {
+            exit: 0,
+            out: String::new(),
+            err: String::new(),
+        }
+    );
+    let Value::Integer(block) = at(row, "block") else {
+        panic!("the row records the device's block size");
+    };
+    let block: usize = block
+        .to_string()
+        .parse()
+        .expect("a block size fits a usize");
+    let length = held("a schedule of 96 positions").out.len();
+    assert!(block < length && length < 8192, "{block} {length}");
+    let full = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open("/dev/full")
+        .expect("the full device opens for writing");
+    let device = full.metadata().expect("the opened device has a status");
+    assert!(device.file_type().is_char_device(), "a character device");
+    assert_eq!(
+        (libc::major(device.rdev()), libc::minor(device.rdev())),
+        (1, 7),
+        "the full device"
+    );
+    let arranged = Arranged::of(row);
+    let (exit, err) = arranged.under(|args| {
+        let mut err = Vec::new();
+        let exit = command(&top(), args, &mut Unbuffered(full.as_fd()), &mut err);
+        (exit, err)
+    });
+    drop(full);
+    assert_eq!(
+        (exit, String::from_utf8(err).expect("UTF-8")),
+        (
+            120,
+            "hit-gate: standard output: No space left on device (os error 28)\n".to_owned()
+        )
+    );
+    assert_eq!(arranged.after(), recorded_after(row));
 }
