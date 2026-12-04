@@ -2270,6 +2270,8 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
+            let cleared = dropped.map(|dropped| &runs[0][dropped - 1]);
+            let returned = at > 0 && seed.generation == runs[0][0].generation;
             let dropped = dropped.filter(|_| at == 0);
             let earlier = (run.windows(2).enumerate()).any(|(before, pair)| {
                 Some(before + 1) != dropped
@@ -2277,11 +2279,13 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
                     && order(&pair[1]) <= order(&pair[0])
             });
             let unpublished = (run.iter().enumerate()).any(|(version, record)| {
-                match dropped.filter(|&dropped| version >= dropped) {
+                let behind = match dropped {
+                    Some(dropped) => version >= dropped,
+                    None => returned,
+                };
+                match cleared.filter(|_| behind) {
                     Some(_) if record.checkpoint.is_none() => false,
-                    Some(dropped) => {
-                        !published(record) || order(record) <= order(&run[dropped - 1])
-                    }
+                    Some(cleared) => !published(record) || order(record) <= order(cleared),
                     None => record.checkpoint != seed.checkpoint && !published(record),
                 }
             });

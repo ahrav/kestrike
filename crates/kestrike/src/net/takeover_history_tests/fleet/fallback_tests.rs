@@ -223,6 +223,29 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         Some(checkpoint),
         "a later checkpoint of the cold tenure's own session, which no capture row publishes"
     );
+    // The record moves to a higher generation behind the clear and then back to the seeded one, where it names the
+    // dropped checkpoint again.
+    let returned = altered(&|report| {
+        let (named, cleared) = (versions(report)[1], versions(report)[2]);
+        let next = crate::net::ownership::ShardGeneration::new(cleared.generation.get() + 1);
+        let flipped = ShardRecord {
+            generation: next.expect("a next generation"),
+            attempts: 0,
+            ..cleared
+        };
+        let history = &mut report.evidence.histories[FAULTED].1;
+        history.truncate(3);
+        history.extend([flipped, named]);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        stored.truncate(3);
+        let last = *stored.last().expect("the clear's store version");
+        stored.extend([last + 1, last + 2]);
+    });
+    let back = format!("shard {}", FAULTED + 1);
+    assert_eq!(
+        hosts::checkpoint_outcome(&returned),
+        Some(Verdict::Fail(checkpoint, back))
+    );
     let drop = |report: &mut Report, edit: &dyn Fn(&mut Dropped)| {
         edit(&mut report.evidence.drops[0]);
     };
