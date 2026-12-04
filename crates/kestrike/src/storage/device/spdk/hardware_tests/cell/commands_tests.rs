@@ -2724,6 +2724,14 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     assert_eq!(settle(&binder, None), ok, "no record: the serial alone");
     node(nsid + 1, bytes, SERIAL);
     assert_eq!(settle(&binder, Some(&record)), unopened, "a namespace");
+    node(nsid, bytes, SERIAL);
+    let renamed = Scratch::new();
+    let other = bound.mappings.swapped(THIRD_SERIAL, record.bdf());
+    other.write(renamed.path());
+    let (other, _) = held(&locked(renamed.path()), bound.mappings.pair())
+        .unwrap()
+        .unwrap();
+    assert_eq!(settle(&binder, Some(&other)), unopened, "a record's serial");
     node(nsid, bytes, THIRD_SERIAL);
     assert_eq!(settle(&binder, None), unopened, "no record: a serial");
 

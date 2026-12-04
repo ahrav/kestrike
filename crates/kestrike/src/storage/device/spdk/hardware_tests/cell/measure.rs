@@ -1111,6 +1111,9 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
 }
 
 pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<Resolved> {
+    if serial != whole.serial() {
+        return None;
+    }
     let controller = host.resolved(serial).ok()?;
     controller.sits_at(whole).then_some(controller)
 }
