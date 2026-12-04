@@ -120,7 +120,9 @@ impl Run<'_> {
     ///
     /// # Errors
     ///
-    /// `Unbuilt::Step` for the build's ending and for a kept `Cargo.lock` that is missing, no regular
+    /// `Unbuilt::Step` for a `Cargo.lock` of the tree that [`Run::write_lock`] refuses or cannot write,
+    /// returned before the build starts and before the target directory is made; for the build's ending
+    /// and for a kept `Cargo.lock` that is missing, no regular
     /// file or of other bytes; `Unbuilt::Unread` for a kept `Cargo.lock` whose open fails while its
     /// status shows a regular file or cannot be read for a cause other than absence, and for a read of
     /// the opened file that fails.

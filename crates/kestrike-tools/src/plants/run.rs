@@ -96,12 +96,13 @@ pub(super) fn lock_bytes(file: File, lock: &[u8]) -> io::Result<Option<Vec<u8>>>
     Ok(Some(read))
 }
 
-/// `open_lock` rejects a symbolic link in the final path component and opens a FIFO for reading even
-/// when no writer is present.
+/// `open_lock` rejects a symbolic link in the final path component, opens a FIFO for reading even
+/// when no writer is present, and opens a terminal device without making it the runner's controlling
+/// terminal.
 pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)
 }
 
@@ -118,9 +119,10 @@ fn tree_holds_lock(tree: &Path, lock: &[u8]) -> bool {
 ///
 /// # Errors
 ///
-/// An existing entry that fails the check gives one reason that names `what`; a creation that fails
-/// for another cause gives the operating system's text.
-pub(super) fn write_lock(tree: &Path, lock: &[u8], what: &str) -> Result<(), NoVerdict> {
+/// An existing entry that fails the check gives one reason that names `what`. A create, size check or
+/// write of [`write_new`] that fails for another cause gives "the run's Cargo.lock cannot be written
+/// into" `what` with the operating system's text, and a file that the create made stays.
+fn write_lock(tree: &Path, lock: &[u8], what: &str) -> Result<(), NoVerdict> {
     match write_new(&tree.join("Cargo.lock"), lock) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
