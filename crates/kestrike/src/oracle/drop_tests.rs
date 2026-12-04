@@ -689,6 +689,9 @@ enum Retry {
     /// `Before`, in a history whose first tenure served `(K, A)` before the capture.
     BehindAnEarlierHit,
     Dated(u64, u64),
+    SampledEarlier,
+    BehindAnAbstractInvalidation,
+    BehindALiveInvalidation,
 }
 
 fn retried(retry: Retry) -> (History, OpId) {
@@ -709,6 +712,27 @@ fn retried(retry: Retry) -> (History, OpId) {
     let hit = match retry {
         Retry::Before | Retry::BehindAnEarlierHit => {
             let second = s.begin_publish(K, A, BODY, None);
+            s.close_custody(second, timed_out);
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            hit
+        }
+        Retry::SampledEarlier => {
+            let mut second = s.begin_publish(K, A, BODY, None);
+            second.set_clock(ClockSample::Seconds(0));
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            s.close_custody(second, timed_out);
+            hit
+        }
+        Retry::BehindAnAbstractInvalidation | Retry::BehindALiveInvalidation => {
+            let filled = s.fill(K, A, BODY);
+            let mut covering = s.begin_invalidate(K);
+            if retry == Retry::BehindAnAbstractInvalidation {
+                covering.set_evidence(RECOVERED);
+            }
+            s.close(covering, Some(Outcome::Acknowledged));
+            let second = s.open(filled, ActionKind::Publish, K, Some(A));
             s.close_custody(second, timed_out);
             let hit = s.lookup(K, HIT, Some(A));
             s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
@@ -774,6 +798,44 @@ fn a_publication_of_the_hits_tenure_explains_the_hit_only_in_a_legal_order_befor
             "{retry:?}"
         );
     }
+}
+
+#[test]
+fn a_retry_that_overlaps_the_hit_and_samples_an_earlier_second_explains_it() {
+    let (served, hit) = retried(Retry::SampledEarlier);
+    let second = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let lookup = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+        .expect("the cold hit");
+    assert!(second.invoked < lookup.invoked && lookup.responded < second.responded);
+    assert!(second.sample() < lookup.sample() && second.sample().is_some());
+    let explained = check(&served);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+}
+
+#[test]
+fn an_abstract_invalidation_between_the_retrys_fill_and_its_publication_leaves_the_hit_explained() {
+    let (served, _) = retried(Retry::BehindAnAbstractInvalidation);
+    let fill = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Fill)
+        .expect("the cold tenure's fill");
+    let second = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let covering = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    assert!(covering.evidence.is_recovery());
+    assert_eq!(covering.outcome, Some(Outcome::Acknowledged));
+    assert!(fill.responded < covering.invoked && covering.responded < second.invoked);
+    assert_eq!(fill.op, second.op);
+    let explained = check(&served);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+    let (live, _) = retried(Retry::BehindALiveInvalidation);
+    let covered = check(&live);
+    assert!(matches!(covered, Verdict::Violation(_)), "{covered:?}");
 }
 
 #[test]
@@ -1023,6 +1085,8 @@ enum Shape {
     /// activates `THIRD_CUT` and restores the pair before the hit.
     Chained(Between),
     Removed(Removal),
+    RetriedCapture,
+    RetriedCaptureBehindAHit,
     /// A cut record follows the drop, and whole-volume damage admits the cold start of `T1_SECOND`.
     ColdBehindACutRecord,
     /// `CUT` captures the pair between `T1`'s activation and the drop. `T1_SECOND` starts cold.
@@ -1058,10 +1122,18 @@ fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
     let mut s = Script::new();
     if matches!(
         shape,
-        Shape::HeldCapture | Shape::UnheldCapture | Shape::Removed(_)
+        Shape::HeldCapture
+            | Shape::UnheldCapture
+            | Shape::Removed(_)
+            | Shape::RetriedCapture
+            | Shape::RetriedCaptureBehindAHit
     ) {
         let pending = s.begin_publish(K, A, BODY, None);
         s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+        if shape == Shape::RetriedCaptureBehindAHit {
+            let early = s.lookup(K, HIT, Some(A));
+            s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+        }
     } else {
         s.publish(K, A, BODY);
     }
@@ -1140,6 +1212,14 @@ fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
                 s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
                 s.restore(K, A, THIRD_CUT);
             }
+        }
+        Shape::RetriedCapture | Shape::RetriedCaptureBehindAHit => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            let retry = s.begin_publish(K, A, BODY, None);
+            s.close_custody(retry, Outcome::NoInformation(NoInformation::TimedOut));
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
         }
         Shape::BehindAWarmTenure => {
             s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
@@ -1299,6 +1379,14 @@ fn a_restore_that_completes_inside_the_lookup_holds_the_member_before_the_hit() 
 #[test]
 fn a_capture_behind_the_drop_carries_the_member_only_while_the_capturing_tenure_holds_it() {
     let mut unexpected = Vec::new();
+    let (retried, hit) = served_behind_the_drop(Shape::RetriedCaptureBehindAHit);
+    if !revived_at(&retried, hit) {
+        unexpected.push(format!("RetriedCaptureBehindAHit: {:?}", check(&retried)));
+    }
+    let retried = check(&served_behind_the_drop(Shape::RetriedCapture).0);
+    if !matches!(retried, Verdict::Pass(_)) {
+        unexpected.push(format!("RetriedCapture: {retried:?}"));
+    }
     for shape in [
         Shape::Removed(Removal::Evicted),
         Shape::Removed(Removal::Expiry),
