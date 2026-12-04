@@ -1,5 +1,6 @@
-//! Each `scan-research-artifacts` case builds its own Git repository under [`scratch_root`] and
-//! starts the built binary in it; [`Repo`] holds that repository.
+//! Most cases build their own Git repository under [`scratch_root`], which [`Repo`] holds, and start
+//! the built binary in it. The checkout case scans the checkout the executable was built from, and the
+//! descriptors case calls the library's scan in a child of the test executable, in a [`Repo`].
 
 mod command;
 mod descriptors;
@@ -8,12 +9,12 @@ mod reference;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input};
+use crate::pre_push_checks::push::{BINARY, Run, finished, fresh, spawn_with_input};
 use crate::scratch_support::scratch_root;
 
 pub const TOOL: &str = "scan-research-artifacts";
@@ -49,16 +50,7 @@ impl Repo {
     /// `new` makes the scratch directory by an exclusive create of mode 0700 under a free name, and
     /// commits a workspace manifest, a member's manifest and its library as the base.
     pub fn new(name: &str) -> Self {
-        let root = scratch_root();
-        let temp = (0..1000)
-            .map(|at| {
-                root.join(format!(
-                    "kestrike-artifacts-{name}-{}-{at}",
-                    std::process::id()
-                ))
-            })
-            .find(|temp| DirBuilder::new().mode(0o700).create(temp).is_ok())
-            .expect("a new scratch directory is made");
+        let temp = fresh(scratch_root(), &format!("kestrike-artifacts-{name}-"));
         let repo = temp.join("repo");
         DirBuilder::new()
             .mode(0o700)
@@ -69,12 +61,20 @@ impl Repo {
                 let key = key.as_bytes();
                 !key.starts_with(b"GIT_")
                     && !key.starts_with(b"GITHUB_")
-                    && ![&b"LC_ALL"[..], b"LC_MESSAGES", b"LANGUAGE"].contains(&key)
+                    && ![
+                        &b"LC_ALL"[..],
+                        b"LC_MESSAGES",
+                        b"LANGUAGE",
+                        b"XDG_CONFIG_HOME",
+                    ]
+                    .contains(&key)
             })
             .collect();
         for (key, value) in [
             ("LC_MESSAGES", OsString::from("C")),
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
+            ("XDG_CONFIG_HOME", temp.join("xdg").into_os_string()),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
             ("GIT_AUTHOR_NAME", OsString::from("t")),
@@ -142,9 +142,35 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// `stage` sets the index entry for `path` to `mode` and `object`; the work tree stays as it is.
+    pub fn stage(&self, mode: &str, object: &str, path: &[u8]) {
+        let mut entry = format!("{mode},{object},").into_bytes();
+        entry.extend_from_slice(path);
+        self.git(&[
+            OsStr::new("update-index"),
+            OsStr::new("--add"),
+            OsStr::new("--cacheinfo"),
+            &OsString::from_vec(entry),
+        ]);
+    }
+
+    pub fn blob(&self, content: &[u8]) -> String {
+        let file = self.temp.join("blob");
+        fs::write(&file, content).expect("the blob's content is written");
+        self.git(&[
+            OsStr::new("hash-object"),
+            OsStr::new("-w"),
+            file.as_os_str(),
+        ])
+    }
+
     pub fn tool(&self, args: &[&str], cwd: &Path) -> Command {
         let mut command = self.command(BINARY);
-        command.arg(".").arg(TOOL).args(args).current_dir(cwd);
+        command
+            .arg(&self.temp)
+            .arg(TOOL)
+            .args(args)
+            .current_dir(cwd);
         command
     }
 
@@ -156,23 +182,12 @@ impl Repo {
         self.scan_in(args, &self.repo)
     }
 
-    /// `refused` asserts that the scan of `HEAD` exits 1 with exactly `lines` on standard output, each
-    /// behind `refuses `, and the summary of `HEAD`'s commit on standard error.
     pub fn refused(&self, lines: &[&str]) {
-        let run = self.scan(&[]);
-        let expected: String = lines
-            .iter()
-            .map(|line| format!("refuses {line}\n"))
-            .collect();
-        assert_eq!(
-            (run.code, run.stdout.as_str()),
-            (Some(1), expected.as_str()),
-            "{}",
-            run.stderr
-        );
-        assert_eq!(
-            run.stderr,
-            summary(&self.git(&["rev-parse", "HEAD"]), lines.len())
+        assert_refused(
+            &self.scan(&[]),
+            &self.git(&["rev-parse", "HEAD"]),
+            lines,
+            "",
         );
     }
 
@@ -183,6 +198,22 @@ impl Repo {
             (Some(0), "", "")
         );
     }
+}
+
+/// `assert_refused` asserts that `run` exits 1 with exactly `lines` on standard output, each behind
+/// `refuses `, and the summary of `commit` on standard error; `context` names the run in a failure.
+pub fn assert_refused(run: &Run, commit: &str, lines: &[&str], context: &str) {
+    let expected: String = lines
+        .iter()
+        .map(|line| format!("refuses {line}\n"))
+        .collect();
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(1), expected.as_str()),
+        "{context}: {}",
+        run.stderr
+    );
+    assert_eq!(run.stderr, summary(commit, lines.len()), "{context}");
 }
 
 /// `summary` is the line the scan writes behind `count` refusals of the commit `head`.

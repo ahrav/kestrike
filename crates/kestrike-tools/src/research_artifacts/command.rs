@@ -38,7 +38,8 @@ const OPTIONS: [Opt; 2] = [
 /// `command` scans the revision of `--head`, or `HEAD`, in this process's environment, with its
 /// refusal lines on standard output and its other lines on standard error, and returns [`scan`]'s
 /// code. The help goes to standard output with exit 0, a refused command line to standard error with
-/// exit 2, and a write that fails returns 120.
+/// exit 2, and a write that fails returns 120 where the caller catches or ignores SIGXFSZ and ignores
+/// SIGPIPE.
 pub fn command(args: &[OsString]) -> u8 {
     let stdout = io::stdout();
     let stderr = io::stderr();

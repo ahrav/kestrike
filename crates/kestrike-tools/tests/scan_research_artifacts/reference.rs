@@ -1,4 +1,4 @@
-use super::{HASH, Repo, TOOL};
+use super::{HASH, Repo, TOOL, assert_refused};
 use crate::pre_push_checks::push::{BINARY, finished, spawn_with_input, top};
 
 /// The names each profiler row matches, with the kind the row reports.
@@ -132,15 +132,14 @@ fn the_whole_tree_is_judged_from_a_directory_inside_the_checkout() {
     let repo = Repo::new("inside");
     repo.commit(&[("a.folded", "\n"), ("docs/benches/notes.md", "\n")]);
     let run = repo.scan_in(&[], &repo.repo.join("crates/demo"));
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (
-            Some(1),
-            "refuses benches-path:docs/benches/notes.md lies under a benches directory\n\
-             refuses profile-output:a.folded is named as folded stacks\n"
-        ),
-        "{}",
-        run.stderr
+    assert_refused(
+        &run,
+        &repo.git(&["rev-parse", "HEAD"]),
+        &[
+            "benches-path:docs/benches/notes.md lies under a benches directory",
+            "profile-output:a.folded is named as folded stacks",
+        ],
+        "crates/demo",
     );
 }
 
@@ -230,14 +229,11 @@ fn a_bench_line_is_read_from_a_directory_inside_the_checkout() {
     let hot = format!("{HASH}[bench]\nfn hot() {{}}\n");
     repo.commit(&[("tools/own/src/hot.rs", &hot)]);
     let run = repo.scan_in(&[], &repo.repo.join("crates/demo"));
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (
-            Some(1),
-            "refuses bench-line:tools/own/src/hot.rs line 1 holds #[bench]\n"
-        ),
-        "{}",
-        run.stderr
+    assert_refused(
+        &run,
+        &repo.git(&["rev-parse", "HEAD"]),
+        &["bench-line:tools/own/src/hot.rs line 1 holds #[bench]"],
+        "crates/demo",
     );
 }
 

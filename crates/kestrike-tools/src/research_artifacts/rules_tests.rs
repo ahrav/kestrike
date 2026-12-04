@@ -39,13 +39,27 @@ fn white_space_of_python_s_class_opens_an_attribute_line() {
     records.extend(record("abc", b"b.rs", "9", feature.as_bytes()));
     let wide = format!("{HASH}\u{a0}[bench]");
     let ideographic = format!("\u{3000}{HASH}![feature(\u{2003}test)]");
+    let spaced = format!("{HASH}\u{1c}!\u{1d}[\u{1e}feature\u{1f}( \u{1f}test\u{1c} , x)]");
     records.extend(record("abc", b"c.rs", "2", wide.as_bytes()));
     records.extend(record("abc", b"d.rs", "3", ideographic.as_bytes()));
+    records.extend(record("abc", b"e.rs", "5", spaced.as_bytes()));
     let found = attribute_lines(&records, "abc").expect("the records are well formed");
     assert_eq!(found[&b"a.rs".to_vec()], "line 4 holds #[bench]");
     assert_eq!(found[&b"b.rs".to_vec()], "line 9 holds #![feature(test)]");
     assert_eq!(found[&b"c.rs".to_vec()], "line 2 holds #[bench]");
     assert_eq!(found[&b"d.rs".to_vec()], "line 3 holds #![feature(test)]");
+    assert_eq!(found[&b"e.rs".to_vec()], "line 5 holds #![feature(test)]");
+}
+
+#[test]
+fn a_byte_that_is_no_utf8_behind_an_attribute_leaves_the_line_counted() {
+    let bench = [HASH.as_bytes(), b"[bench] \xff"].concat();
+    let feature = [HASH.as_bytes(), b"![feature(test)] \xc3"].concat();
+    let mut records = record("abc", b"a.rs", "1", &bench);
+    records.extend(record("abc", b"b.rs", "2", &feature));
+    let found = attribute_lines(&records, "abc").expect("the records are well formed");
+    assert_eq!(found[&b"a.rs".to_vec()], "line 1 holds #[bench]");
+    assert_eq!(found[&b"b.rs".to_vec()], "line 2 holds #![feature(test)]");
 }
 
 #[test]
@@ -78,6 +92,12 @@ fn a_record_of_no_form_git_writes_names_its_first_byte() {
     let good = record("abc", b"a.rs", "1", b"fn f() {}");
     let mut records = good.clone();
     records.extend(b"abc:b.rs\x001");
+    assert_eq!(attribute_lines(&records, "abc"), Err(good.len()));
+    let mut records = good.clone();
+    records.extend(b"abc:b.rs with no NUL\n");
+    assert_eq!(attribute_lines(&records, "abc"), Err(good.len()));
+    let mut records = good.clone();
+    records.extend(b"abc:b.rs\x001\x00no line feed");
     assert_eq!(attribute_lines(&records, "abc"), Err(good.len()));
     let mut records = good.clone();
     records.extend(record("abc", b"c.rs", "1x", bench.as_bytes()));
@@ -138,6 +158,43 @@ fn a_byte_that_is_no_utf8_is_one_character_of_a_profiler_s_name_and_sorts_as_a_s
 }
 
 #[test]
+fn each_wildcard_of_a_profiler_s_name_takes_a_byte_that_is_no_utf8() {
+    let rows: [(&[u8], &str); 8] = [
+        (b"\xffflamegraph.svg", "a flame graph"),
+        (b"\xff.folded", "folded stacks"),
+        (b"callgrind.out.\xff", "Callgrind output"),
+        (b"cachegrind.out.\xff", "Cachegrind output"),
+        (b"massif.out.\xff", "Massif output"),
+        (b"dhat.out.\xff", "DHAT output"),
+        (b"heaptrack.\xff.zst", "a heaptrack record"),
+        (b"\xff.profraw", "an LLVM profile"),
+    ];
+    for (name, kind) in rows {
+        let found = findings(&[name.to_vec()], &HashMap::new());
+        let details: Vec<&str> = found
+            .iter()
+            .map(|finding| finding.detail.as_str())
+            .collect();
+        assert_eq!(details, [format!("is named as {kind}")], "{kind}");
+        assert_eq!(found[0].class, "profile-output");
+    }
+}
+
+#[test]
+fn a_name_two_profiler_rows_match_gives_a_line_for_each() {
+    assert_eq!(
+        lines(&findings(
+            &[b"callgrind.out.folded".to_vec()],
+            &HashMap::new()
+        )),
+        [
+            "refuses profile-output:callgrind.out.folded is named as Callgrind output\n",
+            "refuses profile-output:callgrind.out.folded is named as folded stacks\n",
+        ]
+    );
+}
+
+#[test]
 fn a_line_feed_ends_no_profiler_s_name_and_a_path_that_holds_one_prints_quoted() {
     let paths = vec![b"a\nb.folded".to_vec(), b"benches/a\nb".to_vec()];
     let found = findings(&paths, &HashMap::new());
@@ -150,15 +207,15 @@ fn a_line_feed_ends_no_profiler_s_name_and_a_path_that_holds_one_prints_quoted()
 
 #[test]
 fn one_path_refused_by_several_classes_gives_a_line_for_each() {
-    let path = b"src/bench/benches/perf.data".to_vec();
+    let path = b"src/bench/benches/callgrind.out.rs".to_vec();
     let marked = HashMap::from([(path.clone(), "line 1 holds #[bench]".to_owned())]);
     assert_eq!(
         lines(&findings(&[path], &marked)),
         [
-            "refuses bench-line:src/bench/benches/perf.data line 1 holds #[bench]\n",
-            "refuses bench-path:src/bench/benches/perf.data has a component named bench\n",
-            "refuses benches-path:src/bench/benches/perf.data lies under a benches directory\n",
-            "refuses profile-output:src/bench/benches/perf.data is named as perf data\n",
+            "refuses bench-line:src/bench/benches/callgrind.out.rs line 1 holds #[bench]\n",
+            "refuses bench-path:src/bench/benches/callgrind.out.rs has a component named bench\n",
+            "refuses benches-path:src/bench/benches/callgrind.out.rs lies under a benches directory\n",
+            "refuses profile-output:src/bench/benches/callgrind.out.rs is named as Callgrind output\n",
         ]
     );
 }
