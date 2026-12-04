@@ -957,8 +957,13 @@ fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_t
         assert_eq!(ran.code(), Some(2), "{name}: {}", ran.stderr);
         let line = committed.matches('\n').count() + 1;
         let wanted = format!(
-            "check refuses the copy's catalog: [{{'refusal': 'scope file', 'message': '{file}:{line}: \
-             a carriage return with no line feed behind it'}}"
+            "{{'refusal': 'scope file', 'message': '{file}:{line}: a carriage return with no line \
+             feed behind it'}}"
+        );
+        assert!(
+            ran.stderr.contains("check refuses the copy's catalog: ["),
+            "{name}: {}",
+            ran.stderr
         );
         assert!(ran.stderr.contains(&wanted), "{name}: {}", ran.stderr);
         nothing_ran(&fixture, &ran);

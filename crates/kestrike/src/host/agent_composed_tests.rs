@@ -282,6 +282,7 @@ fn succeed_beside(
     let link = standby.link;
     standby.waiting.set(true);
     let standby = RefCell::new(standby);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
     staged_by(
         (registry.clone(), c_pair(), false),
         (store.clone(), media.clone()),
@@ -312,6 +313,7 @@ fn succeed_beside(
                     status: &link.status,
                     run: crate::host::link::tests::run(3),
                     window_us: H,
+                    recovery: &mut attempts,
                 },
             );
             match recovery {
@@ -767,7 +769,18 @@ fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner)
         store.schedule(arm);
     }
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
-    let recovery = super::recover_tests::recovered(Role::Restart, store, disk, &arena, &clock);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let serving = Box::new(ZeroClock);
+    let marks = (&mut attempts, 0);
+    let recovery = super::recover_tests::recovered_on(
+        Role::Restart,
+        store,
+        disk,
+        &arena,
+        &clock,
+        serving,
+        marks,
+    );
     let super::recover::Recovery::Ended(ended) = recovery else {
         panic!("the restart acquired a tenure or waits");
     };
@@ -777,12 +790,10 @@ fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner)
             recovery: crate::failover::retire::Target::of(&read)
         }
     );
-    let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    attempts.start(crate::failover::report::RecoveryKind::Restart, 0);
     let status = super::recover::held_status(
         (&holder_of(a_host()), shard(), run(2)),
-        (&ended.exit, ended.refusal),
-        attempts,
+        &ended.exit,
+        &attempts,
         1,
     )
     .expect("the held restart's final status");
@@ -879,9 +890,10 @@ struct Denied {
 
 /// A's second incarnation under a deny of its writes, as the caller of `recover` drives it. Both agents sync the
 /// shard record one period after C's last turn. The incarnation publishes `Starting`, which A's agent takes in the
-/// next period's turn, whose heartbeats reach C; its restart runs through `recover` on A's pair and holds at the
-/// denied bump; and it asks `held_status` for its final status and hands over the one `held_status` builds, the
-/// caller's steps for a restart held after an unanswered bump.
+/// next period's turn, whose heartbeats reach C; its restart runs through `recover` on A's pair, which marks the
+/// volume's recovery status, and holds at the denied bump; and it asks `held_status` for its final status over that
+/// status and hands over the one `held_status` builds, the caller's steps for a restart held after an unanswered
+/// bump.
 fn denied_restart(
     store: &Shared,
     registry: &Control,
@@ -907,27 +919,27 @@ fn denied_restart(
     };
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
     let device = (disk, &arena, &clock as &dyn ServingClock);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let ended = match restarted_over(
         Identity::owner(),
         (denying, super::recover_tests::reached_over(store)),
         device,
         Box::new(ZeroClock),
+        &mut attempts,
     ) {
         Recovery::Ended(ended) => ended,
         _ => panic!("the restart acquired a tenure or waits"),
     };
-    let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    attempts.start(RecoveryKind::Restart, 0);
+    assert!(ended.refusal.is_some(), "the restart's refusal");
     let last = super::recover::held_status(
         (&holder_of(a_host()), shard(), run(2)),
-        (&ended.exit, ended.refusal),
-        attempts,
+        &ended.exit,
+        &attempts,
         1,
     );
     if let Some(status) = last {
         assert!(super::recover::hand_over(&owner.link.status, status, 8).is_ok());
     }
-    attempts.refuse(ended.refusal.expect("the restart's refusal"));
     Denied {
         read,
         exit: ended.exit.clone(),

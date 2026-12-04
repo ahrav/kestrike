@@ -1,6 +1,6 @@
 //! The ledger starts with a header line and records each acknowledgment in a synced line. `Ledger::parse` reads only newline-terminated lines.
 //!
-//! `Book::create` hard-links the synced staged header and writes its line feed after `state::sync_directory` succeeds. The line feed makes the header a complete row for `Ledger::parse`. `Book::append` requires each line to pass `admissible` and limits the resulting ledger to `MAX_LEDGER` bytes.
+//! `Book::create` hard-links the synced staged header and writes its line feed after `state::sync_directory` succeeds. The line feed makes the header a complete row for `Ledger::parse`. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read};

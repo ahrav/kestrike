@@ -924,6 +924,12 @@ fn each_standby_state_counts_under_its_name() {
         records.record.attempts = attempts;
         (status, Some(records))
     };
+    let mut unread = row(
+        9,
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        Some(9),
+    );
+    unread.overdue = true;
     let shards = [
         (row(1, ShardState::Protected, None), None),
         (row(2, enrolling, Some(1)), None),
@@ -933,9 +939,10 @@ fn each_standby_state_counts_under_its_name() {
         (row(6, ShardState::Initial, None), None),
         impaired(7, 0),
         impaired(8, 1),
+        (unread, None),
     ];
     let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
-    assert_eq!(part.standby, [1, 1, 1, 2, 1]);
+    assert_eq!(part.standby, [1, 1, 1, 2, 2]);
     assert_eq!(part.blockers[Blocker::CensusFull.position()], 1);
     let standbys: Vec<(u32, Standby)> = (part.rows.iter())
         .map(|row| (row.shard.get(), row.standby))
@@ -1428,6 +1435,7 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         ReconcileError::Held,
         ReconcileError::Exhausted,
         ReconcileError::Create(CreateError::Failed),
+        ReconcileError::ForeignVolume,
     ] {
         let events = fed(&|e| e.failed(error));
         assert_eq!(counted(STEP_ERRORS, &events.errors), variant(&error));

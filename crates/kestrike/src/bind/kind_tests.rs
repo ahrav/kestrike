@@ -702,6 +702,10 @@ fn an_identity_refusal_prints_its_code_and_each_value_it_read() {
             "identity: unverifiable what=mounts",
         ),
         (
+            IdentityError::Unverifiable("controllers"),
+            "identity: unverifiable what=controllers",
+        ),
+        (
             IdentityError::Substituted("nvme1n1".to_owned()),
             "identity: substituted namespace=nvme1n1",
         ),

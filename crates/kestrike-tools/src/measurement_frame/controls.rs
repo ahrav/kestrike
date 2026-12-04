@@ -22,8 +22,9 @@ use crate::text::{Text, text};
 /// # Errors
 ///
 /// [`controls`] faults if `campaign` is not an object, if it reads a non-object `controls` member,
-/// if a non-null control it reads lacks `evidence` or `observed`, or if [`evidence_problem`] faults
-/// while reading the evidence; a refused read of the evidence is that control's reason.
+/// if a non-null control it reads lacks `evidence`, if a control whose evidence resolves lacks
+/// `observed`, or if [`evidence_problem`] faults while reading the evidence; a refused read of the
+/// evidence is that control's reason.
 pub(super) fn controls(
     campaign: &Value,
     derived: &Derived,
