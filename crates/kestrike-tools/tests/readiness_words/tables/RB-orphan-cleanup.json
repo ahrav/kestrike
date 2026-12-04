@@ -83,5 +83,10 @@
    "region": [{"step": "2", "field": "Expected invariant"}],
    "in": ["or it reads `Created` at the token's generation and attempt with another volume.",
           "no receipt of the table records it while pending; and the receipt of the token's shard has moved past the candidate's token as for an orphan, or is superseded and records this volume."],
-   "out": ["the other volume of the token's pair"]}
+   "out": ["the other volume of the token's pair"]},
+  {"case": "a_committed_cleanup_names_every_volume_under_a_forgotten_token",
+   "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["once it drops the token each repeat makes another volume (IDEMPOTENT-PROVISIONING). The receipt records the latest; each earlier one is recorded nowhere and carries the same token value."],
+   "out": ["The receipt records the second"]}
 ]}
