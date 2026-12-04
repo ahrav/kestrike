@@ -20,13 +20,16 @@
 //! the check, such as an array read by key, the check refuses at that point with a statement of the shape
 //! after `malformed hardware manifest: `.
 //!
-//! The module's one effect is the read in [`read_manifest`] of the file its caller names.
+//! The module's I/O acts on the paths and streams its caller supplies. [`read_manifest`],
+//! [`judge_launch`] and [`judge`] read the manifest. [`judge`] also reads receipts and writes to the
+//! streams its caller passes.
 
 mod arguments;
 mod artifact;
 mod constants;
 mod defects;
 mod error;
+mod judge;
 mod manifest;
 mod order;
 mod profile;
@@ -43,6 +46,7 @@ pub use constants::{
 };
 pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
+pub use judge::{LaunchError, judge, judge_launch};
 pub use manifest::{check_manifest, read_manifest};
 pub use order::{judge_order, unmatched_acknowledgements};
 #[cfg(target_os = "linux")]
