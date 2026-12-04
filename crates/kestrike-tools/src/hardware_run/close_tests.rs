@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::Closing;
-use crate::hardware_host::{Clocks, System};
+use crate::hardware_host::{Clocks, GroupSignal, Leader, System, send};
 use crate::hardware_run::Controller;
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::tests::{Place, role};
@@ -218,10 +218,9 @@ impl Drop for Kept {
         if held(self.child.id()).is_ok_and(|state| state == Held::Gone) {
             return;
         }
-        let group = libc::pid_t::try_from(self.child.id()).expect("a pid fits pid_t");
-        // SAFETY: `group` is the PID of the child this value holds unreaped, so it names that
-        // child's group.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
+        if let Ok(leader) = Leader::new(&self.child) {
+            let _ = send(&leader, GroupSignal::Kill);
+        }
         let begun = Instant::now();
         while matches!(self.child.try_wait(), Ok(None)) && begun.elapsed() < LIMIT {
             thread::sleep(Duration::from_millis(10));
@@ -646,7 +645,7 @@ pub(crate) fn replay<C: Clocks>(
     if let Some(kept) = &kept {
         let marked = place.custody.join(format!("{pid}.json")).exists();
         let held = lane.held().iter().any(|(group, _)| *group == pid);
-        let leader = crate::hardware_host::Leader::new(&kept.child).expect("the leader");
+        let leader = Leader::new(&kept.child).expect("the leader");
         let alive = crate::hardware_host::group_alive(&leader, Path::new("/proc")).expect("read");
         assert!(
             (held && (marked || !place.custody.is_dir())) || (!held && (table || !alive)),
