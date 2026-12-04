@@ -465,8 +465,19 @@ impl Custody {
             Some(_) => Err(StopError::Entry("custody")),
             None => {
                 let id = entry.get("id").ok_or(StopError::Entry("id"))?;
+                // `python::str_of` recurses once per level of `id`, so an `id` that `too_deep`
+                // refuses gets the label `the case whose id nests <MAX_DEPTH> levels or more`.
+                let named = if too_deep(id) {
+                    text!(
+                        "the case whose id nests ",
+                        &Text::from(crate::json::MAX_DEPTH.to_string()),
+                        " levels or more"
+                    )
+                } else {
+                    python::str_of(id)
+                };
                 Ok(Marked::Failed(text!(
-                    &python::str_of(id),
+                    &named,
                     "'s custody marker could not be written under ",
                     &directory,
                     ": ",

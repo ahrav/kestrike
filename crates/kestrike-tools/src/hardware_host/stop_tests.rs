@@ -1279,3 +1279,59 @@ fn an_entry_nested_to_the_reader_s_depth_is_named_in_its_custody_and_writes_noth
     );
     assert!(!scratch.0.join("custody").exists(), "no marker is written");
 }
+
+#[test]
+fn a_failed_write_for_an_id_nested_to_the_reader_s_depth_names_the_case_by_its_depth() {
+    let scratch = Scratch::new("stop-deep-id");
+    let proc = scratch.0.join("proc");
+    fs::create_dir(&proc).expect("an empty table");
+    let unbooted = custody(&scratch, &scratch.0.join("no-boot"), &proc);
+    let given = Text::from("held: y");
+    for depth in [crate::json::MAX_DEPTH, 4 * crate::json::MAX_DEPTH] {
+        let mut deep = Value::Array(Vec::new());
+        for _ in 1..depth {
+            deep = Value::Array(vec![deep]);
+        }
+        let mut entry = Object::new();
+        entry.insert("id", deep);
+        let marked = unbooted
+            .mark_custody(7, &mut entry, Some(&given))
+            .expect("marked");
+        let expected = format!(
+            "the case whose id nests {} levels or more's custody marker could not be written under {}: the boot identity at {} is unreadable, so no custody marker can be written",
+            crate::json::MAX_DEPTH,
+            scratch.0.join("custody").display(),
+            scratch.0.join("no-boot").display()
+        );
+        assert_eq!(
+            marked,
+            Marked::Failed(Text::from(expected.as_str())),
+            "depth {depth}"
+        );
+        assert!(entry.get("custody").is_none(), "depth {depth}");
+        assert!(!scratch.0.join("custody").exists(), "no marker is written");
+        let mut value = entry.remove("id").expect("the id stands");
+        while let Value::Array(mut items) = value {
+            value = items.pop().unwrap_or(Value::Null);
+        }
+    }
+    let mut shallow = Value::Array(Vec::new());
+    for _ in 1..crate::json::MAX_DEPTH - 1 {
+        shallow = Value::Array(vec![shallow]);
+    }
+    let mut entry = Object::new();
+    entry.insert("id", shallow.clone());
+    let Marked::Failed(named) = unbooted
+        .mark_custody(7, &mut entry, Some(&given))
+        .expect("marked")
+    else {
+        panic!("the failed write is returned");
+    };
+    assert!(
+        named
+            .to_str()
+            .expect("UTF-8")
+            .starts_with(crate::python::str_of(&shallow).to_str().expect("UTF-8")),
+        "an id within the depth is written whole"
+    );
+}
