@@ -1991,19 +1991,21 @@ fn fresh_crosses(
     let mut attach = |reach: Reach| {
         let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
         let before = calls().len();
-        let fresh = SpdkDisk::<Scripted>::attach_single_fresh(
+        let admitted = crate::bind::AttachAuthority::of(record, mapped.clone());
+        let fresh = super::connect::connect_single_fresh::<Scripted>(
             setup.host(),
             &setup.lock,
             &Placement,
             &mut registration,
-            CONFIG,
-            (
-                crate::bind::AttachAuthority::of(record, mapped.clone()),
-                reach,
-            ),
+            super::connect::FreshAdmission::of(admitted, CONFIG),
+            reach,
             limits(),
         )
-        .map(drop);
+        .map(drop)
+        .map_err(|refused| match refused {
+            super::connect::ConnectError::Attach(refusal) => refusal,
+            _ => panic!("{reach:?}: the connect attached a driver"),
+        });
         assert_eq!(
             calls()[before..].to_vec(),
             Vec::<Call>::new(),
