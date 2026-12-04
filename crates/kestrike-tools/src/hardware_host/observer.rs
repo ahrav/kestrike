@@ -51,7 +51,8 @@ pub enum ObserverError {
     /// Opening the log failed, a link at its name included, or the opened log cannot seek, as a FIFO
     /// cannot.
     Open(io::Error),
-    /// A lock attempt failed other than by a lock another holder keeps.
+    /// A lock attempt failed other than by a lock another holder keeps, or the unlock behind a read or
+    /// an append's write failed; the append's line then stands in the log.
     Lock(io::Error),
     /// Another holder kept the lock until the deadline; `errno` is the refused attempt's.
     Held {
@@ -203,15 +204,19 @@ impl Observer {
 
     /// Every event of the log, in order, from one read under the shared lock: the nonempty lines, split
     /// at Python's line boundaries once `\r\n` and `\r` read as `\n`. No log and an absent file give none.
-    /// This function closes the log once even if reading fails, and parses lines only after a
-    /// successful close; a close error takes precedence over a read error.
+    /// Behind the read, failed or not, this function releases the lock by an unlock through the log's
+    /// descriptor, which ends it for every copy of that descriptor, a forked child's included, then
+    /// closes the log once, and parses lines only after a successful unlock and close. A close error
+    /// takes precedence over a read error, and after a successful read an unlock error over a close
+    /// error; after a failed read the unlock's own failure is dropped.
     ///
     /// # Errors
     ///
     /// [`ObserverError::Open`], the shared lock's [`ObserverError::Lock`], [`ObserverError::Held`],
     /// [`ObserverError::Interrupted`] and [`ObserverError::Clock`], [`ObserverError::Read`] for a failed
-    /// read or close, [`ObserverError::Undecodable`] for invalid UTF-8, and
-    /// [`ObserverError::Malformed`] for the first nonempty line that fails to parse as JSON.
+    /// read or close, [`ObserverError::Undecodable`] for invalid UTF-8, [`ObserverError::Lock`] for a
+    /// failed unlock behind a successful read, and [`ObserverError::Malformed`] for the first nonempty
+    /// line that fails to parse as JSON.
     pub fn events(
         &self,
         clocks: &mut impl Clocks,
@@ -220,15 +225,13 @@ impl Observer {
         let Some(log) = &self.log else {
             return Ok(Vec::new());
         };
-        let mut file = match log.open(OpenOptions::new().read(true)) {
+        let file = match log.open(OpenOptions::new().read(true)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(ObserverError::Open(error)),
         };
         self.lock(&file, Share::Shared, log, clocks, record)?;
-        let read = read_text(&mut file, log);
-        close(file).map_err(ObserverError::Read)?;
-        let text = read?;
+        let text = settled(read_text(&file, log), file.unlock(), close(file))?;
         let mut events = Vec::new();
         for line in Text::from(text).splitlines() {
             let Some(line) = line.to_str().filter(|line| !line.is_empty()) else {
@@ -252,13 +255,18 @@ impl Observer {
     /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then each member of `fields`,
     /// which takes the place of a member of the same key, `ordinal` included. The line is the event as
     /// `json.dumps(event, sort_keys=True)` writes it, and a newline, written after the log's last byte
-    /// whatever that byte is; the log is closed once and the close checked, and nothing is synced.
+    /// whatever that byte is. Behind the write the lock is released by an unlock through the log's
+    /// descriptor, which ends it for every copy of that descriptor, a forked child's included; then the
+    /// log is closed once and the close checked, and nothing is synced. An error behind the lock's
+    /// taking returns as it is: the unlock is made before the descriptor closes, and its own failure
+    /// and the close's are dropped.
     ///
     /// # Errors
     ///
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
     /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
-    /// JSON value, the clock, [`NODE`]'s read, and the write or the close.
+    /// JSON value, the clock, [`NODE`]'s read, the write, [`ObserverError::Lock`] for a failed unlock
+    /// behind the write, which returns ahead of the close and leaves the line in the log, and the close.
     ///
     /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
     /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
@@ -308,8 +316,9 @@ impl Observer {
             .map_err(ObserverError::Open)?;
         file.stream_position().map_err(ObserverError::Open)?;
         self.lock(&file, Share::Exclusive, log, clocks, record)?;
+        let held = Held(&file);
         let mut count: usize = 0;
-        for line in read_text(&mut file, log)?.split('\n') {
+        for line in read_text(&file, log)?.split('\n') {
             if strip_str(line).is_empty() {
                 continue;
             }
@@ -339,8 +348,8 @@ impl Observer {
         // If `record.read()` fails after formatting, the log receives no bytes from the formatted
         // line.
         record.read().map_err(ObserverError::Interrupted)?;
-        file.write_all(line.as_bytes())
-            .map_err(ObserverError::Write)?;
+        Write::write_all(&mut &file, line.as_bytes()).map_err(ObserverError::Write)?;
+        held.release().map_err(ObserverError::Lock)?;
         close(file).map_err(ObserverError::Write)?;
         Ok(Some(event))
     }
@@ -399,9 +408,10 @@ impl Observer {
     /// reading: a reading at or past the deadline ends the wait, and one below it sleeps [`POLL`] and
     /// tries again. The deadline is read after refusals alone, so a sleep that starts just below it
     /// runs whole and the attempt after it can take the lock past the deadline. On signal
-    /// interruption, the loop retries `flock` directly. The lock ends when the last descriptor of
-    /// `file`'s open file description closes, or at an unlock through any of them; a child that another
-    /// thread forks can hold a copy until its exec.
+    /// interruption, the loop retries `flock` directly. The lock belongs to `file`'s open file
+    /// description, of which a child that another thread forks holds a copy until its exec;
+    /// [`Observer::events`] and [`Observer::append`] end the lock for every copy by an unlock through
+    /// `file` before they close it.
     fn lock(
         &self,
         file: &File,
@@ -511,8 +521,40 @@ enum Share {
     Exclusive,
 }
 
+/// A taken lock of the log. [`Held::release`] unlocks through the log's descriptor and gives the
+/// result; a value dropped unreleased, as on an error under the lock, makes the same unlock.
+struct Held<'a>(&'a File);
+
+impl Held<'_> {
+    fn release(self) -> io::Result<()> {
+        let unlocked = self.0.unlock();
+        std::mem::forget(self);
+        unlocked
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// The text of a read whose lock is released and whose log is closed: after a successful read the
+/// unlock's failure and then the close's, after a failed read the close's failure and then the read's.
+fn settled(
+    read: Result<String, ObserverError>,
+    unlocked: io::Result<()>,
+    closed: io::Result<()>,
+) -> Result<String, ObserverError> {
+    if read.is_ok() {
+        unlocked.map_err(ObserverError::Lock)?;
+    }
+    closed.map_err(ObserverError::Read)?;
+    read
+}
+
 /// The whole file from its start as UTF-8, with `\r\n` and `\r` read as `\n`.
-fn read_text(file: &mut File, log: &Log) -> Result<String, ObserverError> {
+fn read_text(mut file: &File, log: &Log) -> Result<String, ObserverError> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(ObserverError::Read)?;
     String::from_utf8(bytes)

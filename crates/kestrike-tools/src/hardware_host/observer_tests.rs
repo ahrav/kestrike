@@ -7,15 +7,17 @@ use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::{EventError, Observer, ObserverError};
-use crate::hardware_host::probe::{alone, chosen, finished};
+use super::{EventError, Held, Observer, ObserverError, settled};
+use crate::hardware_host::probe::{Reaped, alone, chosen, finished};
 use crate::hardware_host::within::{BOUND, fifo, within};
 use crate::hardware_host::{Clocks, System, reserve_host};
 use crate::host_stop::{Delivered, Interrupted, Record, Signal};
@@ -133,10 +135,10 @@ fn experiment() -> Object {
 }
 
 /// An append writes one line of the event with its keys sorted, `, ` and `: ` between items, and the
-/// readings it takes under the lock, at least two per append (one before the first attempt and one
-/// under the lock, more where another case's fork briefly holds a copy of the first append's
-/// descriptor), and returns that event; a field of the caller takes the place of the member of the same key. A directory spelled
-/// with `//./` names the log by its pure path.
+/// readings it takes under the lock, two per append (one before the first attempt and one under the
+/// lock: the first append's unlock leaves a copy of its descriptor in another case's fork no lock to
+/// refuse the second append with), and returns that event; a field of the caller takes the place of
+/// the member of the same key. A directory spelled with `//./` names the log by its pure path.
 #[test]
 fn an_append_writes_one_sorted_line_for_fixed_readings() {
     let scratch = Scratch::new("observer-append");
@@ -176,7 +178,7 @@ fn an_append_writes_one_sorted_line_for_fixed_readings() {
         first.clone() + &second
     );
     assert_eq!(json::line_sorted(&Value::Object(event)) + "\n", first);
-    assert!(clocks.seen.borrow().len() >= 4);
+    assert_eq!(clocks.seen.borrow().len(), 4);
 }
 
 /// A caller's `ordinal` takes the place of the assigned one, so it can repeat the ordinal the next
@@ -1107,16 +1109,7 @@ fn a_failed_clock_reading_is_a_clock_error() {
         (true, 0)
     );
     assert_eq!(fs::read_to_string(&log).expect("reads"), "{\"a\": 1}\n");
-    let probe = opened(&log);
-    let free = (0..1000).any(|_| {
-        let taken = probe.try_lock().is_ok();
-        if !taken {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        taken
-    });
-    assert!(free, "the append left its lock free");
-    drop(probe);
+    assert!(free(&log), "the append left its lock free");
     let _held = holder(&log);
     assert_eq!(
         clock_error(scratch.0.clone(), 1, vec![READING], false),
@@ -1670,4 +1663,318 @@ fn an_early_return_discards_a_deep_field_without_recursion() {
          depth '\\udc80'\nno log: true"
     );
     assert!(!scratch.0.join("e.jsonl").exists());
+}
+
+/// Whether one lock attempt through a descriptor of its own finds `log` free. The attempt's own lock
+/// ends by an unlock before the descriptor closes.
+fn free(log: &Path) -> bool {
+    let probe = File::open(log).expect("the probe opens the log");
+    match probe.try_lock() {
+        Ok(()) => {
+            probe.unlock().expect("the probe unlocks");
+            true
+        }
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(error)) => panic!("the probe's attempt fails: {error}"),
+    }
+}
+
+/// A child that holds a copy of an observer's descriptor of a log as its standard output, and the
+/// case's own copy of that descriptor. The child sleeps 60 s behind its exec, which closes every
+/// other descriptor it was forked with, and is killed and reaped when this value drops.
+struct Copied {
+    kept: File,
+    _child: Reaped,
+}
+
+/// Copies the one descriptor through which this process has `log` open and starts the child that
+/// holds a copy of it. A case calls this from the clock it hands an observer, so the one descriptor
+/// is the observer's, open between the observer's open and its close.
+///
+/// # Panics
+///
+/// `copied` panics unless exactly one descriptor of the process names the file at `log`.
+fn copied(log: &Path) -> Copied {
+    let named = fs::metadata(log).expect("the log stands");
+    let numbers: Vec<i32> = fs::read_dir("/proc/self/fd")
+        .expect("the descriptor table lists")
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let open = fs::metadata(entry.path()).ok()?;
+            let same = open.dev() == named.dev() && open.ino() == named.ino();
+            same.then(|| entry.file_name().to_str()?.parse().ok())?
+        })
+        .collect();
+    let [number] = numbers[..] else {
+        panic!("one descriptor of the process names the log: {numbers:?}");
+    };
+    // SAFETY: `number` is the observer's descriptor of the log. The observer holds it open on this
+    // thread while the clock that calls this function runs, and the borrow ends within this statement.
+    let kept = unsafe { BorrowedFd::borrow_raw(number) }
+        .try_clone_to_owned()
+        .expect("the descriptor is copied");
+    let output = kept.try_clone().expect("the copy is copied");
+    let child = Command::new("/usr/bin/sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the child starts");
+    Copied {
+        kept: File::from(kept),
+        _child: Reaped(child),
+    }
+}
+
+/// Runs `call` with clocks that read [`READING`] at every read and call [`copied`] at the reading of
+/// index `at`, and gives the call's result with the child. Reading 0 is the one the lock's wait takes
+/// behind the open and ahead of its first attempt; reading 1 is an append's under its lock.
+fn beside_a_copy<T>(log: &Path, at: usize, call: impl FnOnce(&mut Scripted) -> T) -> (T, Copied) {
+    let slot = Rc::new(RefCell::new(None));
+    let mut clocks = Scripted::constant(READING);
+    let (filled, log) = (Rc::clone(&slot), log.to_owned());
+    *clocks.on_reading.borrow_mut() = Box::new(move |given| {
+        if given == at {
+            *filled.borrow_mut() = Some(copied(&log));
+        }
+    });
+    let result = call(&mut clocks);
+    let copy = slot.take().expect("the call read the clock at the index");
+    (result, copy)
+}
+
+/// The control of a case that found `log` free beside `copy`'s child. The case takes the lock through
+/// its own copy of the observer's descriptor and closes that copy without an unlock, as a holder
+/// that leaves its lock to the close does. The log then reads held: the child's descriptor is of the
+/// observer's open file description, and it keeps a lock that no unlock ended.
+fn left_to_the_close(copy: Copied, log: &Path) {
+    let Copied { kept, _child } = copy;
+    kept.try_lock()
+        .expect("the case's copy takes the free lock");
+    drop(kept);
+    assert!(
+        !free(log),
+        "the child's copy keeps a lock that its holder left to the close"
+    );
+}
+
+/// A read returns with its lock released though a child holds a copy of its descriptor: a child
+/// started at the read's one clock reading, behind the open, outlives the read, and an append by a
+/// second observer under a zero limit takes the exclusive lock at its one attempt, with its two
+/// readings and no sleep. The control is [`left_to_the_close`].
+#[test]
+fn a_read_leaves_no_lock_to_a_copy_of_its_descriptor_in_a_child() {
+    let scratch = Scratch::new("observer-read-copy");
+    let log = scratch.0.join("e.jsonl");
+    fs::write(&log, "{\"a\": 1}\n").expect("written");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let observer = limited(scratch.0.as_os_str(), "e", Duration::ZERO);
+    let (read, copy) = beside_a_copy(&log, 0, |clocks| observer.events(clocks, &mut record));
+    assert_eq!(read.expect("the read succeeds").len(), 1);
+    let mut clocks = Scripted::new(&[READING, READING]);
+    limited(scratch.0.as_os_str(), "e", Duration::ZERO)
+        .append(&mut clocks, &mut record, "x", Object::new())
+        .expect("the append takes the lock at its one attempt");
+    assert_eq!((clocks.sleeps, clocks.readings.borrow().len()), (0, 0));
+    left_to_the_close(copy, &log);
+}
+
+/// An append returns with its lock released though a child holds a copy of its descriptor: a child
+/// started at the append's reading under its lock outlives the append, and a read by a second
+/// observer under a zero limit takes the shared lock at its one attempt, with its one reading and no
+/// sleep. The control is [`left_to_the_close`].
+#[test]
+fn an_append_leaves_no_lock_to_a_copy_of_its_descriptor_in_a_child() {
+    let scratch = Scratch::new("observer-append-copy");
+    let log = scratch.0.join("e.jsonl");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let observer = limited(scratch.0.as_os_str(), "e", Duration::ZERO);
+    let (appended, copy) = beside_a_copy(&log, 1, |clocks| {
+        observer.append(clocks, &mut record, "x", Object::new())
+    });
+    appended
+        .expect("the append succeeds")
+        .expect("a log stands");
+    let mut clocks = Scripted::new(&[READING]);
+    let read = limited(scratch.0.as_os_str(), "e", Duration::ZERO)
+        .events(&mut clocks, &mut record)
+        .expect("the read takes the lock at its one attempt");
+    assert_eq!(read.len(), 1);
+    assert_eq!((clocks.sleeps, clocks.readings.borrow().len()), (0, 0));
+    left_to_the_close(copy, &log);
+}
+
+/// Each error behind the lock's taking leaves the lock free though a child holds a copy of the
+/// descriptor: a read of a line that is no JSON, of bytes outside UTF-8 and of a directory, and an
+/// append beside a line that is no JSON, beside bytes outside UTF-8, with a failed clock reading under
+/// its lock and with a signal stored before its write. Each row has its own log, and its control is
+/// [`left_to_the_close`].
+#[test]
+fn an_error_behind_the_lock_leaves_no_lock_to_a_copy_in_a_child() {
+    let scratch = Scratch::new("observer-error-copy");
+    let rows: [(&str, Option<&[u8]>, bool, &str); 7] = [
+        ("r1", Some(b"{oops\n"), false, "malformed"),
+        ("r2", Some(b"\xff\n"), false, "undecodable"),
+        ("r3", None, false, "read"),
+        ("a1", Some(b"{oops\n"), true, "line"),
+        ("a2", Some(b"\xff\n"), true, "undecodable"),
+        ("a3", Some(b""), true, "clock"),
+        ("a4", Some(b""), true, "interrupted"),
+    ];
+    for (episode, bytes, append, expected) in rows {
+        let log = scratch.0.join(format!("{episode}.jsonl"));
+        match bytes {
+            Some(bytes) => fs::write(&log, bytes).expect("written"),
+            None => fs::create_dir(&log).expect("made"),
+        }
+        let delivered = Arc::new(Delivered::new());
+        let mut record = Record::new(&delivered);
+        let observer = limited(scratch.0.as_os_str(), episode, Duration::ZERO);
+        let (ended, copy) = beside_a_copy(&log, 0, |clocks| {
+            if !append {
+                return observer.events(clocks, &mut record).map(drop);
+            }
+            if expected == "clock" {
+                clocks.fail_at = Some(1);
+            }
+            if expected == "interrupted" {
+                record.arm();
+            }
+            let format = |event: &Value| {
+                if expected == "interrupted" {
+                    delivered.deliver(Signal::Terminate);
+                }
+                json::line_sorted(event)
+            };
+            observer
+                .append_with(clocks, &mut record, "x", Object::new(), format)
+                .map(drop)
+        });
+        let error = match ended.expect_err("the call ends with an error") {
+            ObserverError::Malformed { .. } => "malformed",
+            ObserverError::Undecodable { .. } => "undecodable",
+            ObserverError::Read(_) => "read",
+            ObserverError::Line { .. } => "line",
+            ObserverError::Clock(_) => "clock",
+            ObserverError::Interrupted(_) => "interrupted",
+            other => panic!("{episode} ends with another error: {other:?}"),
+        };
+        assert_eq!(error, expected, "{episode}");
+        assert!(free(&log), "{episode} left its lock free");
+        left_to_the_close(copy, &log);
+    }
+}
+
+/// [`a_failed_write_leaves_no_lock_to_a_copy_in_a_child`] runs `failed_write_probe` as the child's
+/// only test, with `SIGXFSZ` ignored and a soft file size limit of 512 bytes, under which the write
+/// of a line of more than 4,000 bytes fails with `EFBIG`.
+#[test]
+fn failed_write_probe() {
+    let Some(directory) = chosen("hardware_host::observer::tests::failed_write_probe") else {
+        return;
+    };
+    let log = directory.join("e.jsonl");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let observer = limited(directory.as_os_str(), "e", Duration::ZERO);
+    let mut fields = Object::new();
+    fields.insert("pad", Value::String(Text::from("p".repeat(4000).as_str())));
+    let (appended, copy) = beside_a_copy(&log, 1, |clocks| {
+        observer.append(clocks, &mut record, "x", fields)
+    });
+    match appended {
+        Err(ObserverError::Write(error)) => assert_eq!(error.raw_os_error(), Some(libc::EFBIG)),
+        other => panic!("the write fails with EFBIG: {other:?}"),
+    }
+    assert!(free(&log), "the failed write left its lock free");
+    left_to_the_close(copy, &log);
+    finished(&directory);
+}
+
+/// An append whose write fails under the file size limit leaves its lock free though a child, started
+/// at the append's reading under its lock, holds a copy of the descriptor. The control is
+/// [`left_to_the_close`].
+#[test]
+fn a_failed_write_leaves_no_lock_to_a_copy_in_a_child() {
+    let scratch = Scratch::new("observer-write-copy");
+    alone(
+        "hardware_host::observer::tests::failed_write_probe",
+        &scratch.0,
+        Some("trap '' XFSZ; ulimit -f 1"),
+    );
+}
+
+/// A read's result behind its unlock and its close, for each of the eight ways the three can end:
+/// after a successful read the unlock's failure as [`ObserverError::Lock`], then the close's as
+/// [`ObserverError::Read`], then the text; after a failed read the close's failure, then the read's
+/// own, whatever the unlock gave.
+#[test]
+fn a_read_settles_by_its_unlock_then_its_close_then_its_text() {
+    let ended = |read: bool, unlocked: bool, closed: bool| {
+        let result = |passed: bool, what: &str| match passed {
+            true => Ok(()),
+            false => Err(io::Error::other(what.to_owned())),
+        };
+        let read = result(read, "read")
+            .map(|()| "text".to_owned())
+            .map_err(ObserverError::Read);
+        match settled(read, result(unlocked, "unlock"), result(closed, "close")) {
+            Ok(text) => text,
+            Err(ObserverError::Lock(error)) => format!("Lock: {error}"),
+            Err(ObserverError::Read(error)) => format!("Read: {error}"),
+            Err(other) => panic!("another error: {other:?}"),
+        }
+    };
+    let rows = [
+        (true, true, true, "text"),
+        (true, false, true, "Lock: unlock"),
+        (true, true, false, "Read: close"),
+        (true, false, false, "Lock: unlock"),
+        (false, true, true, "Read: read"),
+        (false, false, true, "Read: read"),
+        (false, true, false, "Read: close"),
+        (false, false, false, "Read: close"),
+    ];
+    for (read, unlocked, closed, expected) in rows {
+        assert_eq!(
+            ended(read, unlocked, closed),
+            expected,
+            "{read} {unlocked} {closed}"
+        );
+    }
+}
+
+/// A held lock ends at its release and at its drop, beside a second descriptor of the same open file
+/// description that stays open: the log reads free behind each while the first descriptor is still
+/// open. The control drops the first descriptor with no [`Held`] over it, and the log reads held
+/// through the second. A release through a descriptor opened with `O_PATH`, which `flock` refuses,
+/// gives the unlock's `EBADF`, and a drop over it returns.
+#[test]
+fn a_held_lock_ends_at_its_release_and_at_its_drop() {
+    let scratch = Scratch::new("observer-held");
+    let log = scratch.0.join("e.jsonl");
+    let file = opened(&log);
+    let copy = file.try_clone().expect("the descriptor is copied");
+    file.lock().expect("the lock is taken");
+    assert!(!free(&log));
+    Held(&file).release().expect("the release unlocks");
+    assert!(free(&log), "the release ended the lock");
+    file.lock().expect("the lock is taken again");
+    drop(Held(&file));
+    assert!(free(&log), "the drop ended the lock");
+    file.lock().expect("the lock is taken a third time");
+    drop(file);
+    assert!(!free(&log), "a close beside a copy ends no lock");
+    copy.unlock().expect("the copy unlocks");
+    let path = File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(&log)
+        .expect("the path opens");
+    let refused = Held(&path).release().expect_err("the unlock is refused");
+    assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
+    drop(Held(&path));
 }
