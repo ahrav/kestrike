@@ -992,6 +992,8 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     };
     let unparsed_refused =
         session(&mut lock, &unparsed_off_serial).map(|session| session.epoch().get());
+    let off_serial_with_no_store =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
     let no_store = store_files(&state);
     let first = session(&mut lock, &ebs).unwrap().epoch().get();
     let before = store_files(&state);
@@ -1016,7 +1018,14 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         Err("soak store: the mappings' volume ID".to_owned()),
         "the volume ID's parse runs ahead of the serial rule"
     );
-    assert_eq!(no_store, None, "the refused volume ID leaves no store");
+    assert_eq!(
+        off_serial_with_no_store, by_volume_alone,
+        "the serial rule refuses the same way with no store present"
+    );
+    assert_eq!(
+        no_store, None,
+        "the refused volume ID and the refused serial leave no store"
+    );
     let refused = refused.unwrap_err();
     assert!(
         refused.contains("soak store: shard 1 names") && refused.contains("not vol-0b"),
@@ -1036,6 +1045,75 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     );
     assert_eq!(after, before);
     assert_eq!((first, second), (2, 4));
+}
+
+#[test]
+fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_soak_store() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let unusable = [
+        (
+            NvmeBinding {
+                nsid: 0,
+                ..ebs.clone()
+            },
+            "namespace ID 0x0,",
+        ),
+        (
+            NvmeBinding {
+                nsid: u32::MAX,
+                ..ebs.clone()
+            },
+            "namespace ID 0xffffffff,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 0,
+                ..ebs.clone()
+            },
+            "sector size 0 and capacity 1073741824,",
+        ),
+        (
+            NvmeBinding {
+                capacity: 0,
+                ..ebs.clone()
+            },
+            "sector size 4096 and capacity 0,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 512,
+                capacity: 4097,
+                ..ebs.clone()
+            },
+            "sector size 512 and capacity 4097,",
+        ),
+    ];
+    let state = state("unusable-binding");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(store_files(&state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
+        let before = store_files(&state);
+        for (nvme, named) in &unusable {
+            let refused = session(lock, nvme).map(|session| session.epoch().get());
+            let names = refused.as_ref().is_err_and(|error| error.contains(named));
+            if !names || store_files(&state) != before {
+                wrong.push(format!("{stage}, {named} {refused:?}"));
+            }
+        }
+    };
+    refuse_each(&mut lock, "no store");
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    refuse_each(&mut lock, "a store of one run");
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(
+        (first, second),
+        (2, 4),
+        "the bump is the usable binding's alone"
+    );
 }
 
 #[test]

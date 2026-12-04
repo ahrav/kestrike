@@ -294,6 +294,18 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
             nvme.kind
         ));
     }
+    if crate::storage::device::recorded_namespace(nvme).is_err() {
+        return Err(format!(
+            "the mappings record namespace ID {:#x}, which names no single namespace",
+            nvme.nsid
+        ));
+    }
+    if !crate::storage::device::recorded_geometry(nvme) {
+        return Err(format!(
+            "the mappings record sector size {} and capacity {}, which no attach accepts",
+            nvme.sector_size, nvme.capacity
+        ));
+    }
     volume_session(lock, &nvme.volume)
 }
 

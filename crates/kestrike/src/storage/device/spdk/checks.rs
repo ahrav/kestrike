@@ -2,12 +2,10 @@
 //! native calls so each rule is checked on its own.
 
 use super::super::acceptance::AcceptedIdentity;
+use super::super::config::IO_UNIT;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::{
-    NvmeBinding, SerialRule, format_pci, identity_reach, identity_row, is_serial, serial_of,
-};
-use crate::failover::records::Reach;
+use crate::bind::{NvmeBinding, SerialRule, format_pci, identity_row, is_serial, serial_of};
 
 /// Attach checks the live controller against the identity recorded for its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,16 +54,32 @@ impl std::fmt::Display for IdentityPart {
 pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
     crate::storage::device::attaches_kind(binding.kind, binding.pci)
         && recorded_identity(binding).is_ok()
-        && (recorded_namespace(binding).is_ok()
-            || identity_reach(binding.kind, binding.pci) == Reach::Shared)
+        && recorded_namespace(binding).is_ok()
+        && recorded_geometry(binding)
 }
 
-/// For single-reach bindings, [`attaches_binding`] requires a nonzero `nsid`.
+/// The NVMe base specification reserves this namespace ID as the broadcast value that addresses every namespace of
+/// a controller.
+const BROADCAST_NSID: u32 = 0xFFFF_FFFF;
+
+/// An individual NVMe namespace has an `nsid` from 1 through `0xFFFFFFFE`.
 pub(crate) fn recorded_namespace(binding: &NvmeBinding) -> Result<(), IdentityPart> {
-    if binding.nsid == 0 {
+    if binding.nsid == 0 || binding.nsid == BROADCAST_NSID {
         return Err(IdentityPart::Namespace);
     }
     Ok(())
+}
+
+/// `limits` requires the live sector size to divide `IO_UNIT` and the live capacity to span at least `IO_UNIT`
+/// bytes.
+pub(crate) fn recorded_geometry(binding: &NvmeBinding) -> bool {
+    let unit = IO_UNIT as u32;
+    binding.sector_size != 0
+        && unit.is_multiple_of(binding.sector_size)
+        && binding.capacity >= u64::from(unit)
+        && binding
+            .capacity
+            .is_multiple_of(u64::from(binding.sector_size))
 }
 
 /// Validates `binding` against the identity table's row for its kind and PCI
