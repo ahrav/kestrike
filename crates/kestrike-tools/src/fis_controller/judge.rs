@@ -2,27 +2,34 @@
 //! check over the manifest's `profiles` uses the sole child that [`registry_rows_recorded`] runs
 //! under the caller's record and the judgment's limit.
 //!
-//! Receipt evaluation runs to completion on the calling thread, so [`judge`] returns
-//! [`Judged::Unjudged`] before the registry check when the receipt's event count exceeds
-//! [`EVENTS`] and replaces [`Judged::Reasons`] that arrive at or after the limit with a timeout.
+//! [`judge_launch`] runs on a thread of its own. The calling thread waits for it one [`SLICE`] at a
+//! time and reads the record and the clock in each turn, so a signal or the limit ends the wait
+//! while the judgment is still running.
 
 use std::fmt;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::environ::Environ;
 use crate::hardware_host::{Checked, registry_rows_recorded};
 use crate::hardware_lane::{self, LaunchError, judge_launch};
-use crate::host_stop::{Interrupted, Record};
+use crate::host_stop::{Interrupted, Record, SLICE};
 use crate::json::{self, Value};
-use crate::python::{len, truthy};
 use crate::text::Text;
 
-/// The most events a receipt's cases hold in sum for [`judge_at`] to judge it. The order pass of
-/// [`judge_launch`] compares each event that names a frontier with every event kept, so its time
-/// grows with the square of the count. On an aarch64 host at optimization level 1, [`judge`] took
-/// 3.0 s for a receipt with 16,000 observed events of one role and 4.6 s for one with 20,000.
-const EVENTS: usize = 20_000;
+/// The stack of the judgment's thread: 8 MiB, the default stack limit of a Linux process's first
+/// thread. A receipt and a manifest nested to [`json::MAX_DEPTH`] levels, the reader's depth
+/// bound, require at most 256 KiB of stack to judge at optimization level 1.
+const STACK: usize = 8 << 20;
+
+/// A message from the judgment's thread to [`judge_at`].
+enum Step {
+    /// The manifest's `profiles`. The thread waits for [`judge_at`] to admit them.
+    Registry(Value),
+    Judged(Judged),
+}
 
 #[derive(Clone, Copy)]
 pub struct Judgment<'a> {
@@ -56,6 +63,10 @@ pub enum Judged {
     Unjudged(Text),
 }
 
+/// `judge` calls [`judge_at`] with the monotonic clock. A worker thread that `judge` leaves
+/// running at a signal or at the limit owns its copies of the manifest's path, the receipt and
+/// the identity, and ends at its next message or when the process exits.
+///
 /// # Errors
 ///
 /// `judge` propagates [`Interrupted`] when a read of `record` raises a signal.
@@ -63,24 +74,26 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
     judge_at(record, judgment, Instant::now)
 }
 
-/// `judge_at` reads `record` and then the clock `now`, parses the receipt as UTF-8 JSON and counts
-/// its events as the order pass reads them: for each case object in the `cases` array of its
-/// `hardware` object, the items of `observed` (an array's items, an object's keys or a string's
-/// code points) and one each for a truthy `killed` and a truthy `ready`; a value of another kind
-/// adds zero. If the count exceeds [`EVENTS`], `judge_at` returns [`Judged::Unjudged`] with a
-/// message giving both counts, before any read of the manifest and any child. Otherwise it runs
-/// [`judge_launch`] with the manifest, the receipt, the launch's identity and a registry callback
-/// that calls [`registry_rows_recorded`] with `record`, `environ`, `limit`, `top` and the
-/// manifest's profiles, and reads `record` again unless the registry check returned
-/// `Checked::Interrupted`. Between those two reads the registry check reads `record` and its own
-/// clock; receipt evaluation can delay signal handling and the timeout check until it finishes.
-/// A signal queued after the first read of a judgment that returns before the second stays in
-/// `record`, which [`Episode::finish`](super::Episode::finish) reads after the judge.
+/// `judge_at` reads `record` and then the clock `now`, parses the receipt as UTF-8 JSON and reads
+/// `now` again. If the elapsed time is at least `limit`, `judge_at` returns the timeout message
+/// before starting a worker. Otherwise it starts a thread that runs [`judge_launch`] with its own
+/// copies of the manifest's path, the receipt and the launch's identity. Each turn, `judge_at`
+/// waits at most one [`SLICE`] for the thread's next message, then reads `record`, then reads
+/// `now`:
 ///
-/// After the second read, if [`judge_launch`] returned reasons, `judge_at` reads `now` once more:
-/// if the clock readings differ by at least `limit`, it returns [`Judged::Unjudged`] with the
-/// hardware judge's timeout message for `limit`. A judgment that the registry check or a fault
-/// left unjudged keeps its own sentence.
+/// - When the thread ended with no result, `judge_at` joins it and resumes its panic.
+/// - When `now` is at least `limit` past its initial reading, `judge_at` returns
+///   [`Judged::Unjudged`] with the hardware judge's timeout message for `limit`, whatever message
+///   the turn took.
+/// - For the manifest's profiles, `judge_at` calls [`registry_rows_recorded`] on the calling
+///   thread with `record`, `environ`, `limit` and `top`. On refusal or fault, `judge_at` returns
+///   [`Judged::Unjudged`] with the registry's sentence; an admission lets the thread go on.
+/// - For the thread's result, `judge_at` returns the reasons, or [`Judged::Unjudged`] with the
+///   manifest error's sentence or the fault text.
+///
+/// Parse and spawn failures return before a worker starts. After spawning the worker, `judge_at`
+/// can return while the worker is still running. The worker detects channel closure at its next
+/// message and ends. During the manifest read, the worker holds only the manifest's descriptor.
 ///
 /// # Errors
 ///
@@ -97,68 +110,72 @@ pub fn judge_at(
         Ok(receipt) => receipt,
         Err(why) => return Ok(Judged::Unjudged(why)),
     };
-    let held = events(&receipt);
-    if held > EVENTS {
-        return Ok(Judged::Unjudged(Text::from(format!(
-            "the lane receipt's cases hold {held} events, above the {EVENTS} that the controller \
-             judges"
-        ))));
+    let limit = judgment.limit;
+    let mut late = move || now().saturating_duration_since(begun) >= limit;
+    if late() {
+        return Ok(outlasted(limit));
     }
-    let judged = judge_launch(
-        judgment.hardware_manifest,
-        &receipt,
-        judgment.identity,
-        |profiles| {
-            registry_rows_recorded(
-                record,
-                judgment.environ,
-                judgment.limit,
-                judgment.top,
-                profiles,
-            )
-        },
-    );
-    let judged = match judged {
-        Ok(reasons) => Judged::Reasons(reasons),
-        Err(LaunchError::Registry(Checked::Interrupted(raised))) => return Err(raised),
-        Err(LaunchError::Registry(Checked::Refused(said) | Checked::Fault(said))) => {
-            Judged::Unjudged(said)
-        }
-        Err(LaunchError::Manifest(error)) => Judged::Unjudged(sentence(&error)),
-        Err(LaunchError::Fault(fault)) => Judged::Unjudged(fault),
+    let (steps, stepped) = mpsc::channel();
+    let (admits, admitted) = mpsc::channel::<()>();
+    let manifest = judgment.hardware_manifest.to_owned();
+    let identity = judgment.identity.clone();
+    let judging = move || {
+        let judged = judge_launch(&manifest, &receipt, &identity, |profiles| {
+            steps.send(Step::Registry(profiles.clone())).map_err(drop)?;
+            admitted.recv().map_err(drop)
+        });
+        let judged = match judged {
+            Ok(reasons) => Judged::Reasons(reasons),
+            Err(LaunchError::Manifest(error)) => Judged::Unjudged(sentence(&error)),
+            Err(LaunchError::Fault(fault)) => Judged::Unjudged(fault),
+            Err(LaunchError::Registry(())) => return,
+        };
+        let _ = steps.send(Step::Judged(judged));
     };
-    record.read()?;
-    if matches!(judged, Judged::Reasons(_))
-        && now().saturating_duration_since(begun) >= judgment.limit
-    {
-        let limit = judgment.limit;
-        return Ok(Judged::Unjudged(Text::from(format!(
-            "the hardware judge gave no answer: timed out after {limit:?}"
-        ))));
+    let worker = match thread::Builder::new().stack_size(STACK).spawn(judging) {
+        Ok(worker) => worker,
+        Err(error) => {
+            return Ok(unjudged(format_args!(
+                "the hardware judge's thread did not start: {error}"
+            )));
+        }
+    };
+    loop {
+        let step = stepped.recv_timeout(SLICE);
+        record.read()?;
+        let late = late();
+        match step {
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Err(panic) = worker.join() {
+                    std::panic::resume_unwind(panic);
+                }
+                return Ok(unjudged("the hardware judge's thread ended with no result"));
+            }
+            _ if late => return Ok(outlasted(limit)),
+            Ok(Step::Judged(judged)) => return Ok(judged),
+            Ok(Step::Registry(profiles)) => {
+                let (environ, top) = (judgment.environ, judgment.top);
+                match registry_rows_recorded(record, environ, limit, top, &profiles) {
+                    Ok(()) => drop(admits.send(())),
+                    Err(Checked::Interrupted(raised)) => return Err(raised),
+                    Err(Checked::Refused(said) | Checked::Fault(said)) => {
+                        return Ok(Judged::Unjudged(said));
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
     }
-    Ok(judged)
 }
 
-/// `events` sums, over the objects of `hardware.cases`, the item count of `observed` and one for
-/// each truthy `killed` or `ready`. The total saturates at `usize::MAX`.
-fn events(receipt: &Value) -> usize {
-    let mut held = 0_usize;
-    if let Value::Object(receipt) = receipt
-        && let Some(Value::Object(hardware)) = receipt.get("hardware")
-        && let Some(Value::Array(cases)) = hardware.get("cases")
-    {
-        for case in cases {
-            let Value::Object(case) = case else {
-                continue;
-            };
-            let marks = ["killed", "ready"].map(|key| case.get(key).is_some_and(truthy));
-            let observed = case.get("observed").and_then(len).unwrap_or(0);
-            held = held
-                .saturating_add(observed)
-                .saturating_add(marks.into_iter().filter(|&mark| mark).count());
-        }
-    }
-    held
+fn unjudged(words: impl fmt::Display) -> Judged {
+    Judged::Unjudged(Text::from(words.to_string()))
+}
+
+fn outlasted(limit: Duration) -> Judged {
+    unjudged(format_args!(
+        "the hardware judge gave no answer: timed out after {limit:?}"
+    ))
 }
 
 fn parsed(receipt: &[u8]) -> Result<Value, Text> {

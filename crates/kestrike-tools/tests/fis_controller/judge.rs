@@ -1,13 +1,13 @@
 //! The tests run `registry_rows_recorded` and `judge` with a `PATH` that resolves `python3` to the
 //! stand-in.
 
-use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1310,143 +1310,180 @@ fn a_manifest_nested_to_the_reader_s_depth_outside_its_profiles_is_judged_behind
     );
     assert_eq!(bench.starts(), 1);
     assert_eq!(bench.read("input"), profiles_of(&bench.manifest));
-}
 
-/// `with_events` returns the JSON text of `receipt` as bytes, with `counts[at]` events set as the
-/// `observed` of its case `at`. Each event is of the role `owner`, the kind `observed` and the
-/// receipt's profile and episode, with an empty frontier; the ordinals count from 1 across the cases.
-fn with_events(receipt: &Value, counts: [usize; 2]) -> Vec<u8> {
-    let episode = json::text(member(receipt, &["hardware", "episode"]));
-    let profile = json::text(member(receipt, &["hardware", "profile"]));
-    let mut receipt = receipt.clone();
-    let Value::Array(cases) = member_mut(&mut receipt, &["hardware", "cases"]) else {
-        panic!("the receipt's cases are an array");
-    };
-    assert_eq!(cases.len(), counts.len());
-    let mut ordinal = 0;
-    for (case, count) in cases.iter_mut().zip(counts) {
-        let events: Vec<String> = (0..count)
-            .map(|_| {
-                ordinal += 1;
-                format!(
-                    r#"{{"ordinal": {ordinal}, "kind": "observed", "name": "idle", "detail": "observed 1 ms", "role": "owner", "profile": {profile}, "episode": {episode}, "after": {{}}}}"#
-                )
-            })
-            .collect();
-        let Value::Object(case) = case else {
-            panic!("a case of the receipt is an object");
-        };
-        case.insert("observed", value(&format!("[{}]", events.join(","))));
-    }
-    json::text(&receipt).into_bytes()
-}
-
-#[test]
-fn a_receipt_of_20_000_events_is_credited_and_one_event_more_is_unjudged_ahead_of_any_child() {
-    let (plain, receipt, identity) = credited_launch();
-    let bench = launched("judge-events", &plain, &identity);
+    let manifest = deep(arrays + 1);
+    let bench = launched("judge-manifest-depth-past", &manifest, &identity);
+    let receipt = with_digest(receipt, &manifest);
     assert_eq!(
-        bench.judge(&with_events(&receipt, [12_000, 8_000])),
-        Judged::Reasons(Vec::new())
-    );
-    assert_eq!(bench.starts(), 1);
-
-    let mut past =
-        value(std::str::from_utf8(&with_events(&receipt, [12_000, 7_999])).expect("UTF-8"));
-    first_case(&mut past).insert("killed", value(r#"{"unrecorded": "no observer"}"#));
-    first_case(&mut past).insert("ready", value("1"));
-    let bench = launched("judge-events-past", &plain, &identity);
-    assert_eq!(
-        unjudged(bench.judge(json::text(&past).as_bytes())),
-        "the lane receipt's cases hold 20001 events, above the 20000 that the controller judges"
+        unjudged(bench.judge(json::text(&receipt).as_bytes())),
+        format!("malformed hardware manifest: the bytes are no JSON document: {past}")
     );
     assert_eq!(bench.starts(), 0);
 }
 
-/// A clock that gives its two readings in order and counts the readings given. A third reading
-/// panics.
-struct Readings {
-    readings: [Instant; 2],
-    given: Cell<usize>,
-}
+const TIMEOUT: &str = "the hardware judge gave no answer: timed out after 30s";
 
-impl Readings {
-    fn of(readings: [Instant; 2]) -> Self {
-        Self {
-            readings,
-            given: Cell::new(0),
-        }
-    }
+const LIMIT: Duration = Duration::from_secs(30);
 
-    fn now(&self) -> Instant {
-        let at = self.given.get();
-        self.given.set(at + 1);
-        self.readings[at]
-    }
+fn held_open<T>(manifest: &Path, opened: impl FnOnce() + Send, call: impl FnOnce() -> T) -> T {
+    let (release, released) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let held = || {
+                opened();
+                let _ = released.recv();
+            };
+            fed(manifest, held, b"{");
+        });
+        let ended = call();
+        drop(release);
+        ended
+    })
 }
 
 #[test]
-fn reasons_that_come_back_at_the_limit_are_unjudged_and_those_inside_it_stand() {
+fn a_judgment_held_on_its_manifest_is_cut_at_its_limit_and_credited_inside_it() {
     let (plain, receipt, identity) = credited_launch();
     let receipt = json::text(&receipt).into_bytes();
-    let limit = Duration::from_secs(30);
     let begun = Instant::now();
-    let inside = limit - Duration::from_nanos(1);
-    let timeout = "the hardware judge gave no answer: timed out after 30s";
-    for (spent, expected) in [
-        (inside, Judged::Reasons(Vec::new())),
-        (limit, Judged::Unjudged(Text::from(timeout))),
-    ] {
-        let bench = launched("judge-limit-behind", &plain, &identity);
-        let clock = Readings::of([begun, begun + spent]);
-        let judgment = bench.judgment(&receipt, limit);
-        let judged = judge_at(&mut unarmed(), &judgment, || clock.now());
-        assert_eq!(judged, Ok(expected), "{spent:?}");
-        assert_eq!(clock.given.get(), 2, "{spent:?}");
-        assert_eq!(bench.starts(), 1, "{spent:?}");
-    }
 
-    let mut failed = value(std::str::from_utf8(&receipt).expect("UTF-8"));
+    let mut bench = launched("judge-held-cut", &plain, &identity);
+    bench.manifest = bench.path("manifest.fifo");
+    fifo(&bench.manifest);
+    let judgment = bench.judgment(&receipt, LIMIT);
+    let (opened, open) = mpsc::channel();
+    let mut held = false;
+    let judged = held_open(
+        &bench.manifest,
+        move || opened.send(()).expect("the case waits for the open"),
+        || {
+            let clock = || {
+                held = held || open.try_recv().is_ok();
+                if held { begun + LIMIT } else { begun }
+            };
+            judge_at(&mut unarmed(), &judgment, clock)
+        },
+    );
+    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(TIMEOUT))));
+    assert!(held, "the limit passed once the judgment held the manifest");
+    assert_eq!(bench.starts(), 0);
+
+    let mut bench = launched("judge-held-inside", &plain, &identity);
+    bench.manifest = bench.path("manifest.fifo");
+    fifo(&bench.manifest);
+    let judgment = bench.judgment(&receipt, LIMIT);
+    let inside = begun + LIMIT - Duration::from_nanos(1);
+    let mut read = false;
+    let clock = || {
+        let at = if read { inside } else { begun };
+        read = true;
+        at
+    };
+    let judged = thread::scope(|scope| {
+        scope.spawn(|| fed(&bench.manifest, || {}, plain.as_bytes()));
+        judge_at(&mut unarmed(), &judgment, clock)
+    });
+    assert_eq!(judged, Ok(Judged::Reasons(Vec::new())));
+    assert_eq!(bench.starts(), 1);
+}
+
+#[test]
+fn a_signal_ends_a_judgment_held_on_its_manifest() {
+    let (plain, receipt, identity) = credited_launch();
+    let receipt = json::text(&receipt).into_bytes();
+    let mut bench = launched("judge-held-signal", &plain, &identity);
+    bench.manifest = bench.path("manifest.fifo");
+    fifo(&bench.manifest);
+    let judgment = bench.judgment(&receipt, LIMIT);
+    let store = delivered();
+    let mut record = Record::new(store);
+    record.arm();
+    let judged = held_open(
+        &bench.manifest,
+        || store.deliver(Signal::Terminate),
+        || judge(&mut record, &judgment),
+    );
+    assert_eq!(judged, Err(Interrupted(Signal::Terminate)));
+    assert_eq!(bench.starts(), 0);
+}
+
+#[test]
+fn reasons_behind_the_limit_are_unjudged_and_the_registry_s_refusal_and_fault_keep_their_words() {
+    let (plain, receipt, identity) = credited_launch();
+    let credited = json::text(&receipt).into_bytes();
+    let mut failed = receipt;
     first_case(&mut failed).insert("exit", Value::Integer(101u64.into()));
     let failed = json::text(&failed).into_bytes();
+    let begun = Instant::now();
+    let inside = begun + LIMIT - Duration::from_nanos(1);
+    let late = begun + LIMIT;
     let bench = launched("judge-limit-reasons", &plain, &identity);
     let Judged::Reasons(reasons) = bench.judge(&failed) else {
         panic!("a failed exit gives reasons");
     };
     assert!(!reasons.is_empty());
-    let clock = Readings::of([begun, begun + limit]);
-    let judgment = bench.judgment(&failed, limit);
-    let judged = judge_at(&mut unarmed(), &judgment, || clock.now());
-    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(timeout))));
-    assert_eq!(clock.given.get(), 2);
 
-    let bench = launched("judge-limit-refused", &plain, &identity);
-    let refusal = format!("refused at {}", bench.root().display());
-    let answer = json::text(&Value::String(Text::from(refusal.as_str())));
-    fs::write(bench.path("answer"), format!("{{\"refused\": {answer}}}\n"))
-        .expect("the answer is written");
-    let clock = Readings::of([begun, begun + limit]);
-    let judgment = bench.judgment(&receipt, limit);
-    let judged = judge_at(&mut unarmed(), &judgment, || clock.now());
-    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(refusal.as_str()))));
-    assert_eq!(
-        clock.given.get(),
-        1,
-        "a refusal stands on the first reading"
-    );
-    assert_eq!(bench.starts(), 1);
+    let rows = [
+        (&credited, inside, Judged::Reasons(Vec::new())),
+        (&failed, inside, Judged::Reasons(reasons)),
+        (&credited, late, Judged::Unjudged(Text::from(TIMEOUT))),
+        (&failed, late, Judged::Unjudged(Text::from(TIMEOUT))),
+    ];
+    for (at, (receipt, behind, expected)) in rows.into_iter().enumerate() {
+        let bench = launched("judge-limit-behind", &plain, &identity);
+        let judgment = bench.judgment(receipt, LIMIT);
+        let clock = || if bench.starts() == 0 { begun } else { behind };
+        let judged = judge_at(&mut unarmed(), &judgment, clock);
+        assert_eq!(judged, Ok(expected), "row {at}");
+        assert_eq!(bench.starts(), 1, "row {at}");
+    }
+
+    for (at, word) in ["refused", "fault"].into_iter().enumerate() {
+        let bench = launched("judge-limit-registry", &plain, &identity);
+        let said = format!("ValueError: at {}", bench.root().display());
+        let answer = json::text(&Value::String(Text::from(said.as_str())));
+        fs::write(bench.path("answer"), format!("{{\"{word}\": {answer}}}\n"))
+            .expect("the answer is written");
+        let expected = [said.clone(), format!("the registry's check raised {said}")];
+        let judgment = bench.judgment(&credited, LIMIT);
+        let clock = || if bench.starts() == 0 { begun } else { late };
+        let judged = judge_at(&mut unarmed(), &judgment, clock);
+        assert_eq!(
+            judged,
+            Ok(Judged::Unjudged(Text::from(expected[at].as_str()))),
+            "{word}"
+        );
+        assert_eq!(bench.starts(), 1, "{word}");
+    }
 }
 
 #[test]
-fn a_limit_of_zero_leaves_a_creditable_receipt_unjudged_at_the_registry_s_check() {
+fn a_limit_of_zero_gives_the_timeout_s_sentence_and_starts_no_judgment() {
     let (plain, receipt, identity) = credited_launch();
     let receipt = json::text(&receipt).into_bytes();
-    let bench = launched("judge-limit-zero", &plain, &identity);
+    let mut bench = launched("judge-limit-zero", &plain, &identity);
+    let manifest = bench.path("manifest.fifo");
+    fifo(&manifest);
+    let read = std::mem::replace(&mut bench.manifest, manifest);
     let judged = judge(&mut unarmed(), &bench.judgment(&receipt, Duration::ZERO));
-    let why = unjudged(judged.expect("an unarmed record raises nothing"));
-    assert!(
-        why.starts_with("the registry's check gave no answer: timed out after 0ns"),
-        "{why}"
+    assert_eq!(
+        unjudged(judged.expect("an unarmed record raises nothing")),
+        "the hardware judge gave no answer: timed out after 0ns"
     );
+    for probe in 0..5 {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&bench.manifest);
+        assert_eq!(
+            writer.map(drop).map_err(|error| error.raw_os_error()),
+            Err(Some(libc::ENXIO)),
+            "probe {probe}: a reader holds the manifest"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(bench.starts(), 0);
+    bench.manifest = read;
     assert_eq!(bench.judge(&receipt), Judged::Reasons(Vec::new()));
+    assert_eq!(bench.starts(), 1);
 }
