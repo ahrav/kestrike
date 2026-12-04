@@ -290,25 +290,36 @@ impl Watermark {
             && record.checkpoint.is_none()
             && matches!(seen, Seen::Named(generation, named)
                 if generation == record.generation && !(stepped && cleared(&named, record)));
-        // Within one generation a tenure names only captures of its own session, in rising capture order, and a
-        // clear precedes the next tenure's first capture. A named record above the mark therefore names a
-        // checkpoint at or after the observed one, or a capture of the observed unnamed record's session
-        // `g·2^32 + 2E` or a later one. A flip clears the checkpoint and every session of a later generation
-        // stands above `g·2^32 + 2E`, so the floor an unnamed record sets holds for its generation and each later one.
         let regressed = above
-            && record.checkpoint.is_some_and(|next| match seen {
-                Seen::Named(generation, last) => {
-                    let (next_id, last_id) =
-                        ((next.session, next.capture), (last.session, last.capture));
-                    generation == record.generation
-                        && (next_id < last_id || (next_id == last_id && next != last))
-                }
-                Seen::Unnamed(generation, attempts) => {
-                    let session = (generation.get() << 32).saturating_add(2 * u64::from(attempts));
-                    generation <= record.generation && next.session < session
+            && record.checkpoint.is_some_and(|next| {
+                let base = record.generation.get() << 32;
+                match seen {
+                    Seen::Named(generation, last) if generation == record.generation => {
+                        let (next_id, last_id) =
+                            ((next.session, next.capture), (last.session, last.capture));
+                        next_id < last_id || (next_id == last_id && next != last)
+                    }
+                    Seen::Named(generation, _) => {
+                        generation < record.generation && next.session < base
+                    }
+                    Seen::Unnamed(generation, attempts) => {
+                        let floor =
+                            (generation.get() << 32).saturating_add(2 * u64::from(attempts));
+                        generation <= record.generation && next.session < floor.max(base)
+                    }
                 }
             });
-        match conflicts || erased || regressed {
+        let hurried = above
+            && record.checkpoint.is_some()
+            && match seen {
+                Seen::Named(..) => false,
+                Seen::Unnamed(generation, _) if generation == record.generation => !stepped,
+                Seen::Unnamed(generation, _) => {
+                    let gain = held.map(|held| version.get().saturating_sub(held.version.get()));
+                    generation < record.generation && gain <= Some(1)
+                }
+            };
+        match conflicts || erased || regressed || hurried {
             true => Err(Regression::Checkpoint(record.shard)),
             false => Ok(()),
         }
