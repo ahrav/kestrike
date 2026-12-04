@@ -162,7 +162,9 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
         signal_on_entry("load-refused", entry),
         serde_json::json!("stale-write")
     );
-    status.acknowledge(entry.fell_back().expect("the entry reports the record"));
+    let carried = sealed(&store, Some(entry));
+    assert_eq!(carried.len(), 1, "the sealed report carries the record");
+    status.acknowledge(&carried[0]);
     status.start(RecoveryKind::Restart, 3_000);
     assert_eq!(
         status.fallen_back(),
@@ -171,12 +173,9 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
     );
 }
 
-/// The cold-fallback record stands until the start that follows an acknowledged entry of a cold owner. A sequence
-/// that completes and whose bring-up ends short of `Live` hands over no owner entry, so the start behind it keeps
-/// the record, and the incarnation that then opens cold reports the refusal and cause. That entry, taken from the
-/// status cell, acknowledges the record, and the next start retires it.
 #[test]
 fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails() {
+    use crate::failover::report::Phase;
     use crate::host::link::{Link, Status};
     let gate = HostGate::qualified();
     let registry = own_holds();
@@ -222,33 +221,54 @@ fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails(
         Some(DROPPED),
         "a start ahead of the acknowledgment keeps the record"
     );
-    let link = Link::default();
     let shard = crate::storage::store_tests::shard();
-    let handed = Status {
+    let run = crate::host::link::tests::run;
+    let serving = |entry: crate::failover::report::VolumeEntry, pid| Status {
         entry: Some(entry),
-        ..Status::idle(
-            shard,
-            entry.volume,
-            crate::host::link::tests::run(4),
-            crate::failover::report::Phase::Serving,
-        )
+        ..Status::idle(shard, entry.volume, run(pid), Phase::Serving)
     };
-    assert!(link.status.publish(handed), "the cold owner's status");
-    let taken = link.status.take().and_then(|status| status.entry);
-    let reported = taken.and_then(|entry| entry.fell_back());
+    let link = Link::default();
+    assert!(link.status.publish(serving(entry, 4)), "the cold owner's");
+    let mut row = link.status.take();
+    let reported = (row.and_then(|kept| kept.entry)).and_then(|entry| entry.fell_back());
     assert_eq!(reported, Some(DROPPED), "the entry the cell held");
-    status.acknowledge(DROPPED);
+    let starting = Status::idle(shard, entry.volume, run(5), Phase::Starting);
+    assert!(link.status.publish(starting), "the successor's status");
+    row = link.status.take().or(row);
+    let carried = sealed(&store, row.and_then(|kept| kept.entry));
+    assert_eq!(carried, [], "the report seals the successor's row");
+    status.start(RecoveryKind::Restart, 3_000);
+    assert_eq!(
+        status.fallen_back(),
+        Some(DROPPED),
+        "the start behind a take that no report sealed keeps the record"
+    );
+    status.complete();
+    let later = cold_entry(world, status);
+    assert!(link.status.publish(serving(later, 5)), "the cold owner's");
+    row = link.status.take().or(row);
+    let carried = sealed(&store, row.and_then(|kept| kept.entry));
+    assert_eq!(carried.len(), 1, "the sealed report carries the record");
+    status.acknowledge(&carried[0]);
     assert_eq!(
         status.fallen_back(),
         Some(DROPPED),
         "the acknowledged tenure keeps reporting the record"
     );
-    status.start(RecoveryKind::Restart, 3_000);
+    status.start(RecoveryKind::Restart, 4_000);
     assert_eq!(
         status.fallen_back(),
         None,
         "the start behind the acknowledgment retires the record"
     );
+}
+
+fn sealed(
+    store: &crate::storage::store::sim::Shared,
+    row: Option<crate::failover::report::VolumeEntry>,
+) -> Vec<crate::failover::report::Carried> {
+    let entries: Vec<_> = row.into_iter().collect();
+    crate::failover::report::tests::carried(shard_now(store).owner, &entries)
 }
 
 /// The log's write fails at the clear alone, behind the store's acknowledged commit: the stored record is cleared,

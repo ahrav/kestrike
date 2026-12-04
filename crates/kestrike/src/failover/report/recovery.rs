@@ -3,7 +3,9 @@
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
 
-use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
+use super::{
+    Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+};
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
@@ -143,9 +145,13 @@ impl RecoveryStatus {
         self.fallen_back().filter(|_| behind)
     }
 
-    pub fn acknowledge(&mut self, reported: FellBack) {
-        if let Some((fell_back, acknowledged)) = self.fell_back.as_mut() {
-            *acknowledged |= *fell_back == reported;
+    /// `acknowledge` marks the cold-fallback record as reported when `carried.reported` matches the record for
+    /// `carried.attach` ([`RecoveryStatus::fallen_back_behind`]). A [`Carried`] comes from the seal of a report that
+    /// holds its entry ([`Writer::carried`](super::Writer::carried)), so the mark follows that seal.
+    pub fn acknowledge(&mut self, carried: &Carried) {
+        let reported = self.fallen_back_behind(carried.attach) == Some(carried.reported);
+        if let Some((_, acknowledged)) = self.fell_back.as_mut() {
+            *acknowledged |= reported;
         }
     }
 

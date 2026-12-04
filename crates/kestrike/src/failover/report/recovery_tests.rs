@@ -1015,47 +1015,54 @@ fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an
         "a completed attempt with no acknowledged entry keeps it"
     );
     status.complete();
-    let volume = crate::failover::restart::tests::volume_id();
-    let shard = crate::storage::store_tests::shard();
-    let reporting = VolumeEntry {
-        metadata: Some(Metadata::Open),
-        load_refusal: Some(dropped.refusal),
-        load_cause: Some(dropped.cause),
-        ..VolumeEntry::unobserved(volume, shard)
+    let attach = Target {
+        attempts: tenure.attempts + 1,
+        ..tenure
     };
-    let others = [
-        VolumeEntry::unobserved(volume, shard),
-        VolumeEntry {
-            metadata: Some(Metadata::Unloadable),
-            ..reporting
-        },
-        VolumeEntry {
-            load_refusal: Some(LoadRefusal::StaleWrite),
-            ..reporting
-        },
-        VolumeEntry {
-            load_cause: Some(LoadCause::Saved),
-            ..reporting
-        },
-        VolumeEntry {
-            load_cause: None,
-            ..reporting
-        },
-    ];
-    let mut others = others.into_iter();
-    for held in others.by_ref().take(2) {
-        assert_eq!(held.fell_back(), None, "{held:?}");
+    let reporting = cold_entry(attach, Some(dropped));
+    let unobserved = VolumeEntry {
+        tenure: reporting.tenure,
+        ..VolumeEntry::unobserved(reporting.volume, reporting.shard)
+    };
+    let unloadable = VolumeEntry {
+        metadata: Some(Metadata::Unloadable),
+        ..reporting
+    };
+    let without_cause = VolumeEntry {
+        load_cause: None,
+        ..reporting
+    };
+    for silent in [unobserved, unloadable, without_cause] {
+        assert_eq!(silent.fell_back(), None, "{silent:?}");
     }
-    assert_eq!(others.next_back().and_then(|bare| bare.fell_back()), None);
-    for other in others {
-        let reported = other.fell_back().expect("an open entry with both fields");
+    let another_refusal = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        ..dropped
+    };
+    let another_cause = FellBack {
+        cause: LoadCause::Saved,
+        ..dropped
+    };
+    let at_the_drop = tenure;
+    let foreign = Target {
+        owner: crate::failover::sim::host(u64::MAX),
+        ..attach
+    };
+    let unmatched = [
+        ("another refusal", attach, another_refusal),
+        ("another cause", attach, another_cause),
+        ("an attach at the drop's E", at_the_drop, dropped),
+        ("an attach of another owner", foreign, dropped),
+    ];
+    for (what, attach, reported) in unmatched {
+        let carried = sealed(attach, reported);
         let mut unreported = status;
-        unreported.acknowledge(reported);
+        unreported.acknowledge(&carried);
         unreported.start(RecoveryKind::Restart, 40);
-        assert_eq!(unreported.fallen_back(), Some(dropped), "{other:?}");
+        assert_eq!(unreported.fallen_back(), Some(dropped), "{what}");
     }
     assert_eq!(reporting.fell_back(), Some(dropped));
-    status.acknowledge(dropped);
+    status.acknowledge(&sealed(attach, dropped));
     assert_eq!(
         status.fallen_back(),
         Some(dropped),
@@ -1066,5 +1073,114 @@ fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an
         status.fallen_back(),
         None,
         "the start behind the acknowledgment forgets it"
+    );
+}
+
+fn cold_entry(attach: Target, reported: Option<super::FellBack>) -> VolumeEntry {
+    use crate::failover::report::Metadata;
+    use crate::net::ownership::ActivatedEpoch;
+    let epoch = ActivatedEpoch::new(2 * attach.attempts).unwrap();
+    let volume = crate::failover::restart::tests::volume_id();
+    VolumeEntry {
+        tenure: Some((attach.generation, epoch)),
+        metadata: Some(Metadata::Open),
+        load_refusal: reported.map(|reported| reported.refusal),
+        load_cause: reported.map(|reported| reported.cause),
+        ..VolumeEntry::unobserved(volume, crate::storage::store_tests::shard())
+    }
+}
+
+#[track_caller]
+fn sealed(attach: Target, reported: super::FellBack) -> crate::failover::report::Carried {
+    let entry = cold_entry(attach, Some(reported));
+    let carried = crate::failover::report::tests::carried(attach.owner, &[entry]);
+    assert_eq!(carried.len(), 1, "the sealed report carries the entry");
+    carried[0]
+}
+
+fn drops() -> [Target; 4] {
+    let first = Target {
+        attempts: 2,
+        ..Target::of(&crate::storage::store_tests::record())
+    };
+    [2, 3, 4, 5].map(|attempts| Target { attempts, ..first })
+}
+
+#[test]
+fn an_acknowledgment_marks_only_the_record_its_own_attach_reads() {
+    use super::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let dropped = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    let [first, between, second, behind] = drops();
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(dropped.refusal, dropped.cause, first);
+    assert_eq!(status.fallen_back_behind(between), Some(dropped));
+    let delayed = sealed(between, dropped);
+    status.fell_back(dropped.refusal, dropped.cause, second);
+    assert_eq!(status.fallen_back_behind(between), None);
+    status.acknowledge(&delayed);
+    status.start(RecoveryKind::Restart, 10);
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "the second drop's record stands: no entry behind it was acknowledged"
+    );
+    status.acknowledge(&sealed(behind, dropped));
+    assert_eq!(status.fallen_back(), Some(dropped));
+    status.start(RecoveryKind::Restart, 20);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the start behind the acknowledgment of an entry behind the second drop retires it"
+    );
+}
+
+#[test]
+fn a_later_recorded_drop_replaces_the_cold_fallback_record_and_its_refusing_tenure() {
+    use super::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let earlier = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    let later = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    let [first, between, second, behind] = drops();
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(earlier.refusal, earlier.cause, first);
+    status.fell_back(later.refusal, later.cause, second);
+    assert_eq!(status.fallen_back(), Some(later), "the later pair");
+    assert_eq!(status.fallen_back_behind(behind), Some(later));
+    for attach in [first, between, second] {
+        assert_eq!(status.fallen_back_behind(attach), None, "{attach:?}");
+    }
+
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(earlier.refusal, earlier.cause, first);
+    let delayed = sealed(between, earlier);
+    status.fell_back(earlier.refusal, earlier.cause, second);
+    status.acknowledge(&delayed);
+    status.start(RecoveryKind::Restart, 10);
+    assert_eq!(
+        status.fallen_back(),
+        Some(earlier),
+        "the later record stands through the start behind the earlier attach's acknowledgment"
+    );
+    assert_eq!(
+        status.fallen_back_behind(behind),
+        Some(earlier),
+        "the later eligible entry reports it"
+    );
+    status.acknowledge(&sealed(behind, earlier));
+    status.start(RecoveryKind::Restart, 20);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "its own acknowledgment retires it"
     );
 }
