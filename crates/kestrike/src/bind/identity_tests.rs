@@ -14,14 +14,14 @@ use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, release, ring_info,
+    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, mountinfo, release, ring_info,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::rings::Kernel;
-use super::walk::Node;
+use super::walk::{Directory, Node};
 use crate::exact_child;
 
 #[test]
@@ -371,8 +371,7 @@ fn a_kernel_with_configfs_and_no_configfs_mount_does_not_show_its_entries_absent
             None => fs::remove_file(fixture.host.proc.join("filesystems")).unwrap(),
         }
         if mounted {
-            fixture.file(
-                "proc/self/mounts",
+            fixture.mounts(
                 "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /sys/kernel/config configfs rw 0 0\n",
             );
         }
@@ -410,10 +409,9 @@ fn a_symbol_table_a_mount_covers_does_not_show_the_layout_driver_absent() {
     let checked = |tail: &str| {
         let fixture = Fixture::new(4096);
         fixture.file("proc/kallsyms", "ffffffffa1b2c3d0 T blk_mq_alloc_request\n");
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
+        ));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -1610,7 +1608,7 @@ fn a_heartbeat_region_under_another_configfs_mount_is_in_use() {
     );
     let idle = Fixture::new(4096);
     idle.file("config/cluster/c1/heartbeat/mode", "global\n");
-    idle.file("proc/self/mounts", MOUNTS);
+    idle.mounts(MOUNTS);
     assert_eq!(
         idle.host.check_unused("nvme1n1").map(drop),
         Ok(()),
@@ -1619,7 +1617,7 @@ fn a_heartbeat_region_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     region(&elsewhere, "config");
-    elsewhere.file("proc/self/mounts", MOUNTS);
+    elsewhere.mounts(MOUNTS);
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -2963,10 +2961,7 @@ fn an_nvme_target_export_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     export(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -2977,10 +2972,9 @@ fn an_nvme_target_export_under_another_configfs_mount_is_in_use() {
 #[test]
 fn another_configfs_mount_is_read_as_the_conventional_one() {
     let mounted = |fixture: &Fixture, kind: &str| {
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"
+        ));
     };
     let subsystem = "config/nvmet/subsystems/nqn.2026-11.test:export";
     let fixture = Fixture::new(4096);
@@ -3044,10 +3038,7 @@ fn a_scsi_target_file_backstore_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     backstore(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -3077,10 +3068,7 @@ fn an_nvme_target_passthrough_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     passthrough(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -3095,10 +3083,9 @@ fn an_nvme_target_passthrough_under_another_configfs_mount_is_in_use() {
 fn a_passthrough_listing_under_another_mount_is_read_as_the_conventional_one() {
     let mounted = |fixture: &Fixture, kind: &str| {
         fixture.file("dev/nvme1", "controller 1");
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"
+        ));
     };
     let unlisted = Fixture::new(4096);
     mounted(&unlisted, "configfs");
@@ -3139,10 +3126,7 @@ fn a_usb_gadget_lun_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     lun(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -3158,10 +3142,9 @@ fn a_usb_gadget_lun_under_another_configfs_mount_is_in_use() {
 #[test]
 fn another_configfs_mount_is_read_as_the_conventional_gadget_listing() {
     let mounted = |fixture: &Fixture, kind: &str| {
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"
+        ));
     };
     let function = "config/usb_gadget/g1/functions/mass_storage.usb0";
     let fixture = Fixture::new(4096);
@@ -3365,10 +3348,7 @@ fn admitted_exports(lines: &[(&'static str, &'static str)]) -> Vec<&'static str>
                 format!("{directory}/nvmet/subsystems/nqn.2026-11.test:export/namespaces/1");
             fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
             fixture.file(&format!("{namespace}/enable"), "1\n");
-            fixture.file(
-                "proc/self/mounts",
-                &format!("/dev/nvme0n1p1 / xfs rw 0 0\n{line}\n"),
-            );
+            fixture.mounts(&format!("/dev/nvme0n1p1 / xfs rw 0 0\n{line}\n"));
             let checked = fixture.host.check_unused("nvme1n1").map(drop);
             (checked != Err(IdentityError::InUse("nvme1n1".into()))).then_some(line)
         })
@@ -3662,10 +3642,8 @@ fn an_nvme_target_export_under_a_configfs_mount_at_an_escaped_directory_is_in_us
 #[test]
 fn a_configfs_mount_at_a_malformed_escape_leaves_the_listings_unverifiable() {
     let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /my\\04config configfs rw,relatime 0 0\n",
-    );
+    fixture
+        .mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /my\\04config configfs rw,relatime 0 0\n");
     let checked = fixture.host.check_unused("nvme1n1").map(drop);
     assert!(
         matches!(checked, Err(IdentityError::Unverifiable(_))),
@@ -3684,10 +3662,7 @@ fn a_configfs_mount_at_a_malformed_escape_leaves_the_listings_unverifiable() {
 fn a_configfs_mount_another_mount_covers_is_not_read_as_an_empty_listing() {
     let host = |table: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"),
-        );
+        fixture.mounts(&format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"));
         fixture
     };
     let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
@@ -3740,10 +3715,7 @@ fn a_configfs_mount_another_mount_covers_is_not_read_as_an_empty_listing() {
 fn an_nvme_target_export_under_a_mount_inside_configfs_is_not_read_as_no_export() {
     let host = |table: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"),
-        );
+        fixture.mounts(&format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"));
         fixture
     };
     let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
@@ -4128,10 +4100,9 @@ fn a_ring_inherited_by_a_child_forked_during_the_ring_pass_is_in_use() {
 fn a_sysfs_listing_another_mount_covers_is_not_read_as_an_empty_listing() {
     let checked = |covering: &str, kallsyms: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{covering}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{covering}"
+        ));
         fixture.file("proc/kallsyms", kallsyms);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
@@ -4174,10 +4145,9 @@ fn an_rnbd_export_listing_a_mount_hides_behind_the_class_link_is_not_read_as_emp
             fixture.root.join("sys/class/rnbd-server/ctl"),
         )
         .unwrap();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"
+        ));
         fixture
     };
     let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
@@ -4211,8 +4181,7 @@ fn an_rnbd_export_listing_a_mount_hides_behind_the_class_link_is_not_read_as_emp
 #[test]
 fn a_sysfs_bind_mount_over_the_rnbd_class_is_not_read_as_no_export() {
     let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/mounts",
+    fixture.mounts(
         "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
          sysfs /sys/class/rnbd-server sysfs rw 0 0\n",
     );
@@ -4228,10 +4197,9 @@ fn a_sysfs_bind_mount_over_the_rnbd_class_is_not_read_as_no_export() {
 fn a_mount_that_does_not_cover_a_sysfs_listing_leaves_the_namespace_unused() {
     let checked = |later: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{later}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{later}"
+        ));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     for later in [
@@ -5464,7 +5432,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         fixture
     };
     let fixture = host();
-    fixture.file("proc/self/mounts", STOCK);
+    fixture.mounts(STOCK);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Ok(()),
@@ -5492,10 +5460,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
     let mut read = Vec::new();
     for (covered, label) in rows {
         let fixture = host();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("{STOCK}tmpfs {covered} tmpfs rw 0 0\n"),
-        );
+        fixture.mounts(&format!("{STOCK}tmpfs {covered} tmpfs rw 0 0\n"));
         let checked = fixture.host.check_unused("nvme1n1").map(drop);
         if checked != Err(IdentityError::Unverifiable(label)) {
             read.push((covered, checked));
@@ -5518,7 +5483,7 @@ fn checked_with_cover(configure: fn(&Fixture), covered: &str) -> [Result<(), Ide
             fs::create_dir_all(&directory).unwrap();
             mounts.push_str(&format!("tmpfs /{covered} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     })
 }
@@ -5572,12 +5537,9 @@ fn a_legacy_gadget_lun_under_a_mount_below_class_udc_is_not_read_as_no_lun() {
     }
     let fixture = Fixture::new(4096);
     fixture.file(&format!("{LUN}/file"), "");
-    fixture.file(
-        "proc/self/mounts",
-        &format!(
-            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /{LUN}/file tmpfs rw 0 0\n"
-        ),
-    );
+    fixture.mounts(&format!(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /{LUN}/file tmpfs rw 0 0\n"
+    ));
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         unverifiable,
@@ -5598,10 +5560,9 @@ fn a_mount_that_does_not_cover_class_udc_leaves_the_lun_listing_read() {
         for backing in [true, false] {
             let fixture = Fixture::new(4096);
             fixture.file(lun, if backing { "/dev/nvme1n1\n" } else { "\n" });
-            fixture.file(
-                "proc/self/mounts",
-                &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{tail}"),
-            );
+            fixture.mounts(&format!(
+                "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{tail}"
+            ));
             let expected = if backing {
                 Err(IdentityError::InUse("nvme1n1".into()))
             } else {
@@ -5653,7 +5614,7 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
         if let Some(at) = listed {
             mounts.push_str(&format!("tmpfs {at} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     for ring in [false, true] {
@@ -5694,8 +5655,7 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
 #[test]
 fn a_mount_inside_proc_outside_every_process_directory_admits_an_unused_namespace() {
     let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/mounts",
+    fixture.mounts(
         "proc /proc proc rw 0 0\nbinfmt_misc /proc/sys/fs/binfmt_misc binfmt_misc rw 0 0\n",
     );
     assert_eq!(fixture.host.check_unused("nvme1n1").map(drop), Ok(()));
@@ -5720,7 +5680,7 @@ fn a_generic_node_under_a_covered_controller_directory_is_not_read_as_unregister
             fs::create_dir_all(&directory).unwrap();
             mounts.push_str("tmpfs /sys/class/nvme/nvme1 tmpfs rw 0 0\n");
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -5765,7 +5725,7 @@ fn a_generic_node_hidden_behind_the_class_link_is_not_read_as_unregistered() {
             fs::remove_dir_all(&directory).unwrap();
             fs::create_dir_all(&directory).unwrap();
         }
-        fixture.file("proc/self/mounts", &format!("{SYSFS}{mount}"));
+        fixture.mounts(&format!("{SYSFS}{mount}"));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -6040,7 +6000,7 @@ fn checked_with_covered_loop(covered: &str) -> [Result<(), IdentityError>; 2] {
             fs::create_dir_all(&directory).unwrap();
             mounts.push_str(&format!("tmpfs /{covered} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     })
 }
@@ -6078,7 +6038,7 @@ fn a_loop_device_a_mount_over_the_block_listing_hides_is_not_read_as_absent() {
             }
             mounts.push_str(&format!("tmpfs /{cover} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     let in_use = Err(IdentityError::InUse("nvme1n1".into()));
@@ -6116,7 +6076,7 @@ fn a_loop_device_covered_at_or_above_its_link_target_is_not_read_as_unconfigured
         )
         .unwrap();
         let table = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
-        fixture.file("proc/self/mounts", table);
+        fixture.mounts(table);
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Err(IdentityError::InUse("nvme1n1".into())),
@@ -6125,10 +6085,7 @@ fn a_loop_device_covered_at_or_above_its_link_target_is_not_read_as_unconfigured
         let directory = fixture.root.join(covered);
         fs::remove_dir_all(&directory).unwrap();
         fs::create_dir_all(&directory).unwrap();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("{table}tmpfs /{covered} tmpfs rw 0 0\n"),
-        );
+        fixture.mounts(&format!("{table}tmpfs /{covered} tmpfs rw 0 0\n"));
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Err(IdentityError::Unverifiable("loops")),
@@ -6150,10 +6107,9 @@ fn an_unconfigured_loop_device_no_mount_covers_leaves_the_namespace_unused() {
     ] {
         let fixture = Fixture::new(4096);
         fs::create_dir_all(fixture.root.join("sys/block/loop0/loop")).unwrap();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{extra}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{extra}"
+        ));
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Ok(()),
@@ -6174,9 +6130,7 @@ fn an_unconfigured_linked_loop_device_beside_a_covered_directory_leaves_the_name
         fixture.root.join("sys/block/loop0"),
     )
     .unwrap();
-    fixture.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/devices/virtual/block/loop1 tmpfs rw 0 0\n",
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/devices/virtual/block/loop1 tmpfs rw 0 0\n",
     );
     assert_eq!(fixture.host.check_unused("nvme1n1").map(drop), Ok(()));
 }
@@ -6802,10 +6756,9 @@ fn host(class: Option<&str>, device: Option<&str>, mounted: &str) -> Fixture {
     if let Some(class) = class {
         symlink(class, fixture.root.join("sys/class/rnbd-server/ctl")).unwrap();
     }
-    fixture.file(
-        "proc/self/mounts",
-        &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"),
-    );
+    fixture.mounts(&format!(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"
+    ));
     fixture
 }
 
@@ -6891,7 +6844,7 @@ fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
         (format!("{own}{cover}"), true),
         (format!("{cover}{own}"), false),
     ] {
-        fixture.file("proc/self/mounts", &table);
+        fixture.mounts(&table);
         assert_eq!(refused(&fixture, entry), expected, "{table:?}");
         assert!(!refused(&fixture, "example/result"));
     }
@@ -6998,7 +6951,7 @@ fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
             "proc/sys/kernel/random/boot_id",
             (None, None, table.clone(), true),
         ),
-        ("proc/self/mounts", (ids.clone(), None, None, true)),
+        ("proc/self/mountinfo", (ids.clone(), None, None, true)),
         (
             "proc/self/status",
             (ids.clone(), ids.clone(), table.clone(), false),
@@ -7054,7 +7007,7 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     let table = fixture.host.mount_table().unwrap();
     let mounts = fs::OpenOptions::new()
         .write(true)
-        .open(fixture.host.proc.join("self/mounts"))
+        .open(fixture.host.proc.join("self/mountinfo"))
         .unwrap();
     mounts.set_len(super::host::MOUNT_TABLE_BYTES).unwrap();
     let fits = fixture.host.mount_table().unwrap();
@@ -7086,7 +7039,7 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         cut,
         Err("the mount table exceeds 67108864 bytes".to_owned())
     );
-    fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
+    fs::remove_file(fixture.host.proc.join("self/mountinfo")).unwrap();
     let absent = fixture
         .host
         .mount_table()
@@ -7212,7 +7165,7 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
             .collect::<Vec<_>>()
     };
 
-    fixture.file("proc/self/mounts", rows);
+    fixture.mounts(rows);
     let plain = verdicts();
     assert_eq!(plain, [true, true, true, false, false]);
     assert!(
@@ -7220,21 +7173,25 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
         "premise: with no mount over them both entries are the kernel's own"
     );
 
-    let mut table = rows.as_bytes().to_vec();
-    table.extend_from_slice(b"tmpfs /sys/class/net/eth\xff tmpfs rw 0 0\n");
-    table.extend_from_slice(b"proc /mnt/p\xff proc rw 0 0\n");
+    let records = mountinfo(rows, "/");
+    let mut table = records.as_bytes().to_vec();
+    table.extend_from_slice(b"30 1 0:30 / /sys/class/net/eth\xff rw - tmpfs tmpfs rw\n");
+    table.extend_from_slice(b"31 1 0:31 / /mnt/p\xff rw - proc proc rw\n");
     assert!(std::str::from_utf8(&table).is_err());
-    fs::write(host.proc.join("self/mounts"), &table).unwrap();
+    fs::write(host.proc.join("self/mountinfo"), &table).unwrap();
     let mounts = host.mount_table().unwrap();
     let mut kept = mounts.lines();
-    for row in rows.lines() {
+    for row in records.lines() {
         assert_eq!(kept.next(), Some(row));
     }
     assert_eq!(
         kept.next(),
-        Some("tmpfs /sys/class/net/eth\\377 tmpfs rw 0 0")
+        Some("30 1 0:30 / /sys/class/net/eth\\377 rw - tmpfs tmpfs rw")
     );
-    assert_eq!(kept.next(), Some("proc /mnt/p\\377 proc rw 0 0"));
+    assert_eq!(
+        kept.next(),
+        Some("31 1 0:31 / /mnt/p\\377 rw - proc proc rw")
+    );
     assert_eq!(kept.next(), None);
     assert_eq!(verdicts(), plain);
     assert!(
@@ -7262,19 +7219,15 @@ fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
         "premise: the stock fixture resolves"
     );
-    fixture.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs /sys/fs/x tmpfs rw 0 0\n",
-    );
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs /sys/fs/x tmpfs rw 0 0\n");
     assert!(
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
         "premise: a mount beside the listing leaves it read"
     );
     for cover in ["/sys/class/nvme", "/sys/class"] {
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
+        ));
         assert_eq!(
             fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
             Err(IdentityError::Unverifiable("controllers")),
@@ -7304,16 +7257,136 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
         Err(IdentityError::NotFound)
     );
     for cover in ["/sys/class/nvme", "/sys/class"] {
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
+        ));
         assert_eq!(
             fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
             Err(IdentityError::Unverifiable("controllers")),
             "an absent listing under a mount at {cover}"
         );
     }
+    let rooted = |root: &str| {
+        fixture.rooted_mounts(&[
+            ("/dev/nvme0n1p1 / xfs rw 0 0\n", "/"),
+            ("sysfs /sys sysfs rw 0 0\n", root),
+        ]);
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    assert_eq!(rooted("/"), Err(IdentityError::NotFound), "premise");
+    for root in ["/devices", "/class", "/class\\040x"] {
+        assert_eq!(
+            rooted(root),
+            Err(IdentityError::Unverifiable("controllers")),
+            "an absent listing under a sysfs subtree {root} at the base"
+        );
+    }
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "an absent listing with no sysfs at the base"
+    );
+
+    let listed = Fixture::new(4096);
+    let unmatched = DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb");
+    assert_eq!(
+        listed.host.resolve(&unmatched),
+        Err(IdentityError::NotFound),
+        "a clean end with no match under a whole sysfs"
+    );
+    listed.mounts("/dev/nvme0n1p1 / xfs rw 0 0\n");
+    assert_eq!(
+        listed.host.resolve(&unmatched),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a clean end with no match and no sysfs at the base"
+    );
+    assert!(
+        listed.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "a found answer with no sysfs at the base keeps today's rule"
+    );
+}
+
+/// In `mountinfo`, ` - ` ends the optional fields. If a record lacks the separator, `resolve` and `check_unused`
+/// return `Unverifiable("mounts")`, but `mount_table` returns the raw text.
+#[test]
+fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let table = |sysfs: &str| {
+        let root = "20 1 259:1 / / rw,relatime shared:1 - xfs /dev/nvme0n1p1 rw\n";
+        fixture.file("proc/self/mountinfo", &format!("{root}{sysfs}"));
+    };
+    table("21 20 0:25 / /sys rw shared:2 master:7 propagate_from:3 - sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs behind three optional fields"
+    );
+    table("21 20 0:25 / /sys rw sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a record with no separator"
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("mounts"))
+    );
+    assert!(
+        fixture
+            .host
+            .mount_table()
+            .unwrap()
+            .ends_with("/sys rw sysfs sysfs rw")
+    );
+}
+
+/// When sysfs, proc, or debugfs mounts a subtree at its usual base, `kernel_text` treats entries beneath that base
+/// as covered. A mount rooted at `/` preserves their visibility.
+#[test]
+fn a_subtree_of_the_base_s_own_file_system_at_the_base_covers_it_for_every_reader() {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    let host = &fixture.host;
+    let entries = [
+        ("sysfs /sys sysfs", host.sys.join("kernel/uevent_seqnum")),
+        ("proc /proc proc", host.proc.join("uptime")),
+        (
+            "debugfs /sys/kernel/debug debugfs",
+            host.sys.join("kernel/debug/state"),
+        ),
+    ];
+    for (mount, entry) in &entries {
+        for (root, shown) in [("/", true), ("/kernel", false)] {
+            fixture.rooted_mounts(&[
+                (
+                    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n",
+                    "/",
+                ),
+                (&format!("{mount} rw 0 0\n"), root),
+            ]);
+            let read = host.kernel_text(entry);
+            assert_eq!(read.is_some(), shown, "{mount} with root {root}: {read:?}");
+        }
+    }
+}
+
+/// The path of a listing whose directory moves away, or whose place another directory takes, no longer names the
+/// directory that was opened.
+#[test]
+fn a_listing_s_path_names_the_opened_directory_until_it_moves() {
+    let fixture = Fixture::new(4096);
+    let listing = fixture.host.sys.join("class/nvme");
+    let path = std::ffi::CString::new(listing.as_os_str().as_bytes()).unwrap();
+    let opened = Directory::open(libc::AT_FDCWD, &path).unwrap();
+    let at_open = opened.stat_of(c".").unwrap();
+    assert!(Host::names_opened(&listing, &at_open), "premise");
+    let away = fixture.host.sys.join("class/nvme-away");
+    fs::rename(&listing, &away).unwrap();
+    assert!(!Host::names_opened(&listing, &at_open), "a moved listing");
+    fs::create_dir(&listing).unwrap();
+    assert!(!Host::names_opened(&listing, &at_open), "another directory");
 }
 
 /// The scan answers a match or not found only behind a read of every entry: an entry that fails to read, behind a

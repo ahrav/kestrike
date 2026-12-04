@@ -57,6 +57,24 @@ pub(super) fn rename_listed(listing: &Path, from: &str, to: &str) {
     fs::write(listing, renamed).unwrap();
 }
 
+/// `mountinfo` reads the first four space-separated fields of each `table`
+/// line as `source directory type options` and ignores trailing fields.
+/// Each line yields one `self/mountinfo` record with root `root` and mount
+/// ID 20 plus the zero-based line index. The record uses `options` on both
+/// sides of `-`, defaulting to `rw` when the options field is empty or
+/// missing.
+pub(crate) fn mountinfo(table: &str, root: &str) -> String {
+    let record = |(number, line): (usize, &str)| {
+        let mut fields = line.split(' ');
+        let mut field = || fields.next().unwrap_or_default();
+        let (source, at, kind, options) = (field(), field(), field(), field());
+        let options = if options.is_empty() { "rw" } else { options };
+        let id = number + 20;
+        format!("{id} 1 0:{id} {root} {at} {options} - {kind} {source} {options}\n")
+    };
+    table.lines().enumerate().map(record).collect()
+}
+
 pub(super) const RELEASE: &str = "6.1.0-wc";
 pub(super) const SRCVERSION: &str = "4C1D2E3F4A5B6C7D8E9F0A1";
 const MODULE: &str = "/lib/modules/6.1.0-wc/extra/vfio-pci.ko";
@@ -209,7 +227,7 @@ impl Fixture {
             &format!("{INSTANCE}\n"),
         );
         fixture.file("proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
-        fixture.file("proc/self/mounts", "/dev/nvme0n1p1 / xfs rw 0 0\n");
+        fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
@@ -334,6 +352,24 @@ impl Fixture {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// `mounts` accepts the same table format as [`mountinfo`] and writes
+    /// the records to the fixture's `proc/self/mountinfo` with `/` as each
+    /// mount root.
+    pub(super) fn mounts(&self, table: &str) {
+        self.rooted_mounts(&[(table, "/")]);
+    }
+
+    /// `rooted_mounts` writes the fixture's `proc/self/mountinfo` from
+    /// `parts` in their order, each table's lines as records whose root is
+    /// the part's root.
+    pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
+        let records: String = parts
+            .iter()
+            .map(|&(table, root)| mountinfo(table, root))
+            .collect();
+        self.file("proc/self/mountinfo", &records);
     }
 
     /// Loop device `name` configured over the file at absolute host path

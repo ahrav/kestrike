@@ -2297,7 +2297,7 @@ impl Directory {
 
     /// The status the kernel reports for `path` relative to this directory,
     /// or the error when it cannot be read.
-    fn stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
+    pub(super) fn stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `path` is NUL-terminated and `stat` is writable for one `stat` record.
         let result =

@@ -34,7 +34,7 @@ fn a_network_entry_a_mount_covers_is_no_evidence_of_the_eni() {
     let read = |cover: Option<&str>, resolution: bool| {
         let fixture = Fixture::new(512);
         let tail = cover.map_or(String::new(), |at| format!("tmpfs {at} tmpfs rw 0 0\n"));
-        fixture.file("proc/self/mounts", &format!("{STOCK}{tail}"));
+        fixture.mounts(&format!("{STOCK}{tail}"));
         if resolution {
             (fixture.host)
                 .resolve_eni(&FakeMetadata::new(), ENI)

@@ -456,12 +456,12 @@ impl Host {
     /// mount point holds a malformed escape.
     pub(crate) fn proc_mounts(&self) -> io::Result<Vec<PathBuf>> {
         let mut mounts = Vec::new();
-        for line in self.mount_table()?.lines() {
-            let mut fields = line.split(' ').skip(1);
-            let (Some(at), Some("proc")) = (fields.next(), fields.next()) else {
+        for record in super::identity::records(&self.mount_table()?) {
+            let record = record.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            if record.kind != "proc" {
                 continue;
-            };
-            let at = super::identity::unescaped(at)
+            }
+            let at = super::identity::unescaped(record.at)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
             mounts.push(self.under_root(&at));
         }
