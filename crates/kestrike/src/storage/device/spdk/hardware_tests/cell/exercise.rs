@@ -433,10 +433,15 @@ fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Opti
 
 /// `end_status` accepts only the three lines `end_record` and `pending_end_record` write for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error. The pending clean text reads as status 1.
 pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
+    Ok(ending(dir, ordinal, base)?.map(|(status, _)| status))
+}
+
+/// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1.
+pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
     let read = [
-        (end_record(base, ordinal, Ended::Clean), 0),
-        (end_record(base, ordinal, Ended::Failed), 1),
-        (pending_end_record(base, ordinal), 1),
+        (end_record(base, ordinal, Ended::Clean), (0, true)),
+        (end_record(base, ordinal, Ended::Failed), (1, false)),
+        (pending_end_record(base, ordinal), (1, true)),
     ];
     one_of(dir, &record_name("end", ordinal), &read)
 }
@@ -541,13 +546,14 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
             let name = record_name(kind, before);
             return Err(format!("{name} stands with no tenure record of its start"));
         }
-        let ended = end_status(dir, before, base)?;
+        let (ended, claimed) = ending(dir, before, base)?
+            .map_or((None, false), |(status, claimed)| (Some(status), claimed));
         let entered = match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => false,
             Some(_) => return Ok(ended == Some(0)),
             None => tenured,
         };
-        if ended == Some(0) {
+        if claimed {
             let name = record_name("end", before);
             return Err(format!(
                 "{name} reads a clean stop of a start with no accepted open"

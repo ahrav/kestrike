@@ -167,6 +167,20 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         let read = stop_exit(dir, &base, false).map_err(drop);
         assert_eq!(read, exit, "no open record: {text}");
     }
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Refused)),
+    );
+    for (text, exit) in [
+        (end_record(&base, 1, Ended::Failed), Ok(1)),
+        (pending_end_record(&base, 1), Err(())),
+    ] {
+        publish(dir, "end", 1, &text);
+        let read = stop_exit(dir, &base, false).map_err(drop);
+        assert_eq!(read, exit, "a refused open: {text}");
+    }
 }
 
 #[test]

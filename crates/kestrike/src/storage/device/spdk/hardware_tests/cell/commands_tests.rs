@@ -4120,6 +4120,29 @@ fn check_over_a_refused_open_beside_a_clean_end_record_exits_1_and_creates_no_le
 }
 
 #[test]
+fn check_over_a_refused_open_beside_a_pending_clean_end_record_exits_1_and_creates_no_ledger() {
+    let cell = Cell::new(Opened::Refused);
+    let pending = pending_end_record(&cell.exercise.base, 1);
+    state::publish(cell.dir(), &record_name("end", 1), pending.as_bytes()).unwrap();
+    let listening = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("check connected behind a pending clean end record")
+    };
+    let before = tree(cell.dir());
+    let mut out = Vec::new();
+    let exit = checked(
+        &cell.exercise,
+        &seen("b1", true),
+        (listening, connect),
+        &mut || Some(3_000_000),
+        &mut out,
+    );
+    assert_eq!((exit, out.len()), (1, 0));
+    assert!(!cell.dir().join(LEDGER).exists());
+    assert_eq!(tree(cell.dir()), before);
+}
+
+#[test]
 fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
     let first = include_str!("fixtures/workload.json");
     let second = first

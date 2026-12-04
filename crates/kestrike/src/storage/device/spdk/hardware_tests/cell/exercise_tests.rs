@@ -3744,6 +3744,18 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
             .is_err_and(|error| error.contains(unopened)),
         "a clean end record beside no open record: {no_open:?}"
     );
+    let pending = |ordinal| {
+        let text = super::exercise::pending_end_record(base, ordinal);
+        cycle.publish("end", ordinal, &text);
+    };
+    pending(1);
+    let no_open = read();
+    assert!(
+        no_open
+            .as_ref()
+            .is_err_and(|error| error.contains(unopened)),
+        "a pending clean end record beside no open record: {no_open:?}"
+    );
     ended(1, Ended::Failed);
 
     let accepted = super::owner::OpenRecord {
@@ -3767,6 +3779,14 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
             .as_ref()
             .is_err_and(|error| error.contains(unopened)),
         "a clean end record beside a refused open: {refused_open:?}"
+    );
+    pending(3);
+    let refused_open = read();
+    assert!(
+        refused_open
+            .as_ref()
+            .is_err_and(|error| error.contains(unopened)),
+        "a pending clean end record beside a refused open: {refused_open:?}"
     );
     ended(3, Ended::Failed);
 

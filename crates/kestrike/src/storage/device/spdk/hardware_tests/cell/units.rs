@@ -7,9 +7,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use super::exercise::{
-    end_status, entered, last_start, opening, ordinals, pending_end_record, record_name, started,
-};
+use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
@@ -779,13 +777,12 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     }
     if last > 0 {
         started(dir, last, base)?;
-        let ended = end_status(dir, last, base)?;
-        let claimed = state::read(dir, &record_name("end", last)).ok().flatten()
-            == Some(pending_end_record(base, last));
-        if ended == Some(0) || claimed {
+        let (ended, claimed) = ending(dir, last, base)?
+            .map_or((None, false), |(status, claimed)| (Some(status), claimed));
+        if claimed {
             let (open, _) =
                 opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
-            if ended == Some(0) && open.open == Opened::Refused {
+            if open.open == Opened::Refused {
                 return Err("a clean end record stands beside a refused open".to_owned());
             }
         }

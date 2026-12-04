@@ -2112,8 +2112,8 @@ pub(crate) fn checked<C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let ended = end_status(dir, last, base);
-    if opening.open == Opened::Refused && matches!(ended, Ok(Some(0))) {
+    let ended = super::exercise::ending(dir, last, base);
+    if opening.open == Opened::Refused && matches!(ended, Ok(Some((_, true)))) {
         return failed("a clean end record stands beside a refused open");
     }
     let peered = peer.as_ref().map(beside);
@@ -2136,7 +2136,7 @@ pub(crate) fn checked<C: Call>(
     let ended = match ended {
         Err(error) => return failed(&error),
         Ok(None) => Ok(()),
-        Ok(Some(status)) => Err(format!(
+        Ok(Some((status, _))) => Err(format!(
             "the owner of start {last} has ended with status {status}"
         )),
     };
