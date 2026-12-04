@@ -1073,7 +1073,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend(held_kind);
         keys.extend([
             "listed=\"$(cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \\",
-            r#"  | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)"#,
+            "  | ROOT=\" ($(pwd -P)/\" LC_ALL=C awk '{ at = index($0, ENVIRON[\"ROOT\"]); if (at)",
             "      $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON[\"ROOT\"])); print }' \\",
             "  | sed -e 's/ (\\*)$//' -e 's/ *$//' | LC_ALL=C sort -u)\"",
             r#"whole="$(sha256sum <<<"$listed")""#,
