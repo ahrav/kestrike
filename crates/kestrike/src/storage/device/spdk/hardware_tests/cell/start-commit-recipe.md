@@ -81,6 +81,7 @@ overlay=("$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" "$measure/worklo
 probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
 root="$(pwd -P)"
 tree="${root%/*}/kestrike-start"
+export CARGO_TARGET_DIR="$tree/target" CARGO_BUILD_BUILD_DIR="$tree/target"
 built() {
   awk '{ print > "/dev/stderr" }
     /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
@@ -232,6 +233,7 @@ reads() {
   for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
 root="$(pwd -P)"
+export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target"
 clean "$root"
 cp "$kind/Cargo.lock" Cargo.lock
 cargo metadata --format-version 1 > /dev/null
@@ -281,7 +283,11 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 
 - Each block first ends where `KESTRIKE_MEASURE_INSTALL_RUN` stands in its environment, set or empty, so every
   ordinary build of the block is made with the variable unset. It then sets Cargo's color, quiet and verbose
-  settings, so the line that names an executable reads alike under the caller's environment and configuration.
+  settings, so the line that names an executable reads alike under the caller's environment and configuration,
+  and Cargo's target and build directories to `target` under the tree it builds, which Git ignores, whatever
+  the caller's environment and configuration name. Two trees therefore share no Cargo output: Cargo calls a
+  unit fresh by its sources' modification times, so in a directory that another tree's build filled, a tree
+  whose files are older than that build takes the other tree's executable for its own.
 - Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
   the binder's included, and ahead of the copy's rename, so no Cargo command stands behind the second read.
   A later build ends at either read where its checkout, read by its path, reads another `HEAD` than the commit
@@ -292,9 +298,7 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   path, fails the same read, or where the start tree reads another `HEAD` than the start commit or fails the
   checks of the overlay, which a later entry gives, run again with ignored files apart. A second read
   that ends a block removes the staged files, so it puts no file under a copy's final name, and an earlier
-  copy of that name stays as it stood. Cargo's target directory stands outside the checkout or under a path
-  Git ignores, as the default `target/` does: a target directory that the status lists ends the block's own
-  second read and a later run's first.
+  copy of that name stays as it stood.
 - The two reads have a limit. In a later build the checkout read the captured commit with a clean status at
   both reads. In the first block the checkout the block started in read its commit clean at both reads, and
   the start tree read the start commit with exactly the prescribed overlay at its own two reads, ahead of the
