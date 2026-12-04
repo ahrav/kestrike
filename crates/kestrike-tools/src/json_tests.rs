@@ -2,12 +2,15 @@
 //! the input holds. The reader and [`Integer`] hold an integer of at most 4,300 digits, the length up to which
 //! Python converts an integer to and from text by default; a longer integer token is refused.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::heap::{asked, limited};
 use crate::json::{
-    INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, UniqueError, Value, dump,
+    INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, Unfit, UniqueError, Value, dump,
     indented, indented_by_nonfinite, indented_in_order, indented_in_order_by, indented_unescaped,
     line, line_sorted, member_spans, parse, parse_members, parse_unique, text, text_sorted,
+    try_indented_by_nonfinite, try_indented_in_order_by, try_parse, try_parse_unique,
 };
 
 fn round_trip(text: &str) -> String {
@@ -1327,4 +1330,383 @@ fn member_spans_counts_a_member_s_depth_from_its_value() {
     let refused =
         member_spans(&deep(MAX_DEPTH + 1), 0).map_err(|error| (error.reason(), error.offset()));
     assert_eq!(refused, Err((crate::json::DEPTH_REASON, 6 + MAX_DEPTH)));
+}
+
+const LIMIT: usize = 64 << 10;
+
+fn zeros(count: usize) -> String {
+    format!("[{}]", vec!["0"; count].join(","))
+}
+
+fn keyed(count: usize) -> String {
+    let members: Vec<String> = (0..count).map(|at| format!("\"k{at}\":null")).collect();
+    format!("{{{}}}", members.join(","))
+}
+
+#[test]
+fn the_reader_returns_a_refused_reservation_of_a_container() {
+    type Read = fn(&str) -> Result<bool, Unfit>;
+    let kept: Read = |text| try_parse(text).map(|read| read.is_ok());
+    let unique: Read = |text| try_parse_unique(text).map(|read| read.is_ok());
+    let (member, place) = (size_of::<(Text, Value)>(), size_of::<(Text, usize)>());
+    let open = size_of::<crate::json::Open>();
+    let rows: [(&str, usize, String, String, Read, usize); 6] = [
+        (
+            "the items of an array",
+            LIMIT,
+            zeros(100_000),
+            zeros(1_000),
+            kept,
+            size_of::<Value>(),
+        ),
+        (
+            "the members of an object",
+            48 << 10,
+            keyed(20_000),
+            keyed(400),
+            kept,
+            member,
+        ),
+        (
+            "the index of an object's keys",
+            LIMIT,
+            keyed(20_000),
+            keyed(400),
+            kept,
+            place,
+        ),
+        (
+            "the members of an object read once each",
+            LIMIT,
+            keyed(20_000),
+            keyed(400),
+            unique,
+            member,
+        ),
+        (
+            "the open arrays",
+            LIMIT,
+            nested(Shape::Arrays, 900, "0"),
+            nested(Shape::Arrays, 200, "0"),
+            kept,
+            open,
+        ),
+        (
+            "the open objects",
+            LIMIT,
+            nested(Shape::Objects, 900, "0"),
+            nested(Shape::Objects, 200, "0"),
+            unique,
+            open,
+        ),
+    ];
+    for (name, limit, text, smaller, read, bytes) in rows {
+        let fitting = limited(limit, || read(&smaller));
+        assert_eq!(fitting, Ok(true), "{name}, a smaller one under the limit");
+        let refused = limited(limit, || read(&text));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(bytes), "{name}");
+        assert_eq!(read(&text), Ok(true), "{name}, with the limit lifted");
+    }
+}
+
+/// The test sets the limit one byte below the table's single allocation request for [`INDEXED`]
+/// keys. `asked(table)` measures that request in bytes outside the limit.
+#[test]
+fn the_first_index_of_an_objects_keys_reports_the_room_of_every_member() {
+    let table = || HashMap::<Text, usize>::new().try_reserve(INDEXED).is_ok();
+    let (reserved, request) = asked(table);
+    assert!(reserved, "a table of {INDEXED} keys");
+    assert_eq!(
+        (limited(request, table), limited(request - 1, table)),
+        (true, false),
+        "the table asks once, for {request} bytes"
+    );
+    let limit = request - 1;
+    let text = keyed(INDEXED + 1);
+    let refused = limited(limit, || try_parse(&text).map(|read| read.is_ok()));
+    let index = INDEXED * size_of::<(Text, usize)>();
+    assert_eq!(refused.map_err(Unfit::bytes), Err(index));
+    let under = limited(limit, || {
+        try_parse(&keyed(INDEXED)).map(|read| read.is_ok())
+    });
+    assert_eq!(under, Ok(true), "an object of no index fits");
+    assert_eq!(try_parse(&text).map(|read| read.is_ok()), Ok(true));
+}
+
+#[test]
+fn a_repeated_key_of_a_full_index_takes_its_value_and_a_new_key_needs_room() {
+    let mut probe: HashMap<usize, usize> = HashMap::new();
+    probe.try_reserve(INDEXED).expect("a small table");
+    let mut full = 0;
+    for key in 0..1000 {
+        if probe.len() == probe.capacity() {
+            full = probe.len();
+            probe.try_reserve(1).expect("a small table");
+        }
+        probe.insert(key, key);
+    }
+    assert_eq!(
+        full, 896,
+        "the count of keys that fills a table of 1,024 buckets"
+    );
+    let members: Vec<String> = (0..full).map(|at| format!("\"k{at}\":null")).collect();
+    let with = |last: &str| format!("{{{},{last}}}", members.join(","));
+    let (repeated, added) = (with("\"k0\":1"), with("\"new\":1"));
+    let (held, grown) = (
+        1024 * size_of::<(Text, Value)>(),
+        2048 * size_of::<(Text, usize)>(),
+    );
+    assert!(
+        held < grown,
+        "the members' list is smaller than the grown index"
+    );
+    let limit = held.midpoint(grown);
+    let read = limited(limit, || try_parse(&repeated));
+    let Ok(Ok(Value::Object(object))) = read else {
+        panic!("the repeated key needs no room: {read:?}");
+    };
+    assert_eq!(object.len(), full);
+    let first = object.iter().next().expect("a first member");
+    assert_eq!(
+        *first,
+        (Text::from("k0"), Value::Integer(Integer::from(1_u64)))
+    );
+    let refused = limited(limit, || try_parse(&added).map(|read| read.is_ok()));
+    let place = size_of::<(Text, usize)>();
+    assert_eq!(refused.map_err(Unfit::bytes), Err(place), "a new key");
+    assert_eq!(try_parse(&added).map(|read| read.is_ok()), Ok(true));
+}
+
+#[test]
+fn an_escape_reserves_the_bytes_of_its_code_point() {
+    for (escape, code, width) in [
+        ("\\n", 0xa, 1),
+        ("\\u00e9", 0xe9, 2),
+        ("\\ud800", 0xd800, 3),
+        ("\\ud83d\\ude00", 0x1_f600, 4),
+    ] {
+        let fitting = LIMIT / width;
+        let read = |count: usize| {
+            let text = format!("\"{}\"", escape.repeat(count));
+            limited(LIMIT, || try_parse(&text))
+        };
+        let codes = std::iter::repeat_n(code, fitting);
+        let expected = Text::from_code_points(codes).expect("code points");
+        assert_eq!(expected.as_bytes().len(), fitting * width, "{escape}");
+        assert_eq!(
+            read(fitting),
+            Ok(Ok(Value::String(expected))),
+            "{escape}: a text at the limit"
+        );
+        let past = (LIMIT + 1).div_ceil(width);
+        let refused = read(past).map(|read| read.is_ok());
+        assert_eq!(refused.map_err(Unfit::bytes), Err(width), "{escape}");
+    }
+}
+
+#[test]
+fn a_written_escape_reserves_the_bytes_of_its_form() {
+    let tabs = |count: usize| Value::String(Text::from("\t".repeat(count)));
+    let at_limit = tabs(LIMIT / 2 - 1);
+    let written = limited(LIMIT, || try_indented_by_nonfinite(&at_limit, 1));
+    let expected = format!("\"{}\"", "\\t".repeat(LIMIT / 2 - 1));
+    assert_eq!(expected.len(), LIMIT);
+    assert_eq!(written, Ok(expected));
+    let past = tabs(LIMIT / 2);
+    let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
+    assert_eq!(refused.map_err(Unfit::bytes), Err(2), "a short escape");
+    for (name, code, form) in [
+        ("an escape of four digits", "\u{1}", "\\u0001"),
+        ("a pair of two escapes", "\u{1f600}", "\\ud83d\\ude00"),
+    ] {
+        let width = form.len();
+        let repeated = |count: usize| Value::String(Text::from(code.repeat(count)));
+        let count = (LIMIT - 2) / width;
+        let (fitting, past) = (repeated(count), repeated(count + 1));
+        let written = limited(LIMIT, || try_indented_by_nonfinite(&fitting, 1));
+        let expected = format!("\"{}\"", form.repeat(count));
+        assert_eq!(written, Ok(expected), "{name}");
+        let refused = limited(LIMIT, || try_indented_by_nonfinite(&past, 1));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(width), "{name}");
+    }
+}
+
+/// Each token of `folded` exceeds 64 bytes to exercise the reader's folded-text reservation. The
+/// reader folds the 65-byte token `over` to `1.0e0` (5 bytes) and parses the 64-byte token `at`
+/// directly with a zero-byte reservation cost.
+#[test]
+fn a_long_float_token_returns_a_refused_reservation_of_its_folded_text() {
+    type Read = fn(&str) -> Result<Result<Value, crate::json::Error>, Unfit>;
+    let readers: [Read; 2] = [try_parse, |text| {
+        try_parse_unique(text).map(|read| read.map_err(|_| unreachable!("no repeat")))
+    }];
+    let zeros = |count: usize| "0".repeat(count);
+    let long = format!("1.{}", zeros(200_000));
+    let short = format!("-12.{}e3", "5".repeat(100));
+    let folded = [
+        (
+            "a fraction of zeros",
+            long.clone(),
+            1.0,
+            "1.".len() + 200_000 + "0e0".len(),
+        ),
+        (
+            "a minus and a negative exponent of three digits",
+            format!("-0.{}125e-50", zeros(70)),
+            -1.25e-121,
+            "-1.250e-121".len(),
+        ),
+        (
+            "an exponent of two digits",
+            format!("1{}.5", zeros(70)),
+            1e70,
+            "1.".len() + 70 + "50e70".len(),
+        ),
+    ];
+    let (over, at) = (format!("1e+{}", zeros(62)), format!("1e+{}", zeros(61)));
+    assert_eq!((over.len(), at.len()), (65, 64));
+    for read in readers {
+        let refused = limited(LIMIT, || read(&long).map(|read| read.is_ok()));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(folded[0].3));
+        for (name, token, value, length) in &folded {
+            assert_eq!(read(token), Ok(Ok(Value::Float(*value))), "{name}");
+            let exact = limited(*length, || read(token));
+            assert_eq!(
+                exact,
+                Ok(Ok(Value::Float(*value))),
+                "{name}, under a limit of the folded text's length"
+            );
+            let under = limited(length - 1, || read(token).map(|read| read.is_ok()));
+            assert_eq!(
+                under.map_err(Unfit::bytes),
+                Err(*length),
+                "{name}, under one byte less"
+            );
+        }
+        let fitting = limited(LIMIT, || read(&short));
+        assert_eq!(fitting, Ok(Ok(Value::Float(-12555.555555555555))));
+        for token in [&over, &at] {
+            let small = limited(8, || read(token));
+            assert_eq!(small, Ok(Ok(Value::Float(1.0))), "{token} under 8 bytes");
+        }
+    }
+}
+
+#[test]
+fn the_reader_returns_a_refused_reservation_of_a_text() {
+    let plain = format!("\"{}\"", "a".repeat(200_000));
+    let escaped = format!("\"{}\"", "\\n".repeat(100_000));
+    let key = format!("{{\"{}\": 0}}", "k".repeat(200_000));
+    for (name, text, bytes) in [
+        ("a run of a string", &plain, 200_000),
+        ("an escape of a string", &escaped, 1),
+        ("a key", &key, 200_000),
+    ] {
+        let refused = limited(LIMIT, || try_parse(text).map(|read| read.is_ok()));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(bytes), "{name}");
+        assert_eq!(try_parse(text).map(|read| read.is_ok()), Ok(true), "{name}");
+    }
+    let small = limited(LIMIT, || try_parse("[\"a\", {\"b\": \"\\n\"}]"));
+    assert_eq!(small, Ok(parse("[\"a\", {\"b\": \"\\n\"}]")));
+}
+
+#[test]
+fn a_writer_returns_a_refused_reservation_of_its_buffer() {
+    let zero = || Value::Integer(Integer::from(0_u64));
+    let items = Value::Array((0..100_000).map(|_| zero()).collect());
+    let refused = limited(LIMIT, || try_indented_by_nonfinite(&items, 1));
+    let bytes = refused.expect_err("the text passes the limit").bytes();
+    assert!(bytes <= 2, "a push of {bytes} bytes found no room");
+    assert_eq!(
+        try_indented_by_nonfinite(&items, 1),
+        Ok(indented_by_nonfinite(&items, 1))
+    );
+    let pairs = Value::Array((0..3000).map(|_| Value::Array(vec![zero()])).collect());
+    let two = indented_in_order(&pairs);
+    assert!(two.len() < LIMIT, "the form of two spaces fits");
+    let narrow = limited(LIMIT, || try_indented_in_order_by(&pairs, 1));
+    assert_eq!(narrow, Ok(indented_in_order_by(&pairs, 1)));
+    let wide = limited(LIMIT, || try_indented_in_order_by(&pairs, 8));
+    assert!(wide.is_err(), "the form of eight spaces passes the limit");
+    assert_eq!(
+        try_indented_in_order_by(&pairs, 8),
+        Ok(indented_in_order_by(&pairs, 8))
+    );
+}
+
+#[test]
+fn a_writer_returns_a_refused_reservation_of_its_sorted_members() {
+    let Ok(Ok(object)) = try_parse(&keyed(20_000)) else {
+        panic!("the object reads");
+    };
+    let scratch = 20_000 * size_of::<&(Text, Value)>();
+    assert!(scratch > LIMIT);
+    let refused = limited(LIMIT, || try_indented_by_nonfinite(&object, 1));
+    assert_eq!(refused.map_err(Unfit::bytes), Err(scratch));
+    let in_order = limited(LIMIT, || try_indented_in_order_by(&object, 1));
+    let bytes = in_order.expect_err("the text passes the limit").bytes();
+    assert!(bytes <= 12, "the layout in document order lists no members");
+    assert_eq!(
+        try_indented_by_nonfinite(&object, 1),
+        Ok(indented_by_nonfinite(&object, 1))
+    );
+}
+
+fn quoted_by_code_point(codes: &[u32], ascii: bool) -> String {
+    let mut out = String::from("\"");
+    for &code in codes {
+        match code {
+            0x22 => out.push_str("\\\""),
+            0x5c => out.push_str("\\\\"),
+            0xa => out.push_str("\\n"),
+            0xd => out.push_str("\\r"),
+            0x9 => out.push_str("\\t"),
+            0x8 => out.push_str("\\b"),
+            0xc => out.push_str("\\f"),
+            0x20..=0x7e => out.extend(char::from_u32(code)),
+            0x7f.. if !ascii => out.extend(char::from_u32(code)),
+            0x1_0000.. => {
+                let offset = code - 0x1_0000;
+                let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+                out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+            }
+            _ => out.push_str(&format!("\\u{code:04x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[test]
+fn a_string_writes_each_code_point_in_its_form_whatever_stands_beside_it() {
+    let edges = [
+        0x0, 0x8, 0x9, 0xa, 0xc, 0xd, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x5b, 0x5c, 0x5d, 0x61, 0x7e,
+        0x7f, 0x80, 0xe9, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdfff, 0xe000, 0xffff, 0x1_0000,
+        0x10_ffff,
+    ];
+    let mut rows: Vec<Vec<u32>> = vec![Vec::new(), (0..0x180).collect()];
+    for one in edges {
+        rows.push(vec![one]);
+        for two in edges {
+            rows.push(vec![one, two]);
+            rows.push(vec![0x61, one, 0x62, 0x63, two, 0x64]);
+            rows.push(vec![one, 0x61, 0x62, two]);
+        }
+    }
+    for codes in rows {
+        let held = Text::from_code_points(codes.iter().copied()).expect("code points");
+        let value = Value::String(held);
+        assert_eq!(
+            text(&value),
+            quoted_by_code_point(&codes, true),
+            "{codes:x?}"
+        );
+        if codes.iter().all(|code| !(0xd800..=0xdfff).contains(code)) {
+            assert_eq!(
+                indented_unescaped(&value, 1).as_deref(),
+                Ok(quoted_by_code_point(&codes, false).as_str()),
+                "{codes:x?}"
+            );
+        }
+    }
 }

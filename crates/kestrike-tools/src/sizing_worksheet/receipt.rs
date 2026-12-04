@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::malformed_inputs;
-use crate::hit_gate::{QUANTILES, Refusal, integer, parse, positive};
+use crate::hit_gate::{Kind, QUANTILES, Refusal, integer, parse, positive};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{
     ENVELOPE, EVIDENCE, RecordKind, Records, VERDICT_NAMES, evidence_problem, pin, term_drift,
@@ -193,8 +193,9 @@ fn column_shape(column: &Value) -> bool {
 ///
 /// # Errors
 ///
-/// `receipt_problem` propagates read faults from [`evidence_problem`], ahead of every other test, and
-/// the fault of [`pin`] for a record without a `version`, behind the envelope test.
+/// `receipt_problem` propagates read faults from [`evidence_problem`], ahead of every other test, the
+/// fault of the parse where a reservation for the receipt's value fails, and the fault of [`pin`] for
+/// a record without a `version`, behind the envelope test.
 pub fn receipt_problem(
     reference: &Value,
     records: &Records,
@@ -211,7 +212,10 @@ pub fn receipt_problem(
     let receipt = match parsed {
         Ok(Value::Object(receipt)) => receipt,
         Ok(_) => return Ok(Err(envelope_problem())),
-        Err(refusal) => return Ok(Err(refusal.sentence().clone())),
+        Err(refusal) if refusal.kind() == Kind::Refused => {
+            return Ok(Err(refusal.sentence().clone()));
+        }
+        Err(fault) => return Err(fault),
     };
     let member = |key: &str| receipt.get(key).unwrap_or(&Value::Null);
     if !equal(member("envelope"), &ENVELOPE) {

@@ -3,6 +3,9 @@ use std::sync::LazyLock;
 
 use super::{GRANTS, parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
+use crate::heap::limited;
+use crate::hit_gate::judgment::reason;
+use crate::hit_gate::test_support::UNFIT_LIMIT;
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::edits_support::apply;
@@ -1049,4 +1052,24 @@ fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
         granting(7, call).expect("both reader fields"),
         call().expect("both reader fields")
     );
+}
+
+#[test]
+fn a_sample_line_whose_value_finds_no_room_is_a_fault_and_reads_as_a_reason_of_its_own() {
+    let plain = samples_file(&[700], "hit", "request-weighted", 0, &[]);
+    let mut data = plain.clone();
+    data.extend(format!("[{}]\n", vec!["0"; 1_000_000].join(",")).bytes());
+    let read = |data: &[u8]| {
+        per_request(data, &request_weighted(), policy(), qualification(), 2.0)
+            .map(|fields| as_recorded(self::fields(fields)))
+    };
+    let fitting = limited(UNFIT_LIMIT, || read(&plain));
+    assert_eq!(fitting, read(&plain), "the file without the line");
+    assert!(fitting.is_ok());
+    let call = || read(&data);
+    let unfit = limited(UNFIT_LIMIT, call).expect_err("the line's value finds no room");
+    assert!(unfit.is_unfit(), "{unfit:?}");
+    assert_eq!(reason(&unfit), word("MemoryError: "));
+    let (kind, sentence) = refusal(call());
+    assert_eq!((kind, sentence.as_str()), (Kind::Refused, SHAPE));
 }

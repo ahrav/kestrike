@@ -32,6 +32,7 @@
 //! the walk's case has no premise in a process that started in another
 //! one: there it reports that it did not run and asserts nothing.
 
+use std::array;
 use std::collections::VecDeque;
 use std::fs;
 use std::mem;
@@ -344,11 +345,11 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
         for call in 1..=CALLS {
             let ended = panic::catch_unwind(AssertUnwindSafe(|| {
                 thread::scope(|scope| {
-                    let started = (0..HELPERS)
-                        .map(|_| thread::Builder::new().spawn_scoped(scope, || ()))
-                        .collect::<Result<Vec<_>, _>>()
-                        .expect("premise: the threads start");
-                    joined::<()>(started, || panic::resume_unwind(Box::new(SHARE)))
+                    let mut started: [_; HELPERS] = array::from_fn(|_| {
+                        let started = thread::Builder::new().spawn_scoped(scope, || ());
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined::<()>(&mut started, || panic::resume_unwind(Box::new(SHARE)))
                 })
             }));
             let (started, exited) = (threads.started(), threads.exited());
@@ -360,6 +361,63 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
             assert_eq!(
                 started,
                 call * HELPERS,
+                "premise: each of {call} calls started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "the panic of call {call} left before each thread started beside the share had exited"
+            );
+        }
+    });
+}
+
+/// [`joined`] leaves with a panic only behind every join, and with the
+/// first among them: the share's own when the share panics, and else the
+/// panic of the first thread in the order of the slots. Here both threads
+/// started beside the share panic in every call, and the share panics in
+/// every second call.
+#[test]
+fn a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited() {
+    exact_child::run(
+        "bind::joined_threads_tests::a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited",
+        CHILD_DEADLINE,
+        each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited,
+    );
+}
+
+fn each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited() {
+    const CALLS: usize = 12;
+    /// What the threads and the share panic with. `resume_unwind` raises
+    /// each without the panic hook's report.
+    const FIRST: &str = "the thread of the first slot panics";
+    const SECOND: &str = "the thread of the second slot panics";
+    const SHARE: &str = "the calling thread's share panics";
+    beside(|threads| {
+        for call in 1..=CALLS {
+            let share_panics = call % 2 == 0;
+            let ended = panic::catch_unwind(AssertUnwindSafe(|| {
+                thread::scope(|scope| {
+                    let mut started = [FIRST, SECOND].map(|panic| {
+                        let started = thread::Builder::new()
+                            .spawn_scoped(scope, move || panic::resume_unwind(Box::new(panic)));
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined(&mut started, || {
+                        if share_panics {
+                            panic::resume_unwind(Box::new(SHARE));
+                        }
+                    });
+                })
+            }));
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                ended.map_err(|panic| panic.downcast_ref::<&str>().copied()),
+                Err(Some(if share_panics { SHARE } else { FIRST })),
+                "call {call} left with another panic than the share's, or else the first slot's thread's"
+            );
+            assert_eq!(
+                started,
+                call * 2,
                 "premise: each of {call} calls started its threads"
             );
             assert_eq!(

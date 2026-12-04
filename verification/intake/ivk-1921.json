@@ -13,12 +13,19 @@
     "pointer": "crates/kestrike/src/bind/walk.rs, module documentation"
   },
   "fix": {
-    "state": "not-delivered"
+    "state": "merged",
+    "pull_request": 2938,
+    "regression": {
+      "path": "crates/kestrike/src/bind/walk/closing_tests.rs",
+      "tests": [
+        "bind::walk::closing_tests::a_process_listed_under_the_caller_s_number_by_a_table_that_names_no_caller_is_read_again"
+      ]
+    }
   },
   "cause": "environment",
   "evidence": {
     "gap": "The simulated environment has no host procfs, sysfs, mount table, netlink route tables or kernel drivers, which every bind site reads or writes through `bind::Host`, and no simulation tree reaches a bind site: at 6240a6fd9, `rg -n 'crate::bind::' crates/kestrike/src/worker.rs crates/kestrike/src/sim crates/kestrike/src/net/world_tests crates/kestrike/src/net/takeover_history_tests crates/kestrike/src/oracle` lists only `bind::fixture::spawn_quiet`, a process fixture of the campaign fuzz tests. The code runs under the `kestrike-bind` binary and the bind module's own tests.",
-    "standing_check": "none"
+    "standing_check": "crates/kestrike/src/bind/walk/closing_tests.rs, bind::walk::closing_tests::a_process_listed_under_the_caller_s_number_by_a_table_that_names_no_caller_is_read_again"
   },
   "exclusion": "bind-and-failover"
 }

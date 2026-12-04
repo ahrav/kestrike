@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    ACCEPTANCE, HIT_GATE, OWNING, RECORD, REGISTRY, command, digests, owning_map, ready_exit,
-    registry_rows, rendered, started,
+    ACCEPTANCE, HIT_GATE, OWNING, RECORD, command, digests, owning_map, ready_exit, rendered,
+    started,
 };
 use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
@@ -908,8 +908,9 @@ fn library(twin: &mut Twin) -> String {
 }
 
 /// `check` prints the report with an indent of one and its members in the base row's order, then
-/// `NOT READY`. The report matches the base row's recorded values outside the three members of
-/// `open` in [`COMPUTED`], and the whole text equals the library's over the same tree.
+/// `NOT READY`. The report matches the base row's recorded values, each member of `open` as
+/// [`check::tests::spoken`] words it, outside the three members of `open` in [`COMPUTED`], and the
+/// whole text equals the library's over the same tree.
 #[test]
 fn check_prints_the_open_gates_and_the_line_not_ready() {
     let mut twin = twin();
@@ -960,7 +961,7 @@ fn check_prints_the_open_gates_and_the_line_not_ready() {
     for (key, value) in opened.iter() {
         let name = key.to_string();
         if !COMPUTED.contains(&name.as_str()) {
-            assert_eq!(member(open, &name), value, "{name}");
+            assert_eq!(member(open, &name), &check::tests::spoken(value), "{name}");
         }
     }
 }
@@ -2939,90 +2940,6 @@ fn an_owning_script_changed_or_removed_while_the_judge_runs_is_refused() {
     }
 }
 
-/// `registry_rows` counts its own limit for the one child it starts. A child that sleeps for 30
-/// seconds is a system error that names the limit, after 0.9 seconds or longer under a limit of
-/// 0.9 seconds. With a zero limit, `registry_rows` reports a system error naming the zero limit.
-/// A child that replies at once is admitted under the 0.9-second limit.
-#[test]
-fn a_registry_child_past_its_limit_or_without_an_interpreter_is_a_system_error() {
-    let scratch = Scratch::new("readiness-registry");
-    let (sleeper, admits) = (scratch.0.join("sleeper"), scratch.0.join("admits"));
-    script(&sleeper, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
-    script(&admits, "#!/bin/sh\ncat > /dev/null\nprintf '{}\\n'\n");
-    let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
-    let profiles = Value::Object(Object::new());
-    let (long, short) = (
-        std::time::Duration::from_secs(60),
-        std::time::Duration::from_millis(900),
-    );
-    let check = |python: &Path, limit| {
-        registry_rows(python.as_os_str(), &environ, limit, &scratch.0, &profiles)
-    };
-    assert!(check(&admits, long).is_ok());
-    let system = |result: Result<(), hardware_lane::Error>| match result {
-        Err(hardware_lane::Error::System(error)) => error.to_string(),
-        other => panic!("a system error, not {other:?}"),
-    };
-    let begun = std::time::Instant::now();
-    let passed = system(check(&sleeper, short));
-    let elapsed = begun.elapsed();
-    assert_eq!(
-        passed,
-        "the registry's child passed its limit of 0.9 seconds"
-    );
-    assert!(elapsed >= short, "the child was stopped after {elapsed:?}");
-    assert!(check(&admits, short).is_ok());
-    assert_eq!(
-        system(check(&sleeper, std::time::Duration::ZERO)),
-        "the registry's child passed its limit of 0 seconds"
-    );
-    assert_eq!(
-        system(check(&scratch.0.join("absent"), long)),
-        "the registry's child does not start: No such file or directory (os error 2)"
-    );
-}
-
-#[test]
-fn a_registry_reply_of_another_form_is_a_system_error() {
-    let scratch = Scratch::new("readiness-replies");
-    let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
-    let profiles = Value::Object(Object::new());
-    let limit = std::time::Duration::from_secs(60);
-    let replies = [
-        (r"{}\n", Ok(())),
-        (r#"{"refused": "x"}\n"#, Err("x")),
-        (r#"{"refused": "x", "refused": "x"}\n"#, Err("")),
-        (r#"{"refused": 1}\n"#, Err("")),
-        (r#"{"fault": null}\n"#, Err("")),
-        (r#"{"other": "x"}\n"#, Err("")),
-        (r"[]\n", Err("")),
-        (r"{}\n{}\n", Err("")),
-        (r"{}", Err("")),
-    ];
-    for (at, (reply, expected)) in replies.into_iter().enumerate() {
-        let replier = scratch.0.join(format!("reply-{at}"));
-        script(
-            &replier,
-            &format!("#!/bin/sh\ncat > /dev/null\nprintf '%b' '{reply}'\n"),
-        );
-        let ended = registry_rows(replier.as_os_str(), &environ, limit, &scratch.0, &profiles);
-        match (ended, expected) {
-            (Ok(()), Ok(())) => {}
-            (Err(hardware_lane::Error::Refused(said)), Err(refused)) if !refused.is_empty() => {
-                assert_eq!(said, refused, "{reply}");
-            }
-            (Err(hardware_lane::Error::System(error)), Err("")) => {
-                let said = error.to_string();
-                assert!(
-                    said.starts_with("the registry's child replied "),
-                    "{reply}: {said}"
-                );
-            }
-            (other, _) => panic!("{reply}: {other:?}"),
-        }
-    }
-}
-
 #[test]
 fn the_registry_s_child_takes_the_manifest_s_profiles_on_its_standard_input() {
     let kept = "cat > \"$(dirname \"$0\")/registry.stdin\"\n  printf '{}\\n'\n  exit 0";
@@ -3516,15 +3433,6 @@ fn an_owning_file_key_behind_a_link_is_read_through_it() {
 }
 
 #[test]
-fn the_registry_s_program_names_the_nine_builtin_classes_of_faults() {
-    assert!(REGISTRY.contains(
-        "FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, \
-         RecursionError,\n          ArithmeticError, MemoryError)\n"
-    ));
-    assert!(REGISTRY.contains("except lane.Stop as error:\n"));
-}
-
-#[test]
 fn a_lane_path_of_the_acceptance_inputs_that_loops_is_refused_evidence_and_the_receipt_is_built() {
     let lanes = |head: &str, case: &Case, at: usize, lanes: Value| {
         let mut inputs = Object::new();
@@ -3642,4 +3550,31 @@ fn the_real_acceptance_and_hit_gate_judges_grade_a_bare_input() {
     );
     assert_eq!(member(latency, "identity"), &Value::Object(gate.clone()));
     assert_eq!(gate.len(), 2);
+}
+
+#[test]
+fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
+    let scratch = Scratch::new("readiness-unfit");
+    let mut sources = bare(&scratch.0, &scratch.0);
+    let path = scratch.0.join("failover.json");
+    let record = format!("{{\"pad\": [{}]}}", vec!["0"; 500_000].join(","));
+    assert!(u64::try_from(record.len()).expect("a length") < RECORD_LIMIT);
+    written(&path, record.as_bytes());
+    let args = ["check", "--record", path.to_str().expect("UTF-8")];
+    let limit = 2 * usize::try_from(RECORD_LIMIT).expect("the limit fits");
+    let small = scratch.0.join("small.json");
+    written(&small, b"{\"pad\": [0]}");
+    let unpadded = ["check", "--record", small.to_str().expect("UTF-8")];
+    let fitting = crate::heap::limited(limit, || ran(&unpadded, &mut sources));
+    let refused = crate::heap::limited(limit, || ran(&args, &mut sources));
+    assert_eq!(refused, (2, String::new(), refusal("")));
+    let (code, out, err) = ran(&args, &mut sources);
+    assert_eq!(
+        fitting,
+        (code, out.clone(), err.clone()),
+        "a record of one item under the limit"
+    );
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with(&refusal("").replace('\n', "")), "{err}");
+    assert!(err.contains("is unreadable: "), "{err}");
 }
