@@ -25,9 +25,9 @@
   records the attempt as `Issued` before the create call and the volume after it (CREATE-AFTER-ISSUE in
   `failover/loss.rs`).
 - A forgotten create token: when `CreateVolume` succeeded and its reply was lost, the receipt stays `Issued` and the
-  loop repeats the token. EC2 states no time for which it keeps a client token; once it drops the token the repeat
-  makes a second volume (IDEMPOTENT-PROVISIONING). The receipt records the second; the first is recorded nowhere
-  and carries the same token value. Nothing alarms on it; detecting it in the loop is a condition of activation,
+  loop repeats the token. EC2 states no time for which it keeps a client token; once it drops the token each repeat
+  makes another volume (IDEMPOTENT-PROVISIONING). The receipt records the latest; each earlier one is recorded
+  nowhere and carries the same token value. Nothing alarms on it; detecting it in the loop is a condition of activation,
   not built.
 - A create whose receipt write does not commit: the create step (`create_at` in `failover/reconcile.rs`, which
   `Reconciler::create_replacement` and `Reconciler::create_attempt` run) writes the volume's record after the

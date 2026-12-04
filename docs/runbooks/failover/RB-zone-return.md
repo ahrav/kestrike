@@ -9,7 +9,7 @@
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
 | Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). A game day takes both before its injection. |
 | Global abort | A shard row of the zone reads `Replacing`, `ReplacementHeld` or `ReplacementExhausted`: the replacement of a lost active volume, started, held or exhausted, which classes the shard cold; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
-| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance (step 2): `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance of each record of `Instance` reach (step 2): `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -114,7 +114,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   an account that has not moved to them, a Business, Enterprise On-Ramp or Enterprise Support plan, and that a
   call from any other account returns `SubscriptionRequiredException`; the provider keeps each event readable for
   up to 90 days, in the console and in the API. A `SubscriptionRequiredException` reply, and a read of `{zone_baseline}`
-  more than 90 days back, are each an event history that cannot be read. Where `{zone_baseline}` holds the shard
+  more than 90 days back, are each an event history that cannot be read. The time of the read of `{zone_baseline}`
+  is the time it states for the provider listing that gave the owner's instance id and launch time; a
+  `{zone_baseline}` that states no such time is an event history that cannot be read too. So is a read of the
+  events that does not cover the owner's instance over the whole interval from that time to this step, as a view
+  of recent events alone or a listing whose pages stop short. Where `{zone_baseline}` holds the shard
   records alone, with no instance id and launch time for the owner's host, the comparison cannot be made, which
   counts as a failed read. Where an entry of the shard's owner stands at the record's
   tenure in a fresh report, read it as step 4 does. Where the listing holds no row for the device of such a
