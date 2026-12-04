@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Bridge, Channel, Files, made, opened};
+use super::{Bridge, Channel, Files, checked, made};
 use crate::environ::{self, Environ};
 use crate::hardware_host::{Clocks, System};
 use crate::hardware_lane::CHANNEL;
@@ -55,6 +55,8 @@ fn controller(scratch: &Path, mode: &str, seconds: f64) -> (Controller, Option<A
         "proves" => Some((proof(ENDPOINT, "\n", ""), 0)),
         "short" => Some((proof(ENDPOINT, "\n", "host contained"), 0)),
         "no-bare" => Some((proof(ENDPOINT, "\n", "contained"), 0)),
+        "no-fenced" => Some((proof(ENDPOINT, "\n", "fenced"), 0)),
+        "no-device" => Some((proof(ENDPOINT, "\n", "device contained"), 0)),
         "other-endpoint" => Some((proof("/srv/other.json", "\n", ""), 0)),
         "exit-3" => Some((proof(ENDPOINT, "\n", ""), 3)),
         "crlf" => Some((proof(ENDPOINT, "\r\n", ""), 0)),
@@ -185,6 +187,7 @@ fn bridged<K: Clocks + Send + 'static>(
         unread(&writer) == 0 || thread.is_finished()
     });
     done.store(true, Ordering::Release);
+    until("the thread ended", || thread.is_finished());
     let bridged = thread.join().expect("the thread returns");
     drop(writer);
     let mut written = Vec::new();
@@ -192,6 +195,59 @@ fn bridged<K: Clocks + Send + 'static>(
         .read_to_end(&mut written)
         .expect("the acks pipe reads");
     (bridged.exchanges, bridged.error, written)
+}
+
+/// With the acks pipe's read end closed ahead of the start, the acknowledgement's write fails with
+/// `BrokenPipe`: the relay ends with that error, and its exchange holds the controller's answer and
+/// `acknowledged` false. The arm whose read end stays open is acknowledged.
+#[test]
+fn a_failed_acknowledgement_leaves_its_exchange_unacknowledged() {
+    for reader_open in [false, true] {
+        let scratch = Scratch::new("channel-ack");
+        let (controller, _asked) = controller(&scratch.0, "proves", 30.0);
+        let bridge = Bridge {
+            role: owner(),
+            case: Text::from("the::case"),
+            endpoint: Some(Text::from(ENDPOINT)),
+            controller,
+            clocks: System,
+            streams: ["case.stdout", "case.stderr"].map(|stream| scratch.0.join(stream)),
+        };
+        let (reader, mut writer) = io::pipe().expect("the requests pipe");
+        let (acks_reader, acks_writer) = io::pipe().expect("the acks pipe");
+        let kept = reader_open.then_some(acks_reader);
+        writer
+            .write_all(REQUEST.as_bytes())
+            .expect("the request is written");
+        let requests = File::from(OwnedFd::from(reader));
+        let acks = File::from(OwnedFd::from(acks_writer));
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let thread = thread::spawn(move || bridge.run(&requests, &acks, &flag));
+        until("the thread read the request", || unread(&writer) == 0);
+        done.store(true, Ordering::Release);
+        until("the thread ended", || thread.is_finished());
+        let bridged = thread.join().expect("the thread returns");
+        drop(kept);
+        let [Value::Object(exchange)] = bridged.exchanges.as_slice() else {
+            panic!("{reader_open}: one exchange: {:?}", bridged.exchanges);
+        };
+        let answer = exchange.get("answer").and_then(text_of).unwrap_or_default();
+        assert!(answer.starts_with("exit 0: "), "{reader_open}: {answer}");
+        let acknowledged = exchange.get("acknowledged");
+        assert_eq!(
+            acknowledged,
+            Some(&Value::Bool(reader_open)),
+            "{reader_open}"
+        );
+        match (reader_open, bridged.error) {
+            (false, Some(Error::Channel(error))) => {
+                assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+            }
+            (true, None) => {}
+            (reader_open, error) => panic!("{reader_open}: {error:?}"),
+        }
+    }
 }
 
 /// Each row of `channel_recorded.json`: the frames, the endpoint, the controller stand-in and the
@@ -321,7 +377,9 @@ impl Open {
     }
 
     /// `left` asserts that both FIFOs are gone, that no descriptor of this process names either, and,
-    /// when `self.asked` is `Some(asked)`, that `strays(&asked.directory)` returns an empty vector.
+    /// when `self.asked` is `Some(asked)`, that `strays(&asked.directory)` returns an empty vector. A
+    /// recorded controller PID fails the check if it still names a child of this process, an
+    /// unreaped child included.
     fn left(&self) {
         for suffix in ["requests", "acks"] {
             let path = self.fifo(suffix);
@@ -331,6 +389,14 @@ impl Open {
         }
         if let Some(asked) = &self.asked {
             assert_eq!(strays(&asked.directory), Vec::<String>::new());
+        }
+        if let Some(pid) = self.controller_pid() {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let parent = stat
+                .rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').nth(1));
+            let own = std::process::id().to_string();
+            assert_ne!(parent, Some(own.as_str()), "the controller {pid} is held");
         }
     }
 }
@@ -344,11 +410,28 @@ fn descriptors(path: &Path) -> usize {
         .count()
 }
 
+/// `flags_of` reads the `flags` line of `/proc/self/fdinfo` for each descriptor that names `path`.
+fn flags_of(path: &Path) -> Vec<libc::c_int> {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            (fs::read_link(entry.path()).ok()? == path).then_some(entry.file_name())
+        })
+        .filter_map(|fd| {
+            let fd = fd.into_string().ok()?;
+            let info = fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).ok()?;
+            let line = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+            libc::c_int::from_str_radix(line.trim(), 8).ok()
+        })
+        .collect()
+}
+
 #[test]
 fn a_request_through_the_fifo_is_acknowledged_and_the_end_leaves_nothing() {
     let mut open = Open::new("proves", 30.0);
-    fs::write(&open.stdout, "census ready\n").expect("the output is written");
     let channel = open.open(System).expect("the channel opens");
+    fs::write(&open.stdout, "census ready\n").expect("the output is written");
     let [requests, acks] = ["requests", "acks"].map(|suffix| open.fifo(suffix));
     for path in [&requests, &acks] {
         let status = fs::symlink_metadata(path).expect("the FIFO stands");
@@ -356,6 +439,15 @@ fn a_request_through_the_fifo_is_acknowledged_and_the_end_leaves_nothing() {
         let mode = status.permissions().mode() & 0o7777;
         assert_eq!(mode, 0o600, "{}", path.display());
         assert_eq!(descriptors(path), 1, "{}", path.display());
+        let flags = flags_of(path);
+        assert_eq!(flags.len(), 1, "{}", path.display());
+        assert_eq!(
+            flags[0] & libc::O_ACCMODE,
+            libc::O_RDWR,
+            "{}",
+            path.display()
+        );
+        assert_eq!(flags[0] & libc::O_NONBLOCK, 0, "{}", path.display());
     }
     let named = |name: &str| environ::get(&open.environ, name).map(PathBuf::from);
     assert_eq!(
@@ -480,12 +572,16 @@ fn a_descriptor_whose_status_names_another_kind_of_file_is_refused() {
     let scratch = Scratch::new("channel-status");
     let regular = scratch.0.join("regular");
     fs::write(&regular, "").expect("the file is written");
+    let opened = |path: &Path| {
+        let file = fs::OpenOptions::new().read(true).write(true).open(path);
+        checked(file.expect("the file opens"))
+    };
     let refused = opened(&regular).expect_err("a regular file is refused");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(refused.to_string(), "the opened file is no FIFO");
     let fifo = scratch.0.join("fifo");
     made(&fifo).expect("the FIFO is made");
-    let file = opened(&fifo).expect("a FIFO opens");
+    let file = opened(&fifo).expect("a FIFO is taken");
     assert!(file.metadata().expect("a status").file_type().is_fifo());
 }
 
@@ -616,8 +712,15 @@ fn the_end_waits_out_a_call_in_flight_within_the_window() {
     open.sent(REQUEST.as_bytes());
     until("the controller started", || open.controller_pid().is_some());
     let begun = Instant::now();
-    let closed = channel.end(&mut open.entry);
+    let mut entry = open.entry.clone();
+    let ending = thread::spawn(move || {
+        let closed = channel.end(&mut entry);
+        (closed, entry)
+    });
+    until("the end returned", || ending.is_finished());
     let waited = begun.elapsed();
+    let (closed, entry) = ending.join().expect("the end returns");
+    open.entry = entry;
     assert!(
         closed.relay.is_none() && closed.closing.is_none(),
         "{closed:?}"

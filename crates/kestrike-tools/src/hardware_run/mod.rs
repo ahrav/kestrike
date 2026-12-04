@@ -25,7 +25,7 @@ mod kill;
 mod lane;
 mod supervise;
 
-pub use channel::{Channel, Files};
+pub use channel::{Channel, Closed, Files};
 pub use close::Closing;
 pub use controller::{Asked, Controller, ask};
 pub use kill::kill_verdict;

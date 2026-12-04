@@ -443,6 +443,44 @@
    "asked": "contain-endpoint\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"endpoint\": \"/srv/kestrike/mappings.json\", \"census\": []}\n"
   },
   {
+   "name": "a controller that leaves out the fenced line",
+   "frames": "contain /srv/kestrike/mappings.json\n",
+   "endpoint": "/srv/kestrike/mappings.json",
+   "controller": "no-fenced",
+   "seconds": 30.0,
+   "flag_first": false,
+   "streams": null,
+   "exchanges": [
+    {
+     "request": "contain /srv/kestrike/mappings.json",
+     "census": [],
+     "acknowledged": false,
+     "answer": "exit 0: ['device contained /srv/kestrike/mappings.json', 'host contained /srv/kestrike/mappings.json', 'contained /srv/kestrike/mappings.json', '']"
+    }
+   ],
+   "acks": "",
+   "asked": "contain-endpoint\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"endpoint\": \"/srv/kestrike/mappings.json\", \"census\": []}\n"
+  },
+  {
+   "name": "a controller that leaves out the device line",
+   "frames": "contain /srv/kestrike/mappings.json\n",
+   "endpoint": "/srv/kestrike/mappings.json",
+   "controller": "no-device",
+   "seconds": 30.0,
+   "flag_first": false,
+   "streams": null,
+   "exchanges": [
+    {
+     "request": "contain /srv/kestrike/mappings.json",
+     "census": [],
+     "acknowledged": false,
+     "answer": "exit 0: ['fenced /srv/kestrike/mappings.json', 'host contained /srv/kestrike/mappings.json', 'contained /srv/kestrike/mappings.json', '']"
+    }
+   ],
+   "acks": "",
+   "asked": "contain-endpoint\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"endpoint\": \"/srv/kestrike/mappings.json\", \"census\": []}\n"
+  },
+  {
    "name": "a controller that proves another endpoint",
    "frames": "contain /srv/kestrike/mappings.json\n",
    "endpoint": "/srv/kestrike/mappings.json",

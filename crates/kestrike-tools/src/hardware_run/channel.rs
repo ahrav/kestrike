@@ -87,7 +87,8 @@ struct Bridge<K> {
 
 impl Channel {
     /// `open` makes `<stem>.requests` and then `<stem>.acks` in `files.directory`, `<stem>` being
-    /// [`artifact_name`] of the case's id, each by [`made`] and [`opened`]. It sets each path, the
+    /// [`artifact_name`] of the case's id, each by [`made`], an open for reading and writing, which
+    /// on a FIFO returns with no other end open, and [`checked`]. It sets each path, the
     /// requests first, in `environ` and in the entry's `inputs` under the names of [`CHANNEL`], sets
     /// the entry's `channel` to an empty list, and starts the thread with a clone of `role`, the
     /// case's id, the `KESTRIKE_MAPPINGS` text of `inputs` as the endpoint, `controller` and `clocks`.
@@ -215,7 +216,6 @@ impl Drop for Channel {
 
 const PAST: &str = "not relayed: frame past 4096 bytes";
 const _: () = assert!(FRAME == 4096);
-const _: () = assert!(FRAME == 4096);
 const SECOND: &str = "not relayed: a second exchange";
 const SKIPPED: &str = "not relayed";
 const OTHER: &str = "not relayed: endpoint is not KESTRIKE_MAPPINGS";
@@ -228,6 +228,9 @@ impl<K: Clocks> Bridge<K> {
         Bridged { exchanges, error }
     }
 
+    /// `relayed` reads and writes through blocking descriptors. A write of the acknowledgement into
+    /// a full acks pipe waits until a reader takes bytes from it, and a read of the requests end that
+    /// another reader emptied after the poll waits for the next frame; the join waits as long.
     fn relayed(
         &mut self,
         requests: &File,
@@ -392,23 +395,26 @@ fn answered_with(exchange: &mut Object, answer: &str, reads_on: bool) -> Result<
 }
 
 /// `fifo` creates and opens `<stem>.<suffix>` in `directory`. If the open fails, `fifo` attempts to
-/// remove the FIFO and returns the open error.
+/// remove the FIFO and returns the open error; a file that [`checked`] refuses stays at the name.
 fn fifo(directory: &Path, stem: &OsStr, suffix: &str) -> Result<End, Error> {
     let mut name = stem.to_owned();
     name.push(".");
     name.push(suffix);
     let path = directory.join(name);
     made(&path).map_err(|error| Error::Channel(named(&path, &error)))?;
-    match opened(&path) {
-        Ok(file) => Ok(End {
-            path,
-            file: Arc::new(file),
-        }),
-        Err(error) => {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|error| {
             let _ = fs::remove_file(&path);
-            Err(Error::Channel(named(&path, &error)))
-        }
-    }
+            Error::Channel(named(&path, &error))
+        })?;
+    let file = checked(file).map_err(|error| Error::Channel(named(&path, &error)))?;
+    Ok(End {
+        path,
+        file: Arc::new(file),
+    })
 }
 
 fn fault(reason: &str) -> Error {
@@ -432,10 +438,9 @@ fn made(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `opened` opens `path` for reading and writing, which on a FIFO returns at once with no other end
-/// open. `opened` returns `InvalidInput` if the opened descriptor's status names another file type.
-fn opened(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
+/// `checked` returns `InvalidInput` if the opened descriptor's own status names a file type other
+/// than a FIFO.
+fn checked(file: File) -> io::Result<File> {
     if file.metadata()?.file_type().is_fifo() {
         Ok(file)
     } else {
