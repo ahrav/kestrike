@@ -54,7 +54,7 @@ pub fn namespace_gaps<S: AsRef<str>>(reports: &[S], ids: &[Text]) -> Vec<String>
     }
 }
 
-fn witness(id: &Text) -> Text {
+pub(super) fn witness(id: &Text) -> Text {
     let mut report = Text::from("namespace ");
     report.push_text(id);
     report.push_str(" passed");

@@ -4,9 +4,9 @@
 use std::sync::LazyLock;
 
 use super::{
-    console_entries, console_exit, console_lines, console_ready, console_reports,
-    console_summary, exit_code, kind, namespace_gaps, namespace_ids, ordered, overflowed,
-    passing_summary, summary_line,
+    console_entries, console_exit, console_lines, console_ready, console_reports, console_summary,
+    exit_code, kind, namespace_gaps, namespace_ids, ordered, overflowed, passing_summary,
+    summary_line,
 };
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -148,26 +148,90 @@ fn the_document_names_what_it_recorded_the_commit_the_interpreter_and_the_record
     );
     assert_eq!(
         text("recorder_sha256"),
-        "5c02c5d4b72ad899e1430b7a065bdbb9ec5c22b42de44ec4fbad9304ebb868a3"
+        "d4ad412be2ae0f0e9d7f92f41c347adf7c8813f69abc9410f9bbbae7d58d8ad1"
     );
 }
 
 #[test]
 fn the_document_holds_a_console_of_each_mode_of_the_fake_qemu() {
     let consoles = rows("consoles");
-    let fakes: Vec<&Value> = consoles
+    let fakes: Vec<&str> = consoles
         .iter()
-        .map(|row| field(row, "name"))
-        .filter(|name| matches!(name, Value::String(text) if text_str(text).starts_with("fake ")))
+        .filter_map(|row| match field(row, "name") {
+            Value::String(name) => text_str(name).strip_prefix("fake "),
+            other => panic!("a row's name is a text, not {other:?}"),
+        })
         .collect();
     assert_eq!(
-        fakes.len(),
-        28,
-        "26 modes, one of them with three exit codes"
+        fakes,
+        [
+            "pass",
+            "stubborn",
+            "silent",
+            "closed",
+            "flood",
+            "stall",
+            "crash",
+            "unrefused",
+            "unbound",
+            "unclaimed",
+            "unreleased",
+            "namespace-tools",
+            "namespace-missing",
+            "namespace-substituted",
+            "namespace-failed",
+            "namespace-timeout",
+            "namespace-duplicate",
+            "namespace-overflow-duplicate",
+            "namespace-overflow-unexpected",
+            "zero",
+            "malformed-exit ''",
+            "malformed-exit '--1'",
+            "malformed-exit '99999999'",
+            "double-exit",
+            "guest-exit",
+            "late-flood",
+            "linger",
+            "qemu-exit",
+        ]
     );
     assert_eq!(consoles.len(), 110);
     assert_eq!(rows("reports").len(), 29);
     assert_eq!(rows("inventories").len(), 37);
+}
+
+#[test]
+fn the_constants_are_the_recorded_ones() {
+    let Some(Value::Object(constants)) = RECORDED.get("constants") else {
+        panic!("the document holds its constants");
+    };
+    let number = |value: usize| json::parse(&value.to_string()).expect("a count is JSON");
+    assert_eq!(
+        constants.get("PREFIX"),
+        Some(&optional(Some(super::PREFIX)))
+    );
+    assert_eq!(
+        constants.get("PASSING"),
+        Some(&optional(Some(super::PASSING)))
+    );
+    assert_eq!(
+        constants.get("REPORT_BOUND"),
+        Some(&number(super::REPORT_BOUND))
+    );
+    assert_eq!(
+        constants.get("CONSOLE_BYTES"),
+        Some(&number(super::CONSOLE_BYTES))
+    );
+    assert_eq!(
+        constants.get("LINE_CHARS"),
+        Some(&number(super::LINE_CHARS))
+    );
+    assert_eq!(constants.get("REPORTS"), Some(&listed(&super::REPORTS)));
+    assert_eq!(
+        constants.get("EXIT_CODE"),
+        Some(&optional(Some("-?[0-9]{1,3}")))
+    );
+    assert_eq!(super::EXIT_CODE.as_str(), r"\A-?[0-9]{1,3}\z");
 }
 
 #[test]
@@ -181,7 +245,7 @@ fn every_recorded_console_reads_as_the_recorder_read_it() {
             None => strings(field(&row, "lines")),
         };
         let expect = |key: &str, value: Value| {
-            assert!(value == *field(&row, key), "{key} of {name:?}: {value:?}");
+            assert_eq!(value, *field(&row, key), "{key} of {name:?}");
         };
         expect("lines", listed(&lines));
         let entries = console_entries(&lines);
@@ -259,31 +323,131 @@ fn every_recorded_report_list_is_judged_as_the_recorder_judged_it() {
     }
 }
 
+/// The member and the kind each fault names, by the row's name; the load raised `KeyError` exactly
+/// where the member is absent.
+const FAULTS: [(&str, &str, &str); 20] = [
+    ("absent", "qemu", "absent"),
+    ("null", "qemu", "null"),
+    ("an array", "qemu", "an array"),
+    ("a text", "qemu", "a text"),
+    ("a number", "qemu", "a number"),
+    ("a boolean", "qemu", "a boolean"),
+    (
+        "an object without namespace_cases",
+        "qemu.namespace_cases",
+        "absent",
+    ),
+    ("namespace_cases null", "qemu.namespace_cases", "null"),
+    (
+        "namespace_cases a number",
+        "qemu.namespace_cases",
+        "a number",
+    ),
+    (
+        "namespace_cases a float",
+        "qemu.namespace_cases",
+        "a number",
+    ),
+    (
+        "namespace_cases a boolean",
+        "qemu.namespace_cases",
+        "a boolean",
+    ),
+    (
+        "namespace_cases an object with a member",
+        "qemu.namespace_cases",
+        "an object",
+    ),
+    (
+        "namespace_cases a text with an item",
+        "qemu.namespace_cases",
+        "a text",
+    ),
+    (
+        "a case that is a number",
+        "qemu.namespace_cases[0]",
+        "a number",
+    ),
+    ("a case that is a text", "qemu.namespace_cases[0]", "a text"),
+    ("a case that is null", "qemu.namespace_cases[0]", "null"),
+    (
+        "a case that is an array",
+        "qemu.namespace_cases[0]",
+        "an array",
+    ),
+    ("a case with no id", "qemu.namespace_cases[0].id", "absent"),
+    (
+        "a second case with no id",
+        "qemu.namespace_cases[1].id",
+        "absent",
+    ),
+    (
+        "a second case that is a number",
+        "qemu.namespace_cases[1]",
+        "a number",
+    ),
+];
+
 #[test]
 fn every_recorded_qemu_entry_gives_the_recorded_witnesses_or_a_fault_where_the_load_raised() {
+    let mut faults = 0;
     for row in rows("inventories") {
-        let name = field(&row, "name");
+        let Value::String(name) = field(&row, "name") else {
+            panic!("a row's name is a text");
+        };
+        let name = text_str(name);
         match (inventory(&row), row.get("raised")) {
-            (Err(_), Some(_)) => {}
-            (Ok(ids), None) => {
-                let witnesses = Value::Array(
-                    ids.iter()
-                        .map(|id| {
-                            let mut witness = Text::from("namespace ");
-                            witness.push_text(id);
-                            witness.push_str(" passed");
-                            Value::String(witness)
-                        })
-                        .collect(),
+            (Err(fault), Some(Value::String(raised))) => {
+                let &(_, member, found) = FAULTS
+                    .iter()
+                    .find(|(row, _, _)| *row == name)
+                    .unwrap_or_else(|| panic!("{name:?} names its fault"));
+                assert_eq!((fault.member(), fault.found()), (member, found), "{name:?}");
+                assert_eq!(
+                    text_str(raised) == "KeyError",
+                    found == "absent",
+                    "{name:?}"
                 );
-                assert_eq!(witnesses, *field(&row, "reports"), "{name:?}");
+                faults += 1;
+            }
+            (Ok(ids), None) => {
+                let witnesses: Vec<Text> = ids.iter().map(super::witnesses::witness).collect();
+                let expected = Value::Array(witnesses.iter().cloned().map(Value::String).collect());
+                assert_eq!(expected, *field(&row, "reports"), "{name:?}");
                 assert_eq!(
                     listed(&namespace_gaps(&["released"], &ids)),
                     *field(&row, "gaps"),
+                    "{name:?}"
+                );
+                let Some(witnesses) = witnesses
+                    .iter()
+                    .map(Text::to_str)
+                    .collect::<Option<Vec<&str>>>()
+                else {
+                    assert_eq!(
+                        name, "an id with a lone surrogate",
+                        "a console report holds no lone surrogate"
+                    );
+                    continue;
+                };
+                let passing: Vec<&str> = ["released", "namespace tools ready"]
+                    .into_iter()
+                    .chain(witnesses.iter().copied())
+                    .collect();
+                assert_eq!(
+                    listed(&namespace_gaps(&passing, &ids)),
+                    *field(&row, "passing_gaps"),
+                    "{name:?}"
+                );
+                let behind: Vec<&str> = passing[1..].iter().copied().chain(["released"]).collect();
+                assert_eq!(
+                    listed(&namespace_gaps(&behind, &ids)),
+                    *field(&row, "behind_gaps"),
                     "{name:?}"
                 );
             }
             (found, raised) => panic!("{name:?}: {found:?} where the load raised {raised:?}"),
         }
     }
+    assert_eq!(faults, FAULTS.len());
 }

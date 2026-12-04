@@ -83,12 +83,35 @@ pub fn console_entries<'a>(lines: &[&'a str]) -> Vec<(Kind, &'a str)> {
     lines
         .iter()
         .filter_map(|line| {
-            let (_, report) = line.split_once(PREFIX)?;
+            let report = line_report(line)?;
             let found = kind(report, ready);
             ready |= found == Kind::Ready;
             Some((found, report))
         })
         .collect()
+}
+
+pub fn line_report(line: &str) -> Option<&str> {
+    line.split_once(PREFIX).map(|(_, report)| report)
+}
+
+/// `report` is a handshake, whose first word is `ready`.
+pub fn ready_facts(report: &str) -> &str {
+    let facts = report
+        .char_indices()
+        .nth("ready".chars().count())
+        .map_or("", |(at, _)| &report[at..]);
+    text::strip_str(facts)
+}
+
+/// The exit status a well-formed `code` states. A code that [`EXIT_CODE`] matches lies within -999
+/// to 999, so it parses as an `i32`.
+pub fn exit_value(code: &str) -> Option<i32> {
+    if EXIT_CODE.is_match(code) {
+        code.parse().ok()
+    } else {
+        None
+    }
 }
 
 pub fn exit_code(report: &str) -> &str {
@@ -103,8 +126,13 @@ pub fn summary_line(line: &str) -> bool {
     line.starts_with("test result: ") || line == "running 1 test"
 }
 
-pub fn passing_summary(summary: &[&str]) -> bool {
-    matches!(summary, ["running 1 test", result] if result.starts_with(PASSING))
+pub fn passing_summary<S: AsRef<str>>(summary: &[S]) -> bool {
+    match summary {
+        [first, result] => {
+            first.as_ref() == "running 1 test" && result.as_ref().starts_with(PASSING)
+        }
+        _ => false,
+    }
 }
 
 /// The reports of [`Kind::Report`], in order; a record keeps the first [`REPORT_BOUND`] of them.
@@ -119,16 +147,11 @@ pub fn console_ready<'a>(lines: &[&'a str]) -> Option<&'a str> {
     let (_, report) = console_entries(lines)
         .into_iter()
         .find(|&(found, _)| found == Kind::Ready)?;
-    let facts = report
-        .char_indices()
-        .nth("ready".len())
-        .map_or("", |(at, _)| &report[at..]);
-    Some(text::strip_str(facts))
+    Some(ready_facts(report))
 }
 
-/// The code of the one exit report, where [`EXIT_CODE`] matches it; `None` for no exit report, two or
-/// more, or a code of another form. A code that [`EXIT_CODE`] matches lies within -999 to 999, so it
-/// parses as an `i32`.
+/// The code of the one exit report, where [`exit_value`] reads it; `None` for no exit report, two or
+/// more, or a code of another form.
 pub fn console_exit(lines: &[&str]) -> Option<i32> {
     let entries = console_entries(lines);
     let mut codes = entries
@@ -136,7 +159,7 @@ pub fn console_exit(lines: &[&str]) -> Option<i32> {
         .filter(|&&(found, _)| found == Kind::Exit)
         .map(|&(_, report)| exit_code(report));
     match (codes.next(), codes.next()) {
-        (Some(code), None) if EXIT_CODE.is_match(code) => code.parse().ok(),
+        (Some(code), None) => exit_value(code),
         _ => None,
     }
 }

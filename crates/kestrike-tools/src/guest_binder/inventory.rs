@@ -43,8 +43,7 @@ pub fn namespace_ids(qemu: Option<&Value>) -> Result<Vec<Text>, Fault> {
     let Some(Value::Object(qemu)) = qemu else {
         return Err(fault("qemu".to_owned(), qemu));
     };
-    let cases = qemu.get("namespace_cases");
-    let cases = match cases {
+    let cases = match qemu.get("namespace_cases") {
         Some(Value::Array(cases)) => cases.as_slice(),
         Some(Value::Object(object)) if object.is_empty() => &[],
         Some(Value::String(text)) if text.is_empty() => &[],
