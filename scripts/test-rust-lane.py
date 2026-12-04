@@ -1944,7 +1944,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("### Workspace suite: selection credited", summary)
         self.assertIn(
             "- 1696 executed; ignored per crate: 0 campaign-monitor, 0 campaign-supervisor, "
-            "0 sim-host, 15 kestrike, 0 kestrike-aws, 0 kestrike-reconciler, 0 kestrike-tools, 0 source-anchors, 0 spdk-sys",
+            "0 sim-host, 15 kestrike, 0 kestrike-aws, 0 kestrike-reconciler, 0 kestrike-tools, 0 kept-threads, "
+            "0 source-anchors, 0 spdk-sys",
             summary,
         )
         revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
@@ -3133,6 +3134,67 @@ class LaneCancellation(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         listing = (self.dir / "evidence" / "native-archives.txt").read_text()
         self.assertEqual([line.split()[1] for line in listing.splitlines()], sorted(spdk) + sorted(rte), step.stderr)
+
+    def test_the_loom_lane_builds_the_crate_that_holds_its_module(self):
+        """The lane's version query and its two listings name the crate whose library target the module's
+        inventory entry declares, so a module outside `kestrike` builds its own crate."""
+        calls = self.dir / "cargo-calls"
+        for module, crate in (("credit_model", "kestrike"), ("kept_model", "kept-threads")):
+            with self.subTest(module):
+                calls.unlink(missing_ok=True)
+                shutil.rmtree(self.dir / "evidence", ignore_errors=True)
+                subprocess.run(["bash", "scripts/rust-lane.sh", "loom", module], cwd=ROOT,
+                               env=dict(self.env, STUB_EXIT="0", STUB_ENV=str(calls)),
+                               capture_output=True, text=True, timeout=60)
+                lines = calls.read_text().splitlines()
+                self.assertEqual([line for line in lines if " tree " in line],
+                                 [f"encoded unset +1.99.0 tree -p {crate} -i loom --target all --depth 0 --prefix none"])
+                listings = [line for line in lines if " test " in line]
+                self.assertEqual(listings, [
+                    f"encoded unset +1.99.0 test -p {crate} --lib --release {module} -- --list",
+                    f"encoded unset +1.99.0 test -p {crate} --lib --release {module} -- --list --ignored",
+                ])
+
+    def test_the_loom_lane_refuses_a_module_no_crate_holds(self):
+        """A module the inventory does not declare has no crate, and the lane fails before it builds one."""
+        calls = self.dir / "cargo-calls"
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "loom", "absent_model"], cwd=ROOT,
+                              env=dict(self.env, STUB_EXIT="0", STUB_ENV=str(calls)),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(step.returncode, 1, step.stderr)
+        self.assertIn("no crate holds Loom module absent_model", (self.dir / "evidence" / "failure.txt").read_text())
+        self.assertFalse([line for line in calls.read_text().splitlines() if " test " in line or " tree " in line])
+
+    def test_the_loom_summary_reads_the_sources_of_the_modules_own_crate(self):
+        """The summary states the bounds of the module's source in the crate that holds it and reads no file of
+        that name in another crate."""
+        fixture = self.dir / "checkout"
+        for name in ("scripts/rust-lane.sh", "scripts/select-tests.py", "scripts/test-inventory.json",
+                     "scripts/test-registry.json", "verification/obligations.json"):
+            destination = fixture / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, destination)
+        own = fixture / "crates/kept-threads/src/kept_model.rs"
+        own.parent.mkdir(parents=True)
+        own.write_text("fn bounded(preemptions: usize, kernel: impl Fn()) {\n"
+                       "    model.preemption_bound = Some(preemptions);\n}\n"
+                       "fn first() {\n    bounded(2, || {});\n}\nfn second() {\n    bounded(2, || {});\n}\n")
+        other = fixture / "crates/kestrike/src/kept_model.rs"
+        other.parent.mkdir(parents=True)
+        other.write_text("fn decoy() {\n    loom::model(|| {});\n}\n")
+        evidence = self.dir / "evidence"
+        evidence.mkdir()
+        (evidence / "report.json").write_text(json.dumps({
+            "baseline": "0123456789abcdef0123456789abcdef01234567", "verdict": "credited", "reason": None,
+            "targets": {"kept_model": {"listed": 9, "executed": 9, "observed_ignored": 0}},
+        }))
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "loom", "kept_model"],
+                              cwd=fixture, env=self.env, capture_output=True, text=True)
+        self.assertEqual(step.returncode, 0, step.stderr)
+        summary = (self.dir / "summary.md").read_text()
+        self.assertIn("### Loom kept_model: selection credited", summary)
+        self.assertIn("preemption bounds: 2 at 2 sites\n", summary)
+        self.assertFalse((evidence / "failure.txt").exists())
 
     def test_cancelled_loom_step_leaves_no_process(self):
         evidence = self.dir / "evidence"
