@@ -1285,10 +1285,15 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
             let host = setup.host().clone();
             mapped(&setup, kind, (0x1d0f, device));
             moved(&setup, boot);
+            let receipt = setup.state.join("receipt");
+            let seeded = b"an earlier run's receipt\n";
+            fs::write(&receipt, seeded).unwrap();
             let called = Cell::new(false);
             let ended = receipted(&host, &mut setup.lock, |_| {
                 called.set(true);
-                Ok(())
+                fs::File::create(&receipt)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
             });
             let expected = Refused {
                 kind: kind.name(),
@@ -1300,6 +1305,11 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
                 "{kind}, boot={boot}"
             );
             assert!(!called.get(), "{kind}, boot={boot}: no receipt is opened");
+            assert_eq!(
+                fs::read(&receipt).unwrap(),
+                seeded,
+                "{kind}, boot={boot}: the standing receipt's bytes"
+            );
             assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
         }
         let mut setup = Setup::new();
@@ -1319,6 +1329,78 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
         );
         assert_eq!(store_files(&setup.state), None, "control: no soak store");
     }
+}
+
+#[test]
+fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_code_with_no_receipt()
+{
+    use super::bound::receipted;
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let unidentified = |setup: &Setup| {
+        let host = setup.host().clone();
+        fs::remove_file(host.sys.join("devices/virtual/dmi/id/board_asset_tag")).unwrap();
+        fs::remove_file(host.proc.join("sys/kernel/random/boot_id")).unwrap();
+        assert_eq!(
+            host.instance_and_boot(),
+            None,
+            "premise: neither identifier"
+        );
+        host
+    };
+    let seeded = b"an earlier run's receipt\n";
+    let rows = [
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
+    ];
+    for (kind, device, reach) in rows {
+        let mut setup = Setup::new();
+        mapped(&setup, kind, (0x1d0f, device));
+        let host = unidentified(&setup);
+        let receipt = setup.state.join("receipt");
+        fs::write(&receipt, seeded).unwrap();
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            fs::File::create(&receipt)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        });
+        let expected = Refused {
+            kind: kind.name(),
+            code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+        };
+        assert_eq!(ended.map(drop), Err(expected.to_string()), "{kind}");
+        assert!(!called.get(), "{kind}: the callback is unreached");
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            seeded,
+            "{kind}: the standing receipt's bytes"
+        );
+        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+    }
+    let mut setup = Setup::new();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let host = unidentified(&setup);
+    let receipt = setup.state.join("receipt");
+    fs::write(&receipt, seeded).unwrap();
+    let ended = receipted(&host, &mut setup.lock, |_| {
+        fs::File::create(&receipt)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    });
+    assert_eq!(ended.map(drop), Err("instance and boot".to_owned()));
+    assert_eq!(
+        fs::read(&receipt).unwrap(),
+        b"",
+        "control: an ebs mapping reaches the receipt first"
+    );
+    assert_eq!(store_files(&setup.state), None, "control: no soak store");
 }
 
 #[test]
