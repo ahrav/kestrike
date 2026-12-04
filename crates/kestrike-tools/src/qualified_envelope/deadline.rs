@@ -37,19 +37,20 @@ fn factor(name: &str) -> u32 {
 ///
 /// # Errors
 ///
-/// `unmeasured_seconds` propagates `inventory` errors. It returns [`Fault::Shape`] if the entry is not
+/// `unmeasured_seconds` returns the error of `inventory` as [`Fault::Inventory`]. It returns [`Fault::Shape`] if the entry is not
 /// a record, `namespace_cases` is not a list, a case is not a record, or `deadline_seconds` or
 /// `member_drain_seconds` is missing or has a non-integer value. It returns [`Fault::Unbounded`] if the
-/// sum exceeds the digit capacity of [`Integer`], past which every least bound exceeds `f64::MAX`.
+/// sum exceeds the digit capacity of [`Integer`], where the magnitude of every least bound exceeds
+/// `f64::MAX`.
 pub fn unmeasured_seconds(
     domain: Domain,
     name: &'static str,
-    inventory: &mut impl FnMut() -> Result<Value, Fault>,
+    mut inventory: impl FnMut() -> Result<Value, Text>,
 ) -> Result<Integer, Fault> {
     if (domain, name) != (Domain::Qemu, "run") {
         return Ok(Integer::from(0_u64));
     }
-    let entry = inventory()?;
+    let entry = inventory().map_err(Fault::Inventory)?;
     let Value::Object(qemu) = &entry else {
         return Err(Fault::shape(
             "the inventory's qemu entry",
@@ -93,8 +94,31 @@ pub fn unmeasured_seconds(
         }
         members.push(drain()?);
     }
-    drain()?;
-    Integer::sum(members).ok_or(Fault::Unbounded { name })
+    if cases.is_empty() {
+        drain()?;
+    }
+    exact_sum(members).ok_or(Fault::Unbounded { name })
+}
+
+/// `exact_sum` returns the sum of `members`, or `None` if the sum itself exceeds the digit capacity of
+/// [`Integer`]. While both partitions contain members, a negative total takes a nonnegative member
+/// and a nonnegative total takes a negative member. The largest member magnitude bounds the total's
+/// magnitude; the remaining nonzero members share one sign and move the total monotonically to the sum.
+fn exact_sum(members: Vec<&Integer>) -> Option<Integer> {
+    let zero = Integer::from(0_u64);
+    let (mut negative, mut rest): (Vec<&Integer>, Vec<&Integer>) =
+        members.into_iter().partition(|member| **member < zero);
+    let mut total = zero.clone();
+    while !negative.is_empty() && !rest.is_empty() {
+        let side = if total < zero {
+            &mut rest
+        } else {
+            &mut negative
+        };
+        let member = side.pop().expect("the loop holds a member of each sign");
+        total = Integer::sum([&total, member])?;
+    }
+    Integer::sum(std::iter::once(&total).chain(negative).chain(rest))
 }
 
 /// `deadline_gaps` reports one sentence per gap between `deadlines` and `basis`, in the order of the
@@ -109,7 +133,7 @@ pub fn unmeasured_seconds(
 pub fn deadline_gaps(
     basis: &Basis<'_>,
     deadlines: &Value,
-    mut inventory: impl FnMut() -> Result<Value, Fault>,
+    mut inventory: impl FnMut() -> Result<Value, Text>,
 ) -> Result<Vec<Text>, Fault> {
     let Value::Object(deadlines) = deadlines else {
         return Ok(vec![Text::from("the deadlines are not a record")]);
@@ -131,26 +155,19 @@ pub fn deadline_gaps(
                 factor.to_string()
             ));
         }
-        let Value::Integer(bound) = minutes else {
-            gaps.push(text!(
-                "the ",
-                name,
-                " deadline ",
-                str_of(minutes),
-                "m is no positive bound"
-            ));
-            continue;
+        let bound = match minutes {
+            Value::Integer(bound) if positive(minutes, Kinds::Integers) => bound,
+            _ => {
+                gaps.push(text!(
+                    "the ",
+                    name,
+                    " deadline ",
+                    str_of(minutes),
+                    "m is no positive bound"
+                ));
+                continue;
+            }
         };
-        if !positive(minutes, Kinds::Integers) {
-            gaps.push(text!(
-                "the ",
-                name,
-                " deadline ",
-                bound,
-                "m is no positive bound"
-            ));
-            continue;
-        }
         let added = unmeasured_seconds(basis.domain(), name, &mut inventory)?;
         let least = least(seconds, factor, &added).ok_or(Fault::Unbounded { name })?;
         if *bound < least {
@@ -210,7 +227,7 @@ fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
 /// magnitude just above `f64::MAX` can still round to `f64::MAX`. The long division writes the
 /// quotient's whole digits and [`FRACTION_DIGITS`] digits behind the point, and the float parser rounds
 /// that decimal once.
-fn nearest_quotient(numerator: &Integer, divisor: u32) -> f64 {
+pub(super) fn nearest_quotient(numerator: &Integer, divisor: u32) -> f64 {
     let written = numerator.to_string();
     let (sign, digits) = match written.strip_prefix('-') {
         Some(digits) => ("-", digits),
@@ -219,23 +236,22 @@ fn nearest_quotient(numerator: &Integer, divisor: u32) -> f64 {
     let mut quotient = String::with_capacity(sign.len() + digits.len() + FRACTION_DIGITS + 1);
     quotient.push_str(sign);
     let mut remainder = 0_u32;
-    let mut step = |digit: u32, quotient: &mut String| {
+    let whole = digits.chars().map(|digit| {
+        digit
+            .to_digit(10)
+            .expect("an integer writes decimal digits")
+    });
+    for (at, digit) in whole
+        .chain(std::iter::repeat_n(0, FRACTION_DIGITS))
+        .enumerate()
+    {
+        if at == digits.len() {
+            quotient.push('.');
+        }
         let partial = remainder * 10 + digit;
         quotient
             .push(char::from_digit(partial / divisor, 10).expect("a partial quotient is a digit"));
         remainder = partial % divisor;
-    };
-    for digit in digits.chars() {
-        step(
-            digit
-                .to_digit(10)
-                .expect("an integer writes decimal digits"),
-            &mut quotient,
-        );
-    }
-    quotient.push('.');
-    for _ in 0..FRACTION_DIGITS {
-        step(0, &mut quotient);
     }
     quotient
         .parse()

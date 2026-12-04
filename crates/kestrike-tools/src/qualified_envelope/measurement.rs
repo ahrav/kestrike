@@ -238,10 +238,6 @@ impl<'a> Basis<'a> {
         }
     }
 
-    pub fn measured(&self) -> &'a Object {
-        self.measured
-    }
-
     pub fn domain(&self) -> Domain {
         self.domain
     }

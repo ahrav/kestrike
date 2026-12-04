@@ -29,7 +29,7 @@ pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
         .get("machine")
         .ok_or_else(|| Fault::shape("the measurement's host.machine", None, "a value"))?;
     let runners = taken.get("runners");
-    let Some(Value::Array(names)) = runners else {
+    let Some(listed @ Value::Array(names)) = runners else {
         return Err(Fault::shape(
             "the measurement's host.runners",
             runners,
@@ -53,7 +53,7 @@ pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
     if !names.iter().any(|name| same(name, run("runner"))) {
         gaps.push(text!(
             "the measurement was taken on runners ",
-            repr(&Value::Array(names.clone())),
+            repr(listed),
             ", this run is on ",
             repr(run("runner"))
         ));

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use super::{
     Basis, Domain, Fault, deadline_gaps, guest_resource_gaps, host_gaps, measurement_gaps,
 };
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -91,9 +91,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// The reader passed to `deadline_gaps` parses the row's recorded inventory as JSON and returns its
-/// `qemu` entry. A `null` inventory yields `Fault::Inventory("no such file")`. Each call adds one to
-/// `calls`.
-fn reader<'a>(row: &Row, calls: &'a Cell<usize>) -> impl FnMut() -> Result<Value, Fault> + 'a {
+/// `qemu` entry. A `null` inventory yields the reason `no such file`. Each call adds one to `calls`.
+fn reader<'a>(row: &Row, calls: &'a Cell<usize>) -> impl FnMut() -> Result<Value, Text> + 'a {
     let name = text(row.arg("inventory"), "an inventory's name");
     let inventories = object(
         document()
@@ -107,16 +106,16 @@ fn reader<'a>(row: &Row, calls: &'a Cell<usize>) -> impl FnMut() -> Result<Value
     move || {
         calls.set(calls.get() + 1);
         let Value::String(file) = file else {
-            return Err(Fault::Inventory(Text::from("no such file")));
+            return Err(Text::from("no such file"));
         };
         let parsed = json::parse(file.to_str().expect("a recorded inventory is UTF-8"))
-            .map_err(|error| Fault::Inventory(Text::from(error.to_string())))?;
+            .map_err(|error| Text::from(error.to_string()))?;
         match parsed {
             Value::Object(document) => document
                 .get("qemu")
                 .cloned()
-                .ok_or_else(|| Fault::Inventory(Text::from("the inventory holds no qemu entry"))),
-            _ => Err(Fault::Inventory(Text::from("the inventory is no record"))),
+                .ok_or_else(|| Text::from("the inventory holds no qemu entry")),
+            _ => Err(Text::from("the inventory is no record")),
         }
     }
 }
@@ -165,30 +164,250 @@ const DIFFERENCES: [&str; 10] = [
     "a code point assigned after Unicode 13.0",
 ];
 
-/// Rust reports `Fault::Unbounded` exactly when the recorded Python exception starts with
-/// `OverflowError`. Rust returns `Fault::Shape` for every recorded difference except those starting
-/// with `Text::repr`, where it gives Python's list with the code point written as itself.
+const HOST: &str = "the measurement's host";
+const ENTRY: &str = "the inventory's qemu entry";
+const UNREAD: &str = "the inventory's qemu entry is unread: ";
+const UNBOUNDED: &str =
+    "the magnitude of the run deadline's least bound lies past the largest double";
+
+/// Each recorded row that gives a fault, by its group and name in the document's order, with the
+/// fault's sentence formed by concatenating the third and fourth fields.
+const FAULTS: [(&str, &str, &str, &str); 36] = [
+    (
+        "host_gaps",
+        "an asan basis with a text host",
+        HOST,
+        " holds 'stub', where a record is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a null host",
+        HOST,
+        " holds None, where a record is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a list host",
+        HOST,
+        " holds list, where a record is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a host with no machine",
+        HOST,
+        ".machine is absent, where a value is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a host with no runners",
+        HOST,
+        ".runners is absent, where a list is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a host with no accelerator",
+        HOST,
+        ".accel is absent, where a value is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a host whose runners are a number",
+        HOST,
+        ".runners holds 2, where a list is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with a host whose runners are null",
+        HOST,
+        ".runners holds None, where a list is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis whose runners are a text",
+        HOST,
+        ".runners holds 'kestrike-heavy-1', where a list is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis whose runners are a text and a null runner",
+        HOST,
+        ".runners holds 'kestrike-heavy-1', where a list is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis whose runners are a record",
+        HOST,
+        ".runners holds dict, where a list is required",
+    ),
+    ("inventory states", "absent", UNREAD, "no such file"),
+    (
+        "inventory states",
+        "not json",
+        UNREAD,
+        "expected a key at byte 1",
+    ),
+    (
+        "inventory states",
+        "no qemu",
+        UNREAD,
+        "the inventory holds no qemu entry",
+    ),
+    (
+        "inventory states",
+        "a list document",
+        UNREAD,
+        "the inventory is no record",
+    ),
+    (
+        "inventory states",
+        "qemu not a record",
+        ENTRY,
+        " holds list, where a record is required",
+    ),
+    (
+        "inventory states",
+        "no namespace case and no drain",
+        ENTRY,
+        ".member_drain_seconds is absent, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "cases a record",
+        ENTRY,
+        ".namespace_cases holds dict, where a list is required",
+    ),
+    (
+        "inventory states",
+        "cases a text",
+        ENTRY,
+        ".namespace_cases holds 'ab', where a list is required",
+    ),
+    (
+        "inventory states",
+        "cases an empty record",
+        ENTRY,
+        ".namespace_cases holds dict, where a list is required",
+    ),
+    (
+        "inventory states",
+        "cases an empty text",
+        ENTRY,
+        ".namespace_cases holds '', where a list is required",
+    ),
+    (
+        "inventory states",
+        "a case with no deadline",
+        ENTRY,
+        ".namespace_cases[0].deadline_seconds is absent, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a case that is no record",
+        ENTRY,
+        ".namespace_cases[0] holds 30, where a record is required",
+    ),
+    (
+        "inventory states",
+        "a text deadline",
+        ENTRY,
+        ".namespace_cases[0].deadline_seconds holds '30', where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a float deadline",
+        ENTRY,
+        ".namespace_cases[0].deadline_seconds holds 30.5, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a boolean deadline",
+        ENTRY,
+        ".namespace_cases[0].deadline_seconds holds True, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "no drain",
+        ENTRY,
+        ".member_drain_seconds is absent, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a text drain",
+        ENTRY,
+        ".member_drain_seconds holds '10', where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a float drain",
+        ENTRY,
+        ".member_drain_seconds holds 10.0, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a deadline of 400 digits",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
+        "members of 4300 digits that leave one",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
+        "a deadline of 400 digits under float seconds",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
+        "a handshake gap ahead of an unreadable inventory",
+        UNREAD,
+        "no such file",
+    ),
+    (
+        "inventory states",
+        "a handshake gap ahead of an inventory with no qemu",
+        UNREAD,
+        "the inventory holds no qemu entry",
+    ),
+    (
+        "inventory states",
+        "a handshake gap ahead of a deadline of 400 digits",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "least bound",
+        "a float deadline of 400 digits",
+        UNBOUNDED,
+        "",
+    ),
+];
+
+/// A row gives the recorded list, or the sentence [`FAULTS`] holds for it where Python raised or a
+/// stated difference of shape stands; the fault is `Fault::Unbounded` exactly when the recorded
+/// exception starts with `OverflowError`. A row whose difference starts with `Text::repr` gives
+/// Python's list with the code point written as itself. The rows that fault are exactly the rows of
+/// `FAULTS`, in its order.
 #[test]
 fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
     let rows = rows();
-    assert!(rows.len() > 300, "{} recorded rows", rows.len());
+    assert_eq!(rows.len(), 349, "the recorded rows");
+    let mut faulted = Vec::new();
     for row in &rows {
         let (found, _) = outcome(row);
         let at = format!("{} / {} / {}", row.group, row.name, row.function);
-        match (&row.returned, &row.raised, &row.difference) {
-            (Some(list), None, None) => assert_eq!(found.as_ref(), Ok(list), "{at}"),
-            (None, Some(raised), None) => {
-                let unbounded = matches!(found, Err(Fault::Unbounded { .. }));
-                assert!(found.is_err(), "{at}: {found:?}");
-                assert_eq!(
-                    unbounded,
-                    raised.to_string().starts_with("OverflowError"),
-                    "{at}: {found:?}"
-                );
+        let repr_difference = row
+            .difference
+            .as_ref()
+            .is_some_and(|difference| difference.to_string().starts_with("Text::repr"));
+        match (&row.returned, &row.raised) {
+            (Some(list), None) if row.difference.is_none() => {
+                assert_eq!(found.as_ref(), Ok(list), "{at}");
             }
-            (Some(list), None, Some(difference))
-                if difference.to_string().starts_with("Text::repr") =>
-            {
+            (Some(list), None) if repr_difference => {
                 let written: Vec<Text> = list
                     .iter()
                     .map(|sentence| {
@@ -202,12 +421,37 @@ fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
                 assert_ne!(&written, list, "{at}");
                 assert_eq!(found, Ok(written), "{at}");
             }
-            (Some(_), None, Some(_)) => {
-                assert!(matches!(found, Err(Fault::Shape { .. })), "{at}: {found:?}");
+            (Some(_), None) | (None, Some(_)) => {
+                let fault = found.expect_err(&at);
+                let overflowed = row
+                    .raised
+                    .as_ref()
+                    .is_some_and(|raised| raised.to_string().starts_with("OverflowError"));
+                assert_eq!(
+                    matches!(fault, Fault::Unbounded { .. }),
+                    overflowed,
+                    "{at}: {fault}"
+                );
+                faulted.push((
+                    row.group.to_string(),
+                    row.name.to_string(),
+                    fault.to_string(),
+                ));
             }
             _ => panic!("{at} holds a list or an exception"),
         }
     }
+    let expected: Vec<(String, String, String)> = FAULTS
+        .iter()
+        .map(|(group, name, head, tail)| {
+            (
+                (*group).to_owned(),
+                (*name).to_owned(),
+                format!("{head}{tail}"),
+            )
+        })
+        .collect();
+    assert_eq!(faulted, expected);
     let differing: Vec<String> = rows
         .iter()
         .filter(|row| row.difference.is_some())
@@ -402,14 +646,35 @@ fn committed_members() -> (Vec<u64>, u64) {
 /// at the bound and one minute below distinguish the two formulas.
 #[test]
 fn the_run_deadline_covers_the_namespace_members_after_the_measured_binder_checks() {
+    const GROUP: &str =
+        "the_run_deadline_covers_the_namespace_members_after_the_measured_binder_checks";
+    let whole = |value: Option<&Value>| match value {
+        Some(Value::Integer(integer)) => integer.to_string().parse::<u64>().expect("small"),
+        other => panic!("a recorded row holds an integer, not {other:?}"),
+    };
+    let written = |name: &str, member: &str, key: &str| {
+        let row = rows()
+            .into_iter()
+            .find(|row| row.group == GROUP && row.name == name && row.function == "deadline_gaps")
+            .unwrap_or_else(|| panic!("the row {name} is recorded"));
+        whole(object(row.arg(member), member).get(key))
+    };
+    let seconds = written("the least run deadline", "measured", "run_seconds");
     let (deadlines, drain) = committed_members();
     let members: u64 = deadlines.iter().map(|seconds| seconds + drain).sum();
-    let least = (30 * 10 + members).div_ceil(60);
-    let without_drains = (30 * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
+    let least = (seconds * 10 + members).div_ceil(60);
+    let without_drains = (seconds * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
     assert!(least > without_drains, "the members' drains move the bound");
-    assert_eq!(least, 15);
+    assert_eq!(
+        written("the least run deadline", "deadlines", "run_minutes"),
+        least
+    );
+    assert_eq!(
+        written("one minute below", "deadlines", "run_minutes"),
+        least - 1
+    );
     check_writer_rows(
-        "the_run_deadline_covers_the_namespace_members_after_the_measured_binder_checks",
+        GROUP,
         &[
             ("the least run deadline", First::Passes),
             (
@@ -422,17 +687,20 @@ fn the_run_deadline_covers_the_namespace_members_after_the_measured_binder_check
     );
 }
 
-/// The deadline rule calls the caller's function once for a `qemu` basis whose `run_minutes` is a
-/// positive integer, where the run's added seconds are read, and never for another row; the rows of
-/// both arms differ in the domain or in `run_minutes` alone among the inputs the rule reads there.
+/// The deadline rule calls the caller's function once for a `qemu` basis whose `run_minutes` is an
+/// integer above 0, and never for another row. The two `qemu` rows differ in `run_minutes` alone and
+/// reference the same missing inventory: the zero-minute row returns its list without reading the
+/// inventory, and the row of the lane's minutes reads once and faults.
 #[test]
 fn the_inventory_is_read_once_behind_a_positive_run_deadline_of_the_guest_lane_and_never_else() {
     let (mut read, mut unread) = (0, 0);
-    for row in rows().iter().filter(|row| row.function == "deadline_gaps") {
+    let rows = rows();
+    for row in rows.iter().filter(|row| row.function == "deadline_gaps") {
         let positive_run = match row.arg("deadlines") {
-            Value::Object(deadlines) => deadlines
-                .get("run_minutes")
-                .is_some_and(|minutes| super::positive(minutes, super::Kinds::Integers)),
+            Value::Object(deadlines) => matches!(
+                deadlines.get("run_minutes"),
+                Some(Value::Integer(minutes)) if !minutes.to_string().starts_with(['-', '0'])
+            ),
             _ => false,
         };
         let expected = usize::from(row.domain() == Domain::Qemu && positive_run);
@@ -448,6 +716,29 @@ fn the_inventory_is_read_once_behind_a_positive_run_deadline_of_the_guest_lane_a
         read > 10 && unread > 10,
         "{read} rows read the inventory and {unread} rows do not"
     );
+    let pair = |name: &str| {
+        let row = rows
+            .iter()
+            .find(|row| row.name == name && row.function == "deadline_gaps")
+            .unwrap_or_else(|| panic!("the row {name} is recorded"));
+        let Value::Object(deadlines) = row.arg("deadlines") else {
+            panic!("the row {name} holds a record of deadlines");
+        };
+        let mut others = deadlines.clone();
+        others.remove("run_minutes");
+        let (found, calls) = outcome(row);
+        (
+            row.arg("measured"),
+            row.arg("inventory"),
+            others,
+            found.is_ok(),
+            calls,
+        )
+    };
+    let (measured, inventory, others, listed, calls) =
+        pair("qemu run minutes zero reads no inventory");
+    assert_eq!((listed, calls), (true, 0));
+    assert_eq!(pair("absent"), (measured, inventory, others, false, 1));
 }
 
 /// [`Basis::new`] gives the rule's gaps as its refusal, and a basis of its domain where the list is
@@ -479,76 +770,37 @@ fn a_basis_stands_exactly_where_the_measurement_has_no_gap() {
     );
 }
 
-fn fault_of(group: &str, name: &str) -> String {
-    let row = rows()
-        .into_iter()
-        .find(|row| row.group == group && row.name == name)
-        .unwrap_or_else(|| panic!("the row {name} is recorded"));
-    match outcome(&row).0 {
-        Err(fault) => fault.to_string(),
-        Ok(list) => panic!("{name} gives a fault, not {list:?}"),
+#[test]
+fn every_domain_has_its_deadlines_and_every_deadline_a_factor() {
+    for (domain, names) in super::DEADLINES {
+        assert_eq!(domain.deadlines(), names);
+        assert_eq!(Domain::from_name(domain.name()), Some(domain));
+        for name in names {
+            let factors = super::FACTORS
+                .iter()
+                .filter(|(deadline, _)| *deadline == name);
+            assert_eq!(factors.count(), 1, "{name}");
+        }
     }
+    assert_eq!(
+        super::DEADLINES.map(|(domain, _)| domain),
+        [Domain::Asan, Domain::Qemu]
+    );
+    assert_eq!(Domain::from_name("ASAN"), None);
 }
 
+/// A numerator below 2⁵³ is an exact double, and the division of two exact doubles rounds the exact
+/// quotient once, so `numerator as f64 / 60.0` is the double the long division must give.
 #[test]
-fn a_fault_names_the_member_and_what_it_holds() {
-    for (group, name, sentence) in [
-        (
-            "host_gaps",
-            "an asan basis with a text host",
-            "the measurement's host holds 'stub', where a record is required",
-        ),
-        (
-            "host_gaps",
-            "an asan basis whose runners are a text",
-            "the measurement's host.runners holds 'kestrike-heavy-1', where a list is required",
-        ),
-        (
-            "host_gaps",
-            "an asan basis whose runners are a record",
-            "the measurement's host.runners holds dict, where a list is required",
-        ),
-        (
-            "host_gaps",
-            "an asan basis with a host with no accelerator",
-            "the measurement's host.accel is absent, where a value is required",
-        ),
-        (
-            "inventory states",
-            "absent",
-            "the inventory's qemu entry is unread: no such file",
-        ),
-        (
-            "inventory states",
-            "qemu not a record",
-            "the inventory's qemu entry holds list, where a record is required",
-        ),
-        (
-            "inventory states",
-            "a case with no deadline",
-            "the inventory's qemu entry.namespace_cases[0].deadline_seconds is absent, where an integer is required",
-        ),
-        (
-            "inventory states",
-            "a float drain",
-            "the inventory's qemu entry.member_drain_seconds holds 10.0, where an integer is required",
-        ),
-        (
-            "inventory states",
-            "no namespace case and no drain",
-            "the inventory's qemu entry.member_drain_seconds is absent, where an integer is required",
-        ),
-        (
-            "inventory states",
-            "a deadline of 400 digits",
-            "the least bound of the run deadline lies past the largest double",
-        ),
-        (
-            "inventory states",
-            "a handshake gap ahead of an unreadable inventory",
-            "the inventory's qemu entry is unread: no such file",
-        ),
-    ] {
-        assert_eq!(fault_of(group, name), sentence, "{name}");
+fn the_quotient_of_an_exact_numerator_is_the_one_rounded_division() {
+    let spread = (1..=100_000_u64).map(|step| step * 90_071_992_547 + 13);
+    for numerator in (1..=100_000_u64).chain(spread) {
+        assert!(numerator < 1 << 53);
+        let found = super::deadline::nearest_quotient(&Integer::from(numerator), 60);
+        assert_eq!(
+            found.to_bits(),
+            (numerator as f64 / 60.0).to_bits(),
+            "{numerator}"
+        );
     }
 }

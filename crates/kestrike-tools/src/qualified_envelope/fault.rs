@@ -1,7 +1,7 @@
 //! A gap rule returns a [`Fault`] in place of its whole list of gaps where the caller's function gives
 //! no inventory entry, where a member the rule computes on is absent or of another kind, or where a
-//! deadline's least bound in minutes lies past `f64::MAX`; the gaps the call found before the fault are
-//! dropped with the list.
+//! deadline's least bound in minutes has a magnitude past `f64::MAX`. The rule discards any gaps it
+//! found before the fault.
 
 use std::fmt;
 
@@ -10,7 +10,7 @@ use crate::python::{repr, type_name};
 use crate::text::Text;
 
 /// Why a gap rule returns no list of gaps.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The caller's function gave no `qemu` entry of the inventory; the text is the caller's reason.
     Inventory(Text),
@@ -22,7 +22,7 @@ pub enum Fault {
         found: Option<String>,
         wanted: &'static str,
     },
-    /// The least bound of the named deadline, in minutes, lies past `f64::MAX`.
+    /// The least bound of the named deadline, in minutes, has a magnitude past `f64::MAX`.
     Unbounded { name: &'static str },
 }
 
@@ -59,7 +59,7 @@ impl fmt::Display for Fault {
             } => write!(f, "{member} is absent, where {wanted} is required"),
             Self::Unbounded { name } => write!(
                 f,
-                "the least bound of the {name} deadline lies past the largest double"
+                "the magnitude of the {name} deadline's least bound lies past the largest double"
             ),
         }
     }
