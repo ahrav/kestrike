@@ -1916,7 +1916,7 @@ class SelectTests(unittest.TestCase):
             for place in places:
                 files = [root / place]
                 for folder, folders, names in os.walk(root / place):
-                    folders[:] = [inner for inner in folders if inner != "target"]
+                    folders[:] = [inner for inner in folders if inner not in ("target", "__pycache__")]
                     files += [Path(folder) / file for file in names]
                 found |= {file.relative_to(root).as_posix() for file in files
                           if file.is_file() and name.encode() in file.read_bytes()}
@@ -1935,7 +1935,8 @@ class SelectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="kestrike-select-") as temp:
             planted = {"scripts/rust-lane.sh": f"export {name}=shipped\n", ".cargo/config.toml": f'[env]\n{name} = "shipped"\n',
                        ".github/workflows/ci.yml": f"env:\n  {name}: shipped\n", cell + "measure.rs": name,
-                       "crates/kestrike/target/debug/out.d": name, "crates/kestrike/Cargo.toml": name}
+                       "crates/kestrike/target/debug/out.d": name, "crates/kestrike/Cargo.toml": name,
+                       "scripts/__pycache__/test-select-tests.cpython-39.pyc": name}
             for path, text in planted.items():
                 (Path(temp) / path).parent.mkdir(parents=True, exist_ok=True)
                 (Path(temp) / path).write_text(text)
