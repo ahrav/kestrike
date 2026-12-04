@@ -551,6 +551,8 @@ enum Cold {
     Missed,
     Fresh,
     Refilled,
+    OtherLabel,
+    OtherKey,
 }
 
 /// `DamageThenDrop` records whole-volume damage before `T1` activates `CUT`; `DropThenDamage` records it after
@@ -595,6 +597,14 @@ fn cold_tenure(behind: Behind, cold: Cold) -> (History, OpId) {
             s.publish(K, A, BODY);
             Some(A)
         }
+        Cold::OtherLabel => {
+            s.publish_replacing(K, B, BODY);
+            Some(A)
+        }
+        Cold::OtherKey => {
+            s.publish(J, C, BODY);
+            Some(A)
+        }
     };
     let Some(label) = label else {
         let op = s.lookup(K, MISSING, None);
@@ -631,6 +641,33 @@ fn a_cold_tenure_behind_a_drop_that_serves_a_member_of_the_dropped_cut_fails_at_
                 "{behind:?} {cold:?}: {legal:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_publication_of_another_label_or_another_key_in_the_cold_tenure_explains_no_hit() {
+    for cold in [Cold::OtherLabel, Cold::OtherKey] {
+        let (served, hit) = cold_tenure(Behind::Drop, cold);
+        let publication = (served.rows().iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace))
+            .expect("the cold tenure's publication");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+        assert!(publication.responded < lookup.invoked, "{cold:?}");
+        assert_eq!((lookup.key(), lookup.label), (Some(K), Some(A)), "{cold:?}");
+        let other = match cold {
+            Cold::OtherLabel => (Some(K), Some(B)),
+            _ => (Some(J), Some(C)),
+        };
+        assert_eq!((publication.key(), publication.label), other, "{cold:?}");
+        assert!(revived_at(&served, hit), "{cold:?}: {:?}", check(&served));
+        let undropped = check(&cold_tenure(Behind::NoDrop, cold).0);
+        assert!(
+            matches!(undropped, Verdict::Pass(_)),
+            "{cold:?}: {undropped:?}"
+        );
     }
 }
 
@@ -981,6 +1018,7 @@ enum Shape {
     /// `EarlierCapture` with the restore behind the hit's response.
     RestoredBehindTheHit,
     RestoredInsideTheHit,
+    BehindAWarmTenure,
     /// `EarlierCapture` up to the restore in `T1_SECOND`, where `THIRD_CUT` then captures the pair. `T1_THIRD`
     /// activates `THIRD_CUT` and restores the pair before the hit.
     Chained(Between),
@@ -1014,6 +1052,7 @@ fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
         Shape::EarlierCapture
             | Shape::RestoredBehindTheHit
             | Shape::RestoredInsideTheHit
+            | Shape::BehindAWarmTenure
             | Shape::Chained(_)
     );
     let mut s = Script::new();
@@ -1102,6 +1141,12 @@ fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
                 s.restore(K, A, THIRD_CUT);
             }
         }
+        Shape::BehindAWarmTenure => {
+            s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+            s.cut_recorded(RECOVERED, THIRD_CUT);
+            s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+        }
         Shape::ColdBehindACutRecord => {
             s.cut_recorded(RECOVERED, OTHER_CUT);
             s.activate(RECOVERED, Some(T1_SECOND), None);
@@ -1151,8 +1196,20 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
         Shape::RestoredBehindTheHit,
         Shape::ColdBehindACutRecord,
         Shape::CapturedInTheDroppingTenure,
+        Shape::BehindAWarmTenure,
     ] {
         let (served, hit) = served_behind_the_drop(shape);
+        if shape == Shape::BehindAWarmTenure {
+            let named: Vec<Option<CutId>> = (served.rows().iter())
+                .filter(|row| row.kind == ActionKind::Restart)
+                .map(|row| row.cut)
+                .collect();
+            assert_eq!(named, [Some(CUT), Some(OTHER_CUT), Some(THIRD_CUT)]);
+            let lookup = (served.rows().iter())
+                .find(|row| row.op == hit && row.kind == ActionKind::Lookup)
+                .expect("the hit");
+            assert_eq!(lookup.tenure.or(Some(T1_THIRD)), Some(T1_THIRD));
+        }
         revived(&served, hit, &format!("{shape:?}"));
     }
     let other = history(Refused::Dropped, None, After::PublishedThenWarmServed);
