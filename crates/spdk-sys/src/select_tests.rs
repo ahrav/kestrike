@@ -12,6 +12,9 @@ const X86: &str = "x86_64-unknown-linux-gnu";
 const NATIVE: &str = "x86_64-unknown-linux-gnu-native";
 const NATIVE_ASAN: &str = "x86_64-unknown-linux-gnu-native-asan";
 const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
+const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
+const ARM: &str = "aarch64-unknown-linux-gnu";
+const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
 
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
@@ -55,28 +58,46 @@ fn a_relocated_install_selects_the_record_of_its_flags_and_sanitizer() {
         );
         let portable = flags(&std::format!("-I{prefix}/include"), "-march=x86-64-v2");
         assert_eq!(selected(X86, None, &portable), [PORTABLE], "{prefix}");
+        assert_eq!(
+            selected(X86, Some("address"), &portable),
+            [PORTABLE_ASAN],
+            "{prefix}"
+        );
     }
 }
 
+/// Selection takes the whole target line: another core, another target, an
+/// extra flag or a sanitizer the record does not state selects nothing. The
+/// Graviton3 flags select their record without a sanitizer and none with one.
 #[test]
 fn another_core_target_or_sanitizer_selects_no_record() {
     let mut extra = flags("-I/usr/local/include", "-march=native");
     extra.push("-DNDEBUG".to_string());
+    let graviton3: Vec<String> = [
+        "-I/usr/local/include",
+        "-include",
+        "rte_config.h",
+        "-mcpu=neoverse-v1",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(selected(ARM, None, &graviton3), [GRAVITON3]);
     for (target, sanitizer, cflags) in [
         (X86, None, flags("-I/usr/local/include", "-march=x86-64-v3")),
-        (
-            X86,
-            Some("address"),
-            flags("-I/usr/local/include", "-march=x86-64-v2"),
-        ),
+        (ARM, Some("address"), graviton3),
         (
             X86,
             Some("thread"),
             flags("-I/usr/local/include", "-march=native"),
         ),
+        (
+            X86,
+            Some("thread"),
+            flags("-I/usr/local/include", "-march=x86-64-v2"),
+        ),
         (X86, None, extra),
         (
-            "aarch64-unknown-linux-gnu",
+            ARM,
             None,
             flags("-I/opt/spdk-v25.05.1-x86-64-v2/include", "-march=x86-64-v2"),
         ),
@@ -95,7 +116,6 @@ fn another_core_target_or_sanitizer_selects_no_record() {
 /// under another name holds other bindings.
 #[test]
 fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
-    const ARM: &str = "aarch64-unknown-linux-gnu";
     const GRAVITON4: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
     let installs = installs();
     let read = |record: &str, target: &str, host: &str| -> Vec<String> {
@@ -105,7 +125,7 @@ fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
             .map(name)
             .collect()
     };
-    for record in [NATIVE, NATIVE_ASAN, PORTABLE] {
+    for record in [NATIVE, NATIVE_ASAN, PORTABLE, PORTABLE_ASAN] {
         assert_eq!(read(record, X86, ARM), [record]);
         assert_eq!(read(record, X86, X86), [""; 0], "{record} on its host");
         assert_eq!(read(record, ARM, X86), [""; 0], "{record} for {ARM}");
@@ -120,7 +140,7 @@ fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
 
 /// A bindings-only build compiles what the named record's own build
 /// compiles, so it takes the sanitizer from the record's target line: the
-/// ASan record alone states one, and the line reads back as it was formed.
+/// two ASan records alone state one, and the line reads back as it was formed.
 #[test]
 fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
     let installs = installs();
@@ -128,7 +148,13 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
         .iter()
         .filter_map(|install| Some((name(install), recorded_sanitizer(install)?)))
         .collect();
-    assert_eq!(sanitized, [(NATIVE_ASAN.to_string(), "address")]);
+    assert_eq!(
+        sanitized,
+        [
+            (NATIVE_ASAN.to_string(), "address"),
+            (PORTABLE_ASAN.to_string(), "address")
+        ]
+    );
     let cflags = flags("-I/usr/local/include", "-march=native");
     for sanitizer in [None, Some("address"), Some("thread")] {
         let formed = Install {
@@ -171,18 +197,23 @@ fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
     stdout.lines().map(ToString::to_string).collect()
 }
 
-/// A bindings-only build of the ASan record hands cargo the sanitizer's cfg
+/// A bindings-only build of an ASan record hands cargo the sanitizer's cfg
 /// and probe flag, as that record's own build does, and a build of a record
 /// with no sanitizer hands it neither. Each links the one library that does
 /// not exist and searches no install.
 #[test]
-fn a_bindings_only_build_emits_the_sanitizer_cfg_of_the_asan_record_alone() {
+fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
     const CFG: &str = "cargo::rustc-cfg=spdk_sys_asan";
     const PROBE: &str = "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS=--target=x86_64-unknown-linux-gnu";
     const LIBRARY: &str = "cargo::rustc-link-lib=static=spdk_sys_bindings_only";
     let script = build_script();
     let holds = |lines: &[String], line: &str| lines.iter().any(|held| held == line);
-    for (record, sanitizer) in [(NATIVE_ASAN, true), (NATIVE, false), (PORTABLE, false)] {
+    for (record, sanitizer) in [
+        (NATIVE_ASAN, true),
+        (PORTABLE_ASAN, true),
+        (NATIVE, false),
+        (PORTABLE, false),
+    ] {
         let lines = bindings_only_lines(&script, record);
         let probe = match sanitizer {
             true => std::format!("{PROBE}\x1f-Zsanitizer=address"),
@@ -201,7 +232,7 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_the_asan_record_alone() {
 #[test]
 fn no_two_records_name_one_install() {
     let installs = installs();
-    assert_eq!(installs.len(), 5);
+    assert_eq!(installs.len(), 6);
     for install in &installs {
         assert_eq!(
             matching(&install.target, &installs),
@@ -220,7 +251,7 @@ fn no_two_records_name_one_install() {
         .filter(|install| install.target.contains(" Sanitizer: address. "))
         .map(name)
         .collect();
-    assert_eq!(asan, [NATIVE_ASAN]);
+    assert_eq!(asan, [NATIVE_ASAN, PORTABLE_ASAN]);
 }
 
 #[test]
