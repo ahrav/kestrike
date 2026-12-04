@@ -6162,7 +6162,6 @@ fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_n
         ));
     }
     assert!(proved.is_empty(), "{proved:#?}");
-    // A list shorter than the history pairs its prefix. A Publish past its end has no store version.
     let versions = &report.evidence.histories[hosts::FAULTED].1;
     let third = versions
         .iter()
@@ -6172,11 +6171,14 @@ fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_n
     short.evidence.shard_versions[hosts::FAULTED]
         .1
         .truncate(third);
-    assert_eq!(hosts::checkpoint_outcome(&short), unpublished);
     let mut behind = report.clone();
     behind.evidence.shard_versions[hosts::FAULTED].1.pop();
-    assert_eq!(hosts::checkpoint_outcome(&behind), None);
-    assert_eq!(hosts::unscripted_exit(&behind), None);
+    for (edited, name) in [(short, "ahead of"), (behind, "behind")] {
+        let ends = format!("a version list that ends {name} the Publish of capture 3");
+        assert_eq!(hosts::checkpoint_outcome(&edited), unpublished, "{ends}");
+        let rolled = hosts::unscripted_exit(&edited).and_then(|verdict| verdict.rule());
+        assert_eq!(rolled, Some(hosts::DUTY_EXIT), "{ends}");
+    }
 }
 
 /// Whether s3's replacement has a tenure that followed a planned exit: a tenure of the cell ended its duties
@@ -6766,16 +6768,17 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         Some(lost),
         "a Publish of no store version"
     );
-    // The run's record under a report that holds no store version of its last version, the restart's, which names
-    // capture 3 behind its Publish: the bound reads the store version of the Publish alone, and a later version
-    // that names the checkpoint stands behind it by the order of the history, so the copy passes both rules.
     let restart_unstored: fn(&mut Report) = |report| {
         let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
         assert!(stored.pop().is_some(), "the restart's store version");
     };
-    let behind = "a version behind the Publish of no store version";
-    assert_eq!(judged(restart_unstored), None, "{behind}");
-    assert_eq!(checked(restart_unstored), None, "{behind}");
+    let behind = "a version list one shorter than the history";
+    assert_eq!(judged(restart_unstored), Some(hosts::DUTY_EXIT), "{behind}");
+    assert_eq!(
+        checked(restart_unstored),
+        Some(hosts::CHECKPOINT),
+        "{behind}"
+    );
     let unlanded: fn(&mut Report) = |report| {
         let captures = &mut report.evidence.captures[hosts::FAULTED];
         let third = captures.iter_mut().find(|(named, ..)| named.capture == 3);

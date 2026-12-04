@@ -1891,14 +1891,14 @@ fn captured_by(
 }
 
 /// `paired` yields each version of shard `shard`'s record with its store version. One history row and one version
-/// row name the shard, and the version row counts up by one from the store's first version through at most the
-/// history's length; any other report yields `None`.
+/// row name the shard, and the version row holds one store version for each version of the history, counting up by
+/// one from the store's first version; any other report yields `None`.
 fn paired(report: &super::Report, shard: u32) -> Option<impl Iterator<Item = (&ShardRecord, u64)>> {
     let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| of.get() == shard);
     let (Some((id, versions)), None) = (histories.next(), histories.next()) else {
         return None;
     };
-    let stored = stored_prefix(report, *id, versions.len())?;
+    let stored = stored_versions(report, *id, versions.len())?;
     Some(versions.iter().zip(stored.iter().copied()))
 }
 
@@ -3373,14 +3373,6 @@ fn stored_versions(
     shard: crate::net::ownership::Shard,
     records: usize,
 ) -> Option<&[u64]> {
-    stored_prefix(report, shard, records).filter(|stored| stored.len() == records)
-}
-
-fn stored_prefix(
-    report: &super::Report,
-    shard: crate::net::ownership::Shard,
-    records: usize,
-) -> Option<&[u64]> {
     let mut rows = (report.evidence.shard_versions.iter()).filter(|(of, _)| *of == shard);
     let (Some((_, stored)), None) = (rows.next(), rows.next()) else {
         return None;
@@ -3390,7 +3382,7 @@ fn stored_prefix(
         .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
     let first = crate::storage::store::Version::FIRST.get();
     let storable = stored.first().is_none_or(|&version| version == first);
-    (stored.len() <= records && consecutive && storable).then_some(&stored[..])
+    (stored.len() == records && consecutive && storable).then_some(&stored[..])
 }
 
 pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
