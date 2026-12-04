@@ -1890,6 +1890,9 @@ impl Gate {
     /// evidence of another generation, and a shard that a host gained after it read finished, hold the slot from the
     /// admission of their next restart, an abandoned one included.
     fn owes(&self, release: u64, host: Host, record: &ShardRecord) -> bool {
+        if self.verified(release, host, record).is_some() {
+            return false;
+        }
         let begun = (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
             let (shard, generation, _) = action.shard;
@@ -1898,10 +1901,14 @@ impl Gate {
                 && shard == record.shard
                 && generation == record.generation
         });
-        let restarted = self.evidence(release, host, record.shard).next().is_some();
-        let finished =
-            (self.wave.as_ref()).is_some_and(|started| started.finished_hosts.contains(&host));
-        self.verified(release, host, record).is_none() && (begun || !(restarted || finished))
+        begun
+            || !(self.evidence(release, host, record.shard).next().is_some()
+                || self.read_finished(host))
+    }
+
+    /// Whether `host` is recorded as finished under the installed release ([`Gate::finish`]).
+    fn read_finished(&self, host: Host) -> bool {
+        (self.wave.as_ref()).is_some_and(|started| started.finished_hosts.contains(&host))
     }
 
     /// Whether `host` holds a verified action of `release`.
@@ -1921,18 +1928,18 @@ impl Gate {
             return;
         };
         let (id, color) = (started.release.id, started.authorization.wave.color);
-        let finished: Vec<Host> = (observation.hosts.iter())
-            .filter(|fact| fact.placement.color == color)
-            .map(|fact| fact.host)
-            .filter(|host| !started.finished_hosts.contains(host))
-            .filter(|&host| {
-                self.holds(id, host)
-                    && self.unreleased().all(|action| action.host != host)
-                    && !(observation.owned(host)).any(|record| self.owes(id, host, record))
-            })
-            .collect();
-        if let Some(started) = self.wave.as_mut() {
-            started.finished_hosts.extend(finished);
+        // Each host is recorded as it is judged: a host's judgment reads its own place in the set and no other
+        // host's, so a host recorded here changes nothing for the hosts after it.
+        for fact in &observation.hosts {
+            let host = fact.host;
+            let finished = fact.placement.color == color
+                && !self.read_finished(host)
+                && self.holds(id, host)
+                && self.unreleased().all(|action| action.host != host)
+                && !(observation.owned(host)).any(|record| self.owes(id, host, record));
+            if finished && let Some(started) = self.wave.as_mut() {
+                started.finished_hosts.insert(host);
+            }
         }
     }
 

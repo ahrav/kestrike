@@ -2887,6 +2887,186 @@ fn a_finished_host_of_the_running_color_that_gains_a_shard_holds_no_slot_before_
     assert_eq!(pairs(&rest), [(1, 3)]);
 }
 
+/// Flips `at`'s record onto `owner` with `standby` named, at the first tenure of the next generation: an owner
+/// change that no transfer of the gate explains. The gate halts on it as a takeover, and the `Resume` of the next
+/// tick, whose outcome this returns, clears the halt.
+fn gained_and_resumed(
+    gate: &mut Gate,
+    world: &mut World,
+    at: u32,
+    owner: u64,
+    standby: u64,
+) -> TickOutcome {
+    let mut gained = world.records[&shard(at)];
+    gained.owner = host(owner);
+    gained.standby = Some(host(standby));
+    gained.generation = ShardGeneration::new(gained.generation.get() + 1).unwrap();
+    gained.attempts = 1;
+    world.put(gained);
+    let taken = tick(gate, world, Vec::new());
+    assert_eq!(
+        (taken.state, taken.reason),
+        (State::Halted, Some(Reason::Takeover))
+    );
+    world.later(20);
+    let resumed = tick(gate, world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    resumed
+}
+
+/// A wave of color A with both caps at one in which host 1 read finished on full evidence for shards 1 and 5, shard 3
+/// then flipped onto it, host 2 read finished on full evidence for shard 2, and the gate admitted shard 3's restart:
+/// the world, the gate and that restart, unreleased.
+fn restart_of_a_shard_a_finished_host_gained() -> (World, Gate, Action) {
+    let mut world = World::new();
+    let mut gate = gate();
+    let mut admitted = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted;
+    for next in [(1, 5), (2, 2)] {
+        world.later(20);
+        world.complete(&admitted[0]);
+        admitted = tick(&mut gate, &mut world, Vec::new()).admitted;
+        assert_eq!(pairs(&admitted), [next]);
+    }
+    world.later(20);
+    let resumed = gained_and_resumed(&mut gate, &mut world, 3, 1, 4);
+    assert_eq!(
+        (resumed.reason, admitted_pairs(&resumed)),
+        (Some(Reason::HostCap), vec![]),
+        "host 2's unreleased restart holds the one slot"
+    );
+    world.later(20);
+    world.complete(&admitted[0]);
+    let restart = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&restart), [(1, 3)]);
+    (world, gate, restart.admitted[0])
+}
+
+/// A shard that a finished host gained holds no slot once its restart read evidence at the record's generation,
+/// basic evidence included: the verified restart answers for the shard. Shard 3's restart on host 1 reads basic
+/// evidence, which leaves the color undone and host 1 out of the flight, so when shard 4 flips onto host 2 the gate
+/// admits its restart.
+#[test]
+fn a_verified_restart_of_a_shard_a_finished_host_gained_holds_no_slot() {
+    let (mut world, mut gate, restart) = restart_of_a_shard_a_finished_host_gained();
+    world.later(20);
+    world.complete(&restart);
+    world.records.get_mut(&shard(3)).unwrap().checkpoint = None;
+    let basic = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (basic.state, basic.reason, gate.unreleased().count()),
+        (State::Verifying, None, 0),
+        "basic evidence released shard 3's restart and left the color undone"
+    );
+    assert_eq!(gate.flight(&world.observation()).hosts, []);
+    world.later(20);
+    let resumed = gained_and_resumed(&mut gate, &mut world, 4, 2, 3);
+    assert_eq!(
+        (resumed.state, resumed.reason, admitted_pairs(&resumed)),
+        (State::Admitting, None, vec![(2, 4)])
+    );
+}
+
+/// A shard that a finished host gained holds the host's slot from the admission of its restart, an abandoned one
+/// included: the action at the record's generation answers for the shard, whatever the host read before. With
+/// shard 3's restart abandoned, host 1 holds no unreleased action and stays in the flight, so when shard 4 flips onto
+/// host 2 the host cap of one refuses its restart.
+#[test]
+fn an_abandoned_restart_of_a_shard_a_finished_host_gained_holds_the_host_s_slot() {
+    let (mut world, mut gate, restart) = restart_of_a_shard_a_finished_host_gained();
+    world.later(20);
+    let commands = vec![Command::Abandon { id: restart.id }];
+    let abandoned = tick(&mut gate, &mut world, commands);
+    assert_eq!(
+        (abandoned.decisions, gate.unreleased().count()),
+        (vec![Decision::Accepted], 0)
+    );
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(1)]);
+    world.later(20);
+    let resumed = gained_and_resumed(&mut gate, &mut world, 4, 2, 3);
+    assert_eq!(
+        (resumed.reason, admitted_pairs(&resumed)),
+        (Some(Reason::HostCap), vec![])
+    );
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(1)]);
+}
+
+/// A shard whose only evidence is basic evidence of another generation holds no slot before its next restart, and a
+/// host reads finished on it. Host 1 holds full evidence for shard 1 and basic evidence for shard 5 when shard 5
+/// flips to its next generation on host 1. Inside host 1's spacing the gate admits host 2's restart under a host
+/// cap of one, so host 1 holds no slot. Host 1 read finished on that tick: shard 3, which then flips onto it, holds
+/// no slot either, and the flight holds host 2 alone.
+#[test]
+fn a_host_that_reads_finished_on_evidence_of_another_generation_holds_no_slot_for_a_shard_it_gains()
+{
+    let (mut world, mut gate) = second_restart_between_basic_and_full_evidence(1_000);
+    flip_on_its_owner(&mut world, 5);
+    let flipped = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (flipped.state, flipped.reason, admitted_pairs(&flipped)),
+        (State::Admitting, None, vec![(2, 2)]),
+        "shard 5 holds evidence of its earlier generation alone and no restart at its new one"
+    );
+    world.later(20);
+    let resumed = gained_and_resumed(&mut gate, &mut world, 3, 1, 4);
+    assert_eq!(
+        (resumed.reason, admitted_pairs(&resumed)),
+        (Some(Reason::Spacing), vec![])
+    );
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(2)]);
+}
+
+/// A host reads finished only under a wave of its own color. A rebuilt gate holds a restart of release 1 on host 3,
+/// of color B, which reads full evidence while the wave of color A runs to done. Host 3 is recorded under that
+/// wave on no tick, so shard 4, which then flips onto it, holds its slot once the wave of color B is installed, on
+/// a tick that a zone hold keeps from admitting.
+#[test]
+fn a_host_reads_finished_only_under_a_wave_of_its_own_color() {
+    let mut world = World::new();
+    let restored = logged(&world, 7, 3);
+    assert_eq!(world.hosts[&restored.host].placement.color, B);
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([restored], world.now_us).unwrap();
+    world.later(20);
+    world.complete(&restored);
+    let order = run_to_done(&mut gate, &mut world, start(A, release(1, NEW)));
+    assert_eq!(order, [(1, 1), (1, 5), (2, 2)]);
+    world.later(20);
+    gained_and_resumed(&mut gate, &mut world, 4, 3, 2);
+    world.later(20);
+    world.inputs.hosts = true;
+    let held = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(
+        (held.decisions, held.state, held.reason),
+        (vec![Decision::Accepted], State::Held, Some(Reason::Hosts))
+    );
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(3)]);
+}
+
+/// A `Start` of another release id starts an empty set of finished hosts. Release 1 runs color A to done, so hosts 1
+/// and 2 read finished under it. Under release 2 host 1 stands between its two shards, inside its spacing, and
+/// shard 5 holds its slot as on a host that has not read finished: host 2 is not admitted beside it.
+#[test]
+fn a_start_of_another_release_takes_no_finished_host_from_the_release_before_it() {
+    let mut world = World::new();
+    let mut gate = spaced_gate();
+    let order = run_every(&mut gate, &mut world, start(A, release(1, NEW)), 1_000);
+    assert_eq!(pairs(&order), [(1, 1), (1, 5), (2, 2)]);
+    world.later(1_000);
+    let first = tick(&mut gate, &mut world, vec![start(A, release(2, NEW))]);
+    assert_eq!(
+        (first.decisions.as_slice(), admitted_pairs(&first)),
+        ([Decision::Accepted].as_slice(), vec![(1, 1)])
+    );
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    let spaced = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (spaced.state, spaced.reason, admitted_pairs(&spaced)),
+        (State::Verifying, Some(Reason::Spacing), vec![])
+    );
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(1)]);
+}
+
 /// A host reads finished only on a tick where it holds no unreleased action. Host 1 owns three shards. A tick with
 /// whole store reads that holds none of their records, each shard listed with no record, with its second restart
 /// unreleased, records nothing, so host 1 keeps its slot between its second and third shard and host 2 is not

@@ -996,6 +996,31 @@ every figure of spend.
   the shared deadline. Giving every case its own count of waits was
   weighed and left: no other case waits more than a quarter of the shared
   deadline.
+- 2026-12-04 04:55. In a closing pass of the bind walk, the first listed thread that `kcmp`
+  placed on the leader's table shows which table the process's ID names when
+  it started before the walk, whether or not the `task` directory lists it
+  first. `Walker::threads` keeps that thread's ID in place of the flag of
+  `docs/decisions/2026-12-03-2203-the-recheck-makes-no-comparison-of-its-own.md`,
+  and the recheck reads its start tick where it is not the recheck's witness.
+  This replaces that entry's sentence on a later thread that shares the
+  leader's table. In
+  `docs/decisions/2026-12-04-0411-the-walk-keeps-its-comparisons-in-listing-order.md`
+  the one answer the recheck reads is then that thread's, where it was the
+  first listed thread's, and the span that entry leaves to the walk's premise
+  lies between that thread's comparison and a later thread's. Reason: the
+  proof is the one the flag rested on, that two tasks from before the walk on
+  one table have shared it since before the walk; one ID changes no
+  allocation, and the common process makes the reads it made. A process with
+  no thread on its leader's table still takes the read, as does every process
+  with a second thread over a table whose IDs `kcmp` does not resolve: nothing
+  a reader of procfs can ask tells the table the ID named at the walk's first
+  read from a copy the leader installed since.
+- 2026-12-04 04:55. The walker of a closing pass, and no longer the process it rechecks, carries
+  that the pass is a closing pass. A process the pass walks from its leader's
+  table, as one its listing reads under another start tick than the rounds
+  read, or under none, is rechecked as the pass's other processes are. Reason:
+  the read that begins such a walk precedes the pass's comparisons, so a copy
+  the leader installed between the two was read by no pass.
 - 2026-12-04 05:05. `Layout` is four-byte aligned
   (`#[repr(Rust, packed(4))]`), and a compile-time assertion holds
   `VolumeRecord` at 112 bytes. Reason: the
