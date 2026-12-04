@@ -202,13 +202,14 @@ generations only rise across it.
   procedure ends here with that send not made, and the read and the stop it met are recorded. Where an earlier
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. That
-  read excludes no later writer. A controller's hold, from
-  that read until the wave reads `Done` or is stopped with every unreleased restart toward the artifact accounted
-  for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
+  read excludes no later writer. A controller's hold, taken before the last read of the two lists ahead of a send
+  and standing until the wave reads `Done` or is stopped with every unreleased restart toward the artifact
+  accounted for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the earlier artifact's set declares, and on
   attaches by builds that declare
   writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out. An
-  `Accepted` decision does not end the hold.
+  `Accepted` decision does not end the hold. Where the procedure ends on a refusal with no wave of this rollback
+  installed, the hold ends with that refusal: no wave is left to finish or stop.
   The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.

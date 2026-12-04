@@ -171,12 +171,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `failover/rollout/gate.rs`, which refuses the start `authorization` when one fails. A release names no zone
   and a color order, not one color.
 - **Action:** before each send of a `Start`, the first included, read step 1's two lists again and apply its
-  stops; where a list changed, return to step 1. That read excludes no later writer. A controller's hold, from
-  that read until the wave reads `Done` or is stopped with every unreleased restart toward the target accounted
-  for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
+  stops; where a list changed, return to step 1. That read excludes no later writer. A controller's hold, taken
+  before the last read of the two lists ahead of a send and standing until the wave reads `Done` or is stopped
+  with every unreleased restart toward the target accounted for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the target's set declares, and on attaches
   by builds that declare writes of `0x8005`, where the target's declared recovery block read range leaves `0x8005`
-  out. An `Accepted` decision does not end the hold. The send:
+  out. An `Accepted` decision does not end the hold. Where the wave ends on a refusal with no wave of the release
+  installed, the hold ends with that refusal: no wave is left to finish or stop. The send:
   `TBD - BLOCKS EXECUTION`. The start is
   `Command::Start { release, authorization }` through
   `ZoneLoop::command`; the reconciler service never opens the deploy phase (`ZoneLoop::open_deploy` needs
@@ -318,18 +319,19 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** step 5's cause is repaired, so the halt does not latch again in the same tick: an unreleased
   action that halted the gate reads verified or was abandoned; a restart that halted it after its basic evidence
-  shows its fault cleared or reads full evidence (an `Abandon` does not release it); the action's read of step 1's
-  two lists ahead of the `Resume` meets no stop; `{approver}` agrees.
+  shows its fault cleared or reads full evidence (an `Abandon` does not release it); where a wave is installed, the action's read of
+  step 1's two lists ahead of the `Resume` meets no stop; `{approver}` agrees.
 - **Target proof:** `gate.state` `Halted` with the reason step 5 diagnosed, read now.
-- **Action:** before the `Resume`, alone or in a batch of step 2, read step 1's two lists again and apply its
-  stops to the installed release's target; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
+- **Action:** before the `Resume`, alone or in a batch of step 2, where a wave is installed, read step 1's two
+  lists again and apply its stops to the installed release's target; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
   step 1 and apply both of its stops to the earlier artifact (its step 3). Where a list cannot be read or a stop
   holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads neither
   list, and while the wave stood halted a build that declares writes of volume format 4 can have run against the
-  store, or one that declares writes of recovery block version `0x8005` attached a device of the zone. The send: `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through
+  store, or one that declares writes of recovery block version `0x8005` attached a device of the zone. A `Resume` behind
+  a halt with no wave installed takes no such read: no installed release has a target to read the lists against. The send: `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through
   `ZoneLoop::command`.
-- **Expected invariant:** the next admission checks every precondition again; clearing only the halt admits the same
-  waiting restart.
+- **Expected invariant:** the next admission runs the gate's checks again on the tick's fresh reports and reads
+  neither list of step 1; clearing only the halt admits the same waiting restart.
 - **Timeout:** two ticks.
 - **Deviation:** the gate reads `Halted` again with the same reason: the cause still stands; return to step 5. It
   reads `resumed-twice`: the action's owner resumed in place again on its retry. The retry stays unreleased, so a
