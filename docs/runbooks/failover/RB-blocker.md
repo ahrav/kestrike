@@ -907,8 +907,8 @@ While the remedy is open, the operator does not:
   admits and delivers restarts on later ticks with no read of that list, and the controller's hold on attaches by
   builds that declare writes of `0x8005`, from step 2's read until the wave reads `Done` or is stopped, is
   `TBD - BLOCKS EXECUTION`. Do not roll
-  the zone back to a build whose declared read range leaves `0x8005` out while such a device is retained, and
-  escalate to
+  the zone back to a build whose declared read range leaves `0x8005` out while the zone retains a device that a
+  build declaring writes of `0x8005` attached, and escalate to
   `{escalation_owner}`. A build that meets volumes a newer
   build formatted raises the same request, which names the newer version: do not serve it while a rollback is
   being undone.
