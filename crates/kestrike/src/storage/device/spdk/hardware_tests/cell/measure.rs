@@ -859,7 +859,7 @@ fn driven<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
-    if let Err(cut) = recover_store(of.state) {
+    if let Err(cut) = recover_store(lock.0.state_dir()) {
         return (Some(lock), unset(cut.what, env));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {
@@ -1533,3 +1533,5 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
 fn measure() {
     std::process::exit(command(&|name| std::env::var_os(name)));
 }
+
+mod recovery_tests;
