@@ -904,12 +904,16 @@ null envelope keys and inputs with no measured source. It resolves Rust
 anchors as the frame check does, so it also runs `cargo`, and it compares each
 structural input with the value of the Rust constant it names.
 CI runs `check`. `bash scripts/tool.sh sizing-worksheet evaluate --inputs F`
-reads an inputs file that cites a comparison receipt and writes, per
+reads an inputs file that cites a comparison receipt, which
+`bash scripts/tool.sh measurement-frame report --campaign F --output R` writes,
+and writes, per
 scenario, each step's per-host L_h and shared L_S, the binding row, resource
 and path, elasticities and occupancy rows. The receipt must state the build-time
 digest of the measurement frame's Rust judge, so a receipt that the frame's
 deleted Python script wrote is a receipt problem, and
-the rows that read its measured and calibrated inputs read unscored. Every
+the rows that read its measured and calibrated inputs read unscored; such a
+receipt is written again by the tool's `report` from its campaign before the
+worksheet admits it. Every
 scenario reads conditional
 with its probability not identified, a row with a missing input reads
 unscored and names it, and the module documentation of
@@ -938,7 +942,10 @@ verdict. That call admits a cited comparison receipt only where its
 `judge_sha256` is the build-time digest of the measurement frame's Rust judge,
 so a receipt that the frame's deleted Python script wrote is a
 receipt problem there and the inputs that depend on it read withheld; the
-verdict stays as it reads. A citation
+verdict stays as it reads. The producer of a comparison receipt is
+`bash scripts/tool.sh measurement-frame report`, and a receipt the deleted
+script wrote is written again by it from its campaign before the acceptance
+tool admits it. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
 `scripts/verify-receipts.py credit --read-only`, which leaves the lane's
