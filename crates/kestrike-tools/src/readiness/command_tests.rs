@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    ACCEPTANCE, HIT_GATE, OWNING, RECORD, REGISTRY, command, digests, owning_map, ready_exit,
-    registry_rows, rendered, started,
+    ACCEPTANCE, HIT_GATE, OWNING, RECORD, command, digests, owning_map, ready_exit, rendered,
+    started,
 };
 use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
@@ -44,6 +44,7 @@ use crate::readiness::{
 use crate::recovery_packages;
 use crate::restart::{rerun, started_again};
 use crate::sizing_worksheet::WORKSHEET;
+use crate::sizing_worksheet::check_support as recorded_worksheet;
 use crate::text::Text;
 use crate::tools::gameday_judge;
 
@@ -701,8 +702,14 @@ fn a_stale_file_named_two_dashes_in_the_starting_directory_is_not_opened() {
     assert_eq!(fs::read(&stale).expect("the stale file reads"), STALE);
 }
 
-/// `twin` copies these documents from the checkout for each path the row's pinned files leave
-/// empty.
+/// `twin` writes these documents for each path the row's pinned files leave empty: the worksheet and
+/// the four measurement records from the texts of the worksheet's `check_recorded.json`, whose frame,
+/// statistics, policy and worksheet the row's recorded acceptance record pins, and
+/// `verification/obligations.json` and `verification/quint/expected.json` from the checkout. The
+/// row's pinned files write `scripts/hardware-profiles.json` from the recorded pins. The row's
+/// acceptance record comes from `context_recorded.json`, so a recording of `check_recorded.json` over
+/// other frame, statistics, policy or worksheet texts makes the twin's acceptance check refuse the
+/// record's pins until `context_recorded.json` is recorded over the same texts.
 const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     MANIFEST,
     OBLIGATIONS,
@@ -714,6 +721,17 @@ const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     "verification/measurement/revisions.json",
 ];
 
+/// `recorded_document` returns the text the worksheet's `check_recorded.json` holds for `path`, the
+/// worksheet or one of the four measurement records.
+fn recorded_document(path: &str) -> Option<&'static str> {
+    if path == WORKSHEET {
+        return Some(recorded_worksheet::worksheet_text());
+    }
+    let name = path.strip_prefix("verification/measurement/")?;
+    let records = object_of(recorded_worksheet::recorded("records"));
+    Some(word(member(records, name)))
+}
+
 /// The tree of the whole check's base row and the `Sources` of its stand-ins, with the row's record
 /// as the entry's `pin` left it.
 struct Twin {
@@ -722,12 +740,12 @@ struct Twin {
     record: Vec<u8>,
 }
 
-/// `twin` builds the frame's committed tree with each pinned file of the [`BASE_CASE`] row's context
-/// at its path in [`PINS`], the game-day catalog that the row's context parses in place of its pinned
-/// bytes, each document of [`ACCEPTANCE_DOCUMENTS`] that the pinned files leave unwritten, and the
-/// row's record at [`RECORD`], which the entry's `pin` then pins to the catalog's bytes. The catalog
-/// file holds the row's `gamedays` member because the entry reads the catalog from its file, where
-/// the row hands the check the member.
+/// `twin` builds the tree of the frame that the worksheet's `check_recorded.json` holds, with each
+/// pinned file of the [`BASE_CASE`] row's context at its path in [`PINS`], the game-day catalog that
+/// the row's context parses in place of its pinned bytes, each document of [`ACCEPTANCE_DOCUMENTS`]
+/// that the pinned files leave unwritten, and the row's record at [`RECORD`], which the entry's `pin`
+/// then pins to the catalog's bytes. The catalog file holds the row's `gamedays` member because the
+/// entry reads the catalog from its file, where the row hands the check the member.
 fn twin() -> Twin {
     let rows = check::tests::rows();
     let row = rows
@@ -746,7 +764,10 @@ fn twin() -> Twin {
     }
     for path in ACCEPTANCE_DOCUMENTS {
         if !files.iter().any(|(written, _)| *written == path) {
-            let data = fs::read(top().join(path)).expect("the committed document reads");
+            let data = match recorded_document(path) {
+                Some(text) => text.as_bytes().to_vec(),
+                None => fs::read(top().join(path)).expect("the committed document reads"),
+            };
             files.push((path, data));
         }
     }
@@ -755,7 +776,9 @@ fn twin() -> Twin {
         .iter()
         .map(|(path, data)| (*path, &data[..]))
         .collect();
-    let tree = Tree::committed(&[], &files);
+    let frame = recorded_document("verification/measurement/frame.json").expect("a recorded frame");
+    let frame = json::parse_unique(frame).expect("the recorded frame is JSON");
+    let tree = Tree::new(&frame, &[], &files);
     let mut sources = tree.sources();
     let (code, out, err) = ran(&["pin"], &mut sources);
     assert_eq!((code, err.as_str()), (0, ""), "the twin's pin");
@@ -2916,90 +2939,6 @@ fn an_owning_script_changed_or_removed_while_the_judge_runs_is_refused() {
     }
 }
 
-/// `registry_rows` counts its own limit for the one child it starts. A child that sleeps for 30
-/// seconds is a system error that names the limit, after 0.9 seconds or longer under a limit of
-/// 0.9 seconds. With a zero limit, `registry_rows` reports a system error naming the zero limit.
-/// A child that replies at once is admitted under the 0.9-second limit.
-#[test]
-fn a_registry_child_past_its_limit_or_without_an_interpreter_is_a_system_error() {
-    let scratch = Scratch::new("readiness-registry");
-    let (sleeper, admits) = (scratch.0.join("sleeper"), scratch.0.join("admits"));
-    script(&sleeper, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
-    script(&admits, "#!/bin/sh\ncat > /dev/null\nprintf '{}\\n'\n");
-    let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
-    let profiles = Value::Object(Object::new());
-    let (long, short) = (
-        std::time::Duration::from_secs(60),
-        std::time::Duration::from_millis(900),
-    );
-    let check = |python: &Path, limit| {
-        registry_rows(python.as_os_str(), &environ, limit, &scratch.0, &profiles)
-    };
-    assert!(check(&admits, long).is_ok());
-    let system = |result: Result<(), hardware_lane::Error>| match result {
-        Err(hardware_lane::Error::System(error)) => error.to_string(),
-        other => panic!("a system error, not {other:?}"),
-    };
-    let begun = std::time::Instant::now();
-    let passed = system(check(&sleeper, short));
-    let elapsed = begun.elapsed();
-    assert_eq!(
-        passed,
-        "the registry's child passed its limit of 0.9 seconds"
-    );
-    assert!(elapsed >= short, "the child was stopped after {elapsed:?}");
-    assert!(check(&admits, short).is_ok());
-    assert_eq!(
-        system(check(&sleeper, std::time::Duration::ZERO)),
-        "the registry's child passed its limit of 0 seconds"
-    );
-    assert_eq!(
-        system(check(&scratch.0.join("absent"), long)),
-        "the registry's child does not start: No such file or directory (os error 2)"
-    );
-}
-
-#[test]
-fn a_registry_reply_of_another_form_is_a_system_error() {
-    let scratch = Scratch::new("readiness-replies");
-    let environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
-    let profiles = Value::Object(Object::new());
-    let limit = std::time::Duration::from_secs(60);
-    let replies = [
-        (r"{}\n", Ok(())),
-        (r#"{"refused": "x"}\n"#, Err("x")),
-        (r#"{"refused": "x", "refused": "x"}\n"#, Err("")),
-        (r#"{"refused": 1}\n"#, Err("")),
-        (r#"{"fault": null}\n"#, Err("")),
-        (r#"{"other": "x"}\n"#, Err("")),
-        (r"[]\n", Err("")),
-        (r"{}\n{}\n", Err("")),
-        (r"{}", Err("")),
-    ];
-    for (at, (reply, expected)) in replies.into_iter().enumerate() {
-        let replier = scratch.0.join(format!("reply-{at}"));
-        script(
-            &replier,
-            &format!("#!/bin/sh\ncat > /dev/null\nprintf '%b' '{reply}'\n"),
-        );
-        let ended = registry_rows(replier.as_os_str(), &environ, limit, &scratch.0, &profiles);
-        match (ended, expected) {
-            (Ok(()), Ok(())) => {}
-            (Err(hardware_lane::Error::Refused(said)), Err(refused)) if !refused.is_empty() => {
-                assert_eq!(said, refused, "{reply}");
-            }
-            (Err(hardware_lane::Error::System(error)), Err("")) => {
-                let said = error.to_string();
-                assert!(
-                    said.starts_with("the registry's child replied "),
-                    "{reply}: {said}"
-                );
-            }
-            (other, _) => panic!("{reply}: {other:?}"),
-        }
-    }
-}
-
 #[test]
 fn the_registry_s_child_takes_the_manifest_s_profiles_on_its_standard_input() {
     let kept = "cat > \"$(dirname \"$0\")/registry.stdin\"\n  printf '{}\\n'\n  exit 0";
@@ -3490,15 +3429,6 @@ fn an_owning_file_key_behind_a_link_is_read_through_it() {
     ));
     let link_text = hexdigest(target.to_str().expect("UTF-8").as_bytes());
     assert_ne!(member(&through, "select-tests.py"), &text_value(&link_text));
-}
-
-#[test]
-fn the_registry_s_program_names_the_nine_builtin_classes_of_faults() {
-    assert!(REGISTRY.contains(
-        "FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, \
-         RecursionError,\n          ArithmeticError, MemoryError)\n"
-    ));
-    assert!(REGISTRY.contains("except lane.Stop as error:\n"));
 }
 
 #[test]

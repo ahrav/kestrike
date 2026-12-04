@@ -1,5 +1,5 @@
-//! A walk whose witness thread execs between the read of that thread's own
-//! table and the recheck of its process.
+//! A walk whose witness thread execs between the comparison of that thread
+//! with its leader and the recheck of its process.
 //!
 //! The walk's module documentation states what these tests judge: once
 //! every queued table of a process's threads is read, the walk checks the
@@ -12,17 +12,17 @@
 //! former ID names the old leader, which holds no descriptor table and
 //! reports its own start time. Its `stat` line shows state `Z` first and
 //! `X` once the exec marks it dead. [`Swapped`] answers the walk from that
-//! state: the exec lands when the walk stats the thread's table, so the
-//! table reads empty, and the recheck then reads the old leader's `stat`
-//! line under the witness ID. A kernel shows `Z` there only inside the
-//! section that swaps the IDs. A host has shown that order of reads all the
-//! same: a `stat` of the thread's table that reports size zero, then a
-//! `stat` line in state `Z` under the thread's ID.
+//! state: the exec lands behind the comparison, which places the thread on
+//! its leader's table, and the recheck then reads the old leader's `stat`
+//! line under the witness ID. A kernel shows `Z` there
+//! only inside the section that swaps the IDs. A host has shown such a
+//! line all the same, behind a `stat` of the thread's table that reported
+//! size zero.
 
 use std::ffi::{CStr, CString};
 use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Facts, Node, Os, Queue, Status, TASK_LINKS, Walker, answer, start_tick_field, start_ticks,
@@ -36,9 +36,9 @@ const TID: u32 = PID + 1;
 const BEGUN: u64 = 1_000;
 const LEADER_STARTED: u64 = 800;
 const THREAD_STARTED: u64 = 900;
-/// The minor of the device the leader's table holds.
+/// The minor of the device the table the leader and the thread share holds.
 const LEADERS: u32 = 1;
-/// The minor of the device the thread's own table holds.
+/// The minor of the device the thread's copy of that table holds beside it.
 const THREADS: u32 = 7;
 
 fn device(minor: u32) -> Node {
@@ -62,12 +62,17 @@ fn stat_line(id: u32, state: char, started: u64) -> String {
     )
 }
 
-/// One process whose leader and one other thread each use a table of one
-/// device. The thread execs when the walk stats the thread's table; from
-/// then the process's ID names the thread's table and the thread's ID
-/// names the old leader in `after`, the state its `stat` line shows.
+/// One process whose leader and one other thread share a table of one
+/// device. The thread has begun an exec: the host has copied the table for
+/// it while the table held a second device, which the leader has closed
+/// since. The exec swaps the IDs as the walk reads the thread's start tick
+/// for the second time, which the recheck does first; from then the
+/// process's ID names the thread's copy and the thread's ID names the old
+/// leader in `after`, the state its `stat` line shows.
 struct Swapped {
     execed: AtomicBool,
+    /// Reads of the thread's start tick so far.
+    ticks: AtomicUsize,
     after: char,
 }
 
@@ -75,9 +80,13 @@ impl Swapped {
     fn minors(&self, path: &str) -> Option<Vec<u32>> {
         let execed = self.execed.load(Ordering::Acquire);
         if path == format!("{PID}/fd") {
-            Some(vec![if execed { THREADS } else { LEADERS }])
+            Some(if execed {
+                vec![LEADERS, THREADS]
+            } else {
+                vec![LEADERS]
+            })
         } else if path == format!("{PID}/task/{TID}/fd") {
-            Some(if execed { Vec::new() } else { vec![THREADS] })
+            Some(if execed { Vec::new() } else { vec![LEADERS] })
         } else {
             None
         }
@@ -88,6 +97,7 @@ impl Swapped {
     fn walk(after: char) -> Option<Vec<Node>> {
         let tasks = Self {
             execed: AtomicBool::new(false),
+            ticks: AtomicUsize::new(0),
             after,
         };
         let facts = Facts {
@@ -117,9 +127,6 @@ impl Os for Swapped {
                 size: 0,
                 links: TASK_LINKS + 2,
             });
-        }
-        if path == format!("{PID}/task/{TID}/fd") {
-            self.execed.store(true, Ordering::Release);
         }
         let minors = self.minors(path).ok_or_else(enoent)?;
         Ok(Status {
@@ -165,13 +172,17 @@ impl Os for Swapped {
             .ok_or_else(enoent)
     }
 
-    /// The thread uses its own table, and after the exec the old leader
-    /// uses none.
+    /// The thread uses its leader's table until the exec, and after it the
+    /// old leader uses none.
     fn shares_leader_table(&self, _pid: u32, _tid: u32) -> bool {
-        false
+        !self.execed.load(Ordering::Acquire)
     }
 
+    /// The exec lands ahead of the second read of the thread's start tick.
     fn started(&self, _pid: u32, tid: u32) -> Option<u64> {
+        if tid == TID && self.ticks.fetch_add(1, Ordering::AcqRel) == 1 {
+            self.execed.store(true, Ordering::Release);
+        }
         let line = if self.execed.load(Ordering::Acquire) {
             stat_line(tid, self.after, LEADER_STARTED)
         } else {

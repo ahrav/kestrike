@@ -29,6 +29,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::{Area, AreaRefusal};
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
+mod kinds;
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
@@ -851,6 +853,7 @@ impl Host {
             root: root.to_owned(),
             sys,
             proc,
+            dev: root.join("dev"),
             ..bind::Host::system()
         })
     }
