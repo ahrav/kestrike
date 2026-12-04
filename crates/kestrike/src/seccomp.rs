@@ -6,14 +6,19 @@ use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 /// Installs `filter` on the calling thread with `flags` and returns the
-/// listener if `flags` includes `SECCOMP_FILTER_FLAG_NEW_LISTENER`.
+/// listener if `flags` is `SECCOMP_FILTER_FLAG_NEW_LISTENER`.
 ///
 /// # Panics
 ///
-/// When `prctl(PR_SET_NO_NEW_PRIVS)` fails or `seccomp` refuses the filter,
-/// each with the kernel's error; when `filter.len()` exceeds `u16::MAX`; and
-/// when `flags` exceeds `c_long::MAX`.
+/// When `flags` is neither 0 nor `SECCOMP_FILTER_FLAG_NEW_LISTENER`; when
+/// `prctl(PR_SET_NO_NEW_PRIVS)` fails or `seccomp` refuses the filter, each
+/// with the kernel's error; and when `filter.len()` exceeds `u16::MAX`.
 pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Option<OwnedFd> {
+    let listening = flags == libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+    assert!(
+        listening || flags == 0,
+        "install takes flags 0 or SECCOMP_FILTER_FLAG_NEW_LISTENER, not {flags:#x}"
+    );
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
         filter: filter.as_ptr().cast_mut(),
@@ -29,13 +34,13 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
         io::Error::last_os_error()
     );
     let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
-    let asked = libc::c_long::try_from(flags).expect("the seccomp flags fit a c_long");
+    let asked = flags as libc::c_long;
     let address = (&raw const program) as usize as libc::c_long;
     // SAFETY: `program` and the `program.len` statements it points at live
     // through the call, during which the kernel reads and copies both and
     // writes neither.
     let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, asked, address) };
-    if flags & libc::SECCOMP_FILTER_FLAG_NEW_LISTENER == 0 {
+    if !listening {
         assert_eq!(
             installed,
             0,
