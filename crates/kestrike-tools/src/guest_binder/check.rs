@@ -7,8 +7,6 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -100,9 +98,7 @@ pub fn check(args: &Args) -> Result<Checked, Ended> {
 }
 
 /// `readable` opens `path` only after `access(2)` and the path's status show a regular file the real
-/// user may read, and then judges the opened file again. `O_NONBLOCK` keeps the open of a FIFO put at
-/// the name between the status and the open from waiting for a writer; [`blocking`] clears that flag
-/// on the regular file so the digest's reads block.
+/// user may read, and then judges the opened file again.
 fn readable(flag: &str, path: &Path) -> Result<File, Stop> {
     let refused = || {
         Stop::rejected(format!(
@@ -114,31 +110,11 @@ fn readable(flag: &str, path: &Path) -> Result<File, Stop> {
     if !access(path, libc::R_OK) || !fs::metadata(path).is_ok_and(regular) {
         return Err(refused());
     }
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(|_| refused())?;
-    if !file.metadata().is_ok_and(regular) || blocking(&file).is_err() {
+    let file = File::open(path).map_err(|_| refused())?;
+    if !file.metadata().is_ok_and(regular) {
         return Err(refused());
     }
     Ok(file)
-}
-
-fn blocking(file: &File) -> io::Result<()> {
-    let descriptor = file.as_raw_fd();
-    // SAFETY: `descriptor` stays open while `file` is borrowed, and `F_GETFL` reads its status flags
-    // and writes no memory of this process.
-    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
-    if flags < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `descriptor` stays open while `file` is borrowed, and `F_SETFL` sets its status flags
-    // from an integer argument and writes no memory of this process.
-    if unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// `access(2)` answers for the real user and group and follows a link; a path that holds a NUL byte
