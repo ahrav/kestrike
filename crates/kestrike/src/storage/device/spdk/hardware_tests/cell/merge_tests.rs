@@ -36,6 +36,7 @@ fn share(share_ppm: u64) -> Value {
         "pattern_bytes": PATTERN_BYTES,
         "pattern_us": 1000,
         "hit_bytes": 1,
+        "compared_bytes": 1,
         "span_us": 1,
         "share_ppm": share_ppm,
     })
@@ -468,6 +469,40 @@ fn the_merge_refuses_a_share_at_its_bound_and_takes_one_below_it_at_the_default_
         let named = format!("share of {at} ppm is at or above the bound of {at}");
         assert!(refusal.contains(&named), "{refusal}");
     }
+}
+
+#[test]
+fn the_merge_refuses_a_unit_under_its_bound_by_body_bytes_and_at_it_by_the_compared_bytes() {
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.sized(vec![200, 200]);
+    samples.header(&header, "made-run-1").unwrap();
+    samples.begin("saturation", 10, None).unwrap();
+    for key in 0..2 {
+        let row = super::timed::Sample {
+            intended_us: 10,
+            start_us: 10,
+            end_us: 10,
+            op: super::ops::Op::Get,
+            key,
+            bytes: 100,
+            outcome: super::ops::Outcome::Hit,
+        };
+        samples.take(row).unwrap();
+    }
+    samples.end(11).unwrap();
+    let mut readings = [Some(0), Some(200)].into_iter();
+    let figures = generator(&samples, 16_384, 6, &mut || readings.next().flatten());
+    let member = |name: &str| figures[name].as_u64().unwrap();
+    let by_body = member("hit_bytes") * member("pattern_us") * 1_000_000 / 67_108_864;
+    let stated = (member("hit_bytes"), member("compared_bytes"), by_body);
+    assert_eq!(stated, (200, 400, 596));
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "generator", figures);
+    let refusal = refused(&pair, Some("1100"));
+    assert!(refusal.starts_with("unit 2 "), "{refusal}");
+    let named = "share of 1192 ppm is at or above the bound of 1100";
+    assert!(refusal.contains(named), "{refusal}");
 }
 
 #[test]
