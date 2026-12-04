@@ -746,6 +746,24 @@ every figure of spend.
   only by a panic of the thread that holds the handles, and the change
   that closed the return paths did not rework unwinding; they stay named
   here so that the rule is not read as wider than the code.
+- 2026-12-04 04:20. `Zone::admit` judges a start's attach through one test
+  that returns the start credit of an attach nothing stops, or the hold or
+  window that stops it, takes the start's key by reference and reads the
+  holds ahead of the start map. Reason: the test returned a pair, what stops
+  the attach and its credit, and took the key by value, so the admitted path
+  passed the test a copy of its key and carried both halves of the pair, and
+  a held tick looked each new attach up in the start map before it read the
+  hold. The pair came with pull request #2765 and added 102, 105 and 495
+  instructions to a plan on the three plan measures of pull request #2949,
+  which records the command, the host (an m8g.2xlarge, aarch64, release
+  profile) and both commits. This form spares all of them: the three
+  measures read 5, 17 and 4 instructions under the build without the pair.
+  Two other forms were weighed, and each spares less. Passing the key by
+  reference alone keeps the pair and spares a tenth of the instructions the
+  pair added to a plan. Writing the admitted path's hold and window tests in
+  line, with the shared test left to the waiting pass and to a start past
+  the in-flight limit, spares three fifths of them and states the rule in
+  two places. The plan is the same for every input.
 - 2026-12-04 05:05. The fleet model's capture bound reads the store version of
   the Publish and of no later version that names the checkpoint
   (`hosts::captured_by`). The other option was to keep the refusal of a

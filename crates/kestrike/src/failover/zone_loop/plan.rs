@@ -1545,23 +1545,22 @@ impl<'a> Zone<'a> {
         let mut skipped = Vec::new();
         let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
-        // What stops a start's attach under `key` with `opened` starts in the window, and the start credit the
-        // attach takes once admitted. A live attach meets neither a hold nor the window and takes no credit. A new
-        // attach whose start the window already holds takes no credit either, and the full window does not stop it.
-        let bars = |attach: Attach, key: (Shard, Host, VolumeId), opened: usize| {
+        // The start credit an attach under `key` takes once admitted with `opened` starts in the window, or what
+        // stops it. A live attach meets neither a hold nor the window and takes no credit. A hold stops every new
+        // attach. A new attach whose start the window already holds takes no credit, and the full window does not
+        // stop it.
+        let bars = |attach: Attach, key: &(Shard, Host, VolumeId), opened: usize| {
             if attach != Attach::Open {
-                return (None, 0);
+                return Ok(0);
             }
-            let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
-            let full = opened >= config.attach_starts_per_window as usize;
-            let bar = if holds.operator || holds.zone_host {
-                Some(Bar::Hold)
-            } else if !known && full {
-                Some(Bar::Window)
-            } else {
-                None
-            };
-            (bar, usize::from(!known))
+            if holds.operator || holds.zone_host {
+                return Err(Bar::Hold);
+            }
+            let known = (context.starts.get(key)).is_some_and(|&at| in_window(at));
+            if !known && opened >= config.attach_starts_per_window as usize {
+                return Err(Bar::Window);
+            }
+            Ok(usize::from(!known))
         };
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
         #[cfg(test)]
@@ -1595,10 +1594,9 @@ impl<'a> Zone<'a> {
                     else {
                         continue;
                     };
-                    let (bar, credit) = bars(attach, (shard, host, record.active), opened);
-                    if bar.is_some() {
+                    let Ok(credit) = bars(attach, &(shard, host, record.active), opened) else {
                         continue;
-                    }
+                    };
                     refused += 1;
                     if refused <= places {
                         opened += credit;
@@ -1622,7 +1620,7 @@ impl<'a> Zone<'a> {
                     // it: a start under a hold enters neither list, and one the window stops is the window's.
                     let chosen = self.choose(start.records, start.need, start.incumbent, &tally);
                     let bar = (chosen.ok()).and_then(|(host, attach)| {
-                        bars(attach, (shard, host, record.active), opened).0
+                        bars(attach, &(shard, host, record.active), opened).err()
                     });
                     match bar {
                         Some(Bar::Hold) => {}
@@ -1656,17 +1654,16 @@ impl<'a> Zone<'a> {
                 host,
             };
             let key = (shard, host, record.active);
-            let (bar, credit) = bars(attach, key, opened);
-            match bar {
-                Some(Bar::Hold) => continue,
-                Some(Bar::Window) => {
+            let credit = match bars(attach, &key, opened) {
+                Ok(credit) => credit,
+                Err(Bar::Hold) => continue,
+                Err(Bar::Window) => {
                     if standby {
                         paced.push(at);
                     }
                     continue;
                 }
-                None => {}
-            }
+            };
             if attach == Attach::Open {
                 opened += credit;
                 admitted.push(key);
