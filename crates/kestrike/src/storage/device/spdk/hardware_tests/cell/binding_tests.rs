@@ -921,6 +921,11 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_use
 const VARIABLE: &str = "KESTRIKE_MEASURE_INSTALL_RUN";
 const FOUND: &str = "install_run found ";
 const FILTER: &str = r#"grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \"#;
+const LEAF: [&str; 3] = [
+    r#"awk '/^\[\[package\]\]$/ { own = 0 } /^name = "unit-test-attribute"$/ { own = 1 }"#,
+    r#"  own && /^dependencies = / { print "Cargo.lock lists a dependency of unit-test-attribute"; exit 1 }' \"#,
+    "  Cargo.lock >&2",
+];
 const LISTING: &str = concat!(
     "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
@@ -993,9 +998,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend([
             r#"whole="$(sha256sum <<<"$listed")""#,
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
-            FILTER,
-            r#"  | cmp - "$kind/closure.txt""#,
         ]);
+        keys.extend(LEAF);
+        keys.extend([FILTER, r#"  | cmp - "$kind/closure.txt""#]);
     }
     keys.extend([
         r#"lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \"#,
@@ -1121,6 +1126,27 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             false,
             "v0.1.0 (proc-macro)",
             "v0.2.0 (proc-macro)",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "own && /^dependencies = /",
+            "own && /^source = /",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "/^name = \"unit-test-attribute\"$/",
+            "/^name = \"unit-test\"$/",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "of unit-test-attribute\"; exit 1 }",
+            "of unit-test-attribute\"; exit 0 }",
             "the block's key lines",
         ),
         (first, true, listing, filtered, "a filter of the listing"),

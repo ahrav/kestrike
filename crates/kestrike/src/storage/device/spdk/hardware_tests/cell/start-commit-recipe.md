@@ -280,6 +280,9 @@ listed="$(cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '
   | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u)"
 whole="$(sha256sum <<<"$listed")"
 printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
+awk '/^\[\[package\]\]$/ { own = 0 } /^name = "unit-test-attribute"$/ { own = 1 }
+  own && /^dependencies = / { print "Cargo.lock lists a dependency of unit-test-attribute"; exit 1 }' \
+  Cargo.lock >&2
 grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
   | cmp - "$kind/closure.txt"
 
@@ -410,9 +413,13 @@ sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt"
   by a whole-line, fixed-text filter: `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`
   is the one line a later tree may hold beyond the first build's listing, since that crate is the `#[test]`
   attribute of the library's unit-test targets, a dev-dependency with no dependency of its own, which the
-  start commit's manifest does not name; another version, path or feature of that crate, or a dependency it
-  gains, leaves a line the filter does not take, so the `cmp` ends the build there, and such a change asks a
-  ruling of its own. The first block and a further tree of the start form compare the whole listing.
+  start commit's manifest does not name. Another version, path or feature of that crate leaves a line the
+  filter does not take, so the `cmp` ends the build there. A dependency the crate gains is held by the lock
+  file: the listing holds each package once, so a dependency on a package it already names with the features
+  it lists, such as `quote`, leaves every line as it stood. Ahead of the filter the build reads the crate's
+  entry in the tracked `Cargo.lock`, which every Cargo command of the block resolves under, and ends where
+  the entry lists a dependency. Each such change asks a ruling of its own. The first block and a further tree
+  of the start form compare the whole listing.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
   candidate is built only with a record that names each package that differs.
