@@ -18,6 +18,7 @@ use super::verdict::{Inconclusive, Verdict};
 const OTHER_CUT: CutId = CutId(2);
 const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
 const T1_THIRD: Tenure = Tenure { g: 1, a: 4 };
+const THIRD_CUT: CutId = CutId(3);
 /// A drop tagged `UNLOGGED` yields `Verdict::Inconclusive(Inconclusive::UnloggedTenure { .. })`.
 const UNLOGGED: Tenure = Tenure { g: 1, a: 8 };
 
@@ -64,6 +65,8 @@ enum After {
     CapturedThenCold,
     RecordedThenCold,
     PublishedThenWarm,
+    /// `PublishedThenWarm`, then a complete hit of `(J, C)`, which `CUT` captured.
+    PublishedThenWarmServed,
     RestoredAndServed,
 }
 
@@ -199,7 +202,7 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
             s.cut_recorded(RECOVERED, OTHER_CUT);
             s.activate(RECOVERED, Some(T1_THIRD), None);
         }
-        After::PublishedThenWarm => {
+        After::PublishedThenWarm | After::PublishedThenWarmServed => {
             s.publish(K, B, BODY);
             s.captured(RECOVERED, (K, B), OTHER_CUT, (0, 3));
             s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
@@ -207,6 +210,11 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
             let op = s.lookup(K, HIT, Some(B));
             let payload = bytes(K, B, BODY);
             s.deliver(op, K, B, BODY, Outcome::Complete, payload);
+            if after == After::PublishedThenWarmServed {
+                let op = s.lookup(J, HIT, Some(C));
+                let payload = bytes(J, C, BODY);
+                s.deliver(op, J, C, BODY, Outcome::Complete, payload);
+            }
             return s.finish();
         }
     }
@@ -794,6 +802,153 @@ fn a_publication_of_an_earlier_cold_tenure_explains_no_hit_of_a_later_cold_tenur
             "{late}"
         );
     }
+}
+
+/// `Shape` selects the tenures behind `T1`'s drop of `CUT`, the cut that captured `(K, A)`, up to the tenure
+/// that serves the pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// `T1_SECOND` starts cold and looks nothing up. A cut record names `OTHER_CUT`, which captured nothing, and
+    /// `T1_THIRD` activates `OTHER_CUT`.
+    AnotherCut,
+    /// The first publication of the pair times out. `T1_SECOND` starts cold and publishes the pair, and `OTHER_CUT`
+    /// captures it there. `T1_THIRD` activates `OTHER_CUT` and restores the pair before the hit.
+    HeldCapture,
+    /// `HeldCapture` with no publication behind the drop.
+    UnheldCapture,
+    /// `OTHER_CUT` captures the pair before the drop. `T1_SECOND` activates `OTHER_CUT` and restores the pair before
+    /// the hit.
+    EarlierCapture,
+    /// `EarlierCapture` with the restore behind the hit's response.
+    RestoredBehindTheHit,
+    /// `EarlierCapture` up to the restore in `T1_SECOND`, where `THIRD_CUT` then captures the pair. `T1_THIRD`
+    /// activates `THIRD_CUT` and restores the pair before the hit.
+    Chained,
+    /// A cut record follows the drop, and whole-volume damage admits the cold start of `T1_SECOND`.
+    ColdBehindACutRecord,
+    /// `CUT` captures the pair between `T1`'s activation and the drop. `T1_SECOND` starts cold.
+    CapturedInTheDroppingTenure,
+}
+
+fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
+    let earlier = matches!(
+        shape,
+        Shape::EarlierCapture | Shape::RestoredBehindTheHit | Shape::Chained
+    );
+    let mut s = Script::new();
+    if matches!(shape, Shape::HeldCapture | Shape::UnheldCapture) {
+        let pending = s.begin_publish(K, A, BODY, None);
+        s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    } else {
+        s.publish(K, A, BODY);
+    }
+    let late = shape == Shape::CapturedInTheDroppingTenure;
+    if !late {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    }
+    if earlier {
+        s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    }
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    if late {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    }
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    match shape {
+        Shape::AnotherCut => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+        }
+        Shape::HeldCapture | Shape::UnheldCapture => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            if shape == Shape::HeldCapture {
+                s.publish(K, A, BODY);
+            }
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+        }
+        Shape::EarlierCapture | Shape::RestoredBehindTheHit | Shape::Chained => {
+            s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+            if shape != Shape::RestoredBehindTheHit {
+                s.restore(K, A, OTHER_CUT);
+            }
+            if shape == Shape::Chained {
+                s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+                s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+                s.restore(K, A, THIRD_CUT);
+            }
+        }
+        Shape::ColdBehindACutRecord => {
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            s.damaged(RECOVERED, None);
+        }
+        Shape::CapturedInTheDroppingTenure => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+        }
+    }
+    let hit = s.lookup(K, HIT, Some(A));
+    let payload = bytes(K, A, BODY);
+    s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+    if shape == Shape::RestoredBehindTheHit {
+        s.restore(K, A, OTHER_CUT);
+    }
+    (s.finish(), hit)
+}
+
+/// A hit on a member of a dropped cut fails at the hit in each tenure activated behind the drop, unless that
+/// tenure holds the member before the hit. A restore from the activated cut holds the member when that cut
+/// captured it before the drop, or in a tenure that held it behind the drop before the capture.
+#[test]
+fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_drop() {
+    let revived = |served: &History, hit: OpId, shape: &str| {
+        let Verdict::Violation(failed) = check(served) else {
+            panic!("{shape}: {:?}", check(served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{shape}"
+        );
+    };
+    for shape in [
+        Shape::AnotherCut,
+        Shape::UnheldCapture,
+        Shape::RestoredBehindTheHit,
+        Shape::ColdBehindACutRecord,
+        Shape::CapturedInTheDroppingTenure,
+    ] {
+        let (served, hit) = served_behind_the_drop(shape);
+        revived(&served, hit, &format!("{shape:?}"));
+    }
+    let other = history(Refused::Dropped, None, After::PublishedThenWarmServed);
+    let hit = (other.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Lookup)
+        .expect("the hit of the dropped cut's other member");
+    assert_eq!((hit.outcome, hit.label), (Some(Outcome::Hit), Some(C)));
+    revived(&other, hit.op, "PublishedThenWarmServed");
+    for shape in [Shape::HeldCapture, Shape::EarlierCapture, Shape::Chained] {
+        let held = check(&served_behind_the_drop(shape).0);
+        assert!(matches!(held, Verdict::Pass(_)), "{shape:?}: {held:?}");
+    }
+    let again = history(Refused::Dropped, Some(CUT), After::RestoredAndServed);
+    let Verdict::Violation(failed) = check(&again) else {
+        panic!("{:?}", check(&again));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (
+            Obligation::Restart,
+            "host loss activated a cut no capture recorded",
+            restart(&again, 1)
+        )
+    );
 }
 
 const S1: Tenure = Tenure { g: 3, a: 10 };
