@@ -13,13 +13,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{Role, is_role_name};
 use crate::client::{Client, Stage};
-use crate::detaches::{detaches, process_detaches};
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
     accept_one, call, client, document, header, imds, metadata, origin, refused, reply, serve,
     silent,
 };
 use crate::wire::Https;
+use kept_threads::Workers;
+use kept_threads::child;
+use kept_threads::detaches::{detaches, process_detaches};
+use kept_threads::wait::eventually;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -896,6 +899,30 @@ fn the_environment_is_no_credential_source() {
     assert!(stdout.contains("1 passed"), "{stdout}");
 }
 
+/// Bounds the run of a case's child process.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The counter the cases of this executable read counts here: a handle
+/// that drops unjoined counts once for the thread that drops it, and a
+/// joined one for none. Without this, a count of zero would also be what
+/// an executable reads whose calls reach the C library directly.
+#[test]
+fn a_dropped_handle_counts_once_for_its_dropper_and_a_joined_one_never() {
+    kept_threads::detaches::assert_counts_a_thread();
+}
+
+/// The counter counts for the process here: a handle that another thread
+/// drops unjoined counts once for the process and not for the calling
+/// thread. The case runs alone in a child process.
+#[test]
+fn a_handle_dropped_by_another_thread_counts_once_for_the_process() {
+    let name = "credentials::tests::a_handle_dropped_by_another_thread_counts_once_for_the_process";
+    if !child::enters(name, CHILD_DEADLINE) {
+        return;
+    }
+    kept_threads::detaches::assert_counts_the_process();
+}
+
 /// Each call refreshes: the held credentials have less than the margin
 /// left and each call has its own deadline. The calling thread detaches no
 /// thread in three answered refreshes and the role's drop. A detach beside
@@ -948,10 +975,8 @@ fn a_refresh_that_times_out_and_the_roles_drop_detach_no_thread() {
 /// in a child process, so the process's count is of these threads only.
 #[test]
 fn no_thread_of_the_process_detaches_a_refresh_helper() {
-    use crate::workers::tests::{eventually, is_child, orphans_left, passes_in_a_child};
     let name = "credentials::tests::no_thread_of_the_process_detaches_a_refresh_helper";
-    if !is_child("detaches") {
-        passes_in_a_child(name, "detaches");
+    if !child::enters(name, CHILD_DEADLINE) {
         return;
     }
     let before = process_detaches();
@@ -974,7 +999,7 @@ fn no_thread_of_the_process_detaches_a_refresh_helper() {
     let refreshed = role.keys(&clock, Instant::now() + Duration::from_millis(100));
     assert_eq!(refreshed.unwrap_err(), ErrorKind::TimedOut);
     thread::spawn(move || drop(role)).join().unwrap();
-    assert!(eventually(|| orphans_left() == 0));
+    assert!(eventually(|| Workers::orphans_left() == 0));
     assert_eq!(process_detaches() - before, 0);
 }
 

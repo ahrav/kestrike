@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use kept_threads::Kept;
+
 use crate::signals::bytes;
 use crate::snapshot::Snapshot;
 
@@ -363,19 +365,12 @@ enum Stream {
 /// The threads that their starter does not wait for: the readers of
 /// fetches whose pipe or file was still open, the reapers, and the
 /// terminal monitor's signal listener, snapshot poller and input reader.
-static LATE: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+static LATE: Kept<()> = Kept::new();
 
 /// Keeps `threads` for a later join and joins the kept threads that have
 /// finished. Such a join waits only for a thread's exit.
 pub(crate) fn keep_late(threads: impl IntoIterator<Item = JoinHandle<()>>) {
-    let finished: Vec<JoinHandle<()>> = {
-        let mut late = LATE.lock().unwrap_or_else(PoisonError::into_inner);
-        late.extend(threads);
-        late.extract_if(.., |thread| thread.is_finished()).collect()
-    };
-    for thread in finished {
-        let _ = thread.join();
-    }
+    LATE.keep_and_join_finished(threads, drop);
 }
 
 /// Paths whose reader thread is still running. A fetch of such a path
@@ -583,7 +578,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::detaches::detaches;
+    use kept_threads::detaches::detaches;
 
     /// A reader still running past its timeout is the one thread that path
     /// holds: a second read of the path is refused until the first ends,
@@ -699,6 +694,16 @@ mod tests {
         );
     }
 
+    /// The counter the cases of this executable read counts here: a handle
+    /// that drops unjoined counts once for the thread that drops it, and a
+    /// joined one for none. Without this, a count of zero would also be
+    /// what an executable reads whose calls reach the C library directly.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_dropped_handle_counts_once_for_its_dropper_and_a_joined_one_never() {
+        kept_threads::detaches::assert_counts_a_thread();
+    }
+
     /// A read past its timeout keeps its reader's handle: the calling
     /// thread detaches no thread, and the late list holds the handle of the
     /// reader, which still runs.
@@ -715,12 +720,7 @@ mod tests {
         assert!(result.unwrap_err().contains("ran past"));
         assert_eq!(detaches() - before, 0);
         let reader = entry.recv_timeout(Duration::from_secs(5)).unwrap();
-        let kept = LATE
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|thread| thread.thread().id() == reader);
-        assert!(kept);
+        assert!(LATE.holds(reader));
         drop(release);
     }
 

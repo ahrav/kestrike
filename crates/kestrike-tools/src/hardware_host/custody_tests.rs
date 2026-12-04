@@ -9,7 +9,8 @@ use std::process::{Command, Stdio};
 
 use super::{CustodyError, boot_id, held_custody, held_custody_strict};
 use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
-use crate::hardware_host::within::{Opens, fifo, partner, released};
+use crate::hardware_host::within::{fifo, partner, released};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -801,16 +802,12 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
 /// and with no member recorded, the scan of group 800 reads the group field and holds the marker.
 #[test]
 fn a_group_field_and_a_start_time_of_unicode_decimal_digits_read_as_their_numbers() {
-    for members in [r#""800": 7"#, ""] {
+    for (members, group_field) in [
+        (r#""800": 7"#, "\u{668}\u{660}\u{661}"),
+        ("", "\u{668}\u{660}\u{660}"),
+    ] {
         let one = One::new("custody-unicode-fields", &group(800, members));
-        counted(
-            &one.proc(),
-            "800",
-            "S",
-            "\u{668}\u{660}\u{660}",
-            "\u{667}",
-            22,
-        );
+        counted(&one.proc(), "800", "S", group_field, "\u{667}", 22);
         let mut held = "process group 800 of p/r (episode e): c".to_owned();
         if members.is_empty() {
             held.push_str(&format!(
@@ -994,10 +991,14 @@ fn the_read_needs_one_free_descriptor() {
     }
 }
 
-/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before opening the
-/// boot file or custody directory.
+/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before it opens the
+/// boot identity or a marker. Two watches count the opens of the test process alone: one of the
+/// scratch directory, which holds the boot identity, and one of the custody directory, which holds
+/// the markers. Behind the refused read neither holds an entry.
 /// The other-boot marker `a.json` sorts before the live group's `m.json`, and both stay. The control
-/// uses an empty directory as `proc`; the reader finds zero processes and removes both markers.
+/// uses an empty directory as `proc` with `m.json` as the one marker left, so each watch holds one
+/// name of the test process's own: the reader finds zero processes, opens the boot identity and
+/// the marker, and removes the marker.
 #[test]
 fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
     let one = One::new("custody-empty-proc", &group(800, r#""800": 7"#));
@@ -1008,23 +1009,29 @@ fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
         format!(r#"{{"pgid": 1, "boot": "{OTHER}"}}"#),
     )
     .expect("written");
-    let mut boot = Opens::of(&one.scratch.0.join("boot"));
-    let mut listing = Opens::of(&custody);
+    let mut beside = Opens::own(&one.scratch.0);
+    let mut markers = Opens::own(&custody);
     match one.judged_through(Path::new("")) {
         Err(CustodyError::Processes(error)) => {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         other => panic!("an empty proc is refused: {other:?}"),
     }
-    assert!(!boot.any(), "the boot identity was opened");
-    assert!(!listing.any(), "the custody directory was opened");
+    assert_eq!(beside.opened(), [""; 0], "the boot identity was opened");
+    assert_eq!(markers.opened(), [""; 0], "a marker was opened");
     assert_eq!(left(&custody), ["a.json", "m.json"]);
-    assert!(listing.any(), "a listing of the custody directory is seen");
+    fs::remove_file(custody.join("a.json")).expect("removed");
     let vacant = one.scratch.0.join("vacant");
     fs::create_dir(&vacant).expect("made");
     assert!(one.judged_through(&vacant).expect("judged").is_empty());
-    assert!(boot.any(), "the control opens the boot identity");
-    assert!(listing.any(), "the control lists the custody directory");
+    assert!(
+        beside.opened().iter().any(|name| name == "boot"),
+        "the control opens the boot identity"
+    );
+    assert!(
+        markers.opened().iter().any(|name| name == "m.json"),
+        "the control opens the marker"
+    );
     assert_eq!(left(&custody), [""; 0]);
 }
 

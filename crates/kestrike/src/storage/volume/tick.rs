@@ -620,7 +620,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         let token = terminal.token();
         if record.ahead.tokens().any(|ahead| ahead == token) {
-            self.read_held -= 1;
+            debug_assert!(
+                self.read_free < self.read_commands,
+                "a read terminal applies to a command the share counts"
+            );
+            self.read_free += 1;
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
@@ -654,7 +658,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
-        self.read_held -= 1;
+        debug_assert!(
+            self.read_free < self.read_commands,
+            "a read terminal applies to a command the share counts"
+        );
+        self.read_free += 1;
         let arrived = matches!(terminal, Terminal::Read { .. });
         self.report.reads_done += u64::from(arrived);
         self.report.reads_failed += u64::from(!arrived);

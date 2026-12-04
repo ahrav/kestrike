@@ -2,7 +2,11 @@
 //! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
 //! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
-//! and take, so a caller that stops a live group passes the procfs of its own PID namespace.
+//! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
+//! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
+//! returns an unreadable one as an error where no member proved the group alive. A caller that stops a
+//! live group passes a procfs mount for its own PID namespace that exposes every member of the group to
+//! the caller. A hidden member can make a running group appear stopped or a live group appear gone.
 
 use std::fmt;
 use std::io;
@@ -13,8 +17,8 @@ use std::time::Duration;
 use super::POLL;
 use super::clock::Clocks;
 use super::custody::{
-    CustodyError, group_census, listed, member, number, pid, present_fields, process_root,
-    stat_fields,
+    CustodyError, group_census, is_pid_name, listed, member, number, pid, present_fields,
+    process_root, stat_fields,
 };
 use super::marker::{MarkerError, admitted, too_deep, write_custody_marker};
 use crate::fis_controller::SystemError;
@@ -182,50 +186,114 @@ pub fn stopped(
     }
 }
 
-/// `group_alive` returns `true` when at least one member of the group that `leader` leads counts in
-/// `proc` under the rules below; the group's ID is the held leader's PID. It identifies members by
-/// the membership rule of [`group_running`] and returns `true` at the first member other than
-/// `leader`, which counts in any state. If the scan finds only `leader` or no member, `group_alive`
-/// reads the leader's `<pid>/stat` through [`present_fields`] and, where that record reads `Z` or
-/// `X`, lists `<pid>/task/` and reads the task records the same way. The leader counts while its
-/// record or one of its tasks reads a state other than exactly `Z` or `X`: a thread group whose first
-/// thread ended keeps its other threads running under a leader that reads `Z`. A record that
-/// [`present_fields`] reads as absent counts as ended, and a leader record outside the membership
-/// rule counts as no member.
+/// `group_alive` returns whether a member of `leader`'s group lives in `proc`; the group's ID is the
+/// held leader's PID. It makes one pass over `proc`, and a second where the first found no living
+/// member:
+///
+/// 1. A pass lists `proc` once and reads the `stat` record of each listed entry whose name reads as a
+///    PID. The pass skips records that return `ENOENT` or `ESRCH`. For every other error, a failed
+///    listing of `proc` and a record containing invalid UTF-8 or a non-integer group field among
+///    them, the pass keeps only the first error and continues. An entry whose group field equals the
+///    leader's
+///    PID lives where its name reads as another PID, in any state, or where its name reads as the
+///    leader's PID and its state is other than exactly `Z` or `X`. For such a leader entry in state `Z`
+///    or `X`, the pass lists `<entry>/task/` and reads each task record the same way, and a task in a
+///    state other than exactly `Z` or `X` lives; a listing that fails with `ENOENT` or `ESRCH` holds no
+///    task. The pass handles other task-listing errors like record-read errors. If `proc` lists no name
+///    that reads as the leader's PID, the pass reads the plain decimal name the same way. The pass ends
+///    at the first living entry or task.
+/// 2. `group_alive` returns `true` where a pass found a living entry or task, otherwise the first
+///    error either pass kept, otherwise `false`.
+///
+/// The second pass narrows the window in which a member that hands over to a successor between a
+/// listing and a read goes unseen; a table that changes between the two passes can still hide such a
+/// handoff. For a live group, `proc` is the procfs of the caller's own PID namespace, mounted so that
+/// the caller sees every process of the group.
 ///
 /// # Errors
 ///
-/// `group_alive` propagates the errors of `process_root`, of the membership scan, of `pid` and of
-/// `number`, the errors of [`present_fields`] for the leader's record and each task record, and
-/// [`CustodyError::Processes`] where the listing of the leader's tasks fails.
+/// `group_alive` returns [`CustodyError::Processes`] immediately if `proc` is empty. If neither pass
+/// finds a living member, it returns the first error a pass kept: [`CustodyError::Processes`] for a
+/// failed listing or read, [`CustodyError::Undecodable`] for a record containing invalid UTF-8 and
+/// [`CustodyError::Number`] for a non-integer group field.
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
     let root = process_root(proc)?;
     let pgid = Integer::from(u64::from(leader.pid()));
-    let mut found = None;
-    for (text, entry, _) in group(&root, &pgid)? {
-        if pid(&text)? != pgid {
+    let plain = leader.pid().to_string();
+    let mut failure = None;
+    for _ in 0..2 {
+        if pass(&root, &pgid, &plain, &mut failure) {
             return Ok(true);
         }
-        found = Some(entry);
     }
-    let entry = found.unwrap_or_else(|| root.join(leader.pid().to_string()));
-    let Some(fields) = present_fields(&entry.join("stat"))? else {
-        return Ok(false);
+    failure.map_or(Ok(false), Err)
+}
+
+fn pass(root: &Path, pgid: &Integer, plain: &str, failure: &mut Option<CustodyError>) -> bool {
+    let listing = listed(root).map_err(CustodyError::Processes);
+    let Some(names) = kept(listing, failure) else {
+        return false;
     };
-    if fields.len() < 3 || number(&fields[2])? != pgid {
-        return Ok(false);
+    let mut listed_leader = false;
+    for name in names {
+        let text = Text::from_os(&name);
+        if !is_pid_name(&text) {
+            continue;
+        }
+        let Some(number) = kept(pid(&text), failure) else {
+            continue;
+        };
+        let is_leader = number == *pgid;
+        listed_leader |= is_leader;
+        if lives(&root.join(&name), pgid, is_leader, failure) {
+            return true;
+        }
     }
-    if !gone(&fields[0]) {
-        return Ok(true);
+    !listed_leader && lives(&root.join(plain), pgid, true, failure)
+}
+
+/// `is_leader` says whether the name of `entry` reads as the leader's PID.
+fn lives(
+    entry: &Path,
+    pgid: &Integer,
+    is_leader: bool,
+    failure: &mut Option<CustodyError>,
+) -> bool {
+    let Some(Some(fields)) = kept(present_fields(&entry.join("stat")), failure) else {
+        return false;
+    };
+    if fields.len() < 3 || kept(number(&fields[2]), failure).as_ref() != Some(pgid) {
+        return false;
+    }
+    if !is_leader || !gone(&fields[0]) {
+        return true;
     }
     let tasks = entry.join("task");
-    for name in listed(&tasks).map_err(CustodyError::Processes)? {
-        let task = present_fields(&tasks.join(name).join("stat"))?;
-        if task.is_some_and(|task| task.first().is_some_and(|state| !gone(state))) {
-            return Ok(true);
+    let names = match listed(&tasks) {
+        Ok(names) => names,
+        Err(error) => {
+            if !absent(&error) {
+                failure.get_or_insert(CustodyError::Processes(error));
+            }
+            return false;
         }
-    }
-    Ok(false)
+    };
+    names.into_iter().any(|name| {
+        let task = kept(present_fields(&tasks.join(name).join("stat")), failure).flatten();
+        task.is_some_and(|task| task.first().is_some_and(|state| !gone(state)))
+    })
+}
+
+fn kept<T>(result: Result<T, CustodyError>, failure: &mut Option<CustodyError>) -> Option<T> {
+    result
+        .map_err(|error| {
+            failure.get_or_insert(error);
+        })
+        .ok()
+}
+
+fn absent(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 fn gone(state: &Text) -> bool {
@@ -276,7 +344,8 @@ pub struct Custody {
 impl Custody {
     /// `directory` holds the markers, `proc` is the root of the process table and `boot` the path of
     /// the boot identity; `new` stores the three paths as given. For a live group, `proc` is the procfs
-    /// of the PID namespace the caller signals from.
+    /// of the PID namespace the caller signals from, mounted to expose every member of the group to the
+    /// caller.
     pub fn new(
         directory: &Path,
         proc: &Path,
@@ -378,7 +447,9 @@ impl Custody {
     /// process-table listing or the write fails, the entry's custody gains `; its marker could not be
     /// written under <directory> (<error>), so take this host offline`. Where `custody` is `Some` and
     /// the entry holds no `custody`, such a failure returns `Marked::Failed` containing `<id>'s custody
-    /// marker could not be written under <directory>: <error>`.
+    /// marker could not be written under <directory>: <error>`, where `<id>` is `the case whose id
+    /// nests <MAX_DEPTH> levels or more` for an `id` that nests [`crate::json::MAX_DEPTH`] levels or
+    /// more and the `id` written out otherwise.
     ///
     /// # Errors
     ///
@@ -465,8 +536,19 @@ impl Custody {
             Some(_) => Err(StopError::Entry("custody")),
             None => {
                 let id = entry.get("id").ok_or(StopError::Entry("id"))?;
+                // `python::str_of` recurses once per level of `id`, so an `id` that `too_deep`
+                // refuses gets the label `the case whose id nests <MAX_DEPTH> levels or more`.
+                let named = if too_deep(id) {
+                    text!(
+                        "the case whose id nests ",
+                        &Text::from(crate::json::MAX_DEPTH.to_string()),
+                        " levels or more"
+                    )
+                } else {
+                    python::str_of(id)
+                };
                 Ok(Marked::Failed(text!(
-                    &python::str_of(id),
+                    &named,
                     "'s custody marker could not be written under ",
                     &directory,
                     ": ",
