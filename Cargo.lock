@@ -156,6 +156,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "campaign-monitor"
 version = "0.1.0"
 dependencies = [
+ "kept-threads",
  "libc",
  "portable-pty",
  "ratatui",
@@ -171,6 +172,7 @@ dependencies = [
 name = "campaign-supervisor"
 version = "0.1.0"
 dependencies = [
+ "kept-threads",
  "kestrike-tools",
  "libc",
  "serde",
@@ -980,11 +982,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kept-threads"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "loom",
+]
+
+[[package]]
 name = "kestrike"
 version = "0.1.0"
 dependencies = [
  "campaign-supervisor",
  "itf",
+ "kept-threads",
  "libc",
  "libfuzzer-sys",
  "loom",
@@ -1005,6 +1016,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hmac",
+ "kept-threads",
  "kestrike",
  "rustls",
  "serde",
@@ -2166,6 +2178,7 @@ dependencies = [
 name = "sim-host"
 version = "0.1.0"
 dependencies = [
+ "kept-threads",
  "libc",
  "serde",
  "serde_json",

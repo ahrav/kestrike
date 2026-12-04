@@ -124,6 +124,22 @@ Pull requests and pushes to `main` run, in dependency order:
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
+   Each step of a lane writes one line to the lane's output behind its
+   command: its name, the whole seconds the command took and the
+   deadline it ran under, as `build took 897 s of its 31m deadline`. A
+   step's own output stays in its evidence file, so these lines are what
+   a job's log holds of a step's time on the runner that ran it. Only
+   `step` writes the line. The suite runs from `judge` under its
+   60-minute watchdog, and the probe of the suite's hold runs in
+   `suite_hold` under its 30 seconds, neither through `step`, so a
+   job's log holds no line for those 60.5 of the lane's 159.5 minutes
+   of deadlines. The figures above are an aarch64 host's under a runner
+   service's limits. Judge a step's deadline, and change one, against
+   the lines of the runner class that runs the job: for this lane
+   `kestrike-vm-build` on a push or a pull request and
+   `kestrike-ci-heavy` on the schedule and a dispatch, as
+   [Runner roles](#runner-roles) lists them.
+
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
@@ -410,16 +426,38 @@ when the step's test selection or the nightly pin changes.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
-  lanes. It runs the unit tests of `spdk-sys` and both unit-test targets
+  lanes. It runs on x86-64 alone: it builds for `x86_64-unknown-linux-gnu`,
+  both sanitized install records are of x86-64 installs, and the lane refuses
+  another host before it reads an install. It runs the unit tests of
+  `spdk-sys` and both unit-test targets
   of `kestrike`, the library's and `net_unit`, and builds the two in a
   step each, `build` and `build-net`, since each compiles Kestrike's
   whole module tree and the two sanitized compilers at once pass a runner's
   memory. Its deadlines derive from `verification/asan/measurement.json`,
-  taken on a workstation before the unit tests built as two targets.
-  Re-measure on the runner at the lane's first
+  taken on a workstation against a native sanitized install, before the unit
+  tests built as two targets.
+  Re-measure on the runner, against the portable sanitized install, at the
+  lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
-  A header digest that differs on the runner calls for a portable sanitized
-  install and record (`--target-arch=x86-64-v2 --enable-asan`).
+  The runner's install is the portable sanitized one, built with
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`;
+  its flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
+  under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
+  the record of a native sanitized install,
+  `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
+  host's `-march=native` build. The portable record holds one header digest,
+  taken on Amazon Linux 2023 with GCC 11.5.0; the build of a runner whose
+  install's headers digest otherwise fails, naming the record. The record
+  holds its target line, header digest and output and no lineage, as the
+  other records do: a
+  lineage names one build's archives, and the build script and the lanes
+  refuse an install that measures other archives, the stub installs of
+  `scripts/test-rust-lane.py` among them. `install.sh build` ends by writing
+  its build's lineage into the checkout's record; leave that change
+  uncommitted. A change of the install's headers needs the record made again
+  with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
+  2023, since the script takes the clang of that distribution alone
+  (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
 - The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
   lane's header lists them. `verification/qemu/measurement.json` records a
@@ -3532,7 +3570,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 The author of a kestrike change who cites a mutation report, and any
 reviewer of a kestrike change, apply these rules. One command lists the
 mutants `cargo-mutants` generates for the lines a commit range adds or changes
-under `crates/kestrike/src`, runs the library tests against each mutant in
+under `crates/kestrike/src`, runs the crate's unit tests against each mutant in
 a temporary worktree of the head commit, and writes
 `target/mutants/<run id>/report.json`:
 
@@ -3601,7 +3639,7 @@ records with `"outcome": "timeout"`, without a class:
 - Every class is stated for aarch64. An `equivalent` reason holds on aarch64,
   which is weakly ordered: a mutant that removes a barrier changes the
   generated code, so its class is `gap` or `covered`. A mutant that removes
-  only a barrier passes the library tests and reads as missed.
+  only a barrier passes the crate's unit tests and reads as missed.
 - The `barriers` lane's fence scan checks each site that
   `verification/barriers/expected.json` declares for a sufficient DMB in the
   site's linked function extent; it does not count barriers or check their

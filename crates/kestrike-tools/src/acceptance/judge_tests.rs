@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 use super::*;
 use crate::acceptance::class_support::world;
 use crate::acceptance::context_support::{apply, edited, keeping_digest, names_context};
+use crate::heap::limited;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as text;
 use crate::measurement_frame::test_support::{items, members as object};
@@ -2172,3 +2174,45 @@ fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
 
 #[path = "judge_calls_tests.rs"]
 mod calls;
+
+#[test]
+fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_on() {
+    let row = row("judge/package-fault");
+    let campaign = padded(r#"{"campaign": "c"}"#, "campaign");
+    let what = Text::from("campaign");
+    let parsed =
+        |limit: usize| limited(limit, || crate::hit_gate::parse(campaign.as_bytes(), &what));
+    assert!(
+        parsed(usize::MAX).is_ok(),
+        "the campaign reads with the limit lifted"
+    );
+    let unfit = parsed(UNFIT_LIMIT).expect_err("the campaign's value finds no room");
+    assert!(unfit.is_unfit());
+    let package = |fault: Option<&Refusal>| {
+        let (record, ctx) = world_of(row);
+        let mut fake = Fake::of(row);
+        let faults = fake.results.iter_mut().filter(|held| held.1.is_err());
+        let mut replaced = 0;
+        for held in faults {
+            held.1 = Err(fault
+                .cloned()
+                .unwrap_or_else(|| held.1.clone().unwrap_err()));
+            replaced += 1;
+        }
+        assert_eq!(replaced, 1, "the row holds one judge's fault");
+        let receipt = judge(
+            &record,
+            held(row, "inputs"),
+            &ctx,
+            &mut fake,
+            &ones(),
+            &twos(),
+            &recorded_digest(),
+        )
+        .expect("the judgment goes on");
+        let receipt = Value::Object(receipt);
+        word(read(&receipt, &["evidence", "packages", "CR-1"])).to_owned()
+    };
+    assert_eq!(package(Some(&unfit)), "refused: Fault: ");
+    assert_eq!(package(None), "refused: Fault: no campaign");
+}
