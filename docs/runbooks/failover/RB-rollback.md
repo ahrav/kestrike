@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
-| Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact reads volume formats 2 to 3, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
+| Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact reads volume formats 2 to 3, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while the earlier artifact reads `0x8004` alone, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A retained earlier artifact with its declared format set; a halted or finished wave, or an operator's decision to return; after an emergency stop, a proof for each action it abandoned ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | The gate refuses the rollback (its decision reads `Refused` with `digest` or `incompatible`): the procedure ends. A step would restart hosts outside the gate, restart the fleet cold or rewind a counter. |
-| Required access | As [RB-wave](RB-wave.md). The command that prints a build's declared format set, which step 1 compares, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds whose reconciler has run against `{store_table}`, which step 1 reads first, and its access: `TBD - BLOCKS EXECUTION`. |
+| Required access | As [RB-wave](RB-wave.md). The command that prints a build's declared format set, which step 1 compares, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds whose reconciler has run against `{store_table}`, which step 1 reads first, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds that have attached a device of the zone, which step 1 reads beside it, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` requests; `{approver}` approves. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (an abandon by RB-wave step 7, which step 2's `busy` deviation and step 3 reach); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes. |
-| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact's set reads volume formats 2 to 3, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
+| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact's set reads volume formats 2 to 3, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while the earlier artifact's set reads `0x8004` alone, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned rollback; `wave-halted` through the deploy guide `RB-route-deploy`. |
-| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` with the format set of each, the gate's documents, in `{evidence_store}`. |
+| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, the gate's documents, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -57,6 +57,18 @@ to 4 and writes 2 to 3: a rewrite keeps a shard record of single reach in format
 shard formats 2 to 3 refuses that record. A build of this revision originates shard formats 2 and 3 alone, so a
 store holds a format-4 shard record only after another build has written one.
 
+The recovery block's read range holds the root versions a build's decoders read (the same table). A build of this
+revision declares reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone: its attach writes
+the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and outside
+the crate's test build it attaches no device of those kinds. The gate admits a rollback from a build that declares
+writes of `0x8005` to it. That decision shows no attach: each `nvme` or `hdd` device the other build attached
+is refused under this one ahead of any root read, with its roots unwritten, until an artifact that attaches its
+kind runs. The gate also admits an artifact that reads `0x8004` alone once every reported build declares writes
+of `0x8004` alone, as a build of this revision does, and that artifact decodes no `0x8005` root. So once a build
+that declares writes of `0x8005` has attached a device of the zone, no artifact that reads `0x8004` alone reads
+every root the zone's devices hold, whatever the comparison of two format sets reads. Step 1 excludes such an
+artifact before it compares.
+
 An earlier artifact that reads volume format 4 and names no shard reads every record of the store, and one create
 can wait under it. A create of this build stores the volume's record naming the receipt's shard and then records
 the volume in the receipt (`Reconciler::create_at` in `failover/reconcile.rs`); where that second write is lost,
@@ -82,15 +94,19 @@ generations only rise across it.
 ### Step 1: Compare the format sets
 
 - **Effect:** READ-ONLY
-- **Precondition:** the earlier artifact's declared format set and the digests the zone's hosts report; and the
-  list of the builds whose reconciler has run against `{store_table}`, each with its declared format set. The
-  record that holds that list: `TBD - BLOCKS EXECUTION` (no production command prints a build's format set, and
+- **Precondition:** the earlier artifact's declared format set and the digests the zone's hosts report; the
+  list of the builds whose reconciler has run against `{store_table}`, each with its declared format set; and
+  the list of the builds that have attached a device of the zone, each with its declared format set. The
+  record that holds either list: `TBD - BLOCKS EXECUTION` (no production command prints a build's format set, and
   the gate keeps no record of the builds that ran).
 - **Target proof:** the artifact digest and the zone and color.
-- **Action:** first read the list of the precondition. Where a build of that list declares writes of volume
-  format 4 and the earlier artifact's set reads volume formats 2 to 3, the artifact cannot read the volume records
-  that build named a shard on: the procedure ends here with the current artifact in place, as it does for a family
-  that fails the comparison, whatever the comparison below and the gate would read. Otherwise
+- **Action:** first read the two lists of the precondition. Where a build of the first list declares writes of
+  volume format 4 and the earlier artifact's set reads volume formats 2 to 3, the artifact cannot read the volume
+  records that build named a shard on: the procedure ends here with the current artifact in place, as it does for a
+  family that fails the comparison, whatever the comparison below and the gate would read. Where a build of the
+  second list declares writes of recovery block version `0x8005` and the earlier artifact's set reads `0x8004`
+  alone, the artifact decodes no root that build wrote on a device the zone retains: the procedure ends here the
+  same way. Otherwise
   compare the earlier artifact's set with the set of every digest a fresh host of the zone reports,
   in both directions and family by family: the earlier artifact reads every version each present build writes,
   and each present build reads every version the earlier artifact writes (`rollout::compatible`; `Family` in
@@ -99,8 +115,9 @@ generations only rise across it.
   status, request, heartbeat, probe, attachment era). The comparison tool: `TBD - BLOCKS EXECUTION` (no production
   command prints a build's format set).
 - **Expected invariant:** each build reads every version the other writes, in every family, against every
-  reported digest, and the earlier artifact reads volume format 4 where a build that declares writes of it has run
-  against the store.
+  reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
+  against the store, and it reads recovery block version `0x8005` where a build that declares writes of it has
+  attached a device of the zone.
 - **Timeout:** none.
 - **Deviation:** a host of the zone has no fresh report, so its digest is not compared here: the gate holds the wave
   `stale` while a zone host's build is unknown (`rebuilding` while a host of the zone has sent no report). Once
@@ -116,6 +133,10 @@ generations only rise across it.
   either direction: the gate will refuse; the procedure ends here with the current artifact in place. A wave in
   flight goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that refusal.
+  An earlier artifact that reads recovery block version `0x8005` passes this step for that family whatever kinds it
+  attaches. Where it attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
+  build, record each such device a present build attached: it stays refused under the earlier artifact, with its
+  roots unwritten (What the code does), and serves again only under an artifact that attaches its kind.
   An earlier artifact that reads volume format 4 and names no shard passes this step. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have
   stored that volume's record naming the shard with its receipt still `Issued`, and the earlier artifact's create
@@ -125,8 +146,9 @@ generations only rise across it.
   volume at `Issued`. Such a create goes on only under an artifact of this revision or later: roll forward.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** roll forward to a newer compatible artifact instead.
-- **Evidence:** the list of the precondition with each build's declared format set, the comparison where the
-  step made it, and each shard row that read `Replacing` at `Issued`.
+- **Evidence:** the two lists of the precondition with each build's declared format set, the comparison where the
+  step made it, each shard row that read `Replacing` at `Issued`, and each `nvme` or `hdd` device the deviation
+  records.
 
 ### Step 2: Submit the rollback
 

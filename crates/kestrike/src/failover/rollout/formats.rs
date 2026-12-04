@@ -219,6 +219,11 @@ impl FormatSet {
     /// (CREATE-WITHIN-WRITES in `records`), and a writer that rewrites a single-reach record keeps its format 4.
     /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
     /// writes 2 to 3 beside this one in both directions.
+    ///
+    /// The recovery block reads the atomic root. It also reads the sealed root where the area's acceptance record
+    /// specifies `BlockWrite::Sealed`. Production acceptance admits each device as `BlockWrite::Atomic`, so the
+    /// recovery block writes the atomic root alone. Acceptance decides which devices attach; [`compatible`] reads
+    /// the two ranges alone.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
