@@ -405,6 +405,7 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
         "profile-output:a.folded is named as folded stacks",
     ]);
     let complete = format!("{second}:crates/demo/src/hot.rs\01\0{bench}").len();
+    repo.git(&["tag", "v\u{fffd}", &repo.base]);
     let failed = |head: &str| {
         format!(
             "{TOOL}: git grep --no-color --no-column --text -z -n -E -e {PATTERN} {head}: \

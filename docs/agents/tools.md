@@ -573,7 +573,8 @@ The rules stand in the library module `crates/kestrike-tools/src/research_artifa
 `scan` judges one commit and writes its lines to two descriptors it is given; its caller catches or
 ignores SIGXFSZ, ignores SIGPIPE and leaves SIGCHLD at a disposition that keeps a child's status. The
 root `crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
-command. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
+command; a caller of the root ignores SIGPIPE for each of its writes, the line it writes where SIGXFSZ
+cannot be caught among them. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
 `scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
 head to the four classes in each run of the tools test executable that selects it, as the workspace
 lane's `cargo test` does.

@@ -38,7 +38,8 @@ enum Unjudged {
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
 /// for a Git command that exits with a status its step rejects, 1 for Git that cannot start or whose
 /// wait fails, a name of the commit that is no UTF-8, a work tree's top that cannot be entered or a
-/// `git grep` record of no form Git writes, and 120 for a write that failed. When the tree holds no
+/// `git grep` record of no form Git writes (a counted line's number is ASCII digits behind an optional
+/// `-`), and 120 for a write that failed. When the tree holds no
 /// refusal, `scan` returns 0 without writing. Otherwise it joins the refusal lines, writes them to
 /// `refusals`, then writes the summary to `summary`. The line of a scan with no verdict goes to
 /// `summary`, and so does the error of a failed write to `refusals`.
@@ -149,8 +150,14 @@ fn entered(top: &OsStr) -> Result<(), Unjudged> {
     match std::fs::metadata(Path::new(top).join(".")) {
         Ok(_) => Ok(()),
         // Joining `.` adds one byte where `top` ends in `/` and two otherwise, so a `top` that fits
-        // the path length limit can still give `ENAMETOOLONG` here; `git -C` then judges `top` itself.
-        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(()),
+        // the path length limit can still give `ENAMETOOLONG` here; a `top` that resolves to a
+        // directory then goes to `git -C`.
+        Err(error)
+            if error.raw_os_error() == Some(libc::ENAMETOOLONG)
+                && std::fs::metadata(top).is_ok_and(|status| status.is_dir()) =>
+        {
+            Ok(())
+        }
         Err(error) => {
             let top = Text::from_os(top);
             let shown = if top.is_printable() {
