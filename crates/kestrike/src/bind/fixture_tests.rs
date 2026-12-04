@@ -7,12 +7,14 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::panic::AssertUnwindSafe;
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::fixture::{Live, output_quiet, status_quiet};
+use super::fixture::{Live, QUIET, inotify_premise, output_quiet, quiet_within, status_quiet};
 
 /// How long a test holds its state before it reads what the other thread
 /// did. A child started at once makes its directory, and a membership let in
@@ -139,4 +141,102 @@ fn no_membership_begins_until_a_child_of_output_quiet_has_executed() {
         "a membership began while the child had yet to execute"
     );
     assert!(late, "no membership began while the child ran");
+}
+
+/// Expiry tests use `BRIEF` as the wait bound.
+const BRIEF: Duration = Duration::from_millis(50);
+
+fn verdict_of(
+    call: impl FnOnce() + Send + 'static,
+) -> Result<Option<String>, mpsc::RecvTimeoutError> {
+    let (judged, verdict) = mpsc::channel();
+    thread::spawn(move || {
+        let text = std::panic::catch_unwind(AssertUnwindSafe(call))
+            .err()
+            .map(|payload| match payload.downcast::<String>() {
+                Ok(text) => *text,
+                Err(_) => String::from("a panic with no text"),
+            });
+        let _ = judged.send(text);
+    });
+    verdict.recv_timeout(LET_IN)
+}
+
+fn assert_expiry(text: &str, bound: Duration) {
+    let words =
+        format!(" memberships live after {bound:?}: a fixture or a lock-holding test stays live");
+    let count = text.strip_suffix(&words).map(str::parse::<u32>);
+    assert!(
+        matches!(count, Some(Ok(1..))),
+        "{text:?} is the failure of a wait past {bound:?}"
+    );
+}
+
+#[test]
+fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
+    let live = Live::enter();
+    let verdict = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
+    drop(live);
+    let text = verdict
+        .expect("the wait gave no verdict within its limit")
+        .expect("the wait returned while a membership lived");
+    assert_expiry(&text, BRIEF);
+}
+
+#[test]
+fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
+    let live = Live::enter();
+    let (calling, called) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let expired = AtomicBool::new(false);
+        calling.send(()).unwrap();
+        let count = *quiet_within(QUIET, &expired);
+        (count, expired.into_inner())
+    });
+    called.recv().unwrap();
+    thread::sleep(HELD);
+    let waited = !waiter.is_finished();
+    drop(live);
+    let (count, expired) = waiter.join().unwrap();
+    assert!(waited, "the wait returned while a membership lived");
+    assert_eq!(count, 0, "the guard holds a count of zero");
+    assert!(!expired, "a wait that returned set its latch");
+}
+
+#[test]
+fn a_later_wait_under_an_expired_latch_fails_at_once() {
+    let live = Live::enter();
+    let expired = Arc::new(AtomicBool::new(false));
+    let first = verdict_of({
+        let expired = Arc::clone(&expired);
+        move || drop(quiet_within(BRIEF, &expired))
+    });
+    let began = Instant::now();
+    let later = verdict_of({
+        let expired = Arc::clone(&expired);
+        move || drop(quiet_within(QUIET, &expired))
+    });
+    let took = began.elapsed();
+    drop(live);
+    let first = first
+        .expect("the first wait gave no verdict within its limit")
+        .expect("the first wait returned while a membership lived");
+    assert_expiry(&first, BRIEF);
+    let later = later
+        .expect("the later wait gave no verdict within its limit")
+        .expect("the later wait returned while a membership lived");
+    assert_expiry(&later, QUIET);
+    assert!(took < HELD, "the later wait failed after {took:?}");
+}
+
+#[test]
+fn the_inotify_premise_names_the_errno_and_the_instance_limit() {
+    let limit = fs::read_to_string("/proc/sys/fs/inotify/max_user_instances").unwrap();
+    assert_eq!(
+        inotify_premise(io::Error::from_raw_os_error(libc::EMFILE)),
+        format!(
+            "premise: the kernel grants an inotify instance; it refused one with errno 24 (Too many open files (os error 24)) under fs.inotify.max_user_instances {}",
+            limit.trim()
+        )
+    );
 }

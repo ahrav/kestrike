@@ -3336,6 +3336,11 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) {
     let watch = unsafe {
         assert_eq!(libc::mkfifo(name.as_ptr(), 0o600), 0);
         let watch = libc::inotify_init1(libc::IN_CLOEXEC);
+        assert!(
+            watch >= 0,
+            "{}",
+            super::fixture::inotify_premise(io::Error::last_os_error())
+        );
         assert!(libc::inotify_add_watch(watch, name.as_ptr(), libc::IN_CLOSE_NOWRITE) >= 0);
         watch
     };
