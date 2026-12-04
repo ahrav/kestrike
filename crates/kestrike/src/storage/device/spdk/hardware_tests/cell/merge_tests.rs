@@ -966,8 +966,9 @@ fn a_refused_merge_removes_the_staging_file_an_interrupted_merge_left() {
     let staged = pair.run.path().join(format!("{CELL_SAMPLES}.tmp"));
     std::fs::write(&staged, b"partial\n").unwrap();
     set(&mut pair, 1, "exit", 1.into());
-    let refusal = refused(&pair, None);
-    assert!(refusal.contains("reads exit 1"), "{refusal}");
+    let (exit, record) = pair.merged(None);
+    let refusal = record["refusal"].as_str().unwrap();
+    assert!(exit == 1 && refusal.contains("reads exit 1"), "{record}");
     assert!(!staged.exists());
 }
 
