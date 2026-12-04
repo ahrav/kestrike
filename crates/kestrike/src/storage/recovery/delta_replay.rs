@@ -123,9 +123,6 @@ thread_local! {
 /// slot below the count, every extent inside the payload area and a last record that fits. A decoded insert is
 /// already shaped; a checkpoint entry is checked for its shape as well.
 ///
-/// The returned check gives `Saved` for an entry of a session the reader rejects and for a misfit entry whose
-/// stored expiry pair is malformed, and `Limit` for any other misfit entry.
-///
 /// # Errors
 ///
 /// `Limits` when `limits` are invalid.
