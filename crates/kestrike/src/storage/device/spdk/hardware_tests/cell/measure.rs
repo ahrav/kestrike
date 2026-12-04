@@ -1317,9 +1317,6 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         return Err("KESTRIKE_CELL_STATE".to_owned());
     }
     let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
-    if let Some(pair) = inputs.step {
-        stepping(pair)?;
-    }
     let given = [
         ("WC_MANIFEST", Some(&inputs.wc_manifest)),
         ("WORKLOAD", Some(&inputs.workload)),
