@@ -2856,40 +2856,51 @@ fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_r
         entries: canonical(entries),
         refusal: super::LoadRefusal::Slot,
     };
+    let intact = whole(window(&units));
+    assert_eq!(intact, cold, "both intact units in one window");
+    let (_, layout) = layout();
+    let last = layout.header_bytes() + 8 + (ROWS - 1) * STRIDE;
+    let mut logical = units[DAMAGED].clone();
+    gather(&mut logical);
+    let count = &logical[layout.header_bytes()..][..4];
+    assert_eq!(count, (ROWS as u32).to_le_bytes(), "data unit 2 is full");
     assert_eq!(
-        whole(window(&units)),
-        cold,
-        "both intact units in one window"
+        logical[last + 72..last + 74],
+        [1, 0],
+        "the last row opens an entry"
     );
-    let mut unit = units[DAMAGED].clone();
-    gather(&mut unit);
-    let reserved = layout().1.header_bytes() + 8 + (ROWS - 1) * STRIDE + 74;
-    assert_eq!(unit[reserved], 0, "the reserved byte is zero as encoded");
-    unit[reserved] = 1;
-    spread(&mut unit);
+    assert_eq!(
+        logical[last + 74],
+        0,
+        "the reserved byte is zero as encoded"
+    );
     let write = WriteId {
         session: SESSION,
         sequence: u64::from(CAPTURE) << 32 | DAMAGED as u64,
     };
-    stamp(&mut unit[..], write);
-    let identity = RecordIdentity {
-        key: unit[16..48].try_into().unwrap(),
-        allocation: write.sequence,
-        session: SESSION,
-        version: u64::from(CAPTURE),
+    let sealed_with = |reserved: u8| {
+        let mut unit = logical.clone();
+        unit[last + 74] = reserved;
+        spread(&mut unit);
+        stamp(&mut unit[..], write);
+        let identity = RecordIdentity {
+            key: unit[16..48].try_into().unwrap(),
+            allocation: write.sequence,
+            session: SESSION,
+            version: u64::from(CAPTURE),
+        };
+        let first = ExtentPosition::FIRST;
+        encode_header(Crc32c::detect(), &layout, &identity, first, &mut unit[..]).unwrap();
+        let mut units = units.clone();
+        units[DAMAGED] = unit;
+        units
     };
-    let first = ExtentPosition::FIRST;
-    encode_header(
-        Crc32c::detect(),
-        &layout().1,
-        &identity,
-        first,
-        &mut unit[..],
-    )
-    .unwrap();
-    let mut units = units;
-    units[DAMAGED] = unit;
-    adds_no_row(window(&units), "both sealed units in one window");
+    let unchanged = whole(window(&sealed_with(0)));
+    assert_eq!(
+        unchanged, cold,
+        "unit 2 sealed again with its payload unchanged"
+    );
+    adds_no_row(window(&sealed_with(1)), "both sealed units in one window");
 }
 
 /// Members with every field varied and one to five extents, then one member of `large` extents.
