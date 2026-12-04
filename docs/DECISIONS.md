@@ -918,6 +918,48 @@ every figure of spend.
   variant names the two files would write one reason two ways. A state
   reads otherwise, as `status.json` prints it, because the runbooks name
   the field `gate.state` beside its value.
+- 2026-12-03 22:03. The bind walk's recheck makes no comparison of its own.
+  `Walker::threads` notes whether `kcmp` placed the first listed thread on
+  the leader's table, and the recheck of a closing pass reads the table
+  under the process's ID once more where it did not and that thread remains
+  as its witness. Reason: a comparison in the recheck added a `kcmp` call to
+  every recheck of every process with a second thread, and a form that kept
+  every thread's answer changed what the walk allocates and read slower
+  than the base on the common walk. One flag adds no read and no allocation
+  there. A process whose first listed thread holds a table of its own takes
+  the read though a later thread shares the leader's table. A round makes
+  no such read: a closing pass follows every round and compares the threads
+  again.
+- 2026-12-03 22:03. Over a process table whose IDs `kcmp` does not resolve, the recheck of a
+  closing pass reads the table under the process's ID once more for every
+  process with a second thread. Reason: no comparison names the tasks such a
+  table lists, so nothing shows that a leader has not moved onto a table of
+  its own by `unshare(CLONE_FILES)`; the ring pass reads that table twice a
+  pass for the same reason.
+- 2026-12-04 03:15. The loss model `quint/loss.qnt` starts one first volume
+  provisioned and the other active: volume 1, shard 1's, holds the unused
+  record `Reconciler::provision` leaves, and volume 2 stays a first volume in
+  use. Its typed flip admits the other shard's first volume whatever its
+  record reads. Reason: the product holds both records of a first volume, and
+  the spare naming's refusal of an unused record that names no shard needs
+  the first. Every root and nearly every recipe of the model works on shard
+  1, so with volume 1 provisioned each flip the searches and the directed
+  traces take displaces a provisioned record, and the flip's write that
+  leaves it active is searched and replayed. With volume 2 provisioned no
+  root reaches a flip that displaces it. With both provisioned no search
+  holds an active first volume that names no shard, the record a retirement
+  and a flip meet for a volume in use.
+- 2026-12-04 04:11. `Walker::threads` keeps comparing a process's threads in listing order, and
+  the recheck of a closing pass reads the answer of the first listed thread
+  alone. A copy that a leader installs between that comparison and a later
+  thread's, in the last closing pass, is read by no pass, and the walk's
+  documentation states that as part of its premise on an installed copy.
+  Reason: comparing the first listed thread last would close that span at no
+  further read, but it changes code that every process of every walk runs, and
+  the walk's measured figures are those of the code as it stands. The span
+  lies between two `kcmp` calls on one process, where the premise that stays
+  either way, an install behind the last comparison, spans the rest of the
+  pass and the wait of `ENTRY` behind it.
 - 2026-12-04 05:48. A decision is recorded as one new file,
   `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`, named by its UTC time, and a head
   leaves `docs/DECISIONS.md` as `main` holds it. `scripts/fold-decisions.py`

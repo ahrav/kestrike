@@ -672,16 +672,18 @@ when the step's test selection or the nightly pin changes.
   runs on a 16-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and that
   host's aarch64 build of Node.js v24.22.3, after the build, 33.7 to 34.0
   seconds as the case's command with cargo's start in those four runs,
-  the 152 loss cases, with the shard a volume record names and the typed
-  steps, which took 3,613 case-seconds in two runs side by side, 76 cases
-  each at eight workers, on a 16-vCPU Graviton4 (Neoverse V2) host under
-  Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
-  Node.js v24.22.3 and Temurin 21.0.12.1, `loss-safety-init` 290 seconds
-  for 11,021,447 distinct states,
-  the `loss-replay` case, whose test regenerated its 115 traces eight Quint
-  runs at a time and replayed them in 40.77 and 40.82 seconds in two runs on
-  that host under Quint 0.33.0 and that host's aarch64 build of Node.js
-  v24.22.3, after the build, 40.86 and 40.91 seconds in the same two runs
+  the 157 loss cases, with the shard a volume record names, the typed
+  steps and a first volume that starts provisioned, which took 5,240
+  case-seconds in one run at eight workers on an 8-vCPU Graviton4
+  (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that
+  host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
+  `loss-safety-init` 398 seconds for 15,488,935 distinct states with the
+  host at rest and the cases from `loss-safety-opened` to the directed runs
+  beside compiler builds, so the total overstates a run at rest,
+  the `loss-replay` case, whose test regenerated its 118 traces eight Quint
+  runs at a time and replayed them in 62.51 to 63.64 seconds in three runs
+  on that host under Quint 0.33.0 and that host's aarch64 build of Node.js
+  v24.22.3, after the build, 62.61 and 63.67 seconds in two of those runs
   as the case with cargo's start,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
