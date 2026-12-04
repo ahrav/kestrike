@@ -54,9 +54,10 @@ The run judges the head commit, in this order:
    it sets, and a `*RUSTFLAGS` value that sets debug assertions; the rest of
    the environment passes through. The tool writes into the run directory's
    `tool/`, runs one mutant at a time, and on SIGTERM stops the process groups
-   of its cargo commands before it exits. The default names both unit-test
-   targets in one Cargo command, so a mutant's rebuild compiles the two side
-   by side wherever Cargo has two jobs, and each compiler holds the crate's
+   of its cargo commands before it exits. Ahead of a mutant's tests the tool
+   builds every test target of the package, whatever the test arguments
+   name, so a mutant's rebuild compiles the two unit-test targets side by
+   side wherever Cargo has two jobs, and each compiler holds the crate's
    whole module tree: on eight jobs the two peaked at 11.4 and 10.0 GiB, so
    the host needs room for both. On a host with less memory, set
    `CARGO_BUILD_JOBS=1`, which passes through: Cargo then runs one compiler
