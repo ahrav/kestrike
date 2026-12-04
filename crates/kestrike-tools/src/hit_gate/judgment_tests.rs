@@ -26,8 +26,9 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("judgment_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the \
-     checkout's top, with the recorder of the newest comment of pull request 654 that gives its text";
+const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the top \
+     of a checkout of commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
+     scripts/hit-gate.py, with the recorder of the newest comment of pull request 654 that gives its text";
 
 const IDLE: &str = "request-weighted/idle/0";
 

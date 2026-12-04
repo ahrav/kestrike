@@ -510,19 +510,24 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
-/// The recorded document's header names the SHA-256 of three scripts the recorder read:
-/// `scripts/hit-gate.py`, `scripts/hardware-lane.py` and `scripts/reproduce-test.py`. The case
-/// requires each recorded digest to be 64 lowercase hexadecimal digits and `recorded.checked` to list
-/// each script. It compares the checkout's `scripts/hit-gate.py` alone with its recorded digest and
-/// with `recorded.judge_sha256`. The two other digests record what the recorder read, and the case
-/// passes on every change of those two scripts: such a change can leave every row as recorded, and
-/// one that moves a row shows when the rows are regenerated. When `scripts/hit-gate.py` changes,
-/// regenerate the rows from the repository root at a clean commit with Python 3.9.25 and a `TMPDIR`
-/// outside the checkout:
-/// `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER` holds the text of `recorded.command`.
-/// Save stdout to a separate file and replace the document with that file once the program exits 0.
+/// The recorded document's header names the SHA-256 of three scripts the recorder read at
+/// `recorded.commit`: `scripts/hit-gate.py`, `scripts/hardware-lane.py` and
+/// `scripts/reproduce-test.py`. The rows record the whole `scripts/hit-gate.py` of that commit, and the
+/// case holds that script's recorded digest to `recorded.judge_sha256`, each digest to 64 lowercase
+/// hexadecimal digits and `recorded.checked` to list each script, all from the recorded document.
+/// A change of `scripts/hardware-lane.py` reaches each row that reads a manifest, through the manifest
+/// check, and each judge row whose campaign names lane receipts, through the lane's judgment; a change
+/// of `scripts/reproduce-test.py` reaches the rows that read a manifest, through the machine identity
+/// lines the manifest check reads. Where the Rust port follows such a change and a row moves, the
+/// same change regenerates the rows in a checkout of commit
+/// `03158855b88a152aed10f333d5d8ad9be557997f`, the last to hold the whole `scripts/hit-gate.py`,
+/// with the changed script committed on top: from that checkout's root, with Python 3.9.25 and a
+/// `TMPDIR` outside the checkout, run `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER`
+/// holds the text of `recorded.command`, save stdout to a separate file and replace the document with
+/// that file once the program exits 0. A regenerated header's `recorded.commit` names a commit of that
+/// scratch checkout, made from `03158855b` and the changed script's blob.
 #[test]
-fn the_checkouts_scripts_are_the_recorded_ones() {
+fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_gates_script() {
     let recorded = members(at(&RECORDED, "recorded"));
     let checked: Vec<String> = items(at(recorded, "checked")).iter().map(utf8).collect();
     let held = members(at(recorded, "scripts"));
@@ -541,11 +546,10 @@ fn the_checkouts_scripts_are_the_recorded_ones() {
         assert!(checked.contains(&name), "{checked:?}");
         assert!(crate::hit_gate::DIGEST.fullmatch(string(digest)), "{name}");
     }
-    let name = "scripts/hit-gate.py";
-    let script = fs::read(top().join(name)).expect("the script reads");
-    let digest = at(held, name);
-    assert_eq!(python::hexdigest(&script), utf8(digest), "{name}");
-    assert_eq!(digest, at(recorded, "judge_sha256"));
+    assert_eq!(
+        at(held, "scripts/hit-gate.py"),
+        at(recorded, "judge_sha256")
+    );
 }
 
 #[test]
@@ -553,7 +557,9 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
     assert!(
         committed == input("manifest"),
-        "the committed manifest is the recorded one; the rows are recorded again where it changes"
+        "the committed manifest is the recorded one; where it changes, the rows are recorded again in a \
+         checkout of commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
+         scripts/hit-gate.py"
     );
     let catalog = scratch("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
