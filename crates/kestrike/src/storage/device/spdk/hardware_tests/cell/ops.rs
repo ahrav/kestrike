@@ -244,7 +244,9 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
-    /// `kept` queues gets refused with `OpsExhausted` when `reads.len() + kept.len() < storage.read_ops`. `deliver` retries each queued get once in FIFO order.
+    /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
+    draining: Vec<(u64, ReadOp, Outcome)>,
+    /// `kept` queues gets refused with `OpsExhausted` when `reads.len() + draining.len() + kept.len() < storage.read_ops`. Queued gets count toward `in_flight`.
     kept: VecDeque<(u64, u64, Class)>,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
@@ -279,6 +281,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             classes,
             fills: Vec::new(),
             reads: Vec::new(),
+            draining: Vec::new(),
             kept: VecDeque::new(),
             settling: Vec::new(),
             events: Vec::with_capacity(16),
@@ -318,7 +321,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.kept.len() + self.settling.len()
+        let gets = self.reads.len() + self.draining.len() + self.kept.len();
+        self.fills.len() + gets + self.settling.len()
     }
 
     fn retire(&mut self) -> bool {
@@ -352,7 +356,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 None
             }
             Err(refused) => {
-                let held = self.reads.len() + self.kept.len();
+                let held = self.reads.len() + self.draining.len() + self.kept.len();
                 if refused.refusal == ReadRefusal::OpsExhausted
                     && held < self.storage.read_ops as usize
                 {
@@ -484,6 +488,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let seed = self.seed;
         let mut events = std::mem::take(&mut self.events);
+        let volume = &*self.volume;
+        self.draining.retain(|&(id, op, outcome)| {
+            let drained = volume.read_drained(op);
+            if drained {
+                ended.push((id, outcome));
+            }
+            !drained
+        });
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
@@ -510,7 +522,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         continue;
                     };
                     let reading = self.reads.swap_remove(at);
-                    ended.push((reading.id, judge(&reading, info, status)));
+                    let outcome = judge(&reading, info, status);
+                    if self.volume.read_drained(op) {
+                        ended.push((reading.id, outcome));
+                    } else {
+                        self.draining.push((reading.id, op, outcome));
+                    }
                 }
             }
         }
