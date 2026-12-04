@@ -17,6 +17,7 @@
 //! [`Text::strip`], [`Text::split`] and [`Text::splitlines`] apply them as `str.strip()`, `str.split()` and
 //! `str.splitlines()` do with no argument.
 
+use std::collections::TryReserveError;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Range;
@@ -203,6 +204,13 @@ impl Text {
 
     pub fn push_text(&mut self, text: &Text) {
         self.0.extend_from_slice(&text.0);
+    }
+
+    /// `try_reserve` reserves capacity for `bytes` additional encoded bytes. Capacity overflow or
+    /// allocation failure returns `TryReserveError` and preserves the text. After a successful
+    /// reservation, a push of up to `bytes` encoded bytes uses the available capacity.
+    pub(crate) fn try_reserve(&mut self, bytes: usize) -> Result<(), TryReserveError> {
+        self.0.try_reserve(bytes)
     }
 
     /// `push_range` appends the bytes `range` of `text`, which holds whole code points.
