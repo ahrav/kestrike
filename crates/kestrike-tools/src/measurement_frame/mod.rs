@@ -70,9 +70,9 @@
 //! `cfg_attr` whose predicate it decides true and that applies such a `cfg`, or a test attribute.
 //! The lister decides a predicate from the literals `true` and `false`, the option `test`, which
 //! is false, and `all`, `any` and `not` over them; a predicate whose value rests on another option
-//! is undecided, also where it has one value in every build, as `any(test, all(unix, not(unix)))`.
-//! The symbol must
-//! be one of the listed declarations, and a producer's must be enabled in a build without `test`
+//! is undecided, also where it has one value in every build without `test`, as
+//! `any(test, all(unix, not(unix)))`. The symbol must be one of the listed declarations, and a
+//! producer's must be one the lister tags `production`
 //! and stand in a production file; `check` refuses a Rust file that does not parse. A Python
 //! source declares the symbol by a `def` or a `class` at module level or in a class body, in the
 //! syntax tree that the Python command of [`Sources`] parses in a child. `check` accepts Rust and
@@ -108,8 +108,10 @@
 //!
 //! A `#[path = "name"]` attribute on a `mod` line of a file in the target's own directory places
 //! the target when the `mod` line carries the attribute directly or through a `cfg_attr` whose
-//! predicate the lister decides; where it decides that predicate false, the line gates the file the
-//! attribute names, and under an undecided predicate the line places nothing. The walk takes a file above or beside the target, and a
+//! predicate the lister decides true. Where the lister decides false the predicate of every `path`
+//! attribute of an ungated line, the line declares the module's own file and gates each file an
+//! attribute names; an undecided `path` predicate disqualifies the line as a module declaration.
+//! The walk takes a file above or beside the target, and a
 //! manifest, only where Git's index lists its name, and reads that file's type and bytes from the
 //! working tree; outside a Git checkout `check` refuses with `the tracked files
 //! cannot be listed`. The walk opens a file above or beside the target only where `lstat` reads a
@@ -119,11 +121,11 @@
 //! matches.
 //!
 //! `check` refuses as undeclared a module file declared with a `#[path]` attribute that names a
-//! directory or stands under a `cfg_attr` whose predicate the lister leaves undecided, a file that a
-//! `mod` line names beside either attribute or beside a `#[path]` whose value, holding without
-//! `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, and a file declared
-//! from inside an inline module; a `mod.rs` whose module directory holds a tracked `Cargo.toml` and
-//! that has no tracked file above it is a root. `check` reads a declaration that only a macro
+//! directory or stands under a `cfg_attr` whose predicate the lister leaves undecided, a file
+//! that a `mod` line names beside either attribute or beside a `#[path]` whose value, holding
+//! without `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, and a file
+//! declared from inside an inline module; a `mod.rs` whose module directory holds a tracked
+//! `Cargo.toml` and that has no tracked file above it is a root. `check` reads a declaration that only a macro
 //! expansion produces as absent, and an item under a `cfg` whose predicate the lister leaves
 //! undecided as production, a predicate no build satisfies included.
 //!
@@ -141,9 +143,11 @@
 //! `floors` prints the floor kind of each reported quantile for a stratum of N requests: with
 //! `e = N (1 - q)` expected exceedances, `e >= 10` is `quantile`, `1 <= e < 10` is `edge`, and
 //! `e < 1` is `beyond the sample`. A report gives an `edge` quantile as the Wilson rate of the
-//! values at or above its edge threshold, or a reason where the policy declares none. For the hit
-//! latency the policy's `h.edge` names a member of the bound run's workload in the manifest's
-//! qualification, and that member holds the threshold's number; for the request tail the policy's
+//! values at or above that quantile's edge threshold, or the reason `the policy declares no edge
+//! threshold for this quantile`. Both edge maps are keyed by quantile, and a null entry declares no
+//! threshold. For hit latency, each non-null entry of the policy's `h.edge` names a member of the
+//! bound run's workload in the manifest's qualification. That member holds the quantile's threshold
+//! in milliseconds; for the request tail, each non-null entry of the policy's
 //! `request_tail_edge_ms` holds the number itself.
 //! `floors` also prints the family size m, the per-tail level `familywise_alpha / (2 m)` and z, the
 //! negated standard normal quantile of that level, and every Wilson
@@ -289,11 +293,12 @@
 //! bound excluding zero reads not-null, and a contrast with no A/A bound reads unreached. The
 //! held-out blocks must number the statistics' fixed
 //! horizon; the pilot blocks set the tolerance from the smallest effect and their arm A median in
-//! the member's direction, and the floor, the least count n up to 4,096 whose order rank k is above
-//! 0 and whose `P(Binomial(n, q) < k)` is at least the power, q the exceedance of the tolerance by a
-//! normal contrast of median zero and the pilot's standard deviation; where no count qualifies, or
-//! where q is 0.5 or more and the power is above the per-tail level, the floor is null and the
-//! reason `no horizon up to 4096 blocks reaches the power` says so. The horizon
+//! the member's direction. With a finite positive tolerance and at least two exact pilot
+//! contrasts, the floor is the least count n up to 4,096 whose order rank k is above 0 and whose
+//! `P(Binomial(n, q) < k)` is at least the power, q the exceedance of the tolerance by a normal
+//! contrast of median zero and the pilot's standard deviation; where no count qualifies, or where q
+//! is 0.5 or more and the power is above the per-tail level, the floor is null and the reason
+//! `no horizon up to 4096 blocks reaches the power` says so. The horizon
 //! must reach the floor and that planning power itself. A stratum whose blocks run on more than
 //! one host set, a null or pilot block missing the member's value and an open F or readiness input
 //! each keep the bounds they reach from deciding; a hardware header key left null and an

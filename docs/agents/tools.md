@@ -597,6 +597,6 @@ The tool `fis-controller` and its cases start Python in these places, each for o
 
 Two texts still name the deleted script, and each stays: `scripts/hardware-profiles.json` and
 `verification/measurement/acceptance.json`, whose SHA-256 `verification/readiness/failover.json` pins.
-The same record's evidence text also names the measurement frame's deleted script,
-scripts/measurement-frame.py, and stays for the same pin.
+The evidence text of `verification/measurement/acceptance.json` also names the measurement frame's deleted
+script, scripts/measurement-frame.py, and stays for the same pin.
 Changing either is the owner's.

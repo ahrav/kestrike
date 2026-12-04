@@ -2653,8 +2653,12 @@ fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
         rendered == expected,
         "the receipt renders otherwise than recorded_report.json; that document stands on this \
          case and the library's other cases, since its recorder ran over the frame's deleted \
-         Python script: find the change that moved the rendering, and never record the document \
-         from this rendering:\n{rendered}"
+         Python script. The rendering follows the committed records and manifest: a new version \
+         of a record or a change of the manifest moves its pins, campaign id, manifest digest, \
+         cell keys and open items. The change that moves them records the document again with \
+         the recorder of the section \"The recorded receipt\" of pull request 920, in a clone at \
+         the first parent of the commit that deleted the script with the changed files carried \
+         in, or by its lead's ruling; never record it from this rendering:\n{rendered}"
     );
 }
 
@@ -2976,8 +2980,11 @@ fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
         recorded_members(h) == *recorded,
         "the gate's result differs from recorded_judges.json; that document stands on this case \
          and the library's other cases, since its recorder ran over the frame's deleted Python \
-         script: find the change that moved the result, and never record the document from this \
-         result:\n{}",
+         script. The result follows the committed records and manifest; the change that moves \
+         them records the document again with the recorder of the section \"The recorded row\" \
+         of pull request 1054, in a clone at the first parent of the commit that deleted the \
+         script with the changed files carried in, or by its lead's ruling; never record it from \
+         this result:\n{}",
         json::line(h)
     );
 
