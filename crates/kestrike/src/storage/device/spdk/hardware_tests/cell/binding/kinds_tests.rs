@@ -8,8 +8,8 @@ use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
-use super::super::super::measure_tests::{clock, inputs, provenance, variables};
-use super::super::super::owner::{Refused, cpus_of};
+use super::super::super::measure_tests::{clock, inputs, on_low_cpus, provenance, variables};
+use super::super::super::owner::{Refused, cpus, cpus_of, startable};
 use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
@@ -993,6 +993,16 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
             }
         }
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
+        let kept = cell.host.sys().join("kept");
+        std::fs::rename(&class, &kept).unwrap();
+        std::fs::write(&class, "").unwrap();
+        let unread = stood();
+        let released = freed(|| local.release(LOCAL_SERIAL, Some(&recorded)));
+        let why = "release: the stated serial: Unverifiable(\"controllers\")";
+        assert_eq!(released, Err(why.to_owned()), "{driver:?}");
+        assert_eq!(stood(), unread, "{driver:?}");
+        std::fs::remove_file(&class).unwrap();
+        std::fs::rename(&kept, &class).unwrap();
         assert_eq!(local.resolved(LOCAL_SERIAL), Err("NotFound".to_owned()));
         let released = freed(|| local.release(LOCAL_SERIAL, Some(&recorded)));
         let unshown =
@@ -1020,6 +1030,7 @@ struct Cycle {
     vars: HashMap<String, String>,
     word: String,
     guarded: bool,
+    served: bool,
 }
 
 impl Cycle {
@@ -1038,6 +1049,10 @@ impl Cycle {
                 "skipped: the rows through the commands' guard need the host's PID namespace and a private scratch \
                  directory (host's namespace {in_host}, private {premise})"
             );
+        }
+        let placed = on_low_cpus(|| cpus().and_then(|pair| startable(&pair)));
+        if let Err(why) = &placed {
+            eprintln!("skipped: the owner's rows need a thread the owner admits: {why}");
         }
         let workload = include_str!("../fixtures/workload.json");
         let workload = workload.replacen("\"made-warm\"", &format!("\"{word}\""), 1);
@@ -1070,6 +1085,7 @@ impl Cycle {
             vars,
             word: word.to_owned(),
             guarded: in_host && premise,
+            served: in_host && premise && placed.is_ok(),
         }
     }
 
@@ -1087,6 +1103,10 @@ impl Cycle {
     }
 
     fn owner(&self) -> (i32, Vec<(String, &'static str)>) {
+        on_low_cpus(|| self.owner_here())
+    }
+
+    fn owner_here(&self) -> (i32, Vec<(String, &'static str)>) {
         let var = |name: &str| self.vars.get(name).map(std::ffi::OsString::from);
         let before = self.stood();
         let mut seen = Vec::new();
@@ -1132,7 +1152,7 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
             let read = cycle.recorded();
             let read = read.as_ref().map(|read| read.as_deref());
             assert_eq!(read, Ok(recorded), "{word}");
-            if cycle.guarded {
+            if cycle.served {
                 assert_eq!(cycle.owner(), reached, "{word}: {recorded:?}");
             }
         };
@@ -1148,24 +1168,24 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
         for (refused, why) in refusals {
             refused.write(&cycle.state);
             assert_eq!(cycle.recorded(), Err(why.to_owned()), "{word}");
-            if cycle.guarded {
+            if cycle.served {
                 assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: {why}");
             }
         }
         own.write_in_the_other_format(&cycle.state);
         let unread = "the mappings record: Version".to_owned();
         assert_eq!(cycle.recorded(), Err(unread), "{word}");
-        if cycle.guarded {
+        if cycle.served {
             assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: the other format");
         }
         let foreign = Cycle::of(word, pairs, SPARE_SERIAL);
-        if foreign.guarded {
+        if foreign.served {
             let unrecorded = (0, vec![(SPARE_SERIAL.to_owned(), OWNER_CASE)]);
             assert_eq!(foreign.owner(), unrecorded, "{word}: no record");
         }
         own.write(&foreign.state);
         assert_eq!(foreign.recorded(), Ok(Some(serial.to_owned())), "{word}");
-        if foreign.guarded {
+        if foreign.served {
             assert_eq!(foreign.owner(), (2, Vec::new()), "{word}");
         }
     }
