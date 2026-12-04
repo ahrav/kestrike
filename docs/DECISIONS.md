@@ -875,3 +875,38 @@ every figure of spend.
   order is the shortest in both builds: the two conventions pass the return
   slot in different registers, and the Report stands in place in one of them
   alone.
+- 2026-12-04 06:24. `routed` in `scripts/readiness.py` gets no path of the
+  guide whose text it reads, and an investigation guide stands in
+  `docs/runbooks/failover/` itself. `routed` reads a procedure's name as
+  its path below that directory. `runbook_file` admits a runbook below a
+  directory of it, and a link that a guide there writes from its own
+  directory to a procedure beside it would reach no procedure, or the
+  procedure of that name in `docs/runbooks/failover/` itself, so the gate
+  would not hold the linked procedure to the isolated-live or game-day
+  rung. Reason: no guide and no procedure stands below a directory, so
+  `routed` reads every committed link at the file it names, and resolving
+  links from a guide's directory would be code for a layout the tree does
+  not hold. Two tests of `scripts/test-readiness.py`, which CI runs, guard
+  it.
+  `RouteGuides.test_every_committed_alarm_row_is_routed_and_every_paging_row_reaches_a_procedure`
+  holds each guide's file to `RB-route-<route>.md` in the directory, so
+  it fails on any guide that moves.
+  `Runbooks.test_the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links`
+  fails where `routed` differs from a paging row's links as resolved from
+  the guide's own directory. A change that moves a guide below a
+  directory gives `routed` the guide's path in the same change.
+- 2026-12-04 06:26. RB-wave and RB-rollback keep each value of the deploy
+  gate's reason as its label, the form the sealed status prints behind
+  `zones.gate.reason`, and are not brought to the variant names that
+  `gate.reason` of `status.json` prints. Reason: no step directs a wrong
+  act by a label. RB-wave step 3 names both places to read the gate,
+  states both forms and shows a pair, RB-rollback defers to it, and the
+  `wave-halted` row of RB-route-deploy, which pages into RB-wave, states
+  both forms as well. The label of each of the 36 reasons is its
+  variant's name in kebab case, so the two forms name one reason. No
+  sentence of a runbook gives a label as what `gate.reason` prints, and
+  no command of one names that field. A reason is also the word of a
+  command's decision, which no production surface prints, so under
+  variant names the two files would write one reason two ways. A state
+  reads otherwise, as `status.json` prints it, because the runbooks name
+  the field `gate.state` beside its value.
