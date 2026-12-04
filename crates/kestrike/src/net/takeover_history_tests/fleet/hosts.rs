@@ -2175,13 +2175,18 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
-            let numbered: Vec<Option<u64>> = (versions.iter().enumerate())
+            let placed: Vec<usize> = (versions.iter().enumerate())
                 .filter(|(_, r)| r.generation == seed.generation)
-                .map(|(at, _)| stored.and_then(|stored| stored.get(at).copied()))
+                .map(|(at, _)| at)
+                .collect();
+            let numbered: Vec<Option<u64>> = (placed.iter())
+                .map(|&at| stored.and_then(|stored| stored.get(at).copied()))
                 .collect();
             let drops = &report.evidence.drops;
+            // A clear directly follows its named record in the shard's whole history.
             let dropped = (1..seeded.len()).find(|&at| {
-                drop_of((row, drops), seeded[at - 1], seeded[at], numbered[at]).is_some()
+                placed[at] == placed[at - 1] + 1
+                    && drop_of((row, drops), seeded[at - 1], seeded[at], numbered[at]).is_some()
             });
             let earlier = (seeded.windows(2).enumerate()).any(|(before, pair)| {
                 Some(before + 1) != dropped
@@ -3047,30 +3052,39 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
         record.checkpoint.is_some() && suffixes.into_iter().any(|s| s.certified > s.start)
     };
     let shard = &report.shards[FAULTED];
-    let stored = stored_versions(report, id, versions.len());
+    let Some(stored) = stored_versions(report, id, versions.len()) else {
+        return unreached;
+    };
     let drops = &report.evidence.drops;
     let seeded = versions.first().map(|seed| seed.generation);
     let admitted = |at: usize| {
         let pair = &versions[at..at + 2];
-        let version = stored.and_then(|stored| stored.get(at + 1).copied());
+        let version = stored.get(at + 1).copied();
         let of_seed = pair.iter().all(|record| Some(record.generation) == seeded);
         drop_of((Some(shard), drops), &pair[0], &pair[1], version)
             .filter(|_| of_seed)
-            .map(|drop| (pair, drop))
+            .map(|drop| (at, drop))
     };
     let first = (0..versions.len().saturating_sub(1)).find_map(admitted);
     let drop = first
-        .filter(|(pair, drop)| certified(&pair[0]) && drop.cause == crate::oracle::LoadCause::Saved)
-        .map(|(pair, _)| pair);
+        .filter(|(at, drop)| {
+            certified(&versions[*at]) && drop.cause == crate::oracle::LoadCause::Saved
+        })
+        .map(|(at, _)| at);
     let last = shard
         .recoveries
         .last()
         .filter(|last| last.host == shard.owner);
     if damaged {
         let judged = retention.judged;
-        let reopened = drop.zip(last).is_some_and(|(pair, last)| {
-            let (g, a) = tenure(&pair[1]);
+        // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
+        // where (g, a) is the post-drop tenure.
+        let reopened = drop.zip(last).is_some_and(|(at, last)| {
+            let (g, a) = tenure(&versions[at + 1]);
+            let bumped = (versions[at + 2..].iter())
+                .any(|record| tenure(record) == (g, a + 2) && record.checkpoint.is_none());
             (last.tenure.g, last.tenure.a) == (g, a + 2)
+                && bumped
                 && last.sweep == Some((0, 0))
                 && judged == super::oracles::Judged::Passed
         });
@@ -3161,7 +3175,7 @@ fn stored_versions(
         .windows(2)
         .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
     let first = crate::storage::store::Version::FIRST.get();
-    let storable = stored.first().is_none_or(|&version| version >= first);
+    let storable = stored.first().is_none_or(|&version| version == first);
     (stored.len() == records && consecutive && storable).then_some(&stored[..])
 }
 

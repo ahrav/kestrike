@@ -354,6 +354,74 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     assert_eq!(violated.credit().rule(), Some(lost));
 }
 
+/// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.
+/// The rule pairs a clear with the record directly before it in the shard's whole history.
+#[test]
+fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
+    let damaged = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
+    assert_eq!(hosts::expected(&damaged), Verdict::Pass);
+    let intact = run_shared(&Config::cold_fallback(1, false)).expect("a run that ends");
+    assert_eq!(hosts::expected(&intact), Verdict::Pass);
+    let judged = |report: &Report, edit: &dyn Fn(&mut Report)| {
+        let mut report = report.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        hosts::expected(&report)
+    };
+    let unrowed = |report: &mut Report| {
+        report.evidence.shard_versions.remove(FAULTED);
+    };
+    let unseeded = |report: &mut Report| {
+        report.evidence.histories[FAULTED].1.remove(0);
+        report.evidence.shard_versions[FAULTED].1.remove(0);
+    };
+    let restored = Verdict::Unrun(hosts::SUFFIX_RESTORED);
+    assert_eq!(judged(&intact, &unrowed), restored, "no version row");
+    assert_eq!(judged(&intact, &unseeded), restored, "no seed");
+    let checkpoint = Some(hosts::CHECKPOINT);
+    assert_eq!(
+        judged(&damaged, &unrowed).rule(),
+        checkpoint,
+        "no version row"
+    );
+    assert_eq!(judged(&damaged, &unseeded).rule(), checkpoint, "no seed");
+    let at = (versions(&damaged).iter())
+        .position(|record| record.checkpoint.is_none())
+        .expect("a cleared version");
+    assert!(
+        versions(&damaged).len() > at + 1,
+        "a version behind the clear"
+    );
+    let ended = |report: &mut Report| {
+        report.evidence.histories[FAULTED].1.truncate(at + 1);
+        report.evidence.shard_versions[FAULTED].1.truncate(at + 1);
+    };
+    assert_eq!(
+        judged(&damaged, &ended),
+        Verdict::Unrun(hosts::COLD_REOPENED),
+        "a history that ends at the clear"
+    );
+    let interleaved = |report: &mut Report| {
+        let records = &mut report.evidence.histories[FAULTED].1;
+        let named = records[at - 1];
+        let next = crate::net::ownership::ShardGeneration::new(named.generation.get() + 1);
+        let other = ShardRecord {
+            generation: next.expect("a generation"),
+            ..named
+        };
+        records.insert(at, other);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let last = *stored.last().expect("a stored version");
+        stored.push(last + 1);
+        report.evidence.drops[0].version += 1;
+    };
+    assert_eq!(
+        judged(&damaged, &interleaved).rule(),
+        checkpoint,
+        "a record of another generation between the named record and the clear"
+    );
+}
+
 #[test]
 fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_without_one() {
     let quorum = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
