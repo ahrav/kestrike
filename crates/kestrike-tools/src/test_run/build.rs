@@ -113,7 +113,11 @@ fn integer(value: i32) -> Integer {
 
 fn named(output: &Text) -> Result<Vec<Value>, Stop> {
     let mut executables = Vec::new();
-    for (number, line) in output.splitlines().iter().enumerate() {
+    let whole = output
+        .to_str()
+        .expect("a decoded output holds no surrogate");
+    for (number, range) in output.line_ranges().enumerate() {
+        let line = &whole[range];
         let fault = |what: &str| {
             Stop::Fault(text!(
                 "build: line ",
@@ -123,8 +127,7 @@ fn named(output: &Text) -> Result<Vec<Value>, Stop> {
                 " is no object"
             ))
         };
-        let Ok(message) = json::parse(line.to_str().expect("a decoded line holds no surrogate"))
-        else {
+        let Ok(message) = json::parse(line) else {
             continue;
         };
         let Value::Object(message) = message else {

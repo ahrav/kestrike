@@ -182,13 +182,18 @@ impl<'a> Run<'a> {
             })
             .collect();
         let mut recorded = Object::new();
-        for (name, value) in environ::first_of_each(self.environ.clone()) {
-            let name = Text::from_os(&name);
-            if ENVIRONMENT.iter().any(|listed| name == *listed)
-                || name.starts_with(&Text::from("KESTRIKE_"))
-            {
-                recorded.insert(name, Value::String(Text::from_os(&value)));
-            }
+        let chosen: Environ = self
+            .environ
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.as_encoded_bytes();
+                ENVIRONMENT.iter().any(|listed| name == listed.as_bytes())
+                    || name.starts_with(b"KESTRIKE_")
+            })
+            .cloned()
+            .collect();
+        for (name, value) in environ::first_of_each(chosen) {
+            recorded.insert(Text::from_os(&name), Value::String(Text::from_os(&value)));
         }
         let mut facts = Object::new();
         facts.insert("uname", Value::String(host.uname));
