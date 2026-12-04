@@ -9,8 +9,8 @@ use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
-    in_host_time, last_start, open_record, opening, pending_end_record, record_name, serial_held,
-    serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
+    in_host_time, last_start, open_record, opening, record_name, serial_held, serial_named, serve,
+    start_reading, start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
@@ -27,8 +27,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
-    pending_ready_record, prefix, ready_digest, ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
+    ready_digest, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -1214,7 +1214,7 @@ pub(crate) fn end_published_by(
         }
         return 1;
     }
-    let pending = pending_end_record(base, ordinal);
+    let pending = super::exercise::pending_end_record(base, ordinal);
     if let Err(error) = published(dir, &name, (&pending, &spare), publish) {
         told(format_args!("the end record: {:?}", error.kind()));
         return 1;
@@ -1705,7 +1705,7 @@ pub(crate) fn announced(
         return false;
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
-    let pending = pending_ready_record(base, ordinal, workload_sha256);
+    let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
         told(format_args!("the ready record: {:?}", error.kind()));
         if let Err(kept) = state::remove(dir, &name) {

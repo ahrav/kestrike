@@ -890,7 +890,14 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         fail(create),
         fail(RecordStep::Unlink),
     ];
+    let failed = end_record(&base, 1, Ended::Failed);
     for (outcomes, exit, text, what) in [
+        (
+            vec![fail(sync)],
+            1,
+            &failed,
+            "the pending text's sync fails and its spare stands",
+        ),
         (
             compound,
             1,
@@ -932,12 +939,15 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         let creates = reached.iter().filter(|(step, _)| *step == create).count();
         assert_eq!(
             creates, 2,
-            "{what}: the first text and one other, with no spare behind the clean line"
+            "{what}: the pending text and one other, so no clean line behind a failed pending text and no spare behind the clean line"
         );
     }
 
-    let effects: [(&str, Effect); 4] = [
+    let effects: [(&str, Effect); 5] = [
         ("other text", |path| std::fs::write(path, b"1\n").unwrap()),
+        ("bytes of no text", |path| {
+            std::fs::write(path, b"\xff\n").unwrap()
+        }),
         ("no record", |path| std::fs::remove_file(path).unwrap()),
         ("an unreadable record", |path| {
             std::fs::remove_file(path).unwrap();
@@ -3258,40 +3268,59 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let _quiet = super::binding::spawn_quiet();
     let executable = std::env::current_exe().unwrap();
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
+    let scratch = Scratch::new();
     for case in [super::units::OWNER_CASE, stop] {
         let words = super::units::cased_words("unit", 1, &[], &executable, case);
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
-        let mut command = std::process::Command::new(&executable);
-        command.args(lane);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
-                command.env_remove(name);
+        let written = scratch.path().join(format!("stderr-{}", case.len()));
+        let streams = [
+            std::fs::OpenOptions::new().write(true).open("/dev/full"),
+            std::fs::File::create_new(&written),
+        ];
+        for (stream, kept) in streams.into_iter().zip([false, true]) {
+            let mut command = std::process::Command::new(&executable);
+            command.args(lane);
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
+                    command.env_remove(name);
+                }
+            }
+            let mut child = (command.stdin(std::process::Stdio::null()))
+                .stdout(std::process::Stdio::null())
+                .stderr(stream.unwrap())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let ended = loop {
+                if let Some(ended) = child.try_wait().unwrap() {
+                    break ended;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{case}: the child ran past its deadline");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            assert_eq!(
+                ended.code(),
+                Some(2),
+                "{case}, a working stream: {kept}: {ended}"
+            );
+            if kept {
+                let text = std::fs::read_to_string(&written).unwrap();
+                let usage = super::exercise::USAGE;
+                assert!(text.starts_with("cell: "), "{case}: {text}");
+                assert!(text.ends_with(&format!("\n{usage}\n")), "{case}: {text}");
+                assert_eq!(
+                    text.lines().count(),
+                    usage.lines().count() + 1,
+                    "{case}: {text}"
+                );
             }
         }
-        let mut child = (command.stdin(std::process::Stdio::null()))
-            .stdout(std::process::Stdio::null())
-            .stderr(full)
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let ended = loop {
-            if let Some(ended) = child.try_wait().unwrap() {
-                break ended;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{case}: the child ran past its deadline");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        assert_eq!(ended.code(), Some(2), "{case}: {ended}");
     }
 }
 
@@ -4282,11 +4311,16 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
-    let effects: [(&str, Effect, bool); 3] = [
+    let effects: [(&str, Effect, bool); 4] = [
         ("no record", |_| {}, false),
         (
             "a directory",
             |path| std::fs::create_dir(path).unwrap(),
+            false,
+        ),
+        (
+            "bytes of no text",
+            |path| std::fs::write(path, b"\xff\n").unwrap(),
             false,
         ),
         (
