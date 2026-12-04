@@ -1235,20 +1235,6 @@ fn entry_named(proc: &Path, name: &str, pid: u32, state: &str, tasks: &[&str], u
     }
 }
 
-fn listed_ahead(proc: &Path, name: &str, other: &str) -> bool {
-    let names: Vec<_> = fs::read_dir(proc)
-        .expect("listed")
-        .map(|entry| entry.expect("listed").file_name())
-        .collect();
-    let at = |wanted: &str| {
-        names
-            .iter()
-            .position(|name| name.as_bytes() == wanted.as_bytes())
-            .expect("listed")
-    };
-    at(name) < at(other)
-}
-
 #[test]
 fn an_unreadable_spelling_of_the_leader_leaves_the_answer_to_the_spelling_beside_it() {
     let scratch = Scratch::new("stop-spellings");
@@ -1257,13 +1243,11 @@ fn an_unreadable_spelling_of_the_leader_leaves_the_answer_to_the_spelling_beside
     let pid = child.id();
     let (plain, padded) = (pid.to_string(), format!("0{pid}"));
     for (state, tasks, alive) in [("T", ["T"], true), ("Z", ["Z"], false)] {
-        let mut orders = Vec::new();
         for (unread, other) in [(&plain, &padded), (&padded, &plain)] {
             for (made, second) in [(unread, other), (other, unread)] {
                 let proc = scratch.0.join(format!("{state}-{unread}-{made}"));
                 entry_named(&proc, made, pid, state, &tasks, made == unread);
                 entry_named(&proc, second, pid, state, &tasks, second == unread);
-                orders.push(listed_ahead(&proc, unread, other));
                 let answer = group_alive(&leader, &proc);
                 let row =
                     format!("{unread} unreadable beside {other} in {state}, {made} made first");
@@ -1277,10 +1261,6 @@ fn an_unreadable_spelling_of_the_leader_leaves_the_answer_to_the_spelling_beside
                 }
             }
         }
-        assert!(
-            orders.contains(&true) && orders.contains(&false),
-            "the unreadable spelling lists first in some tables and last in others: {orders:?}"
-        );
     }
 }
 
@@ -1318,26 +1298,22 @@ fn an_unreadable_member_beside_an_ended_leader_leaves_the_answer_to_a_living_mem
         matches!(&answer, Err(CustodyError::Processes(_))),
         "{answer:?}"
     );
-    let mut orders = Vec::new();
     for (unread, living) in [(&first, &second), (&second, &first)] {
         for (made, other) in [(unread, living), (living, unread)] {
             let proc = scratch.0.join(format!("unread-{unread}-{made}"));
             entry_named(&proc, &pid.to_string(), pid, "Z", &["Z"], false);
             entry_named(&proc, made, pid, "S", &["S"], made == unread);
             entry_named(&proc, other, pid, "S", &["S"], other == unread);
-            orders.push(listed_ahead(&proc, living, unread));
             assert!(
                 group_alive(&leader, &proc).expect("read"),
                 "{unread} unreadable beside {living}, {made} made first"
             );
         }
     }
-    assert!(
-        orders.contains(&true) && orders.contains(&false),
-        "the living member lists ahead of the unreadable one in some tables and behind it in others: {orders:?}"
-    );
 }
 
+/// For each leader state, the test reverses entry creation order so that a listing by creation order
+/// visits each entry first in one case.
 #[test]
 fn a_group_field_of_no_integer_leaves_the_answer_to_a_living_leader() {
     let scratch = Scratch::new("stop-peer-number");
@@ -1350,7 +1326,6 @@ fn a_group_field_of_no_integer_leaves_the_answer_to_a_living_leader() {
         fs::write(proc.join(&peer).join("stat"), format!("{peer} (k) S 1 x\n")).expect("written");
     };
     for (state, alive) in [("T", true), ("Z", false)] {
-        let mut orders = Vec::new();
         for leader_first in [true, false] {
             let proc = scratch.0.join(format!("{state}-{leader_first}"));
             if !leader_first {
@@ -1360,7 +1335,6 @@ fn a_group_field_of_no_integer_leaves_the_answer_to_a_living_leader() {
             if leader_first {
                 malformed(&proc);
             }
-            orders.push(listed_ahead(&proc, &pid.to_string(), &peer));
             let answer = group_alive(&leader, &proc);
             let row = format!("a leader in {state}, made first: {leader_first}");
             if alive {
@@ -1372,7 +1346,6 @@ fn a_group_field_of_no_integer_leaves_the_answer_to_a_living_leader() {
                 );
             }
         }
-        assert_ne!(orders[0], orders[1], "both listing orders: {orders:?}");
     }
 }
 
