@@ -4787,7 +4787,8 @@ fn the_ebs_owner_refuses_a_whole_record_at_another_address_and_leaves_the_record
 }
 
 #[test]
-fn the_ebs_owner_releases_by_serial_and_every_other_kind_holds_the_whole_record() {
+fn the_ebs_binder_releases_by_serial_and_the_tenure_hands_back_through_its_hand_with_the_admitted_record()
+ {
     use super::binding::{Binder, Host};
     use super::commands::Owner;
     let binder = Binder::new(Host::system(), "/nonexistent".into());
@@ -4812,18 +4813,21 @@ fn the_ebs_owner_releases_by_serial_and_every_other_kind_holds_the_whole_record(
             < admitted
     );
     assert_eq!(tenure.matches("hand.back(lock,None,false)").count(), 1);
-    assert_eq!(
-        tenure
-            .matches("hand.back(lock,Some(&binding),false)")
-            .count(),
-        1
+    let hunk = |from: &str, to: &str| {
+        let hunk = &tenure[tenure.find(from).unwrap()..];
+        &hunk[..hunk.find(to).unwrap()]
+    };
+    let untaken = hunk("ifletErr(refused)=taken(", "letauthorities=");
+    let unplaced = hunk("letarena=matcharena(", "letguard=");
+    let (cleared, held) = (
+        "hand.back(lock,Some(&binding),false)",
+        "hand.back(lock,Some(&binding),true)",
     );
-    assert_eq!(
-        tenure
-            .matches("hand.back(lock,Some(&binding),true)")
-            .count(),
-        1
-    );
+    for (hunk, flag, other) in [(untaken, cleared, held), (unplaced, held, cleared)] {
+        assert_eq!(hunk.matches(flag).count(), 1, "{flag}: {hunk}");
+        assert_eq!(hunk.matches(other).count(), 0, "{other}: {hunk}");
+    }
+    assert_eq!(tenure.matches("hand.back(").count(), 3, "{tenure}");
     assert_eq!(
         tenure
             .matches("hand.attached(binder.bound(dir,&binding,&boot,shape.cpus),&binding)")
@@ -4959,6 +4963,51 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
     );
 }
 
+#[test]
+fn stop_settles_its_release_through_the_value_its_kind_s_factory_returns() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, stop_by};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let mut base = base(&state);
+    base.limit_s = 1;
+    let host = Host::system();
+    if let Err(why) = ruled(&base, euid(), (0, &host)) {
+        eprintln!("skipped: an accepted factory needs a caller the guard admits: {why}");
+        return;
+    }
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let words = std::cell::RefCell::new(Vec::new());
+    let kind = |binder: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        words.borrow_mut().push(word.map(str::to_owned));
+        Ok(Box::new(Told(binder, Ok(None), steps.clone())))
+    };
+    let mut units = Counted(0);
+    let exit = stop_by(
+        &base,
+        (euid(), (0, &host)),
+        &kind,
+        &mut units,
+        &mut counting(),
+    );
+    assert_eq!(*words.borrow(), [None], "one binder, with no kind word");
+    assert!(units.0 > 0, "an accepted kind reaches the units");
+    let read = match host.instance_and_boot() {
+        Some(_) => vec!["state_dir", "held"],
+        None => vec!["state_dir"],
+    };
+    assert_eq!(
+        *steps.borrow(),
+        read,
+        "the release settles through the kind"
+    );
+    assert_eq!(exit, 1, "the fixture's serial has no block node to return");
+}
+
 struct Told(
     super::binding::Binder,
     Result<Option<String>, String>,
@@ -5061,6 +5110,10 @@ impl super::commands::Owner for Told {
 /// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
 #[test]
 fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
+    on_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus)
+}
+
+fn the_owner_s_read_through_its_kind_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Kind, Owner, owner_by};
     const SERIAL: &str = "vol0123456789abcdef0";
@@ -5072,10 +5125,11 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let in_host = host.in_initial_pid_namespace().ok() == Some(true);
     let premise = super::binding::private_state_dir(root, euid()).is_ok();
-    if !(in_host && premise) {
+    let paired = super::owner::cpus().is_ok();
+    if !(in_host && premise && paired) {
         eprintln!(
-            "skipped: the owner's guard needs the host's PID namespace and a private scratch directory (host's \
-             namespace {in_host}, private {premise})"
+            "skipped: the owner's guard needs the host's PID namespace, a private scratch directory and a thread \
+             that may use a second CPU (host's namespace {in_host}, private {premise}, second CPU {paired})"
         );
         return;
     }
