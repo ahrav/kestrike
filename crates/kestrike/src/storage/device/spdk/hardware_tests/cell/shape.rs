@@ -1,0 +1,332 @@
+//! A shape record configures a measured run's plan, buffer pools and attach. The input check reads it from the file
+//! `KESTRIKE_CELL_SHAPE` names and validates the record using the product's attach checks and a driver that
+//! refuses each command, ahead of the bind.
+//!
+//! The build's attach checks, including its read-ahead limit, determine which shape records the input check accepts.
+
+use serde_json::{Value, json};
+
+use super::super::super::limits::NamespaceFacts;
+use super::super::TICK;
+use super::device::{limits, requested};
+use super::json::{self, Field};
+use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
+use super::tools::sha256_of;
+use crate::failover::records::{Layout, NamedCheckpoint};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::volume_fixture::facts_for;
+use crate::storage::warm_cycle::{Captured, warmed};
+use crate::storage::{
+    AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
+    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
+    ServingAuthority, SubmitRefusal, Volume,
+};
+
+pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
+/// A refusal of a record's values starts with this word.
+pub(crate) const REFUSED: &str = "shape-record";
+pub(crate) const TABLE_DEPTH: u16 = 8;
+/// `charged` refuses pools whose backing exceeds 32 GiB before it builds the heap arena.
+pub(crate) const DRY_BACKING: usize = 1 << 35;
+const READ_COMMANDS: u32 = 4;
+const READ_AHEAD: u8 = 0;
+const METADATA_COMMANDS: u32 = 1;
+const SECTOR: u32 = 512;
+const PAGE: usize = 4096;
+const DECLINED: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::DeviceGone,
+    code: None,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Values {
+    /// The plan's read operations live at once.
+    pub(crate) read_ops: u32,
+    pub(crate) read_commands: u32,
+    pub(crate) read_ahead: u8,
+    /// The buffer length of the read, receive and maintenance pools.
+    pub(crate) buffer_bytes: u32,
+    /// The command table's depth at each attach.
+    pub(crate) table_depth: u16,
+    /// The plan's metadata commands, and the maintenance pool's count.
+    pub(crate) metadata_commands: u32,
+}
+
+impl Values {
+    pub(crate) fn absent(concurrency: u32) -> Self {
+        Self {
+            read_ops: concurrency.max(2),
+            read_commands: READ_COMMANDS,
+            read_ahead: READ_AHEAD,
+            buffer_bytes: BUFFER_BYTES,
+            table_depth: TABLE_DEPTH,
+            metadata_commands: METADATA_COMMANDS,
+        }
+    }
+
+    /// Each read operation holds one read-pool buffer per command, up to `1 + read_ahead` buffers. The pool holds
+    /// that many for every operation at once.
+    pub(crate) fn read_buffers(&self) -> Option<u32> {
+        let held = (self.read_ops).checked_mul(1 + u32::from(self.read_ahead))?;
+        held.max(4).checked_add(4)
+    }
+}
+
+/// `sha256` is the digest of the record file's bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Record {
+    sha256: String,
+    values: Values,
+}
+
+fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
+where
+    T: TryFrom<u64>,
+    u64: From<T>,
+{
+    let read = field.integer(0, u64::from(high))?;
+    let converted = T::try_from(read);
+    Ok(converted
+        .unwrap_or_else(|_| unreachable!("`integer` bounds {read} by `high`, a value of the type")))
+}
+
+impl Record {
+    /// `parse` reads one JSON object with exactly the six members, each a digits-only whole number of its type.
+    ///
+    /// # Errors
+    ///
+    /// `parse` prefixes each error with `VARIABLE` and `: `. It refuses text that is no JSON object, a repeated,
+    /// unknown or missing member, or a value that violates its member's digits-only format or numeric range.
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let read = || {
+            let root = json::parse(bytes)?;
+            let [
+                read_ops,
+                read_commands,
+                read_ahead,
+                buffer_bytes,
+                table_depth,
+                metadata_commands,
+            ] = Field::root(&root).members([
+                "read_ops",
+                "read_commands",
+                "read_ahead",
+                "buffer_bytes",
+                "table_depth",
+                "metadata_commands",
+            ])?;
+            Ok(Values {
+                read_ops: whole(&read_ops, u32::MAX)?,
+                read_commands: whole(&read_commands, u32::MAX)?,
+                read_ahead: whole(&read_ahead, u8::MAX)?,
+                buffer_bytes: whole(&buffer_bytes, u32::MAX)?,
+                table_depth: whole(&table_depth, u16::MAX)?,
+                metadata_commands: whole(&metadata_commands, u32::MAX)?,
+            })
+        };
+        let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
+        Ok(Self {
+            sha256: sha256_of(bytes),
+            values,
+        })
+    }
+
+    pub(crate) fn values(&self) -> Values {
+        self.values
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        let mut object = json!(self.values);
+        object["sha256"] = json!(self.sha256);
+        object
+    }
+}
+
+/// `charged` lends `Dry` to `Volume::attach_charge`. `Dry` refuses every submission, so `quiesce` always returns
+/// `QuiesceStatus::Stopped`.
+pub(crate) struct Dry {
+    geometry: DeviceGeometry,
+    limits: ReservationLimits,
+    facts: AttachFacts,
+}
+
+/// `IO_QUEUE` counts SPDK qpair entries, including completion headroom.
+pub(crate) const IO_QUEUE: u32 = 256;
+
+impl Dry {
+    /// # Errors
+    ///
+    /// `new` returns the debug form of the `LimitsError` from `NamespaceFacts::limits`.
+    pub(crate) fn new(
+        capacity: u64,
+        values: &Values,
+        limits: ReservationLimits,
+    ) -> Result<Self, String> {
+        let namespace = NamespaceFacts {
+            active: true,
+            sector_size: SECTOR,
+            sectors: capacity / u64::from(SECTOR),
+            metadata_size: 0,
+            protection_type: 0,
+            max_transfer: values.buffer_bytes,
+            boundary: 0,
+            max_queue_size: IO_QUEUE,
+        };
+        let granted = namespace.limits(requested(values.table_depth).queue_depth);
+        let granted = granted.map_err(|error| format!("{error:?}"))?;
+        Ok(Self {
+            geometry: DeviceGeometry {
+                capacity,
+                max_transfer: granted.transfer,
+                block_size: SECTOR,
+                queue_depth: granted.depth,
+            },
+            limits,
+            facts: facts_for(capacity, granted.transfer),
+        })
+    }
+}
+
+// SAFETY: `Dry` returns `DeviceGone` for every read, write and reservation submission before accessing either
+// range, so it accepts no command, holds no memory and has no completion to report. `quiesce` returns `Stopped`
+// over zero accepted commands. The geometry, limits and facts are owned fields that never change.
+// `reservation_limits` returns `Some` with the default `check_reservation_report`: `submit_reservation`
+// refuses every command, so no Report completes and the check receives no bytes.
+unsafe impl Disk for Dry {
+    fn geometry(&self) -> DeviceGeometry {
+        self.geometry
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        Err(DECLINED)
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        Err(DECLINED)
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        Some(self.limits)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        _: CommandToken,
+        _: ReservationCommand,
+        _: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        Err(DECLINED)
+    }
+
+    fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        QuiesceStatus::Stopped
+    }
+
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        Some(&self.facts)
+    }
+}
+
+/// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
+///
+/// # Errors
+///
+/// `warm_at` propagates errors from `sourced` unchanged.
+pub(crate) fn warm_at(
+    layout: Layout,
+    units: u32,
+    authority: ServingAuthority,
+) -> Result<ServingAuthority, String> {
+    let named = NamedCheckpoint {
+        units,
+        ..NamedCheckpoint::default()
+    };
+    let file = OwnerFile {
+        serial: String::new(),
+        session: 0,
+        captured: Captured { named, entries: 0 },
+    };
+    let source = sourced(layout, &file, &authority)?;
+    Ok(warmed(authority, source))
+}
+
+/// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
+/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
+/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
+/// storage holds the cold plan.
+///
+/// # Errors
+///
+/// `charged` returns validation errors from the plan, pools or arena, the `DRY_BACKING` limit error, or the
+/// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
+pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
+    let values = shape.values();
+    let layout = shape.admitted()?;
+    let [backing, bookkeeping] = shape.pools()?.charges();
+    if bookkeeping > ENGINE_BUDGET {
+        return Err(format!(
+            "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
+        ));
+    }
+    if backing > DRY_BACKING {
+        return Err(format!(
+            "the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}"
+        ));
+    }
+    let warm = shape.guard()?.is_some();
+    let storage = shape.storage(warm)?;
+    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
+    let limits = limits().map_err(|limits| limits.code)?;
+    let disk = Dry::new(shape.bytes, &values, limits)?;
+    let mut authority = ServingAuthority::fixture_limits(limits);
+    if warm {
+        authority = warm_at(layout, 1, authority)?;
+    }
+    let charged = Volume::attach_charge(
+        &storage,
+        &arena,
+        &disk,
+        &*ScriptedClock::trusted(),
+        &authority,
+        values.table_depth,
+        TICK,
+    );
+    charged.map_err(|error| variant(&error))
+}
+
+/// Admission requires `read_ops >= shape.concurrency` and a successful [`charged`] result of at most
+/// `ENGINE_BUDGET` bytes, the budget of each rig's attach.
+///
+/// # Errors
+///
+/// Every error starts with `REFUSED`.
+pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
+    held(shape, ENGINE_BUDGET)
+}
+
+/// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
+pub(crate) fn held(shape: &Shape, budget: usize) -> Result<(), String> {
+    let read_ops = shape.values().read_ops;
+    let refused = |why: String| format!("{REFUSED}: {why}");
+    if read_ops < shape.concurrency {
+        let floor = shape.concurrency;
+        return Err(refused(format!(
+            "read_ops {read_ops} is below rates.concurrency {floor}"
+        )));
+    }
+    let charge = EngineBudget::new(budget).charge(charged(shape).map_err(refused)?);
+    charge.map_err(|over| refused(variant(&AttachError::Envelope(over))))
+}

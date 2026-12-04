@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -40,8 +40,17 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   A fault of a watched action halts the gate: an unhealthy grade, or a retirement request, a held restart (the
   blocker `RestartHeld`), a recorded-holder hold or a device-failure hold on its shard (`restart-refused`). A
   handoff is graded on its target's report, so the blocker is the gate's one reading of a held restart of the
-  handoff's outgoing owner. Basic evidence frees the restart's slot; the halt rule, the canary and the color still
-  wait for its full evidence.
+  handoff's outgoing owner. The gate's view names the owner's hold from the survey's records ahead of every
+  other label of the shard (`plan::owner_hold`, OWNER-HOLD in `failover/zone_loop/deploy.rs`), so the gate halts
+  on it also where the shard's row in `status.json` prints another blocker first (`plan::Zone::assess`): a
+  volume state, `LossUnconfirmed` under `StandbyUnknown`, `OwnerNotReady` under `OwnerUnknown`, an enrollment
+  blocker such as `Placement` or `CensusFull`, and `SelfSuspect` or `QuorumUnreachable` on a `Protected` shard
+  whose owner reads lost and whose standby cannot gather a quorum (`plan::Zone::protected_blocker`). The survey
+  matches a held restart only while the owner reads live (`observe::held_restart`). Under `OwnerNotReady` the
+  owner reads other than live, and under those two labels of a `Protected` shard it reads lost, so the hold the
+  view names there is a recorded-holder hold or a device-failure hold, read from the last report the loop holds
+  for that host. Basic evidence frees the restart's slot; the halt rule, the canary and the color still wait for
+  its full evidence.
 - Basic evidence counts while the shard's record reads the restart's generation; full evidence counts at every
   generation (`Gate::verified`). When a shard with no full evidence flips to a new generation on the same host,
   the wave proposes it again at its new tenure (`Gate::candidates`): its basic evidence does not count there. A
@@ -112,9 +121,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Deviation:** any of these fails: do not start. The gate itself stops only some of them. It holds on
   `holds.warm_up`, `holds.zone_host` and an incomplete `complete.store`, `complete.instances` or
   `complete.volumes` (`ZoneLoop::gate_view` in `failover/zone_loop/deploy.rs`), and it halts on a `client` other
-  than `Admitted` and on a shard that reads `ReplacementHeld` (`Gate::halt_input` in
-  `failover/rollout/gate.rs`). A retirement request or a host hold halts it only on the shard of a watched
-  action. Before that, the gate refuses the candidate of a host that owns a shard in another state than
+  than `Admitted`, on a shard that reads `ReplacementHeld`, and on a shard that reads `Replacing` on the tick its
+  correlated hold comes due: a confirmed loss beside another impaired or lost volume over a receipt that is
+  neither held nor released (`plan::hold_due`, which `ZoneLoop::gate_view` reads as the blocker
+  `CorrelatedHold`; `Gate::halt_input` in `failover/rollout/gate.rs`). A retirement request or a host hold halts
+  it only on the shard of a watched action. Before that, the gate refuses the candidate of a host that owns a shard in another state than
   `Protected`, or a shard whose record names no standby, as a record of `Instance` or `Attached` reach does
   (`standby_of` in `failover/rollout/grade.rs`), can admit under a host hold the restart of a `Protected` shard
   whose record names a standby, where the candidate's other checks pass (`standby_ready` in
@@ -234,11 +245,19 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason: `restart-refused` (open [RB-blocker](RB-blocker.md) for the host; it also names a
   retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence, and
-  a held restart on the shard of a watched action, a handoff's outgoing owner included, whose shard row reads the
-  blocker `RestartHeld`: open [RB-unknown-write](RB-unknown-write.md)),
+  a held restart on the shard of a watched action, a handoff's outgoing owner included: open
+  [RB-unknown-write](RB-unknown-write.md). That shard's row reads the blocker `RestartHeld`, or another blocker
+  the plan prints first while the owner's report holds the hold: read the owner's host report entry of each
+  watched action's shard to find it. Where that other blocker is `OwnerNotReady`, or is `SelfSuspect` or
+  `QuorumUnreachable` in state `Protected`, the owner no longer reads live, and the hold is a recorded-holder
+  hold or a device-failure hold of the last report the loop holds for that host),
   `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, or
   a handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation),
-  `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md)),
+  `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md); the gate latches this reason from the survey on
+  the tick a `Replacing` shard's correlated hold comes due, ahead of the hold's write. Where that write did not
+  commit and the other volume recovered, the row still reads `Replacing` and the receipt `held: false`:
+  RB-correlated-hold step 2 then stops with nothing to release, and step 6 applies once no row reads
+  `ReplacementHeld` and no other volume of the zone reads impaired or lost),
   `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified`,
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or

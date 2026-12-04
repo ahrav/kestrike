@@ -1,15 +1,15 @@
 //! The replay tests run the committed traces of the volume-loss model `quint/loss.qnt` against
 //! `Reconciler::replacement`, `create_replacement`, `release_hold`, `retire` and `abandon`, and the caller's
 //! `record_attach`, `add_spare` and `flip`, over the shared driver of `replay_driver`, with the `Provisioner` double
-//! answering each provider create at the model's `call` step.
+//! answering each provider create at the model's `call` step. A `typed` step of the model runs `retire`, or
+//! `record_attach`, `add_spare` and `flip`, under the shard the model's operator names by hand for its volume.
 //!
 //! # Steps
 //!
 //! Each model step answers the store request its process's `pc` names. The subsection "Replay against the
 //! reconciler" of the section "Volume loss model" of `quint/README.md` lists the requests that fall on another
 //! step: the caller's `record_attach`, `create_replacement`'s second shard read after it records the volume,
-//! `retire`'s read of the shard's receipt for a volume short of active, `retire`'s settling write and `flip`'s read
-//! of the displaced volume, which follows its read of an unused spare's record on that read's step. A flip whose
+//! `retire`'s read of the shard's receipt for a volume short of active and `retire`'s settling write. A flip whose
 //! attach the record refuses ends at its `begin`, and the model's shard read and then its volume read of that flip
 //! pass with no request.
 //!
@@ -20,7 +20,8 @@
 //!
 //! After every step the shard records, receipts, volume records, the provider's kept outcomes and the tokens it was
 //! called under equal the model's, in model units: a shard record's version is its commit count less `retire`'s
-//! settling writes, a volume record's version its commit count less the attach write, and a receipt's version its
+//! settling writes, a volume record's version its commit count less the attach write, the shard a volume record
+//! names is that shard's number or 0 for none, and a receipt's version its
 //! commit count. `RESULTS` and `REQUESTS` list the results and requests the committed traces must cover.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,7 +52,7 @@ macro_rules! fixtures {
     };
 }
 
-const FIXTURES: [(&str, &str); 110] = fixtures![
+const FIXTURES: [(&str, &str); 115] = fixtures![
     "replay_abandonHeld",
     "replay_abandonNamedSpare",
     "replay_abandonOpensHeld",
@@ -62,9 +63,12 @@ const FIXTURES: [(&str, &str); 110] = fixtures![
     "replay_crashedAbandons",
     "replay_crashedCreates",
     "replay_crashedFlips",
+    "replay_crashedProvisionRead",
     "replay_crashedStarts",
+    "replay_crashedTypedSteps",
     "replay_createLatches",
     "replay_createdThenPast",
+    "replay_displaceRefused",
     "replay_duelingFlips",
     "replay_fenceRefusesRetire",
     "replay_flipHeldAtRecheck",
@@ -91,6 +95,7 @@ const FIXTURES: [(&str, &str); 110] = fixtures![
     "replay_spareAndFenceRefused",
     "replay_spareOfRetired",
     "replay_startRacesStart",
+    "replay_typedNamedAndAbsent",
     "replay_unknownCreates",
     "replay_unknownFlips",
     "replay_unknownReceiptWrites",
@@ -102,6 +107,7 @@ const FIXTURES: [(&str, &str); 110] = fixtures![
     "run_latch_after_issue",
     "run_retirement",
     "run_stale_token",
+    "run_typed_shard",
     "step_covered_7900",
     "step_covered_7901",
     "step_covered_7902",
@@ -117,7 +123,7 @@ const FIXTURES: [(&str, &str); 110] = fixtures![
     "step_failed_7900",
     "step_failed_7901",
     "step_failed_7902",
-    "step_failed_7903",
+    "step_failed_7904",
     "step_fenced_7900",
     "step_fenced_7901",
     "step_fenced_7902",
@@ -137,7 +143,7 @@ const FIXTURES: [(&str, &str); 110] = fixtures![
     "step_issued_7900",
     "step_issued_7901",
     "step_issued_7902",
-    "step_issued_7903",
+    "step_issued_7904",
     "step_latched_7900",
     "step_latched_7901",
     "step_latched_7902",
@@ -153,7 +159,7 @@ const FIXTURES: [(&str, &str); 110] = fixtures![
     "step_released_7900",
     "step_released_7901",
     "step_released_7902",
-    "step_released_7903",
+    "step_released_7904",
     "step_spared_7900",
     "step_spared_7901",
     "step_spared_7902",
@@ -172,7 +178,8 @@ enum Driver {
     OtherShard,
     /// `ForgetfulProvider` renames the provider's kept volume of a repeated token before the create.
     ForgetfulProvider,
-    /// `ForeignAttach` runs a flip's caller `record_attach` for the other shard's owner.
+    /// `ForeignAttach` runs a flip's caller `record_attach` for the owner of the shard the control plane does not
+    /// give the volume.
     ForeignAttach,
     /// `PastAsStale` reports `flip`'s `Ok(Flip::Past)` as `stale`.
     PastAsStale,
@@ -233,7 +240,7 @@ fn token_key(v: &Value, what: &str) -> Result<(u64, u64), String> {
     }
 }
 
-const RESULTS: [(&str, &str, &str); 72] = [
+const RESULTS: [(&str, &str, &str); 94] = [
     ("abandon", "current", "crash"),
     ("abandon", "current", "held"),
     ("abandon", "current", "replayed"),
@@ -248,6 +255,7 @@ const RESULTS: [(&str, &str, &str); 72] = [
     ("abandon", "retire", "condition"),
     ("abandon", "retire", "crash"),
     ("abandon", "retire", "unknown"),
+    ("abandon", "volume", "crash"),
     ("create", "call", "crash"),
     ("create", "hold", "condition"),
     ("create", "hold", "crash"),
@@ -255,6 +263,7 @@ const RESULTS: [(&str, &str, &str); 72] = [
     ("create", "hold", "unknown"),
     ("create", "issue", "condition"),
     ("create", "issue", "unknown"),
+    ("create", "provRead", "crash"),
     ("create", "provision", "unknown"),
     ("create", "raise", "condition"),
     ("create", "raise", "raise"),
@@ -270,12 +279,18 @@ const RESULTS: [(&str, &str, &str); 72] = [
     ("create", "shard", "crash"),
     ("create", "shard", "created"),
     ("create", "shard", "stale"),
+    ("flip", "displace", "condition"),
+    ("flip", "displace", "crash"),
+    ("flip", "displace", "unknown"),
+    ("flip", "displaced", "crash"),
     ("flip", "fence", "condition"),
+    ("flip", "fence", "crash"),
     ("flip", "fence", "unknown"),
     ("flip", "flip", "condition"),
     ("flip", "flip", "crash"),
     ("flip", "flip", "flip"),
     ("flip", "flip", "unknown"),
+    ("flip", "receipt", "crash"),
     ("flip", "receipt", "held"),
     ("flip", "recheck", "crash"),
     ("flip", "recheck", "held"),
@@ -288,6 +303,8 @@ const RESULTS: [(&str, &str, &str); 72] = [
     ("flip", "spare", "unknown"),
     ("flip", "unused", "crash"),
     ("flip", "volume", "conflict"),
+    ("flip", "volume", "crash"),
+    ("flip", "volume", "foreign"),
     ("release", "receipt", "absent"),
     ("release", "receipt", "crash"),
     ("release", "receipt", "unheld"),
@@ -295,6 +312,7 @@ const RESULTS: [(&str, &str, &str); 72] = [
     ("release", "release", "release"),
     ("release", "release", "unknown"),
     ("replacement", "latch", "condition"),
+    ("replacement", "latch", "crash"),
     ("replacement", "latch", "held"),
     ("replacement", "latch", "unknown"),
     ("replacement", "receipt", "crash"),
@@ -306,8 +324,19 @@ const RESULTS: [(&str, &str, &str); 72] = [
     ("replacement", "start", "crash"),
     ("replacement", "start", "start"),
     ("replacement", "start", "unknown"),
+    ("retire", "named", "crash"),
+    ("retire", "named", "foreign"),
+    ("retire", "named", "named"),
+    ("retire", "retire", "crash"),
+    ("retire", "retire", "retire"),
+    ("retire", "retire", "unknown"),
+    ("retire", "settle", "crash"),
+    ("retire", "settle", "foreign"),
+    ("retire", "settle", "settled"),
+    ("retire", "volume", "absent"),
+    ("retire", "volume", "crash"),
 ];
-const REQUESTS: [(&str, &str, &str); 44] = [
+const REQUESTS: [(&str, &str, &str); 52] = [
     ("abandon", "current", "read"),
     ("abandon", "due", "read"),
     ("abandon", "named", "read"),
@@ -331,6 +360,9 @@ const REQUESTS: [(&str, &str, &str); 44] = [
     ("create", "record", "write"),
     ("create", "reread", "read"),
     ("create", "shard", "read"),
+    ("flip", "displace", "unknown"),
+    ("flip", "displace", "write"),
+    ("flip", "displaced", "read"),
     ("flip", "fence", "unknown"),
     ("flip", "fence", "write"),
     ("flip", "flip", "unknown"),
@@ -352,6 +384,11 @@ const REQUESTS: [(&str, &str, &str); 44] = [
     ("replacement", "shard", "read"),
     ("replacement", "start", "unknown"),
     ("replacement", "start", "write"),
+    ("retire", "named", "read"),
+    ("retire", "retire", "unknown"),
+    ("retire", "retire", "write"),
+    ("retire", "settle", "read"),
+    ("retire", "volume", "read"),
 ];
 const SHARDS: [u64; 2] = [1, 2];
 
@@ -421,7 +458,8 @@ type Held = (bool, u64, String, u64, bool, bool, u64);
 struct Seen {
     shards: Vec<(u64, u64, u64, u64)>,
     receipts: Vec<Held>,
-    volumes: Vec<(u64, u64, u64)>,
+    /// Each volume record's volume, state, version and the shard it names, 0 for none.
+    volumes: Vec<(u64, u64, u64, u64)>,
     provider: Vec<((u64, u64), String, u64)>,
     calls: BTreeSet<(u64, u64)>,
 }
@@ -455,6 +493,7 @@ fn modeled(st: &Value) -> Result<Seen, String> {
             v,
             num(&r["state"], "volume state")?,
             num(&r["ver"], "volume version")?,
+            num(&r["shard"], "volume shard")?,
         ));
     }
     let mut provider = Vec::new();
@@ -491,6 +530,7 @@ fn outcome<T>(result: Result<T, ReconcileError>) -> String {
         Err(ReconcileError::Stale) => "stale".into(),
         Err(ReconcileError::Held) => "held".into(),
         Err(ReconcileError::Named) => "named".into(),
+        Err(ReconcileError::ForeignVolume) => "foreign".into(),
         Err(ReconcileError::Create(CreateError::Unknown)) => "unknown".into(),
         Err(ReconcileError::Create(CreateError::Failed)) => "failed".into(),
         Err(ReconcileError::Store(error)) => store_outcome(error),
@@ -533,6 +573,11 @@ fn agrees(name: &str, result: &str, wrote: bool, pc: &str, modeled: &str) -> boo
         ("abandon", "stale", false) => &["stale"],
         ("abandon", "ok", true) => &["raise"],
         ("abandon", "ok", false) => &["replayed"],
+        ("retire", "ok", _) if pc == "retire" => &["retire"],
+        ("retire", "ok", _) if pc == "settle" => &["settled"],
+        ("retire", "named", _) => &["named"],
+        ("retire" | "abandon" | "flip", "foreign", _) => &["foreign"],
+        ("retire", "absent", _) if pc == "volume" => &["absent"],
         ("flip", "stale", _) if pc == "shard" => &["past"],
         ("flip", "past", _) if pc == "reread" => &["past"],
         ("flip", "attach conflict", _) if pc == "volume" => &["conflict"],
@@ -636,7 +681,7 @@ impl Replay {
                 fence: 0,
                 pairs: Vec::new(),
                 events: Vec::new(),
-                shard: Some(shard_of(s)?),
+                shard: None,
             };
             self.put(Key::Volume(held.volume), held.encode())?;
         }
@@ -696,7 +741,7 @@ impl Replay {
         for v in known {
             let key = Key::Volume(volume_of(v)?);
             let held = match self.current::<VolumeRecord>(key)? {
-                None => (v, 0, 0),
+                None => (v, 0, 0, 0),
                 Some(r) => {
                     let state = match r.state {
                         VolumeState::Provisioning | VolumeState::Fresh => 1,
@@ -708,7 +753,12 @@ impl Replay {
                         .commits(key)
                         .checked_sub(u64::from(!r.events.is_empty()))
                         .ok_or("volume version")?;
-                    (v, state, version)
+                    (
+                        v,
+                        state,
+                        version,
+                        r.shard.map_or(0, |named| named.get().into()),
+                    )
                 }
             };
             volumes.push(held);
@@ -849,10 +899,13 @@ impl Replay {
             "flip" => {
                 let volume = volume_of(vol)?;
                 let target = Target::of(&first(s)?);
+                // The attach names the owner of the shard the control plane gives the volume: shard `s` for a flip
+                // that began for its own receipt's volume, and the other shard for a typed flip.
+                let of = num(&at(&st["vols"], vol, "vols")?["shard"], "volume shard")?;
                 let owner = host(if self.driver == Driver::ForeignAttach {
-                    3u64.checked_sub(s).ok_or("shard")?
+                    3u64.checked_sub(of).ok_or("shard")?
                 } else {
-                    s
+                    of
                 });
                 let past = if self.driver == Driver::PastAsStale {
                     "stale"
@@ -874,6 +927,10 @@ impl Replay {
                         flipped => outcome(flipped),
                     }
                 })
+            }
+            "retire" => {
+                let volume = volume_of(vol)?;
+                Op::start(move |proxy| outcome(Reconciler::new(open(proxy)).retire(shard, volume)))
             }
             name => return Err(format!("unknown operation {name}")),
         }?;
@@ -1021,9 +1078,6 @@ impl Replay {
         }
         self.serve(run, key, arm)?;
         match (run.name.as_str(), pc, res) {
-            ("flip", "unused", res) if res != "conflict" => {
-                self.serve(run, Key::Volume(volume_of(s)?), None)?;
-            }
             ("create", "shard", "created") => {
                 let created = num(&proc["rc"]["vol"], "receipt volume")?;
                 self.serve(run, Key::Volume(volume_of(created)?), None)?;
@@ -1046,10 +1100,12 @@ impl Replay {
                     self.settle_write(run)?;
                 }
             }
-            ("abandon", "named", _) if run.provisioned && res != "named" => {
+            ("abandon", "named", _) if run.provisioned && !["named", "foreign"].contains(&res) => {
                 self.serve(run, Key::Replacement(shard_of(s)?), None)?;
             }
             ("abandon", "retire", "ok") if act == "write" => self.settle_write(run)?,
+            ("retire", "retire", "retire") if act == "write" => self.settle_write(run)?,
+            ("retire", "settle", "settled") => self.settle_write(run)?,
             _ => {}
         }
         Ok(())
@@ -1178,6 +1234,7 @@ fn expected(run: &Running, proc: &Value, pc: &str) -> Result<(bool, Key), String
     Ok(match (run.name.as_str(), pc) {
         ("replacement" | "flip", "shard") | ("flip", "reread") => (false, shard),
         ("abandon", "named" | "due") | ("create", "shard") => (false, shard),
+        ("retire", "named" | "settle") => (false, shard),
         ("flip", "spare" | "flip") => (true, shard),
         ("replacement" | "create" | "release", "receipt") => (false, receipt),
         ("create", "reread") | ("abandon", "observe" | "current") => (false, receipt),
@@ -1186,12 +1243,15 @@ fn expected(run: &Running, proc: &Value, pc: &str) -> Result<(bool, Key), String
             (true, receipt)
         }
         ("release", "release") | ("abandon", "raise") => (true, receipt),
-        ("create", "provRead") | ("abandon", "volume") | ("flip", "volume" | "unused") => {
-            (false, Key::Volume(volume_of(vol)?))
-        }
-        ("create", "provision") | ("abandon", "retire") | ("flip", "fence") => {
+        ("create", "provRead")
+        | ("abandon" | "retire", "volume")
+        | ("flip", "volume" | "unused") => (false, Key::Volume(volume_of(vol)?)),
+        ("create", "provision") | ("abandon" | "retire", "retire") | ("flip", "fence") => {
             (true, Key::Volume(volume_of(vol)?))
         }
+        // The volume a flip at generation 1 displaces is the shard's first, model volume `s`.
+        ("flip", "displaced") => (false, Key::Volume(volume_of(s)?)),
+        ("flip", "displace") => (true, Key::Volume(volume_of(s)?)),
         (name, pc) => return Err(format!("no request of {name} at {pc}")),
     })
 }
@@ -1200,6 +1260,7 @@ fn leaf(act: &str, taken: &str) -> Option<&'static str> {
     Some(match (act, taken) {
         ("init", "init") => "init",
         ("begin", "begin" | "starts") => "begin",
+        ("typed", "typed" | "hands") => "typed",
         ("read" | "write", "request" | "requests") => "request",
         ("unknown", "unknown" | "requests") => "unknown",
         ("crash", "crash" | "requests") => "crash",
@@ -1263,9 +1324,12 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
         let mut answer = res.to_owned();
         match leaf {
             "init" if i == 0 => replay.seed().map_err(fail)?,
-            "begin" => {
+            "begin" | "typed" => {
                 if p > 2 || replay.procs[p].is_some() {
                     return Err(fail("the process already runs an operation".into()));
+                }
+                if (leaf == "typed") != (p == 0 && ["retire", "flip"].contains(&op)) {
+                    return Err(fail(format!("process {p} starts {op} by {leaf}")));
                 }
                 let run = replay
                     .begin(op, s, process(st, p).map_err(fail)?, st)
@@ -1392,7 +1456,8 @@ fn committed_loss_traces_replay_and_reach_every_step_choice() {
         "    call(p, result, reply)\n",
         "    any {lose(v), impair(v), recover(v)}\n",
         "    hostLoss(h)\n",
-        "  action step = any {starts, requests, calls, health, hosts}\n",
+        "    typed(op, shard, vol)\n",
+        "  action step = any {starts, requests, calls, health, hosts, hands}\n",
     ] {
         assert!(
             model.contains(choice),
@@ -1415,6 +1480,7 @@ fn committed_loss_traces_replay_and_reach_every_step_choice() {
             ("lose", "lose"),
             ("read", "request"),
             ("recover", "recover"),
+            ("typed", "typed"),
             ("unknown", "unknown"),
             ("write", "request"),
         ])
@@ -1465,7 +1531,7 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
         .unwrap()
         .requests
         .into_iter()
-        .filter(|&(at, ..)| [12, 16, 17, 18, 35, 36, 41, 42, 43, 44].contains(&at))
+        .filter(|&(at, ..)| [12, 16, 17, 18, 35, 36, 41, 42, 43, 44, 45, 46].contains(&at))
         .collect();
     assert_eq!(
         requests,
@@ -1482,10 +1548,11 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
             (35, "read", volume(4)),
             (36, "read", shard),
             (41, "read", volume(4)),
-            (41, "read", volume(1)),
-            (42, "write", volume(4)),
-            (43, "read", receipt),
-            (44, "write", shard),
+            (42, "read", volume(1)),
+            (43, "write", volume(4)),
+            (44, "write", volume(1)),
+            (45, "read", receipt),
+            (46, "write", shard),
         ]
     );
     // replay_flipOfRetired: the flip of the retired volume 3 begins at state 19 with its attach read, which the
@@ -1498,12 +1565,12 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
         .collect();
     assert_eq!(flip, [(19, "read", volume(3))]);
     // replay_retiredFlipPast: the same refused flip of volume 3 begins at state 19, and its model shard read at
-    // state 40, after the other reconciler flipped the shard to generation 2, ends it past with no request.
+    // state 42, after the other reconciler flipped the shard to generation 2, ends it past with no request.
     let past: Vec<_> = replay(fixture("replay_retiredFlipPast"), Driver::Faithful)
         .unwrap()
         .requests
         .into_iter()
-        .filter(|&(at, ..)| at == 19 || at == 40)
+        .filter(|&(at, ..)| at == 19 || at == 42)
         .collect();
     assert_eq!(past, [(19, "read", volume(3))]);
     // replay_spareOfRetired: the flip read the shard at state 14, and add_spare's volume read at state 21 finds
@@ -1515,6 +1582,78 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
         .filter(|&(at, act, _)| at == 21 && act == "read")
         .collect();
     assert_eq!(spare, [(21, "read", volume(3))]);
+}
+
+/// run_typed_shard: each step the operator runs under a shard typed by hand reads the volume record and the typed
+/// shard's record and, where the volume record names another shard or none, ends `foreign` with no write: the
+/// retirement of volume 3 under shard 2 at states 14 and 15, the flip steps for volume 3 under shard 2 from the
+/// attach read at state 16 to `add_spare`'s volume read at state 18, the retirement of volume 2, whose record names
+/// no shard, under shard 1 at states 20 and 21, and after shard 1's flip the retirement of volume 1 under shard 2 at
+/// states 35 and 36 and, once it is retired, at states 45 and 46. Under shard 1, which that flip named on volume 1,
+/// the retirement writes the retired state and the settling shard write at state 40, and its repeat at state 43
+/// makes the settling write alone.
+#[test]
+fn a_step_under_a_typed_shard_writes_only_where_the_volume_record_names_that_shard() {
+    let replayed = replay(fixture("run_typed_shard"), Driver::Faithful).unwrap();
+    let shard = |s| Key::Shard(shard_of(s).unwrap());
+    let volume = |v| Key::Volume(volume_of(v).unwrap());
+    let typed: Vec<_> = replayed
+        .requests
+        .iter()
+        .copied()
+        .filter(|&(at, ..)| (13..=21).contains(&at) || at >= 34)
+        .collect();
+    assert_eq!(
+        typed,
+        [
+            (14, "read", volume(3)),
+            (15, "read", shard(2)),
+            (16, "read", volume(3)),
+            (17, "read", shard(2)),
+            (18, "read", volume(3)),
+            (20, "read", volume(2)),
+            (21, "read", shard(1)),
+            (35, "read", volume(1)),
+            (36, "read", shard(2)),
+            (38, "read", volume(1)),
+            (39, "read", shard(1)),
+            (40, "write", volume(1)),
+            (40, "write", shard(1)),
+            (42, "read", volume(1)),
+            (43, "read", shard(1)),
+            (43, "write", shard(1)),
+            (45, "read", volume(1)),
+            (46, "read", shard(2)),
+        ]
+    );
+    let ended: Vec<_> = replayed
+        .reached
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, op, _, res))| op == "retire" && !res.is_empty())
+        .map(|(at, (_, _, _, pc, res))| (at, pc.as_str(), res.as_str()))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (15, "named", "foreign"),
+            (21, "named", "foreign"),
+            (36, "named", "foreign"),
+            (40, "retire", "retire"),
+            (43, "settle", "settled"),
+            (46, "settle", "foreign"),
+        ]
+    );
+    assert_eq!(
+        replayed.reached[18],
+        (
+            "request",
+            "read".into(),
+            "flip".into(),
+            "volume".into(),
+            "foreign".into()
+        )
+    );
 }
 
 /// replay_impairedRetained: the replacement that begins at state 2 over the impaired volume 1 receives `Impaired`
@@ -1652,17 +1791,19 @@ fn negative_control_a_replacement_asked_with_another_layout_fails_the_loss_repla
 fn negative_control_a_flip_past_read_as_stale_fails_the_loss_replay() {
     assert_eq!(
         replay(fixture("replay_flipPastAtReread"), Driver::PastAsStale).err(),
-        Some("read at 26: result stale, modeled past".into())
+        Some("read at 28: result stale, modeled past".into())
     );
 }
 
+/// run_retirement: the flip of volume 4 begins at state 35, after the create's caller recorded the attach of host 1.
+/// An attach for host 2 finds another host's event on a record that is not retired.
 #[test]
 fn negative_control_a_flip_attached_for_another_host_fails_at_its_begin() {
-    let error = replay(fixture("step_created_7900"), Driver::ForeignAttach)
+    let error = replay(fixture("run_retirement"), Driver::ForeignAttach)
         .err()
         .unwrap_or_default();
     assert!(
-        error.starts_with("begin at 23: the flip ended attach conflict over Some("),
+        error.starts_with("begin at 35: the flip ended attach conflict over Some("),
         "{error}"
     );
 }
@@ -1692,10 +1833,10 @@ fn negative_control_a_crash_or_trace_end_off_the_pending_request_fails() {
         "crash at 10: the crash at issue ends crash, the process stands at call"
     );
     assert_eq!(
-        altered("step_created_7900", None, &|state| {
-            state[ST]["procs"]["#map"][1][1]["pc"] = "spare".into()
+        altered("replay_crashedProvisionRead", None, &|state| {
+            state[ST]["procs"]["#map"][1][1]["pc"] = "provision".into()
         }),
-        "end of trace: the operation reads Replacement(Shard(1))"
+        "end of trace: the operation writes Replacement(Shard(1))"
     );
 }
 
@@ -1846,6 +1987,13 @@ fn negative_control_an_altered_loss_trace_fails_at_the_altered_state() {
         }),
         "read at 8: result ok, modeled start"
     );
+    // run_typed_shard: the operator starts the typed retirement at state 13, and no reconciler starts a typed step.
+    assert_eq!(
+        other("run_typed_shard", 13, &|state| {
+            state[ST]["ev"]["proc"] = number(1)
+        }),
+        "typed at 13: process 1 starts retire by typed"
+    );
     let json = fixture("run_retirement");
     let stale = json.replacen(r#""model_sha256":""#, r#""model_sha256":"0"#, 1);
     assert_eq!(
@@ -1894,7 +2042,7 @@ fn negative_control_each_compared_field_altered_fails_the_loss_replay() {
             .unwrap_or_default()
     };
     type Edit<'a> = (&'a str, &'a dyn Fn(&mut Value));
-    let edits: [Edit; 22] = [
+    let edits: [Edit; 23] = [
         ("shard g", &|st| row(&mut st["shards"], 1)["g"] = number(3)),
         ("shard active", &|st| {
             row(&mut st["shards"], 1)["active"] = number(3)
@@ -1940,6 +2088,9 @@ fn negative_control_each_compared_field_altered_fails_the_loss_replay() {
         }),
         ("volume 2 version", &|st| {
             row(&mut st["vrecs"], 2)["ver"] = number(2)
+        }),
+        ("volume shard", &|st| {
+            row(&mut st["vrecs"], 4)["shard"] = number(2)
         }),
         ("volume set", &|st| {
             st["vrecs"]["#map"].as_array_mut().unwrap().pop();

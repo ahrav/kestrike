@@ -536,8 +536,9 @@ pub struct HostFact<'a> {
     pub fresh: bool,
 }
 
-/// One directory shard: its record, when read, and the survey's state and blocker for it. `enrolled` holds when the
-/// active volume record shows a live attach of the record's named standby with an enrolled pair.
+/// One directory shard: its record, when read, the survey's state for it, and a blocker: a hold of the shard that
+/// the survey read, ahead of any other label, else the survey's blocker. `enrolled` holds when the active volume
+/// record shows a live attach of the record's named standby with an enrolled pair.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -669,8 +670,12 @@ enum Progress {
     Verified {
         full: bool,
     },
-    /// Released by an `Abandon`.
-    Abandoned,
+    /// Released by an `Abandon`. `past` once a `Start` or `Rollback` of another release id has followed the install
+    /// the restart was abandoned under ([`Gate::forget`]): the row is then an action of no release. It stays the
+    /// receipt a replayed `Abandon` answers from, and its identity is admitted no second time.
+    Abandoned {
+        past: bool,
+    },
     /// Released because its retry replaced it; the retry takes its place, the canary's included.
     Replaced,
     /// A verified restart whose evidence ended at a `Start` or `Rollback` of another release id, kept while its
@@ -682,7 +687,7 @@ enum Progress {
 
 impl Progress {
     fn ended(self) -> bool {
-        matches!(self, Self::Abandoned | Self::Replaced)
+        matches!(self, Self::Abandoned { .. } | Self::Replaced)
     }
 }
 
@@ -698,17 +703,16 @@ struct Admitted {
     /// A transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner took the
     /// request before any successor record; a transfer verifies only once this holds.
     handled: bool,
-    /// An abandoned restart of an install that a `Start` or `Rollback` of another release id has followed
-    /// ([`Gate::forget`]). The row is an action of no release. It keeps its progress as the receipt a replayed
-    /// `Abandon` answers from, and its identity is admitted no second time.
-    past: bool,
 }
 
 impl Admitted {
     /// Whether the row is an action of `release`: a restart of it that is neither superseded nor an abandoned
     /// restart of an earlier install.
     fn of(&self, release: u64) -> bool {
-        let ended = self.past || self.progress == Progress::Superseded;
+        let ended = matches!(
+            self.progress,
+            Progress::Superseded | Progress::Abandoned { past: true }
+        );
         !ended && self.action.release() == Some(release)
     }
 }
@@ -918,7 +922,6 @@ impl Gate {
                 progress: Progress::Unverified,
                 resumed_us: None,
                 handled: false,
-                past: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -1050,7 +1053,7 @@ impl Gate {
             let settled = match admitted.progress {
                 Progress::Unverified => false,
                 Progress::Verified { full } => full || !restart,
-                Progress::Abandoned | Progress::Replaced | Progress::Superseded => true,
+                Progress::Abandoned { .. } | Progress::Replaced | Progress::Superseded => true,
             };
             if settled {
                 continue;
@@ -1068,7 +1071,7 @@ impl Gate {
                     .now_us
                     .saturating_sub(admitted.action.admitted_us);
                 if admitted.progress == Progress::Unverified && age > self.bounds.progress_us {
-                    admitted.progress = Progress::Abandoned;
+                    admitted.progress = Progress::Abandoned { past: false };
                 }
             }
             if admitted.progress == Progress::Unverified && resumed(&admitted.action, observation) {
@@ -1150,8 +1153,9 @@ impl Gate {
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
     /// explains, a held restart, a hold or a retirement request on a shard of a watched action, the store client's
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
-    /// finds incompatible. The survey's blocker is the one reading of the owner's held restart for a transfer, whose
-    /// grade reads its target's report, and for a restart whose host's report is stale.
+    /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
+    /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
+    /// the owner's hold there ahead of every other label of the shard.
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
@@ -1196,6 +1200,7 @@ impl Gate {
         if started.finished() && super::tests::planted(super::tests::Plant::FinishedBuildsUnread) {
             return None;
         }
+        let mut passed = Passed::default();
         for fact in &observation.hosts {
             let Some(report) = fact.report.filter(|_| fact.fresh) else {
                 continue;
@@ -1212,7 +1217,7 @@ impl Gate {
                     return Some(Reason::Withdrawal);
                 }
             }
-            if let Err(reason) = formats(&started.release, &digest) {
+            if let Err(reason) = passed.check(&started.release, &digest) {
                 return Some(reason);
             }
         }
@@ -1309,7 +1314,7 @@ impl Gate {
                 }
                 let admitted = &mut self.actions[at];
                 if admitted.progress == Progress::Unverified {
-                    admitted.progress = Progress::Abandoned;
+                    admitted.progress = Progress::Abandoned { past: false };
                     let ended = admitted.action.id;
                     out.retain(|action| action.id != ended);
                 }
@@ -1372,12 +1377,13 @@ impl Gate {
         if release.formats(&release.target).is_none() {
             return Decision::Refused(Reason::Digest);
         }
+        let mut passed = Passed::default();
         for fact in &observation.hosts {
             let report = observation.report(fact.host);
             let Some(digest) = report.and_then(|report| report.host.build.digest) else {
                 continue;
             };
-            if let Err(reason) = formats(&release, &digest) {
+            if let Err(reason) = passed.check(&release, &digest) {
                 return Decision::Refused(reason);
             }
         }
@@ -1465,8 +1471,8 @@ impl Gate {
                     admitted.progress = Progress::Superseded;
                     now_us < action.admitted_us.saturating_add(spacing_us)
                 }
-                Progress::Abandoned => {
-                    admitted.past = true;
+                Progress::Abandoned { .. } => {
+                    admitted.progress = Progress::Abandoned { past: true };
                     true
                 }
                 Progress::Unverified | Progress::Replaced => true,
@@ -1578,8 +1584,30 @@ impl Gate {
         self.check(&action, observation, &flight, &observation.pairs())
     }
 
-    /// [`Reason::Stale`] when a zone host has no fresh report naming its build, other than a host that holds an
-    /// unreleased restart. The restart `except` exempts no host, so its delivery reads its own host's build.
+    /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
+    /// holds no unreleased restart other than `except`. [`Gate::advance`] and [`Gate::retry`] pass no `except`;
+    /// [`Gate::deliverable`] passes the restart it delivers.
+    ///
+    /// A host that holds an unreleased restart is exempt whatever its report reads, a fresh report that names no
+    /// build as well as a missing one: the restart replaces the process the report describes, and the wave goes on
+    /// with the other hosts meanwhile. Three rules bound the exemption:
+    ///
+    /// - A restart's request reaches a host only while that host's fresh report names a build. A retry replaces its
+    ///   parent before this check and a delivery passes its own restart as `except`, so neither is exempt by its
+    ///   own action. Another unreleased restart of the host does exempt it: for a wave candidate the one restart a
+    ///   live gate leaves the host, since [`Gate::candidates`] yields the next shard of a host under restart, and
+    ///   for a retry or a delivery a second restart, which only a rebuilt log can leave. The own-host clause of
+    ///   [`Gate::check`] then refuses each `Busy`, where the canary rule has not refused it first. A transfer's
+    ///   request stands outside this rule: no step of a transfer reads this function.
+    /// - An exempt host is in flight ([`Gate::flight`]), and every admission and delivery beside it stays within
+    ///   the host cap ([`room`]).
+    /// - The exemption ends with the restart. A restart whose host names no build cannot verify, so past the
+    ///   progress bound it halts the gate `ProgressUnverified` ([`Gate::action_halt`]). A restart that resumed in
+    ///   place stands outside that bound and waits for its retry, which reads its own host's build as the first
+    ///   rule states: the gate holds `Stale`, with the hold alarm running, until a report of the host names one.
+    ///   An abandoned restart exempts its host no longer.
+    ///
+    /// An unreleased transfer exempts neither its outgoing owner nor its target.
     fn unknown_build(
         &self,
         observation: &Observation<'_>,
@@ -1620,14 +1648,14 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return (State::Held, Some(reason));
         }
-        let resumed: Vec<usize> = (self.actions.iter().enumerate())
-            .filter(|(_, admitted)| {
-                admitted.progress == Progress::Unverified && admitted.resumed_us.is_some()
-            })
-            .map(|(at, _)| at)
-            .collect();
+        // The rows are read in place: a refused retry leaves every row as it stood and an admitted one ends the
+        // tick, so no retry changes which of the rows after it read resumed.
         let mut refused = None;
-        for at in resumed {
+        for at in 0..self.actions.len() {
+            let admitted = &self.actions[at];
+            if admitted.progress != Progress::Unverified || admitted.resumed_us.is_none() {
+                continue;
+            }
             let answer = self.retry(at, observation, out);
             if answer.0 == State::Admitting {
                 return answer;
@@ -1738,7 +1766,9 @@ impl Gate {
             .flatten();
         let checked = match unknown {
             Some(reason) => Err(reason),
-            None => self.check(&retry, observation, &flight, &observation.pairs()),
+            None => {
+                self.check_in_place(&retry, Some(at), observation, &flight, &observation.pairs())
+            }
         };
         if let Err(reason) = checked {
             self.actions[at].progress = Progress::Unverified;
@@ -1763,7 +1793,6 @@ impl Gate {
             progress: Progress::Unverified,
             resumed_us: None,
             handled: false,
-            past: false,
         });
         out.push(action);
     }
@@ -2008,24 +2037,27 @@ impl Gate {
         self.holds(id, host) && owned.any(|record| self.owes(id, host, record))
     }
 
-    /// The row that stands as `release`'s canary for the check of the action `id`: the release's first row, or the
+    /// The row that stands as `release`'s canary for the check of an action: the release's first row, or the
     /// retry that replaced it, wherever the accounting holds that retry. A replaced row whose retry the accounting
     /// does not hold as an action of the release, a retry it forgot, superseded or holds as abandoned under an
     /// earlier install, stands for nothing, and the release's next row is read. `None` when the release has no such
-    /// row, and when `id` is the retry of the replaced row and not yet in the accounting: that retry stands in the
-    /// canary's place itself.
-    fn canary(&self, release: u64, id: ExitOperation) -> Option<&Admitted> {
-        for admitted in (self.actions.iter()).filter(|admitted| admitted.of(release)) {
+    /// row, and when the checked action is the retry of the replaced row: `replaces` is the position of the row
+    /// whose retry [`Gate::retry`] is checking, which the accounting does not hold yet, and that retry stands in
+    /// the canary's place itself. The retry step derived that retry's identity from the row at `replaces`, so the
+    /// row is recognized by its position and its identity is derived no second time.
+    fn canary(&self, release: u64, replaces: Option<usize>) -> Option<&Admitted> {
+        let rows = self.actions.iter().enumerate();
+        for (at, admitted) in rows.filter(|(_, admitted)| admitted.of(release)) {
             if admitted.progress != Progress::Replaced {
                 return Some(admitted);
+            }
+            if replaces == Some(at) {
+                return None;
             }
             let retry = retry_identity(admitted.action.id, 1);
             let row = self.find(retry).map(|at| &self.actions[at]);
             if let Some(row) = row.filter(|row| row.of(release)) {
                 return Some(row);
-            }
-            if retry == id {
-                return None;
             }
         }
         None
@@ -2042,9 +2074,22 @@ impl Gate {
         flight: &Flight,
         pairs: &[(Host, Option<Host>)],
     ) -> Result<(), Reason> {
+        self.check_in_place(action, None, observation, flight, pairs)
+    }
+
+    /// [`Gate::check`] for an action that takes the place of the row at `replaces`: the retry that
+    /// [`Gate::retry`] derived from that row, which the canary rule reads in the row's place ([`Gate::canary`]).
+    fn check_in_place(
+        &self,
+        action: &Action,
+        replaces: Option<usize>,
+        observation: &Observation<'_>,
+        flight: &Flight,
+        pairs: &[(Host, Option<Host>)],
+    ) -> Result<(), Reason> {
         let host = action.host;
         if let Some(release) = action.release() {
-            let canary = self.canary(release, action.id);
+            let canary = self.canary(release, replaces);
             let pending = |canary: &Admitted| {
                 canary.action.id != action.id
                     && canary.progress != Progress::Verified { full: true }
@@ -2198,6 +2243,25 @@ fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
     let target = release.formats(&release.target).ok_or(Reason::Digest)?;
     let present = release.formats(digest).ok_or(Reason::Digest)?;
     compatible(present, target).map_err(|_| Reason::Incompatible)
+}
+
+/// The build digests whose [`formats`] check passed in one pass over the zone's hosts. The check reads the release
+/// and the digest alone, so a digest that passed needs no second check in the pass. A zone in a wave runs the
+/// present build and the target, so two places serve; a third digest takes the place of the older one, which is
+/// then checked again where a later host reports it.
+#[derive(Default)]
+struct Passed([Option<[u8; 32]>; 2]);
+
+impl Passed {
+    /// The answer of [`formats`] for `digest`, read from the pass where the digest already passed.
+    fn check(&mut self, release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+        if self.0.contains(&Some(*digest)) {
+            return Ok(());
+        }
+        formats(release, digest)?;
+        self.0 = [Some(*digest), self.0[0]];
+        Ok(())
+    }
 }
 
 fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
