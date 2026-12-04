@@ -31,8 +31,8 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryOutcome, Restart, Resume,
-    VolumeEntry,
+    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
+    Restart, Resume, VolumeEntry,
 };
 use crate::failover::retire::Stale;
 use crate::failover::rollout::{Bounds, Command, Decision, Reason, State};
@@ -1264,6 +1264,18 @@ fn turn(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
 /// One tick of `cell`'s loop over the reports of [`surveyed_over`].
 fn turn_over(cell: &mut Actuated, exit: Option<(u32, Exit)>) -> Survey {
     let survey = surveyed_over(cell, exit);
+    acted(cell, survey)
+}
+
+/// One tick of `cell`'s loop over the reports of [`surveyed_as`].
+fn turn_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> Survey {
+    let survey = surveyed_as(cell, edit);
+    acted(cell, survey)
+}
+
+/// The rest of a tick after its survey: the loop actuates the plan, the listed pairs enroll and one tick period
+/// passes.
+fn acted(cell: &mut Actuated, survey: Survey) -> Survey {
     cell.actuate(&survey);
     cell.enroll_listed();
     cell.now_us += 10 * S;
@@ -1821,10 +1833,18 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         (committed.owner, committed.standby, committed.attempts),
         (target, None, before.attempts + 2)
     );
+    // The target reports how it took the shard: by its own restart, completed through the lineage arm at its bump.
+    let lineage = |owned: &mut VolumeEntry| {
+        owned.recovery = Recovery {
+            kind: Some(RecoveryKind::Lineage),
+            outcome: Some(RecoveryOutcome::Completed),
+            ..Recovery::UNAVAILABLE
+        };
+    };
     let mut named = None;
     let mut released = None;
     for round in 0..60 {
-        turn(&mut cell, None);
+        turn_as(&mut cell, lineage);
         let standby = cell.shard(1).standby;
         if standby.is_some() && named.is_none() {
             named = Some(round);

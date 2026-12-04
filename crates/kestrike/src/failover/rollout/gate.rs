@@ -26,7 +26,7 @@ use crate::failover::report::status::positions;
 use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, entry_of, exiting, grade, owner_entry, standby_of, target,
+    Grade, active, entry_of, exiting, grade, graded, owner_entry, standby_of, target,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::Zone;
@@ -702,9 +702,43 @@ struct Admitted {
     logged_us: u64,
     progress: Progress,
     resumed_us: Option<u64>,
-    /// A transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner took the
-    /// request before any successor record; a transfer verifies only once this holds.
-    handled: bool,
+    /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
+    latched: Latched,
+}
+
+/// Which of the two facts a transfer verifies on, beside its basic evidence, the ticks have read. A tick that reads
+/// a fact sets it and no later tick clears it, so each holds once the report or the record that showed it has
+/// moved on. A restored row starts with neither. The value is one byte, so the row keeps the layout it has with
+/// one flag: a second flag byte moves the row's other fields, which costs each copy of a row in a tick.
+///
+/// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner
+///   took the request before any successor record.
+/// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
+///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Latched {
+    Neither,
+    Handled,
+    Recovered,
+    Both,
+}
+
+impl Latched {
+    /// Grades the transfer `action` and sets each fact the observation shows of it. The owner's report is read
+    /// only until its fact is set, and the grade's own reading of the record and of the target's entry serves the
+    /// other.
+    fn read(&mut self, action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
+        let handled = matches!(self, Self::Handled | Self::Both) || handled(action, observation);
+        let (grade, lineage) = graded(action, observation, bounds);
+        let recovered = matches!(self, Self::Recovered | Self::Both) || lineage;
+        *self = match (handled, recovered) {
+            (false, false) => Self::Neither,
+            (true, false) => Self::Handled,
+            (false, true) => Self::Recovered,
+            (true, true) => Self::Both,
+        };
+        grade
+    }
 }
 
 impl Admitted {
@@ -923,7 +957,7 @@ impl Gate {
                 logged_us,
                 progress: Progress::Unverified,
                 resumed_us: None,
-                handled: false,
+                latched: Latched::Neither,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -1048,7 +1082,8 @@ impl Gate {
     /// the first tick an unverified action reads resumed in place. A verified restart is graded until it reads full
     /// evidence, which the canary and color rules wait for. For a watched restart, [`Gate::action_halt`] returns the
     /// reason from an unhealthy grade. A transfer's grading ends at basic evidence: those rules read the full
-    /// evidence of restarts alone.
+    /// evidence of restarts alone. A transfer verifies on a healthy grade only once both of its latched facts hold
+    /// ([`Latched`]), whichever ticks read them.
     fn grade_all(&mut self, observation: &Observation<'_>) {
         for admitted in &mut self.actions {
             let restart = target(&admitted.action).is_none();
@@ -1060,9 +1095,12 @@ impl Gate {
             if settled {
                 continue;
             }
-            admitted.handled |= !restart && handled(&admitted.action, observation);
-            if let Grade::Healthy { full } = grade(&admitted.action, observation, &self.bounds)
-                && (restart || admitted.handled)
+            let graded = match restart {
+                true => grade(&admitted.action, observation, &self.bounds),
+                false => (admitted.latched).read(&admitted.action, observation, &self.bounds),
+            };
+            if let Grade::Healthy { full } = graded
+                && (restart || admitted.latched == Latched::Both)
             {
                 let kept = admitted.progress == Progress::Verified { full: true };
                 admitted.progress = Progress::Verified { full: full || kept };
@@ -1809,7 +1847,7 @@ impl Gate {
             logged_us: action.admitted_us,
             progress: Progress::Unverified,
             resumed_us: None,
-            handled: false,
+            latched: Latched::Neither,
         });
         out.push(action);
     }

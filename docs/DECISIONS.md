@@ -1071,6 +1071,28 @@ every figure of spend.
   it. The reason stays `Busy` and no reason is added: its text names a
   host's unverified action, nothing emitted `Held` with `Busy` before, and
   the status schema accepts the pair.
+- 2026-12-04 05:20. The deploy gate may refuse to release a completed planned
+  transfer. Its release waits on a reading a tick can miss, and that a
+  completed transfer may never offer: the target's completed lineage recovery
+  at exactly two attempts above the admitted count, read once and kept
+  (`recovered` in `failover/rollout/grade.rs`). A transfer whose target
+  reports no recovery kind, or whose record no tick read before the target
+  bumped again, keeps its slot until an approved `Abandon`. So does one whose
+  target's lineage arm held after its bump, with every tick read: the refusal
+  consumed one attempt, or a bump of unknown outcome committed late, and the
+  rerun completed the arm one attempt higher (`failover/restart.rs`). Reason:
+  the record is the same after a completed transfer and after a takeover by
+  the target that followed the owner's restart in place, and no wrong release
+  outranks a refused legal act that an `Abandon` ends. While the former
+  owner's host is live the runbook holds no target proof for that `Abandon`
+  yet (RB-wave step 7), so the act then ends at an escalation. A lineage recovery one
+  attempt higher is not accepted either: the target's restart leaves the same
+  after the owner's restart in place and a takeover write of the target that
+  ran no further. A stamp of the last
+  owner change in the shard record would make the evidence a fact of the
+  store and outlast a gate rebuild; it changes a persisted format and is not
+  built. Without it a rebuilt gate holds no kept reading for a transfer it
+  restores, and releases it only where it reads both readings itself.
 - 2026-12-04 05:45. One workspace crate, `kept-threads`, holds the list of
   thread handles that are kept and joined once their threads have finished
   (`Kept<T>`), the worker sets on top of it (`Workers`), and what their
@@ -1155,6 +1177,19 @@ every figure of spend.
   of the guard's code: in the release library the join's instructions on
   that path are those of the loop without the guard. The loop dropped the handles behind a panic before, which
   detached their threads; review of pull request #2958 raised it.
+- 2026-12-04 08:47. `Latched::read` of `failover/rollout/gate.rs`, which
+  grades a transfer and sets its two kept readings, carries no `#[cold]`, so
+  the compiler places it in `Gate::tick`'s path. The other form kept it cold,
+  in a function outside that path. Reason: a transfer's own ticks are a path
+  the product runs, and the cold form costs each of them a far call, where the
+  inline form keeps the reading in the tick's own code. The inline form in
+  turn changes how the compiler lays out `Gate::tick` for a wave's ticks,
+  which grade restarts and run none of the reading. The tick that releases a
+  transfer does more work than before the release rule of
+  `docs/decisions/2026-12-04-0520-the-deploy-gate-may-leave-a-completed-transfer-unreleased.md`:
+  it reads the lineage fact beside the owner's exit, which is the rule's own
+  work. Pull request #2961 records the measures of both forms, with their
+  command, host and commits.
 - 2026-12-04 09:15. `kept-threads` has two test features: `child`, the
   supervisor of a case that runs alone in a child process, and
   `test-support`, which holds `child` and adds the count of detached

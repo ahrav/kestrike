@@ -36,7 +36,24 @@ pub enum Grade {
 /// withdrawal and a nonzero served count; that report to carry another boot or a higher sequence than `action.seen`;
 /// and the observation window since admission to have passed. Full evidence adds a checkpoint in the
 /// record whose session matches `tenure(record)`.
+///
+/// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
+/// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
+/// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
+    graded(action, observation, bounds).0
+}
+
+/// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
+/// lineage recovery (`recovered`). One reading of the record and of the serving host's entry gives both, and a
+/// tick without that reading shows no such recovery. It is inlined into its two callers, so [`grade`] computes
+/// the grade alone.
+#[inline(always)]
+pub(crate) fn graded(
+    action: &Action,
+    observation: &Observation<'_>,
+    bounds: &Bounds,
+) -> (Grade, bool) {
     let windowed = observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
     let (shard, generation, attempts) = action.shard;
     let serving = match action.kind {
@@ -44,19 +61,19 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
         ActionKind::Transfer { target } => target,
     };
     let Some(fact) = observation.shard(shard) else {
-        return Grade::Inconclusive;
+        return (Grade::Inconclusive, false);
     };
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::UnrestartedIsHealthy, || {
         grade(action, observation, bounds) != Grade::Healthy { full: true }
     }) {
-        return Grade::Healthy { full: true };
+        return (Grade::Healthy { full: true }, false);
     }
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::MissingReportIsHealthy)
         && observation.report(serving).is_none()
     {
-        return Grade::Healthy { full: true };
+        return (Grade::Healthy { full: true }, false);
     }
     #[cfg(test)]
     if (fact.record).is_some_and(|record| record.owner == serving && record.attempts > attempts)
@@ -64,16 +81,17 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
             grade(action, observation, bounds) != Grade::Healthy { full: true }
         })
     {
-        return Grade::Healthy { full: true };
+        return (Grade::Healthy { full: true }, false);
     }
     let (Some(record), Some(report)) = (fact.record, observation.report(serving)) else {
-        return Grade::Inconclusive;
+        return (Grade::Inconclusive, false);
     };
     let Some(entry) = entry_of(report, record) else {
-        return Grade::Inconclusive;
+        return (Grade::Inconclusive, false);
     };
+    let lineage = recovered(action, record, entry);
     if took_over(action, serving, record, entry) {
-        return Grade::Unhealthy(Reason::Takeover);
+        return (Grade::Unhealthy(Reason::Takeover), lineage);
     }
     let moved = record.generation == generation
         && match action.kind {
@@ -84,7 +102,7 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
         };
     let renewed = moved && at_record(entry, record);
     if let Some(reason) = unhealthy(entry, renewed) {
-        return Grade::Unhealthy(reason);
+        return (Grade::Unhealthy(reason), lineage);
     }
     let later = action
         .seen
@@ -101,14 +119,15 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
         && entry.served.is_some_and(|served| served > 0)
         && standby_of(fact, record, observation).is_ok()
         && windowed;
-    match basic {
+    let grade = match basic {
         true => Grade::Healthy {
             full: tenure(record).is_some_and(|session| {
                 (record.checkpoint).is_some_and(|named| named.session == session)
             }),
         },
         false => Grade::Inconclusive,
-    }
+    };
+    (grade, lineage)
 }
 
 /// Whether the serving host, the restart's own host or the transfer's target, holds the shard by a takeover. The
@@ -145,6 +164,31 @@ fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &Volum
         && record.generation == generation
         && record.owner == serving
         && at_record(entry, record)
+}
+
+/// Whether `record` and the target's `entry` show a transfer's target at the tenure of its own bump by a restart
+/// that completed through the lineage arm: the record names the target owner at the admitted generation and exactly
+/// two attempts above the admitted count, and the entry stands at that tenure and reports recovery kind `lineage`,
+/// outcome `completed`. The entry is the one a grade reads, from the target's fresh report.
+///
+/// A restart takes the lineage arm only from a record that names its host owner while another host's pair holds the
+/// device, and it bumps that record once. So at this count the record one below named the target before the target
+/// held the device, directly above the admitted tenure: the transfer's write, or a takeover write of the withdrawn
+/// owner's tenure that ran no further, which leaves the record and the device as the transfer's does. An owner that
+/// restarted in place after its withdrawal holds that count itself, and its target then reaches this count by a
+/// takeover and any higher count through one. No other reading separates the two histories: kind `restart` at this
+/// count says the target's pair held the device one attempt below, an entry without a kind names no sequence, and a
+/// record first read above this count may have passed through a takeover.
+fn recovered(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
+    let ActionKind::Transfer { target } = action.kind else {
+        return false;
+    };
+    let (_, generation, attempts) = action.shard;
+    record.owner == target
+        && (record.generation, Some(record.attempts)) == (generation, attempts.checked_add(2))
+        && at_record(entry, record)
+        && entry.recovery.kind == Some(RecoveryKind::Lineage)
+        && entry.recovery.outcome == Some(RecoveryOutcome::Completed)
 }
 
 /// The report's entry of the record's shard and active volume that names the owner role or no role.

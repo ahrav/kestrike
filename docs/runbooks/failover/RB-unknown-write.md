@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump is handed to [RB-retirement](RB-retirement.md); or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -182,7 +182,10 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Action:** watch the next host reports for the shard, by what the record names; the operator issues nothing.
   - The record names the writer owner: watch the writer's entry. The code runs the same-host restart for the host
     the record names owner (`Restart::run`). Read `entries.recovery.kind`, `entries.recovery.outcome` and
-    `entries.ended` on the following reports.
+    `entries.ended` on the following reports. Where the writer is the target of a planned handoff whose action the
+    deploy gate still holds and the record shows that its bump committed, the rerun completes its recovery one
+    `E` above the count the gate reads, which leaves the gate no release of the action: after this procedure go
+    to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
   - After a takeover write, the record still names the predecessor owner and the writer standby: the write did
     not commit, or has not yet. Watch the writer's entry: its next incarnation reads `Role::Standby` and enters
     the standby wait (`entries.phase` `standby`), and a repeated nomination starts the takeover again

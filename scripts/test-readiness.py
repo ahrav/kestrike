@@ -6084,6 +6084,156 @@ class Runbooks(unittest.TestCase):
         for mark in ("Before the first batch", "In the repetition before a later batch"):
             self.assertIn(mark, compare)
 
+    def test_a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump(self):
+        # The gate tells a completed transfer from a takeover by the target after the owner restarted on its own
+        # tenure by one reading alone: the target's completed lineage recovery at exactly `E + 2`. The step lists it
+        # as a release condition that fails closed, and reads the kind by the restart sequence's lineage arm.
+        text = (ROOT / rd.RUNBOOKS / "RB-handoff.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", text, re.M)
+        assert verification is not None
+        for mark in ("one tick of the gate read the record at exactly `E + 2` with the target's entry at that "
+                     "tenure reporting `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`",
+                     "an action that missed the report of the exit or the reading at `E + 2` is released by an "
+                     "approved `Abandon` alone, whose target proof reads `TBD - BLOCKS EXECUTION` while the former "
+                     "owner's host is live ([RB-wave](RB-wave.md) step 7)"):
+            with self.subTest("the verification row", mark=mark):
+                self.assertIn(mark, verification.group())
+        verify = self.step("RB-handoff.md", 4)
+        action = verify.partition("- **Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("At `E + 2` a completed transfer's target reads `lineage`",
+                     "(the lineage arm, steps 5 to 9 of `failover/restart.rs`)",
+                     "`restart` at `E + 2` says the target's own pair already held the device at `E + 1`, which a "
+                     "transfer's write does not leave it"):
+            with self.subTest("the action", mark=mark):
+                self.assertIn(mark, action)
+        holds = verify.partition("- **Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        for mark in ("6. on that tick or an earlier one, the gate read the shard record at the admitted generation "
+                     "and at exactly `E + 2`, naming the target owner, with a fresh report of the target that held "
+                     "its entry for the shard and its active volume at that tenure with `entries.recovery.kind` "
+                     "`lineage` and `entries.recovery.outcome` `completed` (`recovered` in "
+                     "`failover/rollout/grade.rs`)",
+                     "The gate keeps this reading and the one of condition 2 once a tick made them (`Latched` in "
+                     "`failover/rollout/gate.rs`)",
+                     "Condition 6 fails closed",
+                     "a target's entry that reports no `entries.recovery.kind`, one that reads `restart` at "
+                     "`E + 2`, and a record the gate first read above `E + 2`",
+                     "each leave the action unreleased whatever else holds",
+                     "So does a target whose lineage arm held after its bump, on a gate that read every tick",
+                     "a bump of unknown outcome may commit after its attempt held (DEVICE-FAILURE-HOLD in "
+                     "`failover/restart.rs`)",
+                     "the target's first completed lineage recovery stands at `E + 3` or above and the record "
+                     "passed `E + 2` with no reading of condition 6 to make",
+                     "A Register, a preempt or a Report #2 of the arm that did not complete pages "
+                     "`hold-recorded-holder` ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused))",
+                     "A bump of unknown outcome pages `unknown-recovery-write` under check `bump` "
+                     "([RB-unknown-write](RB-unknown-write.md))",
+                     "A Report #2 that refused on what it shows fires no row and reads as the blocker "
+                     "`RecordedHolderHold` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold))",
+                     "A failed reread of the arm is a store hold "
+                     "([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)): the client reads every failed "
+                     "read `unavailable`",
+                     "A gate rebuilt from the controller's log holds neither kept reading for an action it "
+                     "restores (`Gate::rebuild` in `failover/rollout/gate.rs`)",
+                     "The action then ends by an approved `Abandon` ([RB-wave](RB-wave.md) step 7)",
+                     "While the former owner's host is live, none of the proofs of RB-wave step 7 holds for this "
+                     "action and the target proof of that `Abandon` reads `TBD - BLOCKS EXECUTION`: escalate to "
+                     "`{escalation_owner}`"):
+            with self.subTest("the expected invariant", mark=mark):
+                self.assertIn(mark, holds)
+        short = verify.partition("- **Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("reports `restart` or `lineage`, halts nothing",
+                     "It is not released either: none of these entries gives condition 6's reading",):
+            with self.subTest("the deviation", mark=mark):
+                self.assertIn(mark, short)
+        self.assertNotIn("is released as a completed transfer's target is", verify)
+        watch = self.step("RB-handoff.md", 3).partition("- **Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("step 3's deviation"):
+            self.assertIn("an owner that restarted on its own tenure holds `E + 1` itself, so the target completes "
+                          "no lineage recovery at `E + 2`, and the action never reads verified (`recovered` in "
+                          "`failover/rollout/grade.rs`)", watch)
+        source = ROOT / "crates/kestrike/src/failover/rollout"
+        grade = (source / "grade.rs").read_text(encoding="utf-8")
+        read = grade.partition("fn recovered(")[2].partition("\n}\n")[0]
+        for code in ("record.owner == target",
+                     "&& (record.generation, Some(record.attempts)) == (generation, attempts.checked_add(2))",
+                     "&& at_record(entry, record)",
+                     "&& entry.recovery.kind == Some(RecoveryKind::Lineage)",
+                     "&& entry.recovery.outcome == Some(RecoveryOutcome::Completed)"):
+            with self.subTest("the reading condition 6 is written from", code=code):
+                self.assertEqual(read.count(code), 1)
+        # The grade reads the target's fresh report and its entry once a tick, and that reading serves the fact.
+        for code in ("let (Some(record), Some(report)) = (fact.record, observation.report(serving)) else {",
+                     "let Some(entry) = entry_of(report, record) else {",
+                     "let lineage = recovered(action, record, entry);"):
+            with self.subTest("the grade's reading that the fact takes", code=code):
+                self.assertEqual(grade.count(code), 1)
+        gate_rs = (source / "gate.rs").read_text(encoding="utf-8")
+        for code in ("let handled = matches!(self, Self::Handled | Self::Both) || handled(action, observation);",
+                     "let (grade, lineage) = graded(action, observation, bounds);",
+                     "let recovered = matches!(self, Self::Recovered | Self::Both) || lineage;",
+                     "(true, true) => Self::Both,",
+                     "false => (admitted.latched).read(&admitted.action, observation, &self.bounds),",
+                     "&& (restart || admitted.latched == Latched::Both)"):
+            with self.subTest("the gate keeps both readings and releases on both", code=code):
+                self.assertEqual(gate_rs.count(code), 1)
+        with self.subTest("a restored row and an admitted one start with neither reading"):
+            self.assertEqual(gate_rs.count("latched: Latched::Neither,"), 2)
+        # A target whose lineage arm held after its bump completes one attempt higher, by the restart sequence's
+        # own statement of what a hold consumed, and the runbook of that hold sends a handoff's target back here.
+        restart_rs = (ROOT / "crates/kestrike/src/failover/restart.rs").read_text(encoding="utf-8")
+        for code in ("A [`Check::Lineage`] refusal after the arm's bump consumed one `E`, and its rerun",
+                     "a bump of unknown outcome issued before the hold may still commit (SERIAL-ISSUE)"):
+            with self.subTest("the hold that leaves condition 6 no reading", code=code):
+                self.assertEqual(restart_rs.count(code), 1)
+        held = (ROOT / rd.RUNBOOKS / "RB-hold-device.md").read_text(encoding="utf-8")
+        arm = held.partition("## The lineage arm refused")[2].partition("### Step L1")[0]
+        with self.subTest("the hold's runbook names the handoff's step"):
+            self.assertIn("[RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6", arm)
+        # An unknown bump holds under check `bump` and is no hold of the arm: its alarm leads to RB-unknown-write,
+        # whose step 4 sends a handoff's target back as well.
+        recovery_rs = (ROOT / "crates/kestrike/src/failover/report/recovery.rs").read_text(encoding="utf-8")
+        device = recovery_rs.partition("fn lineage_device(")[2].partition("\n}\n")[0]
+        check = recovery_rs.partition("fn restart_check(")[2].partition("\n}\n")[0]
+        with self.subTest("an unknown bump is no hold of the lineage arm"):
+            self.assertEqual(check.count("C::Bump(error) => (R::Bump, Some(error)),"), 1)
+            self.assertNotIn("Bump", device)
+        # The arm's other two holds behind its bump are no device hold either: a Report #2 refused on what it
+        # shows and a failed reread. Each of their sections of RB-blocker sends a handoff's target back.
+        restart_rs_run = restart_rs.partition("pub fn run")[2]
+        for code in ("return Err(refuse(confirm(Check::RecordedHolder)));",
+                     ".map_err(|refusal| refuse(confirm(Check::NotSole(refusal))))?;"):
+            with self.subTest("a Report #2 that refuses on what it shows", code=code):
+                self.assertEqual(restart_rs_run.count(code), 1)
+        with self.subTest("the arm's two rereads"):
+            self.assertEqual(restart_rs.count(".map_err(|error| Check::Lineage(Lineage::Reread(error)))?"), 2)
+        with self.subTest("an observed refusal and a reread are no device hold of the arm"):
+            self.assertEqual(device.count("Check::Lineage(Lineage::Register(_) | Lineage::Preempt(_) | "
+                                          "Lineage::Full) => true,"), 1)
+            self.assertEqual(device.count("Check::SecondReport(_) | Check::NotSole(NotSole::Unreadable)"), 1)
+        # A read's reply is never unknown: the client reads every store read error unavailable, and the unknown
+        # class comes from a write alone.
+        client_rs = (ROOT / "crates/kestrike/src/storage/store/client.rs").read_text(encoding="utf-8")
+        read_store = client_rs.partition("fn read_store(")[2].partition("\n    }\n")[0]
+        with self.subTest("a failed read is unavailable and never unknown"):
+            self.assertEqual(read_store.count("StoreError::Unavailable"), 1)
+            self.assertNotIn("Unknown", read_store)
+            self.assertEqual(client_rs.count("return Err(StoreError::Unknown);"), 1)
+        self.assertNotIn("RB-unknown-write's where its store class", holds)
+        # The abandon that ends such an action has four target proofs, and none is of a live former owner.
+        abandon = self.step("RB-wave.md", 7).partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        with self.subTest("RB-wave step 7 holds four proofs and escalates where none holds"):
+            self.assertEqual([number for number in range(1, 7) if f" {number}. " in abandon], [1, 2, 3, 4])
+            self.assertIn("1. The host's instance reads terminated, or stopped with hibernation ruled out", abandon)
+            self.assertIn("Where no proof holds, do not abandon: escalate", abandon)
+        blocker = (ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8")
+        back = "go to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6"
+        for title in ("## A restart held on a store error", "## A recorded-holder hold"):
+            with self.subTest("the blocker's section names the handoff's step", title=title):
+                self.assertIn(back, " ".join(blocker.partition(title)[2].partition("\n## ")[0].split()))
+        with self.subTest("the unknown write's runbook names the handoff's step"):
+            self.assertIn("after this procedure go to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) "
+                          "step 4, condition 6", self.step("RB-unknown-write.md", 4))
+
     def test_a_committed_return_accepts_only_a_takeover_that_serves_and_a_cap_raise_names_a_masked_blocker(self):
         start = self.step("RB-zone-return.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
         for mark in ("`entries.recovery.outcome` `completed`", "`entries.serving` `serving`",
