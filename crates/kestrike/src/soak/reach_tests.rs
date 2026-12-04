@@ -3494,6 +3494,47 @@ fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_
     assert!(line.contains("served: false"), "{line}");
 }
 
+#[test]
+fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leaves_the_mark_to_the_next_poll()
+ {
+    let (storage, arena) = fixture();
+    let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control);
+    let serving = |soak: &SimSoak<'_, '_>| {
+        soak.volume.authority_state() == crate::failover::serving::State::Serving
+    };
+    let mut taken = 0;
+    while !serving(&soak) {
+        assert!(taken < 400, "premise: the run reaches Serving");
+        let _ = soak.step();
+        taken += 1;
+    }
+    assert_ne!(
+        soak.volume.window_basis(),
+        Some(crate::storage::Basis::Record)
+    );
+    assert!(!soak.witnesses().served, "the turn latched no mark");
+    soak.poll();
+    assert!(serving(&soak), "premise: the authority still serves");
+    assert!(soak.witnesses().served, "the next poll latched the mark");
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
 fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
