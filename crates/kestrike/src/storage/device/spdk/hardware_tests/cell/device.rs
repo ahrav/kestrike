@@ -181,15 +181,24 @@ pub(crate) fn authorities(
         .collect()
 }
 
-/// `held_dir` checks [`state_admitted`] only after `dir` resolves to `lock`'s state directory. Callers that use the returned path stay in the locked directory even if an ancestor symlink in `dir` changes target.
 pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
+    held_dir_with(lock, dir, || ())
+}
+
+/// `held_dir_with` returns `lock`'s state directory once `dir` resolves to it and [`state_admitted`] passes for `dir` and that directory. `resolved` runs between the resolution and `state_admitted`. Callers that use the returned path stay in the locked directory when an ancestor symlink in `dir` changes target.
+pub(crate) fn held_dir_with(
+    lock: &OwnerLock,
+    dir: &Path,
+    resolved: impl FnOnce(),
+) -> Result<PathBuf, Cut> {
     let held = lock.0.state_dir();
     match std::fs::canonicalize(dir) {
         Ok(real) if real == held => {}
         Ok(_) => return Err(Cut::new("state-directory: the owner lock holds another")),
         Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
     }
-    state_admitted(dir)?;
+    resolved();
+    state_admitted(dir, held)?;
     Ok(held.to_owned())
 }
 

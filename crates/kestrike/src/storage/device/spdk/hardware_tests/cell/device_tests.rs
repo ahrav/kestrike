@@ -9,8 +9,8 @@ use super::binding::{
     controller_of, moved,
 };
 use super::device::{
-    Bound, Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir, started,
-    taken_authorities, unmarked,
+    Bound, Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
+    held_dir_with, started, taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
@@ -873,6 +873,36 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     assert_eq!(held_dir(&lock, &given), Err(private()));
     std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(held_dir(&lock, &given), Ok(locked));
+}
+
+#[test]
+fn the_admission_reads_the_owner_and_the_mode_of_the_directory_it_returns() {
+    for (locked_mode, other_mode) in [(0o700, 0o750), (0o750, 0o700)] {
+        let (ours, other, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+        let (locked, elsewhere) = (ours.path().join("state"), other.path().join("state"));
+        for (dir, mode) in [(&locked, locked_mode), (&elsewhere, other_mode)] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        let alias = links.path().join("alias");
+        std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
+        let given = alias.join("state");
+        let lock = freed(|| OwnerLock::acquire(&given).map_err(|_| "the owner lock".to_owned()));
+        let lock = lock.unwrap();
+        let held = std::fs::canonicalize(&locked).unwrap();
+        let switched = || {
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+        };
+        let admitted = held_dir_with(&lock, &given, switched);
+        let through = std::fs::canonicalize(&given).unwrap();
+        assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
+        let expected = match locked_mode {
+            0o700 => Ok(held),
+            _ => Err(private()),
+        };
+        assert_eq!(admitted, expected, "{locked_mode:o} {other_mode:o}");
+    }
 }
 
 fn identity_of(root: &Path) -> String {

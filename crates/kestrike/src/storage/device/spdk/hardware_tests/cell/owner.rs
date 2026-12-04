@@ -1379,11 +1379,17 @@ fn state_owner(dir: &Path) -> Result<u32, Cut> {
     state_owned(dir, user.uid()).map(|()| user.uid())
 }
 
-pub(crate) fn state_admitted(dir: &Path) -> Result<(), Cut> {
-    if !dir.is_absolute() {
+/// The caller supplies as `held` the directory it resolved `given` to. `state_admitted` checks the path form on `given`, an absolute path whose final component is the directory itself, and reads the owner and the mode of `held` through [`state_owner`].
+pub(crate) fn state_admitted(given: &Path, held: &Path) -> Result<(), Cut> {
+    if !given.is_absolute() {
         return Err(Cut::new("state-directory"));
     }
-    state_owner(dir).map(drop)
+    let form = std::fs::symlink_metadata(given);
+    let form = form.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
+    if form.file_type().is_symlink() {
+        return Err(Cut::new("the state directory is no private directory"));
+    }
+    state_owner(held).map(drop)
 }
 
 /// `state_owned` checks the final path component itself, so it rejects a symlink even when the target is a private directory.
