@@ -3,11 +3,9 @@
 //! descriptors 3 and 4, and sends libtest's own lines to `/dev/null`.
 //!
 //! A stand-in writes the bytes and exits with the status that `replay.json` of its state directory gives
-//! its call: `version`, `metadata` and `build` for `cargo`, `rustc` for `rustc`. Where the file `hang`
-//! names the call, the stand-in starts a grandchild that sleeps, publishes its own id and the
-//! grandchild's in `leader.pid` and `grandchild.pid`, and sleeps; with `stubborn` behind the call's name
-//! in `hang`, both ignore SIGTERM, and the stand-in writes `leader.term` once SIGTERM has arrived. A
-//! stand-in that panics writes its role, its arguments and the panic to `standin.failed`.
+//! its call: `version`, `metadata` and `build` for `cargo`, `rustc` for `rustc`. The stand-in asserts the
+//! arguments of each call. When `hang` names the call, the stand-in runs `hung`. A stand-in that panics
+//! after its role's check writes its role, its arguments and the panic to `standin.failed`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -73,10 +71,23 @@ fn role() {
     std::panic::set_hook(Box::new(move |info| {
         let _ = fs::write(&failed, format!("{shown}: {info}\n"));
     }));
+    let passed: &[&str] = match call {
+        "rustc" => &["-vV"],
+        "version" => &["-V"],
+        "metadata" => &["metadata", "--format-version", "1"],
+        _ => &[
+            "test",
+            "-p",
+            "kestrike",
+            "--lib",
+            "--no-run",
+            "--message-format=json",
+        ],
+    };
+    assert_eq!(args, passed, "the stand-in gets the library's arguments");
     let hang = fs::read_to_string(state.join("hang")).unwrap_or_default();
-    let mut words = hang.split_whitespace();
-    if words.next() == Some(call) {
-        hung(&state, words.next() == Some("stubborn"));
+    if hang.trim() == call {
+        hung(&state);
     }
     std::process::exit(replayed(&state, call));
 }
@@ -152,24 +163,15 @@ pub fn raw(value: &Value, state: &Path) -> Vec<u8> {
     out
 }
 
-/// `hung` starts the grandchild, publishes the grandchild and leader PIDs, then waits at least
-/// [`HANG`] before returning.
-fn hung(state: &Path, stubborn: bool) {
+/// `hung` installs a SIGTERM handler that sets a flag, starts a grandchild that ignores SIGTERM, and
+/// publishes the grandchild and leader PIDs. It writes `leader.term` once if its wait loop observes the
+/// flag and waits at least [`HANG`] before returning.
+fn hung(state: &Path) {
     let termed = Arc::new(AtomicBool::new(false));
-    if stubborn {
-        signal_hook::flag::register(libc::SIGTERM, Arc::clone(&termed))
-            .expect("the stand-in takes SIGTERM");
-    }
-    let mut grandchild = if stubborn {
-        let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", "trap '' TERM; exec /usr/bin/sleep 600"]);
-        shell
-    } else {
-        let mut sleep = Command::new("/usr/bin/sleep");
-        sleep.arg("600");
-        sleep
-    };
-    let mut started = grandchild
+    signal_hook::flag::register(libc::SIGTERM, Arc::clone(&termed))
+        .expect("the stand-in takes SIGTERM");
+    let mut started = Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; exec /usr/bin/sleep 600"])
         .env(GRANDCHILD, state)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -1,17 +1,18 @@
-//! Each row of `test_run_recorded.json` records calls to the script's `Run.open`, `Run.resolve` and
-//! `build`: each run's request, the bytes its stand-ins wrote, each step's outcome with the corresponding
-//! `artifact.json` bytes, and the run directory's name and files. The document's top-level member
-//! `recorded` identifies the commit and interpreter release and stores the host's `uname` and `cpu`
-//! strings, the bytes of each executable and the stand-in's plan. A row's `library` member holds the
-//! library's outcome of the last step, or the texts of `artifact.json` the library writes in place of the
-//! script's, where the two differ. The test gives each row its own `State`. The stand-ins replay the
-//! output bytes recorded for that row. The test holds the library to the row's outcomes, bytes, name and
-//! files.
+//! Each row of `test_run_recorded.json` holds the runs of one arrangement: each run's request, the bytes
+//! its stand-ins write, each step's outcome with the `artifact.json` bytes behind it, and the run
+//! directory's name and files. The document's top-level member `recorded` identifies the commit and
+//! interpreter release and stores the host's `uname` and `cpu` strings, the shared `executable` string and
+//! the stand-in's plan. A row's `library` member holds the outcome of the last step, or pairs of texts
+//! of `artifact.json`, that replace the recorded ones. The test gives each row its own `State`. The
+//! stand-ins replay the output bytes recorded for that row. The test holds the library to the row's
+//! outcomes, bytes, name and files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
@@ -25,6 +26,7 @@ use crate::restart::{Start, bounded, started_again};
 const LIMITED: &str = "TEST_RUN_LIMITED_STATE";
 const LIMITED_STARTED: &str = "TEST_RUN_LIMITED_STARTED";
 const ROLE_LIMIT: Duration = Duration::from_secs(120);
+const STEP_LIMIT: Duration = Duration::from_secs(120);
 /// `role_of_the_limited_open` uses `FILE_SIZE` as its file-size limit in bytes.
 const FILE_SIZE: libc::rlim_t = 64;
 
@@ -42,7 +44,7 @@ pub(super) fn object(value: Option<&Value>) -> &Object {
     }
 }
 
-fn string(value: Option<&Value>) -> String {
+pub(super) fn string(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.to_string(),
         other => panic!("a text, not {other:?}"),
@@ -92,6 +94,26 @@ pub(super) fn step(run: &mut Run<'_>, name: &str) -> Result<Option<PathBuf>, Sto
     }
 }
 
+/// `bounded_step` runs the step `name` beside a watchdog that records SIGTERM in `interrupt` where the
+/// step runs past [`STEP_LIMIT`], so a stand-in that hangs ends the step with a refusal.
+pub(super) fn bounded_step(
+    run: &mut Run<'_>,
+    interrupt: &Interrupt,
+    name: &str,
+) -> Result<Option<PathBuf>, Stop> {
+    thread::scope(|scope| {
+        let (done, finished) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            if let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(STEP_LIMIT) {
+                interrupt.record(libc::SIGTERM);
+            }
+        });
+        let outcome = step(run, name);
+        drop(done);
+        outcome
+    })
+}
+
 fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
     if matches!(outcome, Value::String(text) if *text == "ok") {
         return Ok(None);
@@ -112,7 +134,7 @@ fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
     }
 }
 
-fn artifact(run: &Run<'_>) -> Option<String> {
+pub(super) fn artifact(run: &Run<'_>) -> Option<String> {
     let path = run.dir()?.join("artifact.json");
     let bytes = fs::read(&path).ok()?;
     Some(String::from_utf8(bytes).expect("artifact.json is UTF-8"))
@@ -167,7 +189,7 @@ fn replayed(row: &Object, state: &State) {
         for (at, recorded_step) in done.iter().enumerate() {
             let recorded_step = object(Some(recorded_step));
             let step_name = string(recorded_step.get("step"));
-            let outcome = step(&mut run, &step_name);
+            let outcome = bounded_step(&mut run, &interrupt, &step_name);
             let last = index + 1 == runs.len() && at + 1 == done.len();
             let recorded_outcome = match library {
                 Some(Value::Object(library)) if last && library.get("outcome").is_some() => {

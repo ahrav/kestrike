@@ -113,14 +113,6 @@ impl<'a> Run<'a> {
         &self.request
     }
 
-    pub(super) fn interrupt(&self) -> &Interrupt {
-        self.interrupt
-    }
-
-    pub(super) fn environ(&self) -> &Environ {
-        self.environ
-    }
-
     /// `variable` is the first value of `name` in the run's environment.
     fn variable(&self, name: &str) -> Option<Text> {
         environ::get(self.environ, name).map(|value| Text::from_os(value))
@@ -215,22 +207,22 @@ impl<'a> Run<'a> {
     }
 
     /// `resolve` reads the packages through [`metadata`], sets `package_root` to the directory of the one
-    /// package matching `request.package` that supplies a text `manifest_path`, then probes `rustc -vV`,
-    /// using `RUSTC` in place of `rustc` where the environment sets it, and `<cargo> -V`, records the
-    /// toolchain, the sorted dependencies and the package root, and saves.
+    /// package named `request.package`, then probes `rustc -vV`, using `RUSTC` in place of `rustc` where
+    /// the environment sets it, and `<cargo> -V`, records the toolchain, the sorted dependencies and the
+    /// package root, and saves.
     ///
     /// # Errors
     ///
     /// `resolve` returns `cargo metadata names <n> packages called <repr>` with code [`REJECTED`] when
-    /// the number of matching packages with a text `manifest_path` is zero or greater than one. After
-    /// both probes succeed, `resolve` returns a fault for a truthy non-text `source`. `resolve`
-    /// propagates errors from [`metadata`] and both probes. A failed save returns a fault.
+    /// the number of packages named `request.package` is zero or greater than one. After both probes
+    /// succeed, `resolve` returns a fault for a truthy non-text `source`. `resolve` propagates errors
+    /// from [`metadata`] and both probes. A failed save returns a fault.
     pub fn resolve(&mut self) -> Result<(), Stop> {
         let packages = metadata(self)?;
         let manifests: Vec<&Text> = packages
             .iter()
-            .filter(|package| member(package, "name") == Some(&self.request.package))
-            .filter_map(|package| member(package, "manifest_path"))
+            .filter(|package| package.name == self.request.package)
+            .map(|package| &package.manifest_path)
             .collect();
         let [manifest] = manifests.as_slice() else {
             return Err(Stop::refused(
@@ -256,12 +248,11 @@ impl<'a> Run<'a> {
         )?;
         let mut dependencies = Vec::with_capacity(packages.len());
         for package in &packages {
-            let mut parts: Vec<&Text> = ["name", "version"]
+            let mut parts: Vec<&Text> = [&package.name, &package.version]
                 .into_iter()
-                .filter_map(|key| member(package, key))
                 .filter(|part| !part.is_empty())
                 .collect();
-            match package.get("source") {
+            match &package.source {
                 Some(Value::String(source)) if !source.is_empty() => parts.push(source),
                 Some(source) if truthy(source) => {
                     return Err(Stop::Fault(text!(
@@ -354,10 +345,26 @@ fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
-fn member<'p>(package: &'p Object, key: &str) -> Option<&'p Text> {
-    match package.get(key) {
-        Some(Value::String(text)) => Some(text),
-        _ => None,
+/// `exited` runs `argv` through [`supervise`] into `<step>.stdout` and `<step>.stderr` of the run
+/// directory and returns the child's status and the path of its standard output.
+///
+/// # Errors
+///
+/// `exited` propagates the refusals and faults of [`supervise`], and returns a fault before
+/// [`Run::open`] and for a program that cannot start.
+pub(super) fn exited(run: &Run<'_>, step: &str, argv: &[OsString]) -> Result<(i32, PathBuf), Stop> {
+    let dir = run.dir_or_fault(step)?;
+    let out = dir.join(format!("{step}.stdout"));
+    let err = dir.join(format!("{step}.stderr"));
+    match supervise(run.interrupt, argv, &out, &err, None, run.environ)? {
+        Supervised::Exited(status) => Ok((status, out)),
+        Supervised::Unstarted(error) => Err(Stop::Fault(text!(
+            step,
+            ": ",
+            argv.first().map_or(OsStr::new(""), OsString::as_os_str),
+            " cannot start: ",
+            error.to_string()
+        ))),
     }
 }
 

@@ -13,7 +13,7 @@ use kestrike_tools::process::Interrupt;
 use kestrike_tools::test_run::{INTERRUPTED, Stop};
 use kestrike_tools::text::Text;
 
-use super::recorded::{array, object, row_named, state_of, step};
+use super::recorded::{array, artifact, bounded_step, object, row_named, state_of, step, string};
 use super::standins::{GRANDCHILD, STATE};
 use crate::process_support::{Pinned, marker};
 
@@ -59,8 +59,8 @@ fn published(path: &Path) -> libc::pid_t {
 }
 
 /// `watched` pins the stand-in and its grandchild, waits 100 ms, verifies both still run, records
-/// SIGTERM and returns `(leader, grandchild, timestamp)`, sampling `timestamp` after `interrupt.record`
-/// returns.
+/// SIGTERM and returns `(leader, grandchild, timestamp)`, sampling `timestamp` before `interrupt.record`
+/// so that the stop's SIGTERM, which follows the record, comes after it.
 fn watched(state: &Path, interrupt: &Interrupt) -> (Pinned, Pinned, Instant) {
     let _recording = Recording(interrupt);
     let token = state.as_os_str();
@@ -73,8 +73,9 @@ fn watched(state: &Path, interrupt: &Interrupt) -> (Pinned, Pinned, Instant) {
         !grandchild.ended() && !leader.ended(),
         "both run while no signal is recorded"
     );
+    let recorded = Instant::now();
     interrupt.record(libc::SIGTERM);
-    (leader, grandchild, Instant::now())
+    (leader, grandchild, recorded)
 }
 
 fn clean_state() -> (super::fixture::State, &'static kestrike_tools::json::Object) {
@@ -88,7 +89,7 @@ fn clean_state() -> (super::fixture::State, &'static kestrike_tools::json::Objec
 
 fn interrupted_during(call: &str, steps: &[&str]) {
     let (state, row) = clean_state();
-    fs::write(state.path.join("hang"), format!("{call} stubborn")).expect("the hang is written");
+    fs::write(state.path.join("hang"), call).expect("the hang is written");
     let environ = state.environ(row.get("environment"));
     let interrupt = Interrupt::new();
     let mut run = state.run(None, &interrupt, &environ);
@@ -117,13 +118,16 @@ fn interrupted_during(call: &str, steps: &[&str]) {
             "SIGKILL follows the grace: {waited:?}"
         );
     });
-    let saved = run
-        .dir()
-        .map(|dir| fs::read_to_string(dir.join("artifact.json")).expect("artifact.json is read"));
-    let saved =
-        json::parse(&saved.expect("the run has a directory")).expect("artifact.json is JSON");
+    let recorded_run = object(array(row.get("runs")).first());
+    let before = &array(recorded_run.get("done"))[steps.len() - 2];
+    let before = string(object(Some(before)).get("after"));
+    assert_eq!(
+        artifact(&run),
+        Some(state.marked(&before)),
+        "the interrupted step leaves the bytes the step ahead of it saved"
+    );
     assert!(
-        matches!(&saved, Value::Object(record) if record.get("build").is_none()),
+        run.record().get("build").is_none(),
         "the interrupted step records no build"
     );
 }
@@ -152,24 +156,40 @@ fn an_interruption_during_the_build_stops_the_build_group() {
 
 #[test]
 fn a_signal_recorded_before_a_step_refuses_it_at_its_first_child() {
-    for recorded in [false, true] {
+    for recorded_before in [None, Some("open"), Some("resolve")] {
         let (state, row) = clean_state();
         let environ = state.environ(row.get("environment"));
         let interrupt = Interrupt::new();
         let mut run = state.run(None, &interrupt, &environ);
-        assert_eq!(step(&mut run, "open"), Ok(None));
-        if recorded {
-            interrupt.record(libc::SIGTERM);
+        let mut outcomes = Vec::new();
+        for name in ["open", "resolve"] {
+            if recorded_before == Some(name) {
+                interrupt.record(libc::SIGTERM);
+            }
+            outcomes.push(bounded_step(&mut run, &interrupt, name));
+            if outcomes.last().is_some_and(Result::is_err) {
+                break;
+            }
         }
-        let outcome = step(&mut run, "resolve");
         let dir = run.dir().expect("the run has a directory");
-        let probed = dir.join("rustc.stdout").exists();
-        if recorded {
-            assert_eq!(outcome, Err(interrupted()));
-            assert!(dir.join("metadata.stdout").exists() && !probed);
-        } else {
-            assert_eq!(outcome, Ok(None));
-            assert!(probed, "the probe runs where no signal is recorded");
+        let probed = |name: &str| dir.join(format!("{name}.stdout")).exists();
+        match recorded_before {
+            None => {
+                assert_eq!(outcomes, [Ok(None), Ok(None)]);
+                assert!(
+                    probed("git-revision") && probed("rustc"),
+                    "every probe runs"
+                );
+            }
+            Some("open") => {
+                assert_eq!(outcomes, [Err(interrupted())]);
+                assert!(probed("git-status") && !probed("git-revision"));
+                assert_eq!(artifact(&run), None, "a refused open saves nothing");
+            }
+            Some(_) => {
+                assert_eq!(outcomes, [Ok(None), Err(interrupted())]);
+                assert!(probed("metadata") && !probed("rustc"));
+            }
         }
     }
 }

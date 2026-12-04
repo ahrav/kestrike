@@ -52,6 +52,19 @@ impl State {
                     .expect("the link is made");
             }
         }
+        if let Some(Value::Array(fifos)) = row.get("fifos") {
+            for name in fifos {
+                let Value::String(name) = name else {
+                    panic!("a FIFO is named by a text");
+                };
+                let mut made = Command::new("/usr/bin/mkfifo");
+                made.arg(path.join(name.to_string())).stdin(Stdio::null());
+                assert!(
+                    bounded(made, GIT_LIMIT).status.success(),
+                    "the FIFO is made"
+                );
+            }
+        }
         let kind = match row.get("tree") {
             Some(Value::String(kind)) => kind.to_string(),
             _ => "clean".to_owned(),

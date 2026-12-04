@@ -6,14 +6,14 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-use super::run::{Run, decoded, read};
-use super::supervise::{Supervised, supervise};
+use super::run::{Run, decoded, exited, read};
 use super::{BUILD_FAILURE, REJECTED, Stop};
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{self, truthy};
 use crate::text::{Text, text};
 
-/// `build` runs `<cargo> test -p <package> --lib --no-run --message-format=json` through [`supervise`]
+/// `build` runs `<cargo> test -p <package> --lib --no-run --message-format=json` through
+/// [`supervise`](super::supervise)
 /// into `build.stdout` and `build.stderr` of the run directory, joins the record with the command and
 /// the status, finds the one library test executable the output names, joins the record with its path
 /// and the SHA-256 of its bytes, saves and returns the path.
@@ -31,7 +31,6 @@ use crate::text::{Text, text};
 /// type, a sole non-string `executable`, a Cargo process that cannot start, a failed read and a failed
 /// save are faults.
 pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
-    let dir = run.dir_or_fault("build")?.to_path_buf();
     let request = run.request();
     let package = request
         .package
@@ -47,19 +46,7 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         OsString::from("--message-format=json"),
     ]
     .into();
-    let out = dir.join("build.stdout");
-    let err = dir.join("build.stderr");
-    let status = match supervise(run.interrupt(), &argv, &out, &err, None, run.environ())? {
-        Supervised::Exited(status) => status,
-        Supervised::Unstarted(error) => {
-            return Err(Stop::Fault(text!(
-                "build: ",
-                argv[0].as_os_str(),
-                " cannot start: ",
-                error.to_string()
-            )));
-        }
-    };
+    let (status, out) = exited(run, "build", &argv)?;
     let mut entry = Object::new();
     entry.insert(
         "command",
@@ -146,7 +133,10 @@ fn named(output: &Text) -> Result<Vec<Value>, Stop> {
             message.get("reason"),
             Some(Value::String(reason)) if *reason == "compiler-artifact"
         );
-        if !artifact || !message.get("executable").is_some_and(truthy) {
+        let Some(executable) = message.get("executable").filter(|found| truthy(found)) else {
+            continue;
+        };
+        if !artifact {
             continue;
         }
         match message.get("profile") {
@@ -174,7 +164,7 @@ fn named(output: &Text) -> Result<Vec<Value>, Stop> {
             },
             Some(_) => return Err(fault("target")),
         };
-        if wanted && let Some(executable) = message.get("executable") {
+        if wanted {
             executables.push(executable.clone());
         }
     }

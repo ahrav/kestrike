@@ -1,18 +1,24 @@
 use std::ffi::OsString;
 
-use super::run::{Run, decoded, read};
-use super::supervise::{Supervised, supervise};
+use super::run::{Run, decoded, exited, read};
 use super::{REJECTED, Stop};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 use crate::python;
 use crate::text::{Text, text};
 
 /// The members of a package that [`metadata`] requires as texts, in the order it checks them.
 const MEMBERS: [&str; 3] = ["name", "version", "manifest_path"];
 
-/// `metadata` runs `<cargo> metadata --format-version 1` through [`supervise`] into `metadata.stdout` and
-/// `metadata.stderr` of the run directory and returns the packages of its output, each an object whose
-/// `name`, `version` and `manifest_path` are texts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Package {
+    pub name: Text,
+    pub version: Text,
+    pub manifest_path: Text,
+    pub source: Option<Value>,
+}
+
+/// `metadata` runs `<cargo> metadata --format-version 1` through [`supervise`](super::supervise) into
+/// `metadata.stdout` and `metadata.stderr` of the run directory and returns the packages of its output.
 ///
 /// # Errors
 ///
@@ -20,28 +26,14 @@ const MEMBERS: [&str; 3] = ["name", "version", "manifest_path"];
 /// `cargo metadata exited 0: <reason>`. Both refusals use [`REJECTED`]. A required member with a
 /// non-string value gives the reason `a package lacks a name, version or manifest_path`. A Cargo that
 /// cannot start, a run before [`Run::open`] and an unreadable output file are faults.
-pub fn metadata(run: &Run<'_>) -> Result<Vec<Object>, Stop> {
-    let dir = run.dir_or_fault("metadata")?;
-    let cargo = &run.request().cargo;
+pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
     let argv = [
-        cargo.clone(),
+        run.request().cargo.clone(),
         OsString::from("metadata"),
         OsString::from("--format-version"),
         OsString::from("1"),
     ];
-    let out = dir.join("metadata.stdout");
-    let err = dir.join("metadata.stderr");
-    let status = match supervise(run.interrupt(), &argv, &out, &err, None, run.environ())? {
-        Supervised::Exited(status) => status,
-        Supervised::Unstarted(error) => {
-            return Err(Stop::Fault(text!(
-                "metadata: ",
-                cargo.as_os_str(),
-                " cannot start: ",
-                error.to_string()
-            )));
-        }
-    };
+    let (status, out) = exited(run, "metadata", &argv)?;
     if status != 0 {
         return Err(Stop::refused(
             REJECTED,
@@ -59,7 +51,7 @@ pub fn metadata(run: &Run<'_>) -> Result<Vec<Object>, Stop> {
 
 /// `packages` checks each package's members in the order of [`MEMBERS`] and stops at the first that
 /// is absent or no text.
-fn packages(output: &Text) -> Result<Vec<Object>, Text> {
+fn packages(output: &Text) -> Result<Vec<Package>, Text> {
     let parsed = output
         .to_str()
         .map(json::parse)
@@ -76,17 +68,25 @@ fn packages(output: &Text) -> Result<Vec<Object>, Text> {
     };
     let mut packages = Vec::with_capacity(listed.len());
     for package in listed {
-        let Value::Object(package) = package else {
+        let Value::Object(mut package) = package else {
             return Err(text!("a package is no object"));
         };
+        let mut texts = Vec::with_capacity(MEMBERS.len());
         for key in MEMBERS {
-            match package.get(key) {
-                Some(Value::String(_)) => {}
+            match package.remove(key) {
+                Some(Value::String(member)) => texts.push(member),
                 Some(_) => return Err(text!("a package lacks a name, version or manifest_path")),
                 None => return Err(text!("a package has no member ", key)),
             }
         }
-        packages.push(package);
+        let [name, version, manifest_path] =
+            <[Text; 3]>::try_from(texts).expect("one text for each member");
+        packages.push(Package {
+            name,
+            version,
+            manifest_path,
+            source: package.remove("source"),
+        });
     }
     Ok(packages)
 }

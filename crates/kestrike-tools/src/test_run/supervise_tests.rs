@@ -4,8 +4,9 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::fs::File;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::process_support::{Pinned, marker};
+use crate::restart::{Start, started_again};
 use crate::text::Text;
 
 const TOKEN: &str = "TEST_RUN_SUPERVISE_TOKEN";
@@ -90,7 +92,7 @@ fn published(path: &Path) -> libc::pid_t {
 #[test]
 fn supervise_sweeps_the_group_while_the_child_is_still_registered() {
     let scratch = Scratch::new("test-run-sweep");
-    let script = "/usr/bin/sleep 600 </dev/null >/dev/null 2>&1 & echo $! > grandchild.staged && \
+    let script = "/usr/bin/sleep 120 </dev/null >/dev/null 2>&1 & echo $! > grandchild.staged && \
                   /usr/bin/mv grandchild.staged grandchild.pid; n=0; while [ ! -e go ] && [ $n -lt 6000 ]; \
                   do /usr/bin/sleep 0.01; n=$((n + 1)); done";
     let mut pinned = None;
@@ -173,12 +175,13 @@ fn a_leader_that_another_waiter_reaped_is_a_fault() {
 #[test]
 fn a_file_that_cannot_be_opened_refuses_the_step_and_starts_nothing() {
     let scratch = Scratch::new("test-run-refused");
-    fs::write(scratch.0.join("out"), "old").expect("the old output is written");
-    for (stdout, stderr, refused) in [
-        ("missing/out", "err", Some("missing/out")),
-        ("out", "missing/err", Some("missing/err")),
-        ("out", "err", None),
+    for (stdout, stderr, refused, truncated) in [
+        ("missing/out", "missing/err", Some("missing/out"), false),
+        ("missing/out", "err", Some("missing/out"), false),
+        ("out", "missing/err", Some("missing/err"), true),
+        ("out", "err", None, true),
     ] {
+        fs::write(scratch.0.join("out"), "old").expect("the old output is written");
         let mut started = false;
         let outcome = supervised(
             &Interrupt::new(),
@@ -209,12 +212,13 @@ fn a_file_that_cannot_be_opened_refuses_the_step_and_starts_nothing() {
                 assert!(started, "the step starts its child");
             }
         }
+        let left = fs::read(scratch.0.join("out")).expect("out is read");
+        assert_eq!(left.is_empty(), truncated, "{stdout} and {stderr}");
     }
-    assert_eq!(fs::read(scratch.0.join("out")).expect("out is read"), b"");
 }
 
 #[test]
-fn the_child_gets_exactly_the_environment_the_directory_and_the_input_it_is_given() {
+fn the_child_gets_exactly_the_environment_and_the_directory_it_is_given() {
     let scratch = Scratch::new("test-run-given");
     let run = |argv: &[&str], given: &Environ| {
         let outcome = supervised(
@@ -240,11 +244,143 @@ fn the_child_gets_exactly_the_environment_the_directory_and_the_input_it_is_give
         run(&["/bin/pwd", "-P"], &given).trim_end(),
         scratch.0.to_str().expect("UTF-8")
     );
-    let input = fs::read_link("/proc/self/fd/0").expect("the case's input is named");
-    assert_eq!(
-        run(&["/usr/bin/readlink", "/proc/self/fd/0"], &given).trim_end(),
-        input.to_str().expect("UTF-8")
+}
+
+const ROLE: &str = "TEST_RUN_SUPERVISE_ROLE";
+const STARTED: &str = "TEST_RUN_SUPERVISE_STARTED";
+const ROLE_LIMIT: Duration = Duration::from_secs(120);
+
+/// `in_role` starts the case `name` again in a child of the test executable, with `mode` and
+/// `scratch` in [`ROLE`], `input` as its standard input and the null device as its output, and requires
+/// that the child passes within [`ROLE_LIMIT`] and claims its start.
+fn in_role(name: &str, mode: &str, scratch: &Scratch, input: Stdio) {
+    let mut role = OsString::from(format!("{mode}:"));
+    role.push(&scratch.0);
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .args([
+            "--exact",
+            &format!("test_run::tests::{name}"),
+            "--test-threads=1",
+        ])
+        .env(ROLE, role)
+        .stdin(input)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let start = Start::of(&mut command, STARTED);
+    let mut child = command.spawn().expect("the role starts");
+    let begun = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the role is polled") {
+            break status;
+        }
+        if begun.elapsed() >= ROLE_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{mode}: the role ran past {ROLE_LIMIT:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success(), "{mode}: the role passes: {status}");
+    assert!(start.taken(), "{mode}: the role claimed its start");
+}
+
+fn role() -> Option<(String, std::path::PathBuf)> {
+    started_again(STARTED)?;
+    let role = std::env::var(ROLE).expect("the role is given a mode");
+    let (mode, dir) = role
+        .split_once(':')
+        .expect("the role names a mode and a directory");
+    Some((mode.to_owned(), dir.into()))
+}
+
+#[test]
+fn the_child_inherits_the_callers_standard_input() {
+    if let Some((mode, dir)) = role() {
+        let outcome = supervised(
+            &Interrupt::new(),
+            &words(&["/usr/bin/readlink", "/proc/self/fd/0"]),
+            &dir.join(format!("{mode}.out")),
+            &dir.join(format!("{mode}.err")),
+            None,
+            &vec![("PATH".into(), "/usr/bin:/bin".into())],
+            &mut |_| (),
+        );
+        assert_eq!(exited(outcome), 0);
+        return;
+    }
+    let scratch = Scratch::new("test-run-input");
+    let input = scratch.0.join("input");
+    fs::write(&input, "").expect("the input is written");
+    let name = "the_child_inherits_the_callers_standard_input";
+    in_role(
+        name,
+        "file",
+        &scratch,
+        File::open(&input).expect("the input opens").into(),
     );
+    in_role(name, "null", &scratch, Stdio::null());
+    let named = |mode: &str| {
+        let out = fs::read_to_string(scratch.0.join(format!("{mode}.out"))).expect("out is read");
+        out.trim_end().to_owned()
+    };
+    assert_eq!(named("file"), input.to_str().expect("UTF-8"));
+    assert_eq!(named("null"), "/dev/null");
+}
+
+#[test]
+fn an_ignored_or_auto_reaped_sigchld_is_a_fault_before_any_child() {
+    if let Some((mode, dir)) = role() {
+        // SAFETY: all-zero bytes are a valid `sigaction`, and `sigaction` reads the local `action`
+        // alone.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            match mode.as_str() {
+                "ignored" => action.sa_sigaction = libc::SIG_IGN,
+                "nocldwait" => action.sa_flags = libc::SA_NOCLDWAIT,
+                _ => {}
+            }
+            libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut())
+        };
+        assert_eq!(set, 0, "the role sets SIGCHLD");
+        let mut started = false;
+        let outcome = supervised(
+            &Interrupt::new(),
+            &words(&["/bin/true"]),
+            &dir.join(format!("{mode}.out")),
+            &dir.join(format!("{mode}.err")),
+            None,
+            &vec![("PATH".into(), "/usr/bin:/bin".into())],
+            &mut |_| started = true,
+        );
+        let reason = match mode.as_str() {
+            "ignored" => Some(crate::process::SIGCHLD_IGNORED),
+            "nocldwait" => Some(crate::process::SIGCHLD_NOCLDWAIT),
+            _ => None,
+        };
+        match reason {
+            Some(reason) => {
+                assert_eq!(
+                    outcome.map(drop),
+                    Err(Stop::Fault(Text::from(format!("supervise: {reason}"))))
+                );
+                assert!(!started, "no child starts");
+            }
+            None => assert_eq!(exited(outcome), 0),
+        }
+        fs::write(dir.join(format!("ran.{mode}")), "").expect("the role records its run");
+        return;
+    }
+    let scratch = Scratch::new("test-run-sigchld");
+    for mode in ["ignored", "nocldwait", "default"] {
+        in_role(
+            "an_ignored_or_auto_reaped_sigchld_is_a_fault_before_any_child",
+            mode,
+            &scratch,
+            Stdio::null(),
+        );
+        assert!(scratch.0.join(format!("ran.{mode}")).exists(), "{mode}");
+    }
 }
 
 #[test]
