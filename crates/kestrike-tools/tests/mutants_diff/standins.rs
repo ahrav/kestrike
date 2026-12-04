@@ -16,7 +16,7 @@
 //! the stand-in sends the signal.
 
 /// The variables a call record holds, in its order.
-pub const RECORDED: [&str; 8] = [
+pub const RECORDED: [&str; 9] = [
     "CARGO_TARGET_DIR",
     "CARGO_BUILD_BUILD_DIR",
     "RUSTUP_TOOLCHAIN",
@@ -25,6 +25,7 @@ pub const RECORDED: [&str; 8] = [
     "RUSTFLAGS",
     "CARGO_HOME",
     "RUSTUP_HOME",
+    "CARGO_BUILD_JOBS",
 ];
 
 /// The argument of every sleeper the stand-ins start, which names it in `/proc/<pid>/cmdline`.
@@ -75,7 +76,7 @@ field "$#"
 for arg; do field "$arg"; done
 field "$(pwd -P)"
 for name in CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTUP_TOOLCHAIN CARGO_PROFILE_DEV_OPT_LEVEL \
-  CARGO_PROFILE_DEV_DEBUG RUSTFLAGS CARGO_HOME RUSTUP_HOME; do
+  CARGO_PROFILE_DEV_DEBUG RUSTFLAGS CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS; do
   if eval "[ \"\${$name+set}\" = set ]"; then eval "field \"S\$$name\""; else field U; fi
 done
 digest() {

@@ -15,18 +15,18 @@
 //! keeps at most `REFRESHERS`. A refresh that finds each of them still
 //! inside a request of an earlier refresh is refused with `WouldBlock`,
 //! and so is one that needs a new helper while the process's orphans are
-//! at their bound (`workers::LIVE_ORPHANS`).
+//! at their bound (`kept_threads::LIVE_ORPHANS`).
 
 use std::io;
 use std::net::SocketAddr;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
+use kept_threads::Workers;
 use kestrike::bind::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 
 use crate::clock::{Clock, parse_utc};
 use crate::sign::Keys;
-use crate::workers::Workers;
 
 /// A call refreshes when less than `REFRESH_MARGIN` of the held
 /// credentials' lifetime remains, unless the last refresh attempted was

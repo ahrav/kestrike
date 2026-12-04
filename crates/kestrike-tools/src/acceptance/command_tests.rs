@@ -35,7 +35,8 @@ use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
-use crate::hit_gate::test_support::top;
+use crate::heap::limited;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, top};
 use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -1305,7 +1306,7 @@ fn judge_prints_for_an_absent_empty_or_dashed_output_and_writes_a_named_one() {
     let text = fs::read_to_string(&output).expect("the receipt is written");
     assert_eq!(
         text,
-        render(&json::parse(&text).expect("the receipt is JSON"))
+        render(&json::parse(&text).expect("the receipt is JSON")).expect("the text fits")
     );
     fs::remove_file(&output).expect("the receipt is removed");
     let private = Scratch::new("acceptance-output");
@@ -1487,5 +1488,48 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
     assert_eq!(
         refused(&mut Failing, &unresolved(Path::new("/a"), &error)),
         120
+    );
+}
+
+#[test]
+fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let scratch = laid_out();
+    let dir = path_text(&scratch.0);
+    let inputs = fs::read_to_string(scratch.0.join("in.json")).expect("the inputs read");
+    let padded = padded(&inputs, "revision");
+    added(&scratch.0.join("padded.json"), padded.as_bytes());
+    added(&scratch.0.join("out.json"), b"earlier\n");
+    let args = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{dir}/padded.json"),
+        "--output",
+        &format!("{dir}/out.json"),
+    ]);
+    let unpadded = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{dir}/in.json"),
+        "--output",
+        &format!("{dir}/fitting.json"),
+    ]);
+    let fitting = limited(UNFIT_LIMIT, || ran(twin.root(), &unpadded, &mut sources));
+    assert_eq!(
+        fitting,
+        expect(1, "", ""),
+        "the inputs file without its padding is judged under the limit"
+    );
+    let before = listing(&scratch.0);
+    let refused = limited(UNFIT_LIMIT, || ran(twin.root(), &args, &mut sources));
+    assert_eq!(refused, expect(2, "", "acceptance: refused: \n"));
+    assert_eq!(listing(&scratch.0), before);
+    let passed = ran(twin.root(), &args, &mut sources);
+    assert_eq!(passed, expect(1, "", ""));
+    let receipt = read_receipt(&scratch.0.join("out.json"));
+    assert_eq!(
+        at(&receipt, &["inputs_sha256"]),
+        &Value::String(Text::from(hexdigest(padded.as_bytes())))
     );
 }
