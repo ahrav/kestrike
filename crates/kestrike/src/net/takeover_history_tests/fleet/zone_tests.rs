@@ -654,11 +654,10 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         let versions = &legal.evidence.histories[returned].1;
         let seeded = versions[0].checkpoint.expect("a seeded checkpoint");
         assert_eq!(versions.last().unwrap().checkpoint, Some(seeded));
+        // The seeded capture landed at zero, below the store version of the record's first version.
         let first = legal.evidence.shard_versions[returned].1[0];
-        assert_eq!(
-            legal.evidence.captures[returned],
-            [(seeded, 8, Some(first))]
-        );
+        assert!(first > 0, "the record's first store version");
+        assert_eq!(legal.evidence.captures[returned], [(seeded, 8, Some(0))]);
     }
     let emptied = |r: &mut Report| {
         let shard = r.zones.restarts[0].0 as usize;

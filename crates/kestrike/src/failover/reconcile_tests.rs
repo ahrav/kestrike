@@ -6737,6 +6737,88 @@ fn a_hold_latches_over_a_created_volume_until_the_release() {
     assert_eq!(stored_receipt(&store), held);
 }
 
+/// CORRELATED-HOLD stops the spare naming and the flip only over the volume the held receipt's create returned. Under
+/// a held receipt at `Open`, which records no volume, and under one at `Created` with another volume, `add_spare`
+/// names a replacement of the shard, and `flip` activates a spare named before the hold latched; the receipt keeps
+/// its value.
+#[test]
+fn a_held_receipt_stops_a_naming_and_a_flip_only_over_the_volume_it_records() {
+    for created in [false, true] {
+        let lost = || {
+            let store = world();
+            bump(&store);
+            if created {
+                receipt_after(&store, 0);
+                create(&store, &mut Provisioner::default()).unwrap();
+            }
+            store
+        };
+        let latched = |store: &Shared| {
+            let held = receipt_after(store, 1).value().clone();
+            assert!(held.held, "{created}");
+            assert_eq!(matches!(held.phase, Phase::Created(_)), created);
+            assert_ne!(held.phase, Phase::Created(vol("vol-0b")));
+            held
+        };
+        let name = |store: &Shared| {
+            let mut reconciler = reconciler(store);
+            let spare = attach(&mut reconciler, vol("vol-0b"), SPARE);
+            let target = Target::of(&shard_held(store));
+            reconciler.add_spare(sid(), target, &spare).map(drop)
+        };
+
+        let naming = lost();
+        let held = latched(&naming);
+        let named = name(&naming);
+        assert_eq!(stored_receipt(&naming), held, "{created}");
+
+        let flipping = lost();
+        name(&flipping).unwrap();
+        let held = latched(&flipping);
+        let target = Target::of(&shard_held(&flipping));
+        let flipped = reconciler(&flipping)
+            .flip(&StandbyGate::qualified(), sid(), target)
+            .map(|flip| matches!(flip, Flip::Flipped(_)));
+        assert_eq!(stored_receipt(&flipping), held, "{created}");
+
+        assert_eq!((named, flipped), (Ok(()), Ok(true)), "{created}");
+        assert_eq!(
+            shard_held(&naming).spare,
+            Some((vol("vol-0b"), host(SPARE))),
+            "{created}"
+        );
+        assert_eq!(shard_held(&flipping).active, vol("vol-0b"), "{created}");
+    }
+}
+
+/// The spare naming and the flip pass the hold check only on a receipt they read or on the store's word that the
+/// shard has none. A receipt read that returns no value ends each step with the store's error, before the naming
+/// write and before the flip write.
+#[test]
+fn a_failed_receipt_read_ends_a_naming_and_a_flip_before_their_next_write() {
+    let naming = world();
+    let mut namer = reconciler(&naming);
+    let spare = attach(&mut namer, vol("vol-0b"), SPARE);
+    let unnamed = shard_held(&naming);
+    park(&naming, NAMING_WRITE - 1, Arm::Unavailable);
+    let named = namer
+        .add_spare(sid(), Target::of(&empty()), &spare)
+        .map(drop);
+
+    let (flipping, _) = spared();
+    let unflipped = shard_held(&flipping);
+    park(&flipping, FLIP_WRITE - 1, Arm::Unavailable);
+    let flipped = reconciler(&flipping)
+        .flip(&StandbyGate::qualified(), sid(), Target::of(&empty()))
+        .map(drop);
+
+    let unavailable = Err(ReconcileError::Store(StoreError::Unavailable));
+    assert_eq!((named, flipped), (unavailable, unavailable));
+    assert_eq!(shard_held(&naming), unnamed);
+    assert_eq!(shard_held(&flipping), unflipped);
+    assert!(flipping.0.borrow().flips.is_empty());
+}
+
 /// CREATE-AFTER-ISSUE: a reconciler reads an open receipt, and another latches a hold before its issue write. The
 /// issue write fails its condition, the provider receives no create, and the receipt stays held.
 #[test]
