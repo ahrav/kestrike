@@ -1,3 +1,7 @@
+//! The binder's witnesses among a console's reports: [`ordered`] checks the first positions of
+//! [`REPORTS`], and [`namespace_gaps`] compares the reports that start with `namespace ` with the
+//! expected witnesses as a multiset and then their place behind the first `released`.
+
 use crate::json::Value;
 use crate::python;
 use crate::text::Text;

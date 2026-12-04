@@ -1,3 +1,6 @@
+//! An id stays in [`Text`] from the parsed entry to its witness, so an id that holds a lone surrogate
+//! reaches the witness list as the parse kept it.
+
 use std::fmt;
 
 use crate::json::Value;

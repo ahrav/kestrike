@@ -390,7 +390,7 @@ const FAULTS: [(&str, &str, &str); 20] = [
 
 #[test]
 fn every_recorded_qemu_entry_gives_the_recorded_witnesses_or_a_fault_where_the_load_raised() {
-    let mut faults = 0;
+    let mut pending: Vec<&(&str, &str, &str)> = FAULTS.iter().collect();
     for row in rows("inventories") {
         let Value::String(name) = field(&row, "name") else {
             panic!("a row's name is a text");
@@ -398,17 +398,18 @@ fn every_recorded_qemu_entry_gives_the_recorded_witnesses_or_a_fault_where_the_l
         let name = text_str(name);
         match (inventory(&row), row.get("raised")) {
             (Err(fault), Some(Value::String(raised))) => {
-                let &(_, member, found) = FAULTS
+                let at = pending
                     .iter()
-                    .find(|(row, _, _)| *row == name)
-                    .unwrap_or_else(|| panic!("{name:?} names its fault"));
+                    .position(|(row, _, _)| *row == name)
+                    .unwrap_or_else(|| panic!("{name:?} names a fault not yet checked"));
+                let &(_, member, found) = pending.swap_remove(at);
                 assert_eq!((fault.member(), fault.found()), (member, found), "{name:?}");
-                assert_eq!(
-                    text_str(raised) == "KeyError",
-                    found == "absent",
-                    "{name:?}"
-                );
-                faults += 1;
+                let class = if found == "absent" {
+                    "KeyError"
+                } else {
+                    "TypeError"
+                };
+                assert_eq!(text_str(raised), class, "{name:?}");
             }
             (Ok(ids), None) => {
                 let witnesses: Vec<Text> = ids.iter().map(super::witnesses::witness).collect();
@@ -449,5 +450,5 @@ fn every_recorded_qemu_entry_gives_the_recorded_witnesses_or_a_fault_where_the_l
             (found, raised) => panic!("{name:?}: {found:?} where the load raised {raised:?}"),
         }
     }
-    assert_eq!(faults, FAULTS.len());
+    assert!(pending.is_empty(), "no recorded row raised {pending:?}");
 }
