@@ -502,6 +502,27 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
         matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::HEALTHY_MOVED),
         "{failed:?}"
     );
+    let mut doubled = brief.clone();
+    let again = (doubled.evidence.histories.iter())
+        .find(|(shard, _)| *shard == id)
+        .cloned()
+        .expect("the healthy shard's history");
+    doubled.evidence.histories.push(again);
+    let failed = hosts::expected(&doubled);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::HEALTHY_MOVED),
+        "{failed:?}"
+    );
+    let attach = run_shared(&Config::attach_closed(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&attach), Verdict::Pass);
+    let id = attach.shards[hosts::ATTACH_CELL].placement.shard;
+    let mut cut = attach.clone();
+    cut.evidence.histories.retain(|(shard, _)| *shard != id);
+    assert_eq!(
+        hosts::expected(&cut),
+        Verdict::Unrun(hosts::ATTACH_CLOSED),
+        "the attach rule's shard with no history"
+    );
     // A history of a shard that no row names changes its standby behind the rows the rules walk.
     let unrowed = |report: &Report| {
         let mut unrowed = report.clone();
