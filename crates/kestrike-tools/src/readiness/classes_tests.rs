@@ -159,7 +159,7 @@ fn assert_outcome(row: &Value, found: &Result<Value, Refusal>) {
         (Some(value), None, None, Ok(found)) => assert_eq!(found, value, "{name}"),
         (None, Some(Value::String(sentence)), None, Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-            assert_eq!(refusal.sentence(), &unescaped(row, sentence), "{name}");
+            assert_eq!(refusal.sentence(), &spoken(row, sentence), "{name}");
         }
         (None, None, Some(Value::String(_)), Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
@@ -198,7 +198,7 @@ fn checked(row: &Value) -> Result<Value, Refusal> {
             .as_ref()
             .expect_err("a row with an asserted part refuses");
         assert!(
-            refusal.sentence().contains(&unescaped(row, asserted)),
+            refusal.sentence().contains(&spoken(row, asserted)),
             "{}",
             name(row)
         );
@@ -292,6 +292,47 @@ fn the_failure_class_bindings_name_exactly_the_acceptance_classes() {
         "the_failure_class_bindings_name_exactly_the_acceptance_classes",
         2,
     );
+}
+
+/// The rows record the binding's refusal under the name of the program that wrote them, and the
+/// library refuses under the tool's name.
+const RECORDED_BINDS: &str = "readiness.py binds";
+const BINDS: &str = "readiness binds";
+
+/// `spoken` returns the sentence or part `recorded` of `row` as the library writes it: [`BINDS`]
+/// where the rows hold [`RECORDED_BINDS`], and U+0378 where an `escaped` row holds its escape.
+fn spoken(row: &Value, recorded: &Text) -> Text {
+    unescaped(row, recorded).replace(&Text::from(RECORDED_BINDS), &Text::from(BINDS))
+}
+
+const UNBOUND: &str = "readiness binds failure classes to the acceptance classes ['actual-volume-loss', 'controller-reset', 'host-loss', 'process-kill', 'same-host-restart'], and the acceptance record holds ['actual-volume-loss', 'controller-reset', 'host-loss', 'same-host-restart']";
+
+/// Seven rows record the binding's refusal, each opening with [`RECORDED_BINDS`], and [`BINDS`]
+/// stands in the library's sentence alone, so [`spoken`] changes that one word of those seven
+/// sentences.
+#[test]
+fn an_acceptance_record_without_a_bound_class_is_refused_under_the_tool_s_name() {
+    let row = row("the acceptance record without process-kill");
+    let refusal = checked(row).expect_err("the acceptance record refuses");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(refusal.sentence().to_string(), UNBOUND);
+    assert_eq!(
+        recorded_refusal(row),
+        UNBOUND.replacen(BINDS, RECORDED_BINDS, 1)
+    );
+    holds_to_its_control(row, &mut BTreeSet::new());
+    let recorded: Vec<String> = rows()
+        .iter()
+        .filter(|row| matches!(expected(row).get("refusal"), Some(Value::String(_))))
+        .map(recorded_refusal)
+        .collect();
+    let binding = recorded
+        .iter()
+        .filter(|sentence| sentence.contains(RECORDED_BINDS))
+        .inspect(|sentence| assert!(sentence.starts_with(RECORDED_BINDS), "{sentence}"))
+        .count();
+    assert_eq!(binding, 7);
+    assert!(recorded.iter().all(|sentence| !sentence.contains(BINDS)));
 }
 
 #[test]

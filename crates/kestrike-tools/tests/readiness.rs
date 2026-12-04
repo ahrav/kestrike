@@ -1,16 +1,18 @@
 #![cfg(target_os = "linux")]
-//! Two cases invoke `readiness` by the tools binary's path; one invokes it through `scripts/tool.sh`
+//! Three cases invoke `readiness` by the tools binary's path; one invokes it through `scripts/tool.sh`
 //! on the checkout itself.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::fs::symlink;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
+use std::time::Duration;
 
 use kestrike_tools::json::Text;
+use kestrike_tools::paths::DEPTH;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::restart::bounded;
@@ -24,6 +26,21 @@ const WITHIN: Duration = Duration::from_secs(120);
 const BUILT_WITHIN: Duration = Duration::from_secs(1800);
 /// `LIMIT` is the soft file size limit of a run under `prlimit`, in bytes.
 const LIMIT: usize = 4096;
+/// `STACK_LIMIT` is the soft stack limit of a run under `prlimit`, in bytes. The walk of a chain of
+/// `DEPTH` links needs more stack than this limit gives the main thread.
+const STACK_LIMIT: usize = 256 << 10;
+/// `RECORD` is the committed readiness record's path under the checkout.
+const RECORD: &str = "verification/readiness/failover.json";
+/// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
+/// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
+/// registry, and `RUSTUP_TOOLCHAIN` names the toolchain of the Cargo that builds the lister.
+const KEPT: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
+];
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -98,7 +115,6 @@ fn the_script_run_as_a_command_exits_with_the_status_of_its_check() {
 fn help_past_the_file_size_limit_exits_120_with_the_write_s_line() {
     let scratch = Scratch::new();
     let out = scratch.0.join("out");
-    let err = scratch.0.join("err");
     let mut full = File::options()
         .append(true)
         .create_new(true)
@@ -106,44 +122,83 @@ fn help_past_the_file_size_limit_exits_120_with_the_write_s_line() {
         .expect("the output file is made");
     full.write_all(&[b'x'; LIMIT])
         .expect("the output file is filled");
+    drop(full);
     let fsize = format!("--fsize={LIMIT}:");
-    let mut child = Command::new("/usr/bin/env")
-        .args(["--default-signal=XFSZ", "/usr/bin/prlimit", fsize.as_str()])
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "exec \"$@\" >>\"$0\""])
+        .arg(&out)
+        .args(["/usr/bin/env", "--default-signal=XFSZ"])
+        .args(["/usr/bin/prlimit", fsize.as_str()])
         .arg(BINARY)
         .arg(tree())
-        .args(["readiness", "-h"])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(full)
-        .stderr(File::create_new(&err).expect("the error file is made"))
-        .spawn()
-        .expect("the run starts");
-    let deadline = Instant::now() + WITHIN;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the run is waited on") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-            // SAFETY: `kill` takes the negated id of the group `child` leads, which `try_wait` has not
-            // yet reaped.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-            let _ = child.wait();
-            panic!("the run ends within {WITHIN:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!((status.code(), status.signal()), (Some(120), None));
+        .args(["readiness", "-h"]);
+    let ran = bounded(command, WITHIN);
+    assert_eq!((ran.status.code(), ran.status.signal()), (Some(120), None));
     assert_eq!(
-        text(fs::read(&err).expect("the error file reads")),
+        text(ran.stderr),
         "readiness: standard output: File too large (os error 27)\n"
     );
     assert_eq!(fs::read(&out).expect("the output file reads").len(), LIMIT);
 }
 
-/// The check runs over the live catalog and record. The test process's own `BASH_ENV` and `SHELLOPTS`
-/// would run a startup file or trace the launcher's shell onto standard error, which the case holds
-/// empty.
+/// `pinned` starts `readiness pin --record <record>` under an empty environment and a soft stack
+/// limit of `STACK_LIMIT` bytes, which `prlimit` sets ahead of its exec of the binary. The limit
+/// bounds the main thread's stack with the arguments and the environment on it.
+fn pinned(record: &Path) -> Output {
+    let mut command = Command::new("/usr/bin/prlimit");
+    command
+        .arg(format!("--stack={STACK_LIMIT}:"))
+        .arg(BINARY)
+        .arg(tree())
+        .args(["readiness", "pin", "--record"])
+        .arg(record)
+        .env_clear();
+    bounded(command, WITHIN)
+}
+
+/// The root runs the entry on a stack that holds `DEPTH` levels of the walk's recursion whatever the
+/// stack limit of the main thread: under a soft stack limit of `STACK_LIMIT` bytes, `pin` over the
+/// head of a chain of `DEPTH` links to a copy of the committed record exits 0 with both streams empty
+/// and leaves the copy as it is, as the control does over the copy itself. With the entry on the
+/// main thread the chain's run overflows that stack and the runtime aborts it.
+#[test]
+fn pin_resolves_a_record_behind_the_deepest_chain_of_links_under_a_stack_limit_of_256_kib() {
+    let scratch = Scratch::new();
+    let committed = fs::read(tree().join(RECORD)).expect("the committed record reads");
+    let copy = scratch.0.join("record.json");
+    File::create_new(&copy)
+        .and_then(|mut made| made.write_all(&committed))
+        .expect("the record's copy is written");
+    let mut head = copy.clone();
+    for link in 1..=DEPTH {
+        let next = scratch.0.join(format!("link-{link}"));
+        let target = head.file_name().expect("a link names an entry beside it");
+        symlink(target, &next).expect("the link is made");
+        head = next;
+    }
+    for (arm, record) in [("no link", &copy), ("the chain of links", &head)] {
+        let ran = pinned(record);
+        assert_eq!(
+            (
+                ran.status.code(),
+                ran.status.signal(),
+                text(ran.stdout),
+                text(ran.stderr)
+            ),
+            (Some(0), None, String::new(), String::new()),
+            "{arm}"
+        );
+        assert_eq!(
+            fs::read(&copy).expect("the record's copy reads"),
+            committed,
+            "{arm}"
+        );
+    }
+}
+
+/// The launcher checks the live catalog and record under an environment of the variables of `KEPT`
+/// alone, each with the test process's value.
 #[test]
 fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
     let top = tree();
@@ -151,8 +206,11 @@ fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
     command
         .arg(top.join("scripts/tool.sh"))
         .args(["readiness", "check"])
-        .env_remove("BASH_ENV")
-        .env_remove("SHELLOPTS")
+        .env_clear()
+        .envs(
+            KEPT.iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?))),
+        )
         .current_dir(&top);
     let checked = bounded(command, BUILT_WITHIN);
     let report = text(checked.stdout);
