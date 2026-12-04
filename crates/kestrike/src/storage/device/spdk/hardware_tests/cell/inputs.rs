@@ -100,12 +100,42 @@ Where the shape has a warm guard the input check charges the warm attach at a ch
 checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
 restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
-its cut. Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its
-writes, and checks the persistence profile and prefix area. It does not check the grant against the shape's
-table depth before writing. Each volume attach checks that depth against the live grant and checks the plan
-against the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A
+its cut. Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a
+grant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for
+its writes, and the persistence profile and prefix area. Each volume attach checks that depth against the live
+grant again and checks the plan against the device's transfer and atomic-write geometry, starting with the
+load's first open after zeroing. A
 refusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open
 ends it with exit 1, its cut and that open's entry.
+Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command of N on one host, each with a
+device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
+distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the
+write end of a pipe. Another form, or a descriptor that is not open or not such a pipe end, is refused at the
+input check, ahead of the state directory's creation. The command marks both close-on-exec. At each of five
+points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
+zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
+open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
+behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
+wait reads the run's clock and looks at go: on an empty pipe whose writer stands open the look waits up to
+5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A wait ends with the cut
+step at other bytes, at the end of go, or at a refused write or read; with clock at a failed reading; and with
+limit at the command's limit. A cut with the tenure open stops the tenure. The starter keeps one pipe pair a
+unit, releases a phase by writing its word to every unit's go once every unit's word stands on its ready, and
+closes every go where one ready ends early; the rig signals no unit. Unset, the run makes no wait and writes
+to no descriptor.
+Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepages, a whole number of 1 or more.
+At the input check, ahead of the CPU read, the command takes the arena's pages from the pools' validated
+configuration and reads the kernel's count of free 2 MiB pages once
+(/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages). It refuses, with a reason that starts with
+hugepages, an arena above the share, fewer free pages than the share, or a count it cannot read. RECORD states
+share, arena and free under hugepages, and null where the variable is unset. The share bounds the arena alone:
+the driver's own allocations draw on the same pool.
+Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
+made first, in pieces of the shape's buffer_bytes, between two readings of the clock. RECORD states under
+generator pattern_bytes, pattern_us, hit_bytes (the bytes of the saturation's gets that hit), span_us (the
+saturation's end_us less its begin_us) and share_ppm, the floor of
+hit_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is null where the saturation did not
+close or its span is 0. The merge case refuses a unit whose share is at or above its bound.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
@@ -159,6 +189,8 @@ pub(crate) struct Inputs {
     pub(crate) class: String,
     pub(crate) targets: Option<PathBuf>,
     pub(crate) shape: Option<PathBuf>,
+    pub(crate) step: Option<(i32, i32)>,
+    pub(crate) hugepages: Option<u64>,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -294,6 +326,12 @@ impl Inputs {
         Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
         let shape = reader.set("SHAPE")?.map(PathBuf::from);
         Reader::held("SHAPE", shape.as_ref().is_none_or(absolute))?;
+        let step = reader.set("STEP")?.map(|pair| descriptors(&pair));
+        let step = step.map(|pair| pair.ok_or_else(|| Reader::name("STEP")));
+        let step = step.transpose()?;
+        let hugepages = reader.set("HUGEPAGES")?.map(|count| pages(&count));
+        let hugepages = hugepages.map(|count| count.ok_or_else(|| Reader::name("HUGEPAGES")));
+        let hugepages = hugepages.transpose()?;
         Ok(Self {
             run,
             cycle,
@@ -310,8 +348,29 @@ impl Inputs {
             class,
             targets,
             shape,
+            step,
+            hugepages,
         })
     }
+}
+
+fn pages(count: &str) -> Option<u64> {
+    let plain = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    let pages = plain.then(|| count.parse::<u64>().ok()).flatten();
+    pages.filter(|&pages| pages > 0)
+}
+
+fn descriptors(pair: &str) -> Option<(i32, i32)> {
+    let number = |text: &str| {
+        let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let canonical = text == "0" || !text.starts_with('0');
+        (plain && canonical)
+            .then(|| text.parse::<i32>().ok())
+            .flatten()
+    };
+    let (go, ready) = pair.split_once(',')?;
+    let (go, ready) = (number(go)?, number(ready)?);
+    (go >= 3 && ready >= 3 && go != ready).then_some((go, ready))
 }
 
 const CLASSES_MAX: usize = 64;

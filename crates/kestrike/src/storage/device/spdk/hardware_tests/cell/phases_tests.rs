@@ -4,12 +4,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use std::cell::{Cell, RefCell};
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::Scratch;
-use super::phases::{Bench, Plan, Ran, Runner, Stretch, five_phases};
+use super::phases::{Bench, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, released};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
@@ -103,6 +105,7 @@ struct Watched<'a, 'c> {
     attached_at: Vec<u64>,
     caps: Cell<u32>,
     other_cap_at: Option<u32>,
+    stepped: Vec<u64>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -118,6 +121,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             attached_at: Vec::new(),
             caps: Cell::new(0),
             other_cap_at: None,
+            stepped: Vec::new(),
         }
     }
 }
@@ -142,6 +146,7 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         {
             control.set_gone();
         }
+        self.stepped.push(self.now.get());
         self.sim.step(volume, out);
         if let (Some(from_us), Some(control)) = (self.unproven_from_us, self.sim.control())
             && self.now.get() >= from_us
@@ -2279,4 +2284,204 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
             assert!(whole.rows.starts_with(&cut.rows), "reading {reading}");
         }
     }
+}
+
+pub(crate) fn gate() -> ((PipeWriter, PipeReader), Step) {
+    let (go, release) = std::io::pipe().unwrap();
+    let (word, ready) = std::io::pipe().unwrap();
+    ((release, word), Step::new(go, ready))
+}
+
+fn ticks(step_us: u64) -> impl FnMut() -> Option<u64> {
+    let mut now = 0;
+    move || {
+        now += step_us;
+        Some(now)
+    }
+}
+
+#[test]
+fn a_wait_writes_its_word_ends_at_the_same_line_and_leaves_the_next_bytes_unread() {
+    let ((mut release, mut word), mut step) = gate();
+    release.write_all(b"steady\nload\n").unwrap();
+    let (mut clock, mut turns) = (ticks(1), 0);
+    let mut turn = || turns += 1;
+    let waited = released(&mut step, "steady", (&mut clock, u64::MAX), &mut turn);
+    assert_eq!(waited, Ok(()));
+    let waited = released(&mut step, "load", (&mut clock, u64::MAX), &mut turn);
+    assert_eq!((waited, turns), (Ok(()), 0));
+    let mut written = [0u8; 12];
+    word.read_exact(&mut written).unwrap();
+    assert_eq!(&written, b"steady\nload\n");
+}
+
+#[test]
+fn a_wait_ends_with_step_at_another_word_the_channel_s_end_or_a_refused_write() {
+    type Act = fn(&mut Option<PipeWriter>, &mut Option<PipeReader>);
+    let cases: [(&str, Act); 5] = [
+        ("another word", |go, _| {
+            go.as_mut().unwrap().write_all(b"load\n").unwrap()
+        }),
+        ("a word with no line feed", |go, _| {
+            go.as_mut().unwrap().write_all(b"steadyX").unwrap()
+        }),
+        ("its word twice joined", |go, _| {
+            go.as_mut().unwrap().write_all(b"steadysteady\n").unwrap()
+        }),
+        ("the end of go", |go, _| drop(go.take())),
+        ("a closed ready", |_, ready| drop(ready.take())),
+    ];
+    for (case, act) in cases {
+        let ((release, word), mut step) = gate();
+        let (mut release, mut word) = (Some(release), Some(word));
+        act(&mut release, &mut word);
+        let mut clock = ticks(1);
+        let waited = released(&mut step, "steady", (&mut clock, u64::MAX), &mut || {});
+        assert_eq!(
+            waited.map_err(|cut| cut.what),
+            Err("step".to_owned()),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_wait_ends_with_limit_at_the_limit_and_with_clock_at_a_failed_reading() {
+    let ((_release, _word), mut step) = gate();
+    let (mut clock, mut turns) = (ticks(10), 0);
+    let waited = released(&mut step, "refill", (&mut clock, 30), &mut || turns += 1);
+    assert_eq!(
+        (waited.map_err(|cut| cut.what), turns),
+        (Err("limit".to_owned()), 2)
+    );
+    let mut failed = || None;
+    let waited = released(&mut step, "refill", (&mut failed, u64::MAX), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("clock".to_owned()));
+}
+
+#[test]
+fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives() {
+    let ((mut release, _word), mut step) = gate();
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        release.write_all(b"restart\n").unwrap();
+        release
+    });
+    let (mut clock, mut turns) = (ticks(1), 0);
+    let waited = released(&mut step, "restart", (&mut clock, u64::MAX), &mut || {
+        turns += 1
+    });
+    drop(late.join().unwrap());
+    assert_eq!(waited, Ok(()));
+    assert!(turns >= 1, "{turns}");
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Release {
+    After(Duration),
+    Closed,
+}
+
+fn starter(
+    (mut release, word): (PipeWriter, PipeReader),
+    act: impl Fn(&str) -> Release,
+) -> Vec<String> {
+    let (mut word, mut heard) = (BufReader::new(word), Vec::new());
+    for _ in WORDS {
+        let mut line = String::new();
+        if word.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        heard.push(line.clone());
+        match act(line.trim_end()) {
+            Release::After(pause) => {
+                std::thread::sleep(pause);
+                release.write_all(line.as_bytes()).unwrap();
+            }
+            Release::Closed => break,
+        }
+    }
+    heard
+}
+
+fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Vec<u64>, Vec<String>) {
+    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let (ends, mut step) = gate();
+    std::thread::scope(|scope| {
+        let heard = scope.spawn(|| starter(ends, act));
+        let clock = || {
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        };
+        let ran = gated(
+            &mut rig,
+            scratch.path(),
+            plan,
+            &tape,
+            clock,
+            Some(&mut step),
+        );
+        drop(step);
+        assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+        (ran, rig.stepped, heard.join().unwrap())
+    })
+}
+
+fn steps_between(stepped: &[u64], from_us: u64, to_us: u64) -> usize {
+    stepped
+        .iter()
+        .filter(|&&at| from_us < at && at < to_us)
+        .count()
+}
+
+#[test]
+fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
+    let plan = plan();
+    let pause = |word: &str| match word {
+        "steady" | "saturation" => Release::After(Duration::from_millis(30)),
+        _ => Release::After(Duration::ZERO),
+    };
+    let (ran, stepped, heard) = gated_run(&plan, pause);
+    assert_eq!(ran.cut, None);
+    assert_eq!(heard, WORDS.map(|word| format!("{word}\n")));
+    let (_, _, phases) = form(ran.samples.text());
+    let [load, steady, saturation, ..] = phases.as_slice() else {
+        panic!("{}", ran.samples.text());
+    };
+    let open = [(load, steady), (steady, saturation)];
+    for (before, after) in open {
+        let waited = steps_between(&stepped, before.end_us.unwrap(), after.begin_us);
+        assert!(waited > 0, "{} {waited}", after.name);
+    }
+    let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
+    let (_, _, phases) = form(ungated.samples.text());
+    assert!(phases[1].begin_us - phases[0].end_us.unwrap() <= 2 * STEP_US);
+}
+
+#[test]
+fn a_gated_run_whose_go_closes_at_saturation_is_cut_with_step_and_stops_its_tenure() {
+    let plan = plan();
+    let close = |word: &str| match word {
+        "saturation" => Release::Closed,
+        _ => Release::After(Duration::ZERO),
+    };
+    let (ran, _, heard) = gated_run(&plan, close);
+    assert_eq!(ran.cut.map(|cut| cut.what), Some("step".to_owned()));
+    assert_eq!(heard, ["load\n", "steady\n", "saturation\n"]);
+    let (_, _, phases) = form(ran.samples.text());
+    assert_eq!(names(&phases), ["load", "steady"]);
+    assert!(ran.samples.whole());
+}
+
+#[test]
+fn an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head() {
+    let (ran, _) = ran(&plan(), &Scratch::new());
+    let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
+    assert_eq!(
+        digest,
+        "e3274969fa952bb2b8dac54830da2e7b08e8844582359c77d17ae2ae27e96e05"
+    );
 }

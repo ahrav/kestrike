@@ -127,6 +127,8 @@ fn each_variable_is_read_once() {
     whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     whole.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
+    whole.insert("KESTRIKE_CELL_STEP".to_owned(), "3,4".to_owned());
+    whole.insert("KESTRIKE_CELL_HUGEPAGES".to_owned(), "9".to_owned());
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -136,6 +138,7 @@ fn each_variable_is_read_once() {
     assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
     assert_eq!(read.targets, Some("/t.json".into()));
     assert_eq!(read.shape, Some("/s.json".into()));
+    assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -1116,4 +1119,83 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     let (workload, plan, filling) = single_extent(1450);
     let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
+}
+
+#[test]
+fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let form = Some("KESTRIKE_CELL_STEP".to_owned());
+    let forms = [
+        "",
+        "3",
+        "3,3",
+        "2,4",
+        "4,1",
+        "x,4",
+        "03,4",
+        "+3,4",
+        "3,4,5",
+        " 3,4",
+        "3,2147483648",
+    ];
+    for pair in forms {
+        assert_eq!(refusal(&whole, &[("STEP", pair)]), form, "{pair:?}");
+    }
+    let (go, release) = std::io::pipe().unwrap();
+    let (word, ready) = std::io::pipe().unwrap();
+    let file = std::fs::File::open(scratch.path().join("workload.json")).unwrap();
+    let fd = |end: &dyn AsRawFd| end.as_raw_fd().to_string();
+    let (go_fd, ready_fd, file_fd) = (fd(&go), fd(&ready), fd(&file));
+    let side =
+        Some("KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side".to_owned());
+    let swapped = format!("{},{}", fd(&release), fd(&word));
+    let unopened = format!("{go_fd},1000000");
+    let plain = [
+        format!("{file_fd},{ready_fd}"),
+        format!("{go_fd},{file_fd}"),
+    ];
+    for pair in [swapped, unopened].iter().chain(&plain) {
+        assert_eq!(refusal(&whole, &[("STEP", pair)]), side, "{pair}");
+    }
+    assert!(!scratch.path().join("state").exists());
+
+    let pair = format!("{},{}", go.into_raw_fd(), ready.into_raw_fd());
+    let numbers: Vec<i32> = pair
+        .split(',')
+        .map(|number| number.parse().unwrap())
+        .collect();
+    for number in &numbers {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        assert_eq!(unsafe { libc::fcntl(*number, libc::F_SETFD, 0) }, 0);
+    }
+    let mut changed = whole.clone();
+    changed.insert("KESTRIKE_CELL_STEP".to_owned(), pair);
+    let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+    let checked = checked.unwrap_or_else(|why| panic!("{why}"));
+    for number in &numbers {
+        // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
+        let flags = unsafe { libc::fcntl(*number, libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
+    }
+    assert!(checked.step.is_some());
+    drop(checked);
+    let mut release = release;
+    let mut ended = [0u8; 1];
+    assert_eq!((&word).read(&mut ended).unwrap(), 0);
+    assert!(std::io::Write::write_all(&mut release, b"load\n").is_err());
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    for count in ["", "0", "x", "-1", "18446744073709551616"] {
+        let named = Some("KESTRIKE_CELL_HUGEPAGES".to_owned());
+        assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
+    }
+    assert!(!scratch.path().join("state").exists());
 }

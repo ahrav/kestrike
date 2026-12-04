@@ -652,7 +652,7 @@ pub(crate) fn variant(error: &impl std::fmt::Debug) -> String {
     text[..end].to_owned()
 }
 
-fn idle<'a, R: CellRig<'a>>(
+pub(crate) fn idle<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     out: &mut Vec<ReadEvent<'a>>,
@@ -1078,6 +1078,9 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
+    }
+    if let Err(error) = CommandTable::check_driver(&disk, shape.values().table_depth) {
+        return Err(Cut::new(format!("table {error:?}")).behind(rig.stop_driver(disk)));
     }
     let profile = match disk.attach_facts() {
         Some(facts) => PersistenceProfile::derive(facts)
