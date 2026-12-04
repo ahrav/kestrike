@@ -26,7 +26,7 @@ prefixed = tenure_checks.prefixed
 CONSTANTS = {"BOUND": "12", "UNCERTIFIED": "4"}
 INVARIANTS = ("OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained", "NoConflict",
               "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing", "UncertifiedBounded",
-              "DroppedNeverReturns")
+              "DroppedNeverReturns", "UnnamedHoldsNothing")
 # Cases whose cap binds: the default `UNCERTIFIED` of `J` never refuses inside one tenure.
 TIGHT = {"UNCERTIFIED": "2"}
 WITNESSES = ("witnessRecovered", "witnessDamage", "witnessRefused", "witnessWrapped", "witnessFallBack",
@@ -48,6 +48,7 @@ COLD = [FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "corrupt(
 COLD_REMOVED = PUBLISHED_X + [EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "corrupt(2)", "lose",
                               "fallBack", "recover"]
 DROP = "base' = Set(), cut' = reserved, chain' = [],"
+UNNAME = ("    named' = false,", "    named' = named,")
 SPLIT_TOMB_OUTCOME = "damage and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)"
 # Each run, its recipe and the outcome its last state holds.
 RUNS = {
@@ -144,15 +145,25 @@ RUNS = {
     # A successor refuses the damaged history and drops the checkpoint, the cut and the chain; the next incarnation
     # opens cold: it loads nothing, X's intact INSERT included, and reports no damage.
     "coldFallback": (COLD, 'ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and not(damage) '
-                           "and base.size() == 0 and chain.length() == 1 and cut == 3 and dropFloor == 3 and session == 6"),
+                           "and base.size() == 0 and chain.length() == 0 and not(named) and cut == 3 and dropFloor == 3 "
+                           "and session == 6"),
     # The dropped checkpoint held X, whose REMOVE is whole on the medium above the dropped cut: the cold open loads
     # neither X nor Y.
     "coldFallbackRemovedKey": (COLD_REMOVED, 'ev == "coldOpen" and recovered.size() == 0 and tombstoned(1) '
                                              "and dropFloor == 3"),
-    # The cold tenure inserts an entry of its own, and the recovery after its host loss loads exactly that entry.
-    "coldThenWarm": (COLD + ["fill(1, 1, false)", "seal", COMPLETE, "lose", "recover"],
+    # The cold tenure publishes its first checkpoint behind one insert. The recovery after the host's loss loads that
+    # entry alone.
+    "coldThenWarm": (COLD + ["fill(1, 1, false)", "seal", COMPLETE, "publish", "lose", "recover"],
                      'ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.id == 3 and r.key == 1) '
-                     "and not(damage) and session == 8"),
+                     "and not(damage) and named and session == 8"),
+    # The host fails before the cold tenure publishes its first checkpoint. The next incarnation reads the unnamed
+    # record and opens cold.
+    "coldAgain": (COLD + ["fill(1, 1, false)", "seal", COMPLETE, "lose", "recover"],
+                  'ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and chain.length() == 0 '
+                  "and not(named) and not(damage) and cut == 6 and dropFloor == 3 and session == 8"),
+    # A single fallback write clears the checkpoint name, base and chain together.
+    "fallBackUnnames": (COLD[:10], 'ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 '
+                                   "and chain.length() == 0 and cut == 3 and session == 4"),
 }
 # Runs whose recipe needs the binding cap.
 RUN_SETTINGS = {"uncertifiedCap": TIGHT}
@@ -206,13 +217,17 @@ MUTANTS = {
                                [("        held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)),",
                                  "        held' = held, removedIds' = removedIds.union(Set(r.id)),")]),
 }
-# The fallback keeps the checkpoint and clears the chain: the cold open loads X, whose REMOVE is whole on the medium,
-# so a removed key hits.
+# The fallback keeps the checkpoint with its name and clears the chain: the next open loads X, whose REMOVE is whole
+# on the medium, so a removed key hits.
 MUTANTS["fallback-keeps-base"] = ("coldFallbackRemovedKey", "NoResurrection",
-                                  [(DROP, "base' = base, cut' = reserved, chain' = [],")])
-# The fallback clears the checkpoint and keeps the cut and the chain with the lost tenure's suffix: the cold open
-# replays X's INSERT, and an entry of the refused set returns.
+                                  [(DROP, "base' = base, cut' = reserved, chain' = [],"), UNNAME])
+# The fallback clears the checkpoint's entries and keeps its name, the cut and the chain with the lost tenure's
+# suffix: the next open replays X's INSERT, and an entry of the refused set returns.
 MUTANTS["fallback-keeps-chain"] = ("coldFallback", "DroppedNeverReturns", [(
+    DROP, "base' = Set(), cut' = cut, "
+          "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),"), UNNAME])
+# The fallback clears the checkpoint's name and keeps the cut and the chain: the unnamed record holds a suffix.
+MUTANTS["fallback-leaves-suffix"] = ("fallBackUnnames", "UnnamedHoldsNothing", [(
     DROP, "base' = Set(), cut' = cut, "
           "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),")])
 # The replay of a published pass starts at the head when it publishes, not at the cut its start sealed: the
@@ -340,6 +355,9 @@ def fallback_cases(Case):
     yield Case("suffix-fallback-reach-witnessWarmBehindDrop", invariant="unreached", expected="violation",
                family="suffix", step="prefixed", settings=settings, after=len(FALLBACK_ROOT) + 1,
                extra=extra + "  val unreached = not(witnessWarmBehindDrop)\n")
+    yield Case("suffix-fallback-reach-witnessColdAgain", invariant="unreached", expected="violation",
+               family="suffix", step="prefixed", settings=settings, after=len(FALLBACK_ROOT) + 1,
+               extra=extra + "  val unreached = not(witnessColdAgain)\n")
 
 
 # The planned exit's search root: X durable and certified, then the drain scheduler for its turns.
