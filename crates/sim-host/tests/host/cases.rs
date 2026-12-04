@@ -991,7 +991,8 @@ impl Case {
             }
             if Instant::now() >= until {
                 return Err(format!(
-                    "timed out after {WAIT:?} waiting for {what}: {:#?}",
+                    "timed out after {WAIT:?} waiting for {what}; the process's standard error:\n{}\nthe log: {:#?}",
+                    running.standard_error(),
                     self.log()
                 ));
             }
@@ -7212,7 +7213,7 @@ fn a_root_replaced_after_its_listing_enters_no_cache_entry() {
     case.wait_on(&mut watching.running, "the restarted watch's cycle", |_| {
         !watching.lines.lock().expect("the lines").is_empty()
     });
-    let line = watching.cycles(&case, 1);
+    let line = watching.lines()[0].clone();
     assert_eq!(
         line["read"], 1,
         "a cut entry is read from the bucket: {line}"
