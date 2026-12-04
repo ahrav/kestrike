@@ -1,7 +1,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions, Permissions};
-use std::io::{self, Read, Seek, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
@@ -10,8 +10,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, run, usage,
-    verdict_exit,
+    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::hit_gate::run_support::{
@@ -134,7 +133,19 @@ fn document_text(name: &str) -> String {
     text
 }
 
+/// `fitting` panics when the soft file size limit forbids a file of `len` bytes at `path`. A write past
+/// that limit raises SIGXFSZ, whose default action ends the whole test process.
+fn fitting(path: &Path, len: usize) {
+    if let Err(error) = crate::fixtures::fits(len) {
+        panic!(
+            "{}: a fixture of {len} bytes needs a higher soft file size limit: {error}",
+            path.display()
+        );
+    }
+}
+
 fn file(path: &Path, bytes: &[u8]) {
+    fitting(path, bytes.len());
     let mut made = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -196,10 +207,12 @@ fn scratch(label: &str) -> Scratch {
 }
 
 fn mask_of(row: &Object) -> u32 {
-    match at(row, "mask") {
+    let mask = match at(row, "mask") {
         Value::Integer(mask) => mask.to_string().parse().expect("a mask fits a u32"),
         other => panic!("a mask, not {other:?}"),
-    }
+    };
+    assert!(mask <= 0o777, "a mask of permission bits, not {mask:o}");
+    mask
 }
 
 /// `Arranged` holds a row's scratch directory, built from the row's steps under the row's umask, the
@@ -236,7 +249,11 @@ impl Arranged {
             written,
             args,
             mask,
-            cwd: row.get("cwd") == Some(&Value::Bool(true)),
+            cwd: match row.get("cwd") {
+                None => false,
+                Some(Value::Bool(cwd)) => *cwd,
+                Some(other) => panic!("a row's cwd is a boolean, not {other:?}"),
+            },
         }
     }
 
@@ -480,21 +497,25 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
-/// The rows hold what the script of the recorded commit gives: the checkout's script has the SHA-256
-/// the recorded document names. Regenerate the rows when the script changes.
+/// The rows hold what the scripts of the recorded commit give: the checkout's `scripts/hit-gate.py` and
+/// `scripts/hardware-lane.py` have the SHA-256 the recorded document names for each. Regenerate the rows
+/// when one of them changes.
 #[test]
-fn the_checkouts_script_is_the_recorded_one() {
+fn the_checkouts_scripts_are_the_recorded_ones() {
     let recorded = members(at(&RECORDED, "recorded"));
     let checked: Vec<String> = items(at(recorded, "checked")).iter().map(utf8).collect();
-    assert!(
-        checked.contains(&"scripts/hit-gate.py".to_owned()),
-        "{checked:?}"
-    );
-    let script = fs::read(top().join("scripts/hit-gate.py")).expect("the script reads");
+    let held = members(at(recorded, "scripts"));
+    let names: Vec<String> = held.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(names, ["scripts/hardware-lane.py", "scripts/hit-gate.py"]);
+    for (name, digest) in held.iter() {
+        let name = name.to_string();
+        assert!(checked.contains(&name), "{checked:?}");
+        let script = fs::read(top().join(&name)).expect("the script reads");
+        assert_eq!(python::hexdigest(&script), utf8(digest), "{name}");
+    }
     assert_eq!(
-        python::hexdigest(&script),
-        utf8(at(recorded, "judge_sha256")),
-        "the script is the recorded one"
+        at(held, "scripts/hit-gate.py"),
+        at(recorded, "judge_sha256")
     );
 }
 
@@ -610,45 +631,44 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
     }
 }
 
-/// After a 60-second receive timeout or a channel disconnect, the case attempts a nonblocking writer
-/// open; if the open succeeds, closing the writer can unblock a FIFO reader. The case then waits up to
-/// ten more seconds for the worker's result and attempts to remove the scratch directory before it
-/// fails.
+const ROLE: &str = "KESTRIKE_HIT_GATE_ROLE";
+const HELD: &str = "hit-gate role: the FIFO row is held";
+const ROLE_ARGS: [&str; 4] = [
+    "--exact",
+    "hit_gate::command::tests::role_over_a_fifo",
+    "--test-threads=1",
+    "--nocapture",
+];
+
+/// The role holds the FIFO row in a process of its own, whose temporary directory is this case's scratch
+/// directory. `bounded` kills and reaps a role that runs past 60 seconds and then panics, and the scratch
+/// directory's drop removes the role's files.
 #[test]
 fn a_special_file_is_refused_instead_of_read() {
-    let name = "a campaign that is a FIFO";
-    let row = row(name);
-    let arranged = Arranged::of(row);
-    let (campaign, dir) = (
-        arranged.scratch.0.join("campaign.json"),
-        arranged.scratch.0.clone(),
+    let scratch = scratch("hit-gate-role");
+    let mut role = Command::new(std::env::current_exe().expect("the test executable is named"));
+    role.args(ROLE_ARGS)
+        .env(ROLE, "fifo")
+        .env("TMPDIR", &scratch.0);
+    let output = crate::restart::bounded(role, Duration::from_secs(60));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && err.ends_with(&format!("{HELD}\n")),
+        "{}{err}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let found = arranged.ran(&top());
-        let after = arranged.after();
-        drop(arranged);
-        sent.send((found, after))
-    });
-    let Ok((found, after)) = received.recv_timeout(Duration::from_secs(60)) else {
-        drop(
-            OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&campaign),
-        );
-        let ended = received.recv_timeout(Duration::from_secs(10)).is_ok();
-        let _ = fs::remove_dir_all(&dir);
-        panic!(
-            "the read of the FIFO ends within 60 s; behind a writer's open and close the worker \
-             ended: {ended}; the scratch directory stays: {}",
-            dir.exists()
-        );
-    };
-    assert_eq!(found, recorded_ran(row), "{name}");
-    assert_eq!(after, recorded_after(row), "{name}");
+}
+
+#[test]
+fn role_over_a_fifo() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ROLE_ARGS || std::env::var_os(ROLE).as_deref() != Some(OsStr::new("fifo")) {
+        return;
+    }
+    let found = held("a campaign that is a FIFO");
     assert_eq!(found.exit, 2);
     assert!(found.err.contains("not a regular file"), "{}", found.err);
+    eprintln!("{HELD}");
 }
 
 #[test]
@@ -697,8 +717,13 @@ fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
 /// `credited_run` writes run 0's receipts under the profile `hit-gate`, the hardware lane's envelope and
 /// `manifest_sha256`, and returns the arrangement with the run named `r`.
 fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
+    masked(0o022, || credited(manifest_sha256))
+}
+
+fn credited(manifest_sha256: &str) -> (Campaign, Object) {
     let arranged = Campaign::new();
     let samples = arranged.samples_text(200, text("none"), None, &[]);
+    fitting(arranged.dir(), samples.len());
     let mut run = arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
     for role in ["owner", "client"] {
         arranged.edit_receipt(EPISODE, role, |hardware| {
@@ -723,10 +748,6 @@ fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
 }
 
 fn lane_reasons(revision: &str) -> Vec<String> {
-    masked(0o022, || lane_reasons_of(revision))
-}
-
-fn lane_reasons_of(revision: &str) -> Vec<String> {
     let (arranged, _) = credited_run(DIGEST);
     let receipts: Vec<Value> = ["owner", "client"]
         .iter()
@@ -758,19 +779,17 @@ fn lane_reasons_of(revision: &str) -> Vec<String> {
 
 #[test]
 fn the_real_lane_refuses_receipts_of_another_manifest() {
-    let refusal = masked(0o022, || {
-        let (arranged, run) = credited_run(&"e".repeat(64));
-        admit(
-            &lane,
-            &arranged.document,
-            &Text::from(DIGEST),
-            &run,
-            &Text::from("r"),
-            &Text::from(MAIN),
-            SEED,
-        )
-        .expect_err("receipts of another manifest credit no run")
-    });
+    let (arranged, run) = credited_run(&"e".repeat(64));
+    let refusal = admit(
+        &lane,
+        &arranged.document,
+        &Text::from(DIGEST),
+        &run,
+        &Text::from("r"),
+        &Text::from(MAIN),
+        SEED,
+    )
+    .expect_err("receipts of another manifest credit no run");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
     let sentence = refusal.sentence().to_string();
     let reason = format!(
@@ -1256,6 +1275,14 @@ fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
 fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
     let (found, recorded) = apart("a main revision that is the end marker");
     assert_eq!(recorded.exit, 2);
+    let key = format!(
+        "{}/--/{CANDIDATE}",
+        python::hexdigest(document_text("filled").as_bytes())
+    );
+    let seed = u64::from_str_radix(&python::hexdigest(key.as_bytes())[..16], 16)
+        .expect("sixteen hexadecimal digits are a u64");
+    let head = format!("{{\"campaign\": \"hit-gate-{seed:016x}\", \"seed\": {seed}}}\n");
+    assert!(found.out.starts_with(&head), "{}", found.out);
     assert_eq!(
         found,
         Ran {
@@ -1358,22 +1385,33 @@ fn a_manifest_without_a_qualification_has_no_schedule() {
     );
 }
 
+/// `Untouched` panics on every write and every flush.
+struct Untouched;
+
+impl Write for Untouched {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        panic!("the stream takes no write");
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        panic!("the stream takes no flush");
+    }
+}
+
 #[test]
 fn a_receipt_written_to_its_output_writes_nothing_to_standard_output() {
     let name = "a receipt over an earlier one under the mask 022";
     let row = row(name);
-    for at_flush in [false, true] {
-        let arranged = Arranged::of(row);
-        let (exit, err) = arranged.under(|args| {
-            let mut err = Vec::new();
-            let exit = command(&top(), args, &mut Failing { at_flush }, &mut err);
-            (exit, err)
-        });
-        assert_eq!((exit, err.len()), (1, 0), "{at_flush}");
-        let written = fs::read_to_string(arranged.scratch.0.join("receipt.json"))
-            .expect("the receipt stands");
-        assert!(written.contains("\"verdict\": \"handoff\""), "{written}");
-    }
+    let arranged = Arranged::of(row);
+    let (exit, err) = arranged.under(|args| {
+        let mut err = Vec::new();
+        let exit = command(&top(), args, &mut Untouched, &mut err);
+        (exit, err)
+    });
+    assert_eq!((exit, err.len()), (1, 0));
+    let written =
+        fs::read_to_string(arranged.scratch.0.join("receipt.json")).expect("the receipt stands");
+    assert!(written.contains("\"verdict\": \"handoff\""), "{written}");
 }
 
 /// `top` and the thread's working directory are distinct directories: the bare names resolve in the
@@ -1476,110 +1514,59 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
     assert!(out.is_empty());
 }
 
-const ROLE: &str = "KESTRIKE_HIT_GATE_ROLE";
-const FULL: &str = "a receipt on a standard output that refuses the write";
-
-fn role_args(role: &str) -> [String; 3] {
-    [
-        "--exact".to_owned(),
-        format!("hit_gate::command::tests::{role}"),
-        "--test-threads=1".to_owned(),
-    ]
-}
-
-fn placed(stream: BorrowedFd<'_>, slot: libc::c_int) {
-    // SAFETY: `dup2` takes two descriptors and touches no memory of the caller.
-    let put = unsafe { libc::dup2(stream.as_raw_fd(), slot) };
-    assert_eq!(put, slot, "{}", io::Error::last_os_error());
-}
-
-/// The row records one script invocation with standard output on `/dev/full`. The script exits with
-/// status 1 and leaves standard error empty. The receipt is longer than `/dev/full`'s block size and
-/// shorter than 8,192 bytes. `run`, in a process of its own with descriptor 1 on `/dev/full`, returns
-/// 120 and names the failed write on descriptor 2.
+/// The recorded script run uses the arguments from `a schedule of 96 positions` with standard output on
+/// the full device: the script exits 0 and leaves standard error empty. The 96-position schedule's output
+/// is longer than the recorded block size of that device and shorter than 8,192 bytes. `command`, with
+/// the full device as its standard output, returns 120 and names the failed write on standard error.
 #[test]
-fn a_receipt_on_a_standard_output_that_refuses_the_write_exits_120() {
-    let row = row(FULL);
-    assert_eq!(*at(row, "refusing"), text("/dev/full"));
-    assert_eq!(*at(row, "differs"), text("f"));
+fn a_schedule_on_a_standard_output_that_refuses_the_write_exits_120() {
+    let printed = "a schedule of 96 positions";
+    let row = row("a schedule on a standard output that refuses the write");
+    for member in ["args", "steps", "mask"] {
+        assert_eq!(at(row, member), at(self::row(printed), member), "{member}");
+    }
+    let legend = members(at(members(at(&RECORDED, "recorded")), "differs"));
+    assert!(legend.get(&utf8(at(row, "differs"))).is_some());
     assert_eq!(
         recorded_ran(row),
         Ran {
-            exit: 1,
+            exit: 0,
             out: String::new(),
             err: String::new(),
         }
     );
-    let (_arranged, printed) = arranged_ran(row);
-    let block = fs::metadata("/dev/full")
-        .expect("the full device's status reads")
-        .blksize();
-    let length = u64::try_from(printed.out.len()).expect("a length fits a u64");
-    assert!(
-        printed.exit == 1 && block < length && length < 8192,
-        "{block} {length}"
-    );
-    let scratch = scratch("hit-gate-role");
-    let mut role = Command::new(std::env::current_exe().expect("the test executable is named"));
-    role.args(role_args("role_on_a_full_standard_output"))
-        .env(ROLE, &scratch.0);
-    let output = crate::restart::bounded(role, Duration::from_secs(120));
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
-        "120 true\nhit-gate: standard output: No space left on device (os error 28)\n"
-    );
-}
-
-/// The role sets the row's umask, puts `/dev/full` on descriptor 1 and a scratch file on descriptor 2,
-/// calls `run` with the row's arguments, then restores standard output and standard error. The result
-/// file contains the exit, whether the row's scratch tree is the recorded one, and the bytes
-/// descriptor 2 took.
-#[test]
-fn role_on_a_full_standard_output() {
-    let started: Vec<String> = std::env::args().skip(1).collect();
-    if started != role_args("role_on_a_full_standard_output") {
-        return;
-    }
-    let Some(scratch) = std::env::var_os(ROLE).map(PathBuf::from) else {
-        return;
+    let Value::Integer(block) = at(row, "block") else {
+        panic!("the row records the device's block size");
     };
-    let row = row(FULL);
-    // SAFETY: `umask` takes no pointer, and this process runs this case alone on one test thread.
-    unsafe { libc::umask(mask_of(row)) };
-    let arranged = Arranged::of(row);
+    let block: usize = block
+        .to_string()
+        .parse()
+        .expect("a block size fits a usize");
+    let length = held(printed).out.len();
+    assert!(block < length && length < 8192, "{block} {length}");
     let full = OpenOptions::new()
         .write(true)
-        .open("/dev/full")
+        .open(utf8(at(row, "refusing")))
         .expect("the full device opens for writing");
-    let mut err = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(scratch.join("err"))
-        .expect("the file for descriptor 2 is made");
-    let kept = [io::stdout().as_fd(), io::stderr().as_fd()].map(|stream| {
-        stream
-            .try_clone_to_owned()
-            .expect("the descriptor duplicates")
-    });
-    placed(full.as_fd(), 1);
-    placed(err.as_fd(), 2);
-    let exit = run(&scratch, &arranged.args);
-    placed(kept[0].as_fd(), 1);
-    placed(kept[1].as_fd(), 2);
-    let mut written = String::new();
-    err.rewind().expect("the file seeks");
-    err.read_to_string(&mut written).expect("the file reads");
-    let same = arranged.after() == recorded_after(row);
-    file(
-        &scratch.join("result"),
-        format!("{exit} {same}\n{written}").as_bytes(),
+    let device = full.metadata().expect("the opened device has a status");
+    assert!(device.file_type().is_char_device(), "a character device");
+    assert_eq!(
+        (libc::major(device.rdev()), libc::minor(device.rdev())),
+        (1, 7),
+        "the full device"
     );
+    let arranged = Arranged::of(row);
+    let (exit, err) = arranged.under(|args| {
+        let mut err = Vec::new();
+        let exit = command(&top(), args, &mut Unbuffered(full.as_fd()), &mut err);
+        (exit, err)
+    });
+    assert_eq!(
+        (exit, String::from_utf8(err).expect("UTF-8")),
+        (
+            120,
+            "hit-gate: standard output: No space left on device (os error 28)\n".to_owned()
+        )
+    );
+    assert_eq!(arranged.after(), recorded_after(row));
 }
