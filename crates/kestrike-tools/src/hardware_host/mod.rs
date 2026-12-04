@@ -77,5 +77,5 @@ pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_str
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
-pub use registry::registry_rows;
+pub use registry::{Checked, REGISTRY, registry_rows, registry_rows_recorded};
 pub use reservation::{Reservation, reserve_host};

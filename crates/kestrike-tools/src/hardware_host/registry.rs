@@ -2,18 +2,23 @@
 //! loads `scripts/hardware-lane.py`.
 //!
 //! The child runs in `root` and takes `root` joined with `scripts/hardware-lane.py` as its argument,
-//! so a caller of `registry_rows` passes an absolute `root`. The call is the child's one waiter: until
-//! the child is reaped, its caller keeps SIGCHLD at its default disposition or at a handler with
-//! `SA_NOCLDWAIT` clear, and keeps SIGPIPE ignored while the profiles are written. The child runs the
-//! checkout's own lane file with the caller's authority.
+//! so a caller of `registry_rows` or `registry_rows_recorded` passes an absolute `root`. The call is
+//! the child's one waiter: until the child is reaped, its caller keeps SIGCHLD at its default
+//! disposition or at a handler with `SA_NOCLDWAIT` clear, and keeps SIGPIPE ignored while the
+//! profiles are written. The child runs the checkout's own lane file with the caller's authority.
 
-use std::ffi::OsStr;
-use std::io;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::{self, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::environ::Environ;
+use crate::environ::{self, Environ};
 use crate::hardware_lane;
+use crate::host_stop::{self, Interrupted, Record, SLICE};
 use crate::json::{self, Value};
 use crate::measurement_frame::child::{Ended, output_within};
 use crate::python::returncode;
@@ -36,7 +41,7 @@ const LANE_FILE: &str = "hardware-lane.py";
 /// to the duplicate and exits 0: `{}` where `registry_rows` of the loaded lane file returns,
 /// `{"refused": <text>}` where that call raises the lane's `Stop`, and
 /// `{"fault": "<class>: <text>"}` where it raises a class of `FAULTS`.
-const REGISTRY: &str = r#"import importlib.util, io, json, os, sys
+pub const REGISTRY: &str = r#"import importlib.util, io, json, os, sys
 FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError,
           ArithmeticError, MemoryError)
 kept = [os.dup(1)]
@@ -94,17 +99,16 @@ pub fn registry_rows(
 ) -> Result<(), hardware_lane::Error> {
     let system =
         |sentence: Text| hardware_lane::Error::System(io::Error::other(sentence.to_string()));
-    let lane_file = root.join("scripts").join(LANE_FILE);
-    let args = [
-        OsStr::new("-I"),
-        OsStr::new("-B"),
-        OsStr::new("-c"),
-        OsStr::new(REGISTRY),
-        lane_file.as_os_str(),
-    ];
     let input = json::text(profiles);
-    let ended = output_within(python, &args, root, environ, Some(input.as_bytes()), limit)
-        .map_err(|refusal| system(refusal.sentence().clone()))?;
+    let ended = output_within(
+        python,
+        &argv(root),
+        root,
+        environ,
+        Some(input.as_bytes()),
+        limit,
+    )
+    .map_err(|refusal| system(refusal.sentence().clone()))?;
     let output = match ended {
         Ended::Exited(output) => output,
         Ended::Unstarted(error) => {
@@ -132,14 +136,38 @@ pub fn registry_rows(
             last
         )));
     }
+    replied(&output.stdout).map_err(|said| match said {
+        Said::Refused(said) => hardware_lane::Error::Refused(said),
+        Said::Fault(sentence) => system(sentence),
+    })
+}
+
+fn argv(root: &Path) -> [OsString; 5] {
+    [
+        OsString::from("-I"),
+        OsString::from("-B"),
+        OsString::from("-c"),
+        OsString::from(REGISTRY),
+        root.join("scripts").join(LANE_FILE).into_os_string(),
+    ]
+}
+
+enum Said {
+    Refused(Text),
+    /// `Fault` holds `the registry's check raised <fault string>` for a `fault` reply and
+    /// `the registry's child replied <repr>` for a malformed reply.
+    Fault(Text),
+}
+
+fn replied(stdout: &[u8]) -> Result<(), Said> {
     let unformed = || {
-        let reply = String::from_utf8_lossy(&output.stdout);
-        system(text!(
+        let reply = String::from_utf8_lossy(stdout);
+        Said::Fault(text!(
             "the registry's child replied ",
             Text::from(reply.as_ref()).repr()
         ))
     };
-    let line = std::str::from_utf8(&output.stdout)
+    let line = std::str::from_utf8(stdout)
         .ok()
         .and_then(|reply| reply.strip_suffix('\n'))
         .filter(|line| !line.contains('\n'))
@@ -151,12 +179,148 @@ pub fn registry_rows(
     match (members.next(), members.next()) {
         (None, _) => Ok(()),
         (Some((key, Value::String(said))), None) if *key == "refused" => {
-            Err(hardware_lane::Error::Refused(said.clone()))
+            Err(Said::Refused(said.clone()))
         }
         (Some((key, Value::String(said))), None) if *key == "fault" => {
-            Err(system(text!("the registry's check raised ", said)))
+            Err(Said::Fault(text!("the registry's check raised ", said)))
         }
         _ => Err(unformed()),
+    }
+}
+
+const PYTHON: &str = "python3";
+
+const NAMED: [&str; 1] = ["the registry's check"];
+
+const WRITER_GRACE: Duration = Duration::from_secs(2);
+
+/// The error of [`registry_rows_recorded`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// The lane's `Stop` refused the profiles with this text.
+    Refused(Text),
+    Fault(Text),
+    /// A read of the caller's record raised this signal.
+    Interrupted(Interrupted),
+}
+
+impl fmt::Display for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(said) | Self::Fault(said) => said.fmt(f),
+            Self::Interrupted(raised) => raised.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Checked {}
+
+impl From<Said> for Checked {
+    fn from(said: Said) -> Self {
+        match said {
+            Said::Refused(said) => Self::Refused(said),
+            Said::Fault(sentence) => Self::Fault(sentence),
+        }
+    }
+}
+
+fn fault(words: impl fmt::Display) -> Checked {
+    Checked::Fault(Text::from(words.to_string()))
+}
+
+/// `registry_rows_recorded` runs the check of [`registry_rows`] under the caller's `record`: the
+/// `python3` that the `PATH` of `environ` names runs [`REGISTRY`] in `root` with `environ` alone, a
+/// writer thread writes `profiles` to its standard input through a pipe, and
+/// [`host_stop::output`] waits for the child under `record` and `limit`. At the limit or a raised
+/// signal `output` sends SIGKILL to the child and reaps it. The wait for the writer behind `output`
+/// lasts at most `WRITER_GRACE`, and each receive of its result waits at most one [`SLICE`] behind
+/// a read of `record`.
+///
+/// If the calling process ignores `SIGPIPE` or its handler returns, a `write_all` to a pipe whose
+/// last reader has closed returns `EPIPE` to the writer; under the default action of `SIGPIPE` that
+/// write ends the process.
+///
+/// # Errors
+///
+/// [`Checked::Interrupted`] for a signal a read of `record` raised, [`Checked::Refused`] with the
+/// text of a `refused` reply, and [`Checked::Fault`] for a `fault` or malformed reply, no `python3`
+/// on the `PATH`, a pipe or writer that fails to start, an `Ended::Failed` error from `output`, and
+/// a reply behind a write of the profiles that failed or did not end in the grace.
+pub fn registry_rows_recorded(
+    record: &mut Record<'_>,
+    environ: &Environ,
+    limit: Duration,
+    root: &Path,
+    profiles: &Value,
+) -> Result<(), Checked> {
+    record.read().map_err(Checked::Interrupted)?;
+    let Some(program) = host_stop::find(environ, PYTHON) else {
+        return Err(fault("no directory of PATH holds an executable python3"));
+    };
+    let (reader, writer) =
+        io::pipe().map_err(|error| fault(format_args!("the profiles' pipe failed: {error}")))?;
+    let mut command = Command::new(program);
+    command
+        .args(argv(root))
+        .current_dir(root)
+        .env_clear()
+        .stdin(reader);
+    environ::give(&mut command, environ);
+    let bytes = json::text(profiles).into_bytes();
+    let (done, written) = mpsc::channel();
+    let spawned = thread::Builder::new().spawn(move || {
+        let mut writer = writer;
+        // `writer` closes when this closure returns, after the send of the `write_all` result.
+        let _ = done.send(writer.write_all(&bytes));
+    });
+    if let Err(error) = spawned {
+        return Err(fault(format_args!(
+            "the profiles' writer did not start: {error}"
+        )));
+    }
+    record.read().map_err(Checked::Interrupted)?;
+    // `output` takes `command`, which owns this process's copy of `reader`. Once `output` drops it
+    // and all other read handles close, a pending write raises `SIGPIPE`; where the process ignores
+    // it or its handler returns, `write_all` reports a broken pipe.
+    let answered = match host_stop::output(record, command, &NAMED, limit) {
+        Err(host_stop::Ended::Interrupted(signal)) => return Err(Checked::Interrupted(signal)),
+        Err(host_stop::Ended::Failed(failed)) => Err(failed),
+        Ok(reply) => Ok(reply),
+    };
+    let unwritten = match wait_written(record, &written).map_err(Checked::Interrupted)? {
+        Some(Ok(())) => None,
+        Some(Err(error)) => Some(format!("ended with: {error}")),
+        None => Some("did not end".to_owned()),
+    };
+    record.read().map_err(Checked::Interrupted)?;
+    match (answered, unwritten) {
+        (Err(failed), None) => Err(fault(failed)),
+        (Err(failed), Some(write)) => {
+            Err(fault(format_args!("{failed}; the profiles' write {write}")))
+        }
+        (Ok(_), Some(write)) => Err(fault(format_args!(
+            "the profiles did not reach the registry's check whole: the write {write}"
+        ))),
+        (Ok(reply), None) => replied(reply.as_bytes()).map_err(Checked::from),
+    }
+}
+
+/// `wait_written` returns `Ok(None)` if the channel disconnects or a receive with at most [`SLICE`]
+/// left in `WRITER_GRACE` times out, and reads `record` before each receive.
+fn wait_written(
+    record: &mut Record<'_>,
+    written: &mpsc::Receiver<io::Result<()>>,
+) -> Result<Option<io::Result<()>>, Interrupted> {
+    let end = Instant::now() + WRITER_GRACE;
+    loop {
+        record.read()?;
+        let left = end.saturating_duration_since(Instant::now());
+        match written.recv_timeout(left.min(SLICE)) {
+            Ok(result) => return Ok(Some(result)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) if left <= SLICE => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
