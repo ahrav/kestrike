@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. |
@@ -88,9 +88,12 @@ with that alarm record.
 
 No row reads either label. A single-reach open compared the shard record's label with the device's roots and
 found a root pair the label does not admit (`other-device`), or two invalid root slots under a committed label
-(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. At `E > 0`
-the shard can count in `shard-blocked` while the owner's report is fresh and its entry at the record's tenure
-reads `entries.phase` held: where that ticket fires, open
+(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. A bring-up
+that holds at its root gate hands over no final status: the bring-up hands one over for a warm load that ended
+refused, and the serving loop builds its entries over a volume that opened. So no host report of
+this build carries an owner entry with either label, and `shard-blocked` counts no shard for it. Where a report
+carries such an entry, at `E > 0` the shard can count in `shard-blocked` while the owner's report is fresh and
+its entry at the record's tenure reads `entries.phase` held: where that ticket fires, open
 RB-blocker at step 1 for the shard, whose step 3 sends the entry to
 [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one). An entry read by
 hand with no ticket opens that section directly. Neither label alone shows which device stands behind the name:

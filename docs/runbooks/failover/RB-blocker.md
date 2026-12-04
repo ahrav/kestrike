@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator retains both root slots and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -630,15 +630,27 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A root whose version differs and whose crc does not check, the mark a damaged version field leaves, decodes
   `Unsupported`. A cold attach refuses `MetadataOutcome::Unsupported { slot, version }`, and so does a cold attach
   that finds a whole root of another version beside a valid root of this one; the owner's entry reads `unsupported`
-  and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. A warm attach goes on to its load
+  and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. On a shard of shared reach a warm
+  attach goes on to its load
   over such a root pair, over an invalid root, and over a slot whose probe read failed beside any peer but a whole
-  root of another version, which the next item covers; so a damaged root area alone holds no warm volume.
+  root of another version, which the next item covers; so a damaged root area alone holds no warm volume of shared
+  reach. On a shard of single reach the labeled gate decides the pair (`warm_gate_under` in
+  `storage/recovery/root.rs`): under no label or a pending label the warm attach ends with the pair's validation
+  refusal, `unsupported` and `slot-unreadable` among them, or `other-device` where validation passes; under a
+  committed label it goes on to its load only beside a valid root that carries the label's format ID, reads
+  `other-device` beside a valid root of another ID, and otherwise ends with the pair's validation refusal, or
+  `blank-device` over two invalid slots.
 - A root slot whose probe read failed shows nothing about its contents. A cold attach ends
   `MetadataOutcome::SlotUnreadable { slot }` at the first slot whose read failed, slot A first, whatever the other
   slot holds: slot A's failed read ends the bootstrap before slot B is read (`apply_metadata` in
-  `storage/volume/metadata.rs`). A warm attach records the failed probe as unread and ends the same way only where
+  `storage/volume/metadata.rs`). A warm attach records the failed probe as unread. On a shard of shared reach it
+  ends the same way only where
   the other slot holds a whole root of another version (`warm_gate` in `storage/recovery/root.rs`): that pair is
-  undecided, since the unread slot may hold a valid root of this version. In both cases the attach writes nothing,
+  undecided, since the unread slot may hold a valid root of this version. On a shard of single reach it ends the
+  same way under no label or a pending label whatever the other slot holds, and under a committed label unless
+  the other slot holds a valid root: beside one that carries the label's format ID it goes on to its load, and
+  beside one of another ID it reads `other-device` (`warm_gate_under`). Where the attach ends on the unread slot, it
+  writes nothing,
   the owner's entry reads `entries.metadata` `slot-unreadable` and `entries.readiness` `withheld`, and the bring-up
   holds (`Exit::Held`): the refusal raises no request, under an authority that stands included. The next attach
   probes both slots again and decides by what it reads: it raises the request once both reads succeed over a root
