@@ -562,10 +562,36 @@ impl Scene {
         self.cleaned_with(run, |_, _| {})
     }
 
+    pub(crate) fn standing(
+        stage: &Stage<'_>,
+        episode: &Episode<'_, Case>,
+    ) -> (usize, Object, usize, usize, Option<f64>) {
+        let clock = &stage.plane.clock;
+        (
+            stage.fis.log.len(),
+            section(episode),
+            clock.readings(),
+            clock.sleeps().len(),
+            episode.deadlines().run(),
+        )
+    }
+
     pub(crate) fn cleaned_with(
         &mut self,
         run: Run,
         between: impl FnOnce(&Episode<'_, Case>, &Clock),
+    ) -> Cleaned {
+        self.cleaned_around(run, between, |_, _, _| {}, |_, _, _| {})
+    }
+
+    /// `cleaned_around` calls `ahead` on the episode just before cleanup and `behind` just after
+    /// it.
+    pub(crate) fn cleaned_around(
+        &mut self,
+        run: Run,
+        between: impl FnOnce(&Episode<'_, Case>, &Clock),
+        ahead: impl FnOnce(&mut Episode<'_, Case>, &mut Stage<'_>, &mut Record<'_>),
+        behind: impl FnOnce(&mut Episode<'_, Case>, &mut Stage<'_>, &mut Record<'_>),
     ) -> Cleaned {
         let mut between = Some(between);
         let _ = self.plane.clock.clone().patient();
@@ -627,6 +653,7 @@ impl Scene {
             if run.lose {
                 handle.lose_at(seconds(clock.now()));
             }
+            ahead(episode, &mut stage, record);
             let cleanup_from = stage.fis.log.len();
             if let (Some(signal), Some(store)) = (run.late, store) {
                 store.deliver(signal);
@@ -635,15 +662,7 @@ impl Scene {
                 clock.signal_at(seconds(clock.now()) + 1e-6, Signal::Terminate, store);
             }
             let receipt_before_cleanup = receipt.exists();
-            let unchanged = |stage: &Stage<'_>, episode: &Episode<'_, Case>| {
-                (
-                    stage.fis.log.len(),
-                    section(episode),
-                    clock.readings(),
-                    clock.sleeps().len(),
-                    episode.deadlines().run(),
-                )
-            };
+            let unchanged = Self::standing;
             let refused = run.armed.then(|| {
                 record.arm();
                 let before = unchanged(&stage, episode);
@@ -658,6 +677,7 @@ impl Scene {
                 let again = episode.cleanup(&mut stage, &Disk, record, interrupted);
                 (again, unchanged(&stage, episode) == before)
             });
+            behind(episode, &mut stage, record);
             Cleaned {
                 section: section(episode),
                 ran,

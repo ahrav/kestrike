@@ -144,6 +144,10 @@ impl Marker {
     /// experiment to name is no text, before anything is written; the system error of
     /// [`write_file`], where a failed sync of the custody directory after the rename returns with the
     /// new marker at the name. The section is unchanged in each case.
+    ///
+    /// `write` returns [`Failure::Interrupted`] when [`write_file`]'s check of `record` before the
+    /// rename reports a signal. The marker keeps its previous version and the section stays
+    /// unchanged.
     #[allow(clippy::too_many_arguments)]
     pub fn write(
         &self,

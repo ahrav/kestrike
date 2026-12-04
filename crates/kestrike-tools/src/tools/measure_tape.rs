@@ -14,10 +14,10 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use crate::measure::fio;
+use crate::measure::fio::{self, Devices};
 use crate::measure::input;
 use crate::measure::tape::{self, TapeError};
-use crate::measure::workload::Workload;
+use crate::measure::workload::{Shape, Workload};
 
 pub const NAME: &str = "measure-tape";
 
@@ -25,7 +25,8 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
        measure-tape fio-job --workload FILE
-A workload file is read up to 1 MiB; a larger file is refused with exit 1.
+       measure-tape fio-shape-job --workload FILE --shape FILE --devices FILE
+A workload, shape or devices file is read up to 1 MiB; a larger file is refused with exit 1.
 Exit 0 once the tape is written whole. Exit 1 for a workload file refused or unread and for a seed
 outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other
 than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, with standard output empty. Exit 3
@@ -56,16 +57,46 @@ judges the output of fio 3.32 alone: its fio version reads exactly fio-3.32. DEV
 directory of its path exist before fio starts: fio makes the missing directories of the path, with
 mode 0700 less the bits that the process's umask clears, before it fails on an absent file, and no
 option of the job file prevents that.
+fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does. The shape
+file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_bytes, table_depth
+and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices
+file begins with no byte order mark and holds 1 to 64 names, one a line, each ended by a line feed,
+each once, of at most 4,095 bytes and a word the rules of DEVICE admit with no '$' and no byte
+order mark: in an option's value of a job file fio replaces ${NAME} with the environment's value of
+NAME, the empty string where NAME is unset, and the keywords $pagesize, $mb_memory and $ncpus with
+the system's values. The job file holds the prefill, the read rate and the
+write rate, each one job a device, named by its section and the device's index; the first job of a
+section alone holds stonewall=1, so fio runs a section's jobs at once and the sections in turn; each
+job holds filename=DEVICE and description=workload_sha256=DIGEST shape_sha256=DIGEST, the SHA-256 of
+the workload file and of the shape file. The prefill writes each device's span
+in 1 MiB requests; its data is lost. The read rate reads at random at depth read_commands, the write
+rate in sequence at table_depth - read_commands, both in requests of buffer_bytes for
+durations.saturation_s uncapped. It exits 1 for a shape or devices file refused or unread, a
+buffer_bytes that is 0, no multiple of 4,096, above 2,147,418,112 bytes or no divisor of the span, a
+read_commands of 0, a table_depth - read_commands below 1, and a workload whose raw_flush is true.
+fio truncates the file it is given under --output before it reads the job file, so the operator
+names a new regular file in a directory the operator controls, and no path that resolves to a
+device, to the workload, shape or devices file, or to a file to keep. fio runs the job file with no
+--filename: each job names its own device. The run overwrites every device the devices file names:
+the prefill writes each device's whole span and the write rate writes over it. Each name is a
+disposable device with nothing else using it. fio-shape-job and measure-judge fio-shape read the
+names alone, and fio opens a name that is no absolute path from the directory it starts in. Before
+fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
+that no two share a block, and then runs
+  fio --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
+Each name stays bound to the same verified disposable device, with nothing else using it, until fio
+exits.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
-the workload file's buffer is the one allocation whose refusal the tool detects, as exit 1. The tool
+each input file's buffer is the one allocation whose refusal the tool detects, as exit 1. The tool
 streams its rows, so standard output may hold part of the tape when a signal ends the run.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {
     Tape(Option<u64>),
     FioJob,
+    FioShapeJob { shape: PathBuf, devices: PathBuf },
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
@@ -97,7 +128,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         .map_err(TapeError::from);
     let what = match word {
         Word::Tape(_) => "tape",
-        Word::FioJob => "job file",
+        Word::FioJob | Word::FioShapeJob { .. } => "job file",
     };
     let written = match word {
         Word::Tape(seed) => match seed.filter(|seed| workload.seeds().contains(seed)) {
@@ -106,13 +137,13 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             }),
             None => Err(TapeError::Seed),
         },
-        Word::FioJob => match fio::job_file(&workload) {
+        Word::FioJob | Word::FioShapeJob { .. } => match job_text(&word, &workload, &path) {
             Ok(text) => out.and_then(|out| {
                 let mut out = File::from(out);
                 out.write_all(text.as_bytes()).map_err(TapeError::from)
             }),
-            Err(refusal) => {
-                let _ = writeln!(err, "{NAME}: {path:?}: {refusal}");
+            Err(reason) => {
+                let _ = writeln!(err, "{NAME}: {reason}");
                 return 1;
             }
         },
@@ -130,8 +161,28 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     }
 }
 
+fn job_text(word: &Word, workload: &Workload, path: &Path) -> Result<String, String> {
+    let Word::FioShapeJob { shape, devices } = word else {
+        return fio::job_file(workload).map_err(|refusal| format!("{path:?}: {refusal}"));
+    };
+    let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
+    let read = |path: &Path| input::file(path, FILE_MAX_BYTES).map_err(|why| named(path, why));
+    let record = Shape::read(&read(shape)?).map_err(|why| named(shape, why.to_string()))?;
+    let names = Devices::read(&read(devices)?).map_err(|why| named(devices, why.to_string()))?;
+    fio::shape_job_file(workload, &record, &names)
+        .map_err(|why| format!("{path:?} with {shape:?}: {why}"))
+}
+
 pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
     match args.split_first() {
+        Some((word, rest)) if word == "fio-shape-job" => {
+            let names = ["--workload", "--shape", "--devices"];
+            let [workload, shape, devices] = input::flags(rest, names)?;
+            let workload = PathBuf::from(workload.ok_or("--workload is missing")?);
+            let shape = PathBuf::from(shape.ok_or("--shape is missing")?);
+            let devices = PathBuf::from(devices.ok_or("--devices is missing")?);
+            Ok((Word::FioShapeJob { shape, devices }, workload))
+        }
         Some((word, rest)) if word == "fio-job" => {
             let [workload] = input::flags(rest, ["--workload"])?;
             let workload = workload.ok_or("--workload is missing")?;

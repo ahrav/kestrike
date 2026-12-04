@@ -81,6 +81,8 @@ fn listed<'a>(items: impl IntoIterator<Item = &'a Text>) -> String {
 /// `authority_gaps` returns the gaps [`safety_gaps`] gives over the campaign's `safety` and
 /// `campaign` and the bound resources, then the budget and host hours the policy's campaign authority
 /// leaves unapproved.
+/// [`safety_gaps`] reads `deadline` in the one form `YYYY-MM-DDTHH:MM:SSZ`, seconds 00 to 59, and
+/// gives `no budget or UTC deadline` for a deadline in another form or off the calendar.
 ///
 /// The bound resources are each `instance` of the admitted hosts object `hosts`, each volume of the
 /// campaign's `blocks` and each volume of its truthy `calibration`'s phases. A null
@@ -171,7 +173,8 @@ pub fn authority_gaps(
 /// cells lack; a cell key whose [`identity_values`] are empty or whose `class`, `field` or `stratum`
 /// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object or whose `verdict`
 /// is none of [`VERDICT_NAMES`]; and a key's `campaign` unequal to the receipt's, null where the
-/// receipt holds none.
+/// receipt holds none. [`parse()`] refuses a receipt nested past [`crate::json::MAX_DEPTH`] levels
+/// or holding an integer of more than 4,300 digits (`json::MAX_INTEGER_DIGITS`).
 ///
 /// # Errors
 ///

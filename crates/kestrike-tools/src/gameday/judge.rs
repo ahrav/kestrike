@@ -706,6 +706,9 @@ impl std::error::Error for Unfound {}
 /// otherwise `profile` holds the row, or null for a name the table lacks. Callers must pass an `entry`
 /// that [`gd2_entry`](super::gd2_entry) or [`check_gameday_catalog`](crate::readiness::check_gameday_catalog) admitted.
 ///
+/// The digest is the hexadecimal SHA-256 of the bytes of [`text_sorted`] of the object of those four
+/// members.
+///
 /// # Errors
 ///
 /// `package_digest` returns [`Unfound`] when a required member is missing or a value has an unexpected

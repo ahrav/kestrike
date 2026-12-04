@@ -2014,6 +2014,61 @@ fn a_failure_behind_the_first_listed_stop_leaves_the_live_ids_unnamed_and_the_en
 }
 
 #[test]
+fn a_reconciliation_that_fails_at_its_first_reading_leaves_the_fault_s_end_unconfirmed() {
+    let requested = Aws {
+        experiment_pages: Some(vec![page("", &[])]),
+        ..lost_start()
+    };
+    let unstarted = "the experiment did not start";
+    let rows = [
+        (
+            "an acknowledged experiment",
+            Aws::default(),
+            STOP,
+            None,
+            false,
+        ),
+        ("a requested start", requested, LIST, Some(unstarted), true),
+    ];
+    for (name, aws, reconciles_by, ran_failure, unlisted) in rows {
+        for fails in [true, false] {
+            let mut scene = Scene::new("clean-reading-failed", LATENCY);
+            let run = Run {
+                phase: Phase::Neither,
+                aws: aws.clone(),
+                ..Run::default()
+            };
+            let cleaned = scene.cleaned_with(run, |_, clock| {
+                if fails {
+                    clock.fail_behind(1);
+                }
+            });
+            settled(&cleaned);
+            let first = cleaned.during().first().map(String::as_str);
+            let status = cleaned.text("status");
+            if !fails {
+                assert_eq!(first, Some(reconciles_by), "{name}");
+                assert_eq!(cleaned.get("cleanup_failure"), None, "{name}");
+                assert_ne!(status, "CONTROLLER_LOST", "{name}");
+                assert_eq!(cleaned.unconfirmed(), unlisted, "{name}");
+                continue;
+            }
+            assert_eq!(first, Some(DELETE), "{name}: {:?}", cleaned.during());
+            let failure = cleaned.text("cleanup_failure");
+            assert!(failure.contains("[Errno 5]"), "{name}: {failure}");
+            let recorded = format!("cleanup failed: {failure}");
+            assert_eq!(
+                cleaned.text("first_failure"),
+                ran_failure.unwrap_or(&recorded),
+                "{name}"
+            );
+            assert_eq!(status, "CONTROLLER_LOST", "{name}");
+            assert!(cleaned.unconfirmed(), "{name}: {:?}", cleaned.section);
+        }
+    }
+}
+
+#[test]
 fn a_listing_that_names_the_start_s_id_again_under_another_tag_keeps_the_fault_s_end_unconfirmed() {
     let mut scene = Scene::new("clean-retagged", LATENCY);
     let cleaned = scene.cleaned(Run {
@@ -2064,6 +2119,39 @@ fn a_listing_that_names_the_start_s_id_again_under_another_tag_keeps_the_fault_s
         "the control arm: a start its one row binds, ended and restored, is confirmed: {:?}",
         cleaned.section
     );
+}
+
+#[test]
+fn the_later_of_two_rows_one_listing_gives_an_id_decides_whether_the_start_is_bound() {
+    let rows = [
+        ("the token's row last", ["own retagged", "own"], false),
+        ("another tag's row last", ["own", "own retagged"], true),
+    ];
+    for (name, listed, unconfirmed) in rows {
+        let mut scene = Scene::new("clean-row-order", LATENCY);
+        let cleaned = scene.cleaned(Run {
+            aws: Aws {
+                discovery_pages: Some(vec![page("", &listed)]),
+                experiment_pages: Some(vec![Page {
+                    own_status: "stopped",
+                    ..page("", &["own"])
+                }]),
+                ..lost_start()
+            },
+            ..Run::default()
+        });
+        settled(&cleaned);
+        assert_eq!(cleaned.before(LIST, STOP), 1, "{name}");
+        assert!(cleaned.get("start_unconfirmed").is_none(), "{name}");
+        assert_eq!(cleaned.stopped, ["EXP1"], "{name}");
+        assert_eq!(cleaned.restoration, Some(true), "{name}");
+        assert_eq!(
+            cleaned.unconfirmed(),
+            unconfirmed,
+            "{name}: {:?}",
+            cleaned.section
+        );
+    }
 }
 
 #[test]
@@ -2595,22 +2683,21 @@ fn a_hung_call_that_takes_exactly_its_limit_is_cut() {
     }
 }
 
+/// A start that hands out its case and a close of the case's log that fails leave the episode
+/// holding the case, with the close's error as the run's, and cleanup then ends that case. The row
+/// whose close succeeds is the control: the same run returns no error and holds its case.
 #[test]
 fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
     use kestrike_tools::fis_controller::Stopped;
 
-    use crate::fis_support::window::{passed, role, window};
-    let name = crate::case_id(
-        module_path!(),
-        "cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start",
-    );
-    if role().is_none() {
-        passed("shut", &window(&name, "shut", &[], &[]));
-        return;
-    }
-    for ignores in [false, true] {
+    for (fails, ignores) in [
+        (Some(libc::EBADF), false),
+        (Some(libc::EBADF), true),
+        (Some(libc::EIO), false),
+        (None, false),
+    ] {
         let mut scene = Scene::new("clean-shut-log", LATENCY);
-        scene.plane.starts.shuts = true;
+        scene.plane.starts.close_fails = fails;
         let lane = LanePlan::default();
         let closing = Closing {
             ignore_abandon: ignores,
@@ -2625,11 +2712,23 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
             },
             |episode, _| held = episode.case().is_some(),
         );
+        assert_eq!(
+            scene.plane.starts.closed, 1,
+            "the run closes the case's log once through the plane"
+        );
+        assert!(held, "the episode holds the started case behind the run");
+        if fails.is_none() {
+            assert!(
+                cleaned.ran.is_none(),
+                "a close that succeeds gives the run no error: {:?}",
+                cleaned.ran
+            );
+            continue;
+        }
         let Some(Stopped::Failed(Failure::System(error))) = &cleaned.ran else {
             panic!("the close's error is the run's: {:?}", cleaned.ran);
         };
-        assert_eq!(error.errno(), Some(libc::EBADF), "ignores {ignores}");
-        assert!(held, "the episode holds the started case behind the run");
+        assert_eq!(error.errno(), fails, "{fails:?}, ignores {ignores}");
         settled(&cleaned);
         assert_eq!(
             cleaned.waits,
