@@ -1653,6 +1653,10 @@ fn the_fault_of_the_directory_listed_first_is_returned_beside_the_tree_whose_one
     let (found, asked) = spied(&root, &root.join("a"), None);
     assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(faulted(found), own);
+    let listed_first = unnamed(&root.join("a/also.rs"));
+    let (found, asked) = spied(&root, &root.join("a"), None);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(faulted(found), listed_first);
 }
 
 #[test]
