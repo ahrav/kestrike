@@ -97,7 +97,9 @@ clean() {
   local status marked
   status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1
   marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1
-  test -z "$status$marked" || { printf 'clean: %s reads\n%s\n' "$1" "$status$marked" >&2; return 1; }
+  test -z "$status$marked" || {
+    { printf 'clean: %s reads\n' "$1"; printf '%s\n' ${status:+"$status"} ${marked:+"$marked"}; } >&2
+    return 1; }
   test "$(git -C "$1" rev-parse HEAD)" = "$head"
 }
 overlaid() {
@@ -220,7 +222,9 @@ clean() {
   local status marked
   status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1
   marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1
-  test -z "$status$marked" || { printf 'clean: %s reads\n%s\n' "$1" "$status$marked" >&2; return 1; }
+  test -z "$status$marked" || {
+    { printf 'clean: %s reads\n' "$1"; printf '%s\n' ${status:+"$status"} ${marked:+"$marked"}; } >&2
+    return 1; }
   test "$(git -C "$1" rev-parse HEAD)" = "$head"
 }
 reads() {
