@@ -259,7 +259,7 @@ fn judged(
 }
 
 /// `path` in the form of [`paths::pure_bytes`], the spelling by which an entry is opened.
-fn pure(path: &Path) -> PathBuf {
+pub(super) fn pure(path: &Path) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(
         path.as_os_str().as_bytes(),
     )))
@@ -267,7 +267,7 @@ fn pure(path: &Path) -> PathBuf {
 
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
 /// given; a failed close fails the read.
-fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
@@ -376,7 +376,7 @@ fn still_held(
 }
 
 /// Whether an entry name of the process table is one or more digits of Unicode 13.0.
-fn is_pid_name(name: &Text) -> bool {
+pub(super) fn is_pid_name(name: &Text) -> bool {
     isdigit(name.code_points()) && !name.code_points().any(python::is_later_digit)
 }
 
@@ -391,11 +391,37 @@ enum Group {
 }
 
 /// What the processes of the group `pgid` that are no zombie show: none, some without the process
-/// `pgid`, or the process `pgid` with its start time, field 22 of its `stat` record, which names one
-/// process for as long as this reader's PID view and boottime offset stand; a later entry of the same
-/// pid takes the place of an earlier one. A process that ends between the listing and its read is no
-/// member. The listing is read whole and its descriptor closed before the first record is opened.
+/// `pgid`, or the process `pgid` with its start time, which names one process for as long as this
+/// reader's PID view and boottime offset stand; a later entry of the same pid takes the place of an
+/// earlier one.
 fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
+    let census = group_census(proc, pgid)?;
+    let leader = census
+        .iter()
+        .rev()
+        .find(|(pid, _)| pid == pgid)
+        .map(|(_, started)| started.clone());
+    Ok(match (census.is_empty(), leader) {
+        (true, _) => Group::Empty,
+        (false, None) => Group::Leaderless,
+        (false, Some(started)) => Group::Led(started),
+    })
+}
+
+/// Each process of the group `pgid` that is no zombie, in the order of the listing, with its pid and its
+/// start time, field 22 of its `stat` record. A process that ends between the listing and its read is
+/// no member. `group_census` reads the entire listing and closes its descriptor before opening the
+/// first `stat` record.
+///
+/// # Errors
+///
+/// [`CustodyError::Processes`] for a listing that fails, [`CustodyError::Undecodable`] for a record
+/// that is no UTF-8, and [`CustodyError::Number`] for a group field, a start time or an entry name
+/// that reads as no integer.
+pub(super) fn group_census(
+    proc: &Path,
+    pgid: &Integer,
+) -> Result<Vec<(Integer, Integer)>, CustodyError> {
     let names: Vec<OsString> = fs::read_dir(proc)
         .and_then(|listing| {
             listing
@@ -403,8 +429,7 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
                 .collect()
         })
         .map_err(CustodyError::Processes)?;
-    let mut live = false;
-    let mut leader = None;
+    let mut census = Vec::new();
     for name in names {
         let text = Text::from_os(&name);
         if !is_pid_name(&text) {
@@ -419,17 +444,10 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
                 .to_str()
                 .and_then(|digits| python::decimal(digits).ok())
                 .ok_or_else(|| CustodyError::Number(text.clone()))?;
-            live = true;
-            if pid == *pgid {
-                leader = Some(started);
-            }
+            census.push((pid, started));
         }
     }
-    Ok(match (live, leader) {
-        (false, _) => Group::Empty,
-        (true, None) => Group::Leaderless,
-        (true, Some(started)) => Group::Led(started),
-    })
+    Ok(census)
 }
 
 /// The fields after the command of a `stat` record, split at Python's whitespace, or none when the
@@ -439,7 +457,7 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
 /// # Errors
 ///
 /// A record that is no UTF-8.
-fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
+pub(super) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
     let Ok(bytes) = read_closed(path) else {
         return Ok(None);
     };
@@ -449,11 +467,11 @@ fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
 
 /// Whether a state field is a substring of `ZX`: a zombie or a dead task, read as holding no memory. The
 /// leader of a thread group whose other threads still run reads `Z` too, and counts as ended.
-fn ended(state: &Text) -> bool {
+pub(super) fn ended(state: &Text) -> bool {
     state.to_str().is_some_and(|state| "ZX".contains(state))
 }
 
-fn number(field: &Text) -> Result<Integer, CustodyError> {
+pub(super) fn number(field: &Text) -> Result<Integer, CustodyError> {
     python::int(&Value::String(field.clone())).map_err(|_| CustodyError::Number(field.clone()))
 }
 

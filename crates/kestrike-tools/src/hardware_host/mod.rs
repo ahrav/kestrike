@@ -61,12 +61,14 @@
 mod clock;
 mod custody;
 mod launch;
+mod marker;
 mod observer;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe;
 mod reservation;
 mod start;
+mod stop;
 #[cfg(test)]
 #[path = "within_tests.rs"]
 mod within;
@@ -74,6 +76,10 @@ mod within;
 pub use clock::{Clocks, System};
 pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
+pub use marker::{
+    MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
+};
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
 pub use reservation::{Reservation, reserve_host};
+pub use stop::{Custody, Leader, Marked, StopError, group_alive, group_running, stopped};

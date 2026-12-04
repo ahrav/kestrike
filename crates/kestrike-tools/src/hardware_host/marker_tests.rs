@@ -1,0 +1,399 @@
+//! The cases read `stop_recorded.json`, whose first member names the commit, the interpreter's release
+//! and the recorder's command. The recorder writes `<custody>` for its custody directory and `<boot>`
+//! for the path of its boot identity; each case writes its own boot identity in a scratch directory.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::{
+    MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
+};
+use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+pub(crate) const BOOT: &str = "0123abcd-0000-4000-8000-00000000beef";
+
+pub(crate) fn recorded() -> Object {
+    match json::parse(include_str!("stop_recorded.json")).expect("the recorded file is JSON") {
+        Value::Object(document) => document,
+        other => panic!("the recorded file is an object, not {other:?}"),
+    }
+}
+
+pub(crate) fn rows(document: &Object, name: &str) -> Vec<Object> {
+    let Some(Value::Array(rows)) = document.get(name) else {
+        panic!("the recorded file holds {name}");
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("a row of {name} is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+pub(crate) fn text(row: &Object, name: &str) -> String {
+    match row.get(name) {
+        Some(Value::String(text)) => text.to_str().expect("a recorded text is UTF-8").to_owned(),
+        other => panic!("the row's {name} is a text, not {other:?}"),
+    }
+}
+
+pub(crate) fn boot(scratch: &Scratch) -> PathBuf {
+    let path = scratch.0.join("boot_id");
+    fs::write(&path, format!("{BOOT}\n")).expect("the boot identity is written");
+    path
+}
+
+/// `listing` maps entry names to UTF-8 file contents. It returns `None` if `fs::read_dir` fails.
+pub(crate) fn listing(directory: &Path) -> Option<BTreeMap<String, String>> {
+    let entries = fs::read_dir(directory).ok()?;
+    Some(
+        entries
+            .map(|entry| {
+                let entry = entry.expect("the directory lists");
+                let name = entry.file_name().to_str().expect("a UTF-8 name").to_owned();
+                let body = fs::read_to_string(entry.path()).expect("each entry reads as UTF-8");
+                (name, body)
+            })
+            .collect(),
+    )
+}
+
+/// `files` replaces `<custody>` with `custody` in each recorded file body and returns `None` for a null
+/// `files` field.
+pub(crate) fn files(row: &Object, custody: &str) -> Option<BTreeMap<String, String>> {
+    match row.get("files") {
+        Some(Value::Null) => None,
+        Some(Value::Object(files)) => Some(
+            files
+                .iter()
+                .map(|(name, body)| {
+                    let Value::String(body) = body else {
+                        panic!("a recorded file is a text");
+                    };
+                    let body = body.to_str().expect("UTF-8").replace("<custody>", custody);
+                    (name.to_str().expect("UTF-8").to_owned(), body)
+                })
+                .collect(),
+        ),
+        other => panic!("the row's files are an object or null, not {other:?}"),
+    }
+}
+
+fn record(row: &Object) -> Object {
+    match row.get("record") {
+        Some(Value::Object(record)) => record.clone(),
+        other => panic!("the row's record is an object, not {other:?}"),
+    }
+}
+
+#[test]
+fn every_recorded_marker_holds_the_script_s_bytes() {
+    let document = recorded();
+    let markers = rows(&document, "markers");
+    assert_eq!(
+        markers.len(),
+        6,
+        "the four names, a member boot and nested values"
+    );
+    for (at, row) in markers.iter().enumerate() {
+        let scratch = Scratch::new("marker-bytes");
+        let custody = scratch.0.join(format!("custody-{at}/deep"));
+        let name = text(row, "name");
+        write_custody_marker(&custody, &name, &record(row), &boot(&scratch))
+            .expect("the marker is written");
+        assert_eq!(listing(&custody), files(row, ""), "the marker {name}");
+    }
+}
+
+fn held(record: &[(&str, Value)]) -> Object {
+    let mut object = Object::new();
+    for (key, value) in record {
+        object.insert(*key, value.clone());
+    }
+    object
+}
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+fn number(value: u64) -> Value {
+    Value::Integer(Integer::from(value))
+}
+
+#[test]
+fn a_write_without_a_boot_identity_of_the_kernel_s_shape_is_refused_and_makes_nothing() {
+    let document = recorded();
+    let refused = rows(&document, "refused");
+    assert_eq!(refused.len(), 3);
+    for row in refused {
+        let scratch = Scratch::new("marker-refused");
+        let path = scratch.0.join("boot_id");
+        match text(&row, "boot").as_str() {
+            "absent" => {}
+            "malformed" => fs::write(&path, "not-a-boot-id\n").expect("written"),
+            "upper" => fs::write(&path, format!("{}\n", BOOT.to_uppercase())).expect("written"),
+            other => panic!("no recorded state {other}"),
+        }
+        let custody = scratch.0.join("custody");
+        let record = held(&[("pgid", number(4343)), ("custody", string("held"))]);
+        let error = write_custody_marker(&custody, "4343", &record, &path)
+            .expect_err("the write is refused");
+        assert!(matches!(error, MarkerError::Boot(_)), "{error:?}");
+        let expected = text(&row, "error").replace("<boot>", path.to_str().expect("UTF-8"));
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(row.get("made"), Some(&Value::Bool(false)));
+        assert!(!custody.exists(), "no directory is made");
+    }
+}
+
+fn decoded(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hexadecimal"))
+        .collect()
+}
+
+#[test]
+fn every_recorded_dead_supervisor_leaves_the_script_s_files_and_line() {
+    let document = recorded();
+    let dead = rows(&document, "dead");
+    assert_eq!(
+        dead.len(),
+        13,
+        "ten sentinels, a failed write and two labels"
+    );
+    for row in dead {
+        let scratch = Scratch::new("marker-dead");
+        let custody = scratch.0.join("custody");
+        fs::create_dir(&custody).expect("the custody directory is made");
+        let supervisor = match row.get("supervisor") {
+            Some(Value::Integer(pid)) => pid.to_string().parse::<u32>().expect("a pid"),
+            other => panic!("the row's supervisor is an integer, not {other:?}"),
+        };
+        if let Some(Value::String(hex)) = row.get("content") {
+            let sentinel = custody.join(format!("starting-{supervisor}.json"));
+            fs::write(sentinel, decoded(hex.to_str().expect("UTF-8"))).expect("written");
+        }
+        let boot = match row.get("readable") {
+            Some(Value::Bool(true)) => boot(&scratch),
+            _ => scratch.0.join("no-boot"),
+        };
+        let line = mark_dead_supervisor(
+            &custody,
+            &Text::from(text(&row, "label").as_str()),
+            supervisor,
+            &Text::from(text(&row, "episode").as_str()),
+            &Text::from(text(&row, "custody").as_str()),
+            &boot,
+        );
+        let printed = text(&row, "printed")
+            .replace("<custody>", custody.to_str().expect("UTF-8"))
+            .replace("<boot>", boot.to_str().expect("UTF-8"));
+        let returned = line.map(|line| format!("{}\n", line.to_str().expect("UTF-8")));
+        let state = text(&row, "sentinel");
+        assert_eq!(returned.unwrap_or_default(), printed, "the line of {state}");
+        assert_eq!(listing(&custody), files(&row, ""), "the files of {state}");
+    }
+}
+
+#[test]
+fn the_sweep_s_marker_for_a_dead_supervisor_takes_over_its_sentinel() {
+    let scratch = Scratch::new("marker-takes-over");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    let sentinel = held(&[
+        ("pgid", Value::Null),
+        ("supervisor", number(4242)),
+        ("episode", string("e")),
+        ("profile", string("p")),
+        ("role", string("r")),
+        ("case", string("the::case")),
+        ("custody", string("unknown: the::case was starting")),
+    ]);
+    write_custody_marker(&custody, "starting-4242", &sentinel, &boot).expect("written");
+    let died = Text::from("unknown; its supervisor died by signal 9");
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    assert_eq!(
+        mark_dead_supervisor(&custody, &label, 4242, &episode, &died, &boot),
+        None
+    );
+    let names: Vec<String> = listing(&custody).expect("listed").into_keys().collect();
+    assert_eq!(names, ["supervisor-4242.json"]);
+    let marker = parsed(&custody.join("supervisor-4242.json"));
+    assert_eq!(marker.get("pgid"), Some(&Value::Null));
+    assert_eq!(marker.get("case"), Some(&string("the::case")));
+    let Some(Value::String(written)) = marker.get("custody") else {
+        panic!("the marker holds its custody");
+    };
+    assert!(written.contains(&Text::from("the::case was starting")));
+    assert_eq!(
+        mark_dead_supervisor(&custody, &label, 4343, &episode, &died, &boot),
+        None
+    );
+    assert_eq!(
+        parsed(&custody.join("supervisor-4343.json")).get("case"),
+        None
+    );
+}
+
+fn parsed(path: &Path) -> Object {
+    let text = fs::read_to_string(path).expect("the marker reads");
+    match json::parse(&text).expect("the marker is JSON") {
+        Value::Object(marker) => marker,
+        other => panic!("the marker is an object, not {other:?}"),
+    }
+}
+
+#[test]
+fn an_unreadable_boot_identity_holds_every_marker_and_writes_none() {
+    let scratch = Scratch::new("marker-unreadable-boot");
+    let custody = scratch.0.join("custody");
+    let record = held(&[
+        ("pgid", number(1 << 22)),
+        ("members", Value::Object(Object::new())),
+    ]);
+    write_custody_marker(&custody, "4194304", &record, &boot(&scratch)).expect("written");
+    fs::write(custody.join("unbooted.json"), r#"{"pgid": null}"#).expect("written");
+    let before = listing(&custody);
+    let unreadable = scratch.0.join("no-such-boot-id");
+    let refused = write_custody_marker(&custody, "4343", &record, &unreadable)
+        .expect_err("no identity, no marker");
+    assert!(refused.to_string().contains("boot identity"), "{refused}");
+    assert_eq!(listing(&custody), before);
+    let names: Vec<String> = before.expect("listed").into_keys().collect();
+    assert_eq!(names, ["4194304.json", "unbooted.json"]);
+}
+
+#[test]
+fn a_malformed_current_boot_identity_holds_every_marker_and_writes_none() {
+    let scratch = Scratch::new("marker-malformed-boot");
+    let custody = scratch.0.join("custody");
+    let record = held(&[
+        ("pgid", number(1 << 22)),
+        ("members", Value::Object(Object::new())),
+    ]);
+    write_custody_marker(&custody, "4194304", &record, &boot(&scratch)).expect("written");
+    let malformed = scratch.0.join("boot-id");
+    fs::write(&malformed, "not-a-boot-id\n").expect("written");
+    assert!(write_custody_marker(&custody, "4343", &record, &malformed).is_err());
+    let names: Vec<String> = listing(&custody).expect("listed").into_keys().collect();
+    assert_eq!(names, ["4194304.json"]);
+}
+
+fn fifo(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call, and `mkfifo` reads it alone.
+    assert_eq!(
+        unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+        0,
+        "the FIFO is made"
+    );
+}
+
+#[test]
+fn a_marker_name_that_holds_no_regular_file_is_refused_and_left_as_it_stands() {
+    let scratch = Scratch::new("marker-irregular");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("made");
+    let target = scratch.0.join("target");
+    fs::write(&target, "kept\n").expect("written");
+    symlink(&target, custody.join("link.json")).expect("linked");
+    symlink(scratch.0.join("nowhere"), custody.join("dangling.json")).expect("linked");
+    fs::create_dir(custody.join("directory.json")).expect("made");
+    fifo(&custody.join("fifo.json"));
+    fs::write(custody.join("regular.json"), "a longer earlier text\n").expect("written");
+    let record = held(&[("pgid", Value::Null)]);
+    for name in ["link", "dangling", "directory", "fifo"] {
+        let path = custody.join(format!("{name}.json"));
+        let error = write_custody_marker(&custody, name, &record, &boot).expect_err(name);
+        assert!(
+            matches!(error, MarkerError::Irregular(_)),
+            "{name}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{} is no regular file, so no custody marker is written there",
+                path.display()
+            )
+        );
+    }
+    assert_eq!(fs::read_to_string(&target).expect("read"), "kept\n");
+    assert!(
+        !scratch.0.join("nowhere").exists(),
+        "the dangling link's target stays absent"
+    );
+    assert!(
+        fs::symlink_metadata(custody.join("link.json"))
+            .expect("stands")
+            .is_symlink()
+    );
+    write_custody_marker(&custody, "regular", &record, &boot).expect("a regular file is rewritten");
+    assert_eq!(
+        fs::read_to_string(custody.join("regular.json")).expect("read"),
+        format!("{{\"boot\": \"{BOOT}\", \"pgid\": null}}\n")
+    );
+}
+
+#[test]
+fn a_sentinel_that_is_no_regular_file_names_no_case_and_its_name_is_removed() {
+    let scratch = Scratch::new("marker-sentinel-link");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("made");
+    let target = scratch.0.join("sentinel");
+    fs::write(&target, r#"{"case": "linked::case"}"#).expect("written");
+    symlink(&target, custody.join("starting-1.json")).expect("linked");
+    fifo(&custody.join("starting-2.json"));
+    fs::copy(&target, custody.join("starting-3.json")).expect("copied");
+    let (label, episode, died) = (Text::from("p/r"), Text::from("e"), Text::from("c"));
+    for (supervisor, case) in [(1, None), (2, None), (3, Some(string("linked::case")))] {
+        assert_eq!(
+            mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot),
+            None
+        );
+        let marker = parsed(&custody.join(format!("supervisor-{supervisor}.json")));
+        assert_eq!(marker.get("case").cloned(), case, "supervisor {supervisor}");
+        assert!(!custody.join(format!("starting-{supervisor}.json")).exists());
+    }
+    assert!(target.exists(), "the link's target stays");
+}
+
+#[test]
+fn an_unmark_removes_its_marker_alone_and_passes_over_a_failed_removal() {
+    let scratch = Scratch::new("marker-unmark");
+    let custody = scratch.0.join("custody");
+    fs::create_dir(&custody).expect("made");
+    for name in [
+        "4242.json",
+        "4343.json",
+        "starting-7.json",
+        "starting-8.json",
+    ] {
+        fs::write(custody.join(name), "{}").expect("written");
+    }
+    fs::create_dir(custody.join("9.json")).expect("made");
+    unmark_custody(&custody, 4242);
+    unmark_sentinel(&custody, "starting-7");
+    unmark_custody(&custody, 5555);
+    unmark_sentinel(&custody, "starting-5555");
+    unmark_custody(&custody, 9);
+    unmark_custody(&scratch.0.join("absent"), 4343);
+    let names: Vec<String> = fs::read_dir(&custody)
+        .expect("listed")
+        .map(|entry| {
+            entry
+                .expect("listed")
+                .file_name()
+                .into_string()
+                .expect("UTF-8")
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(names, ["4343.json", "9.json", "starting-8.json"]);
+}
