@@ -4,6 +4,7 @@
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
 
 use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
+use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
 use crate::storage::store::StoreError;
@@ -27,6 +28,7 @@ pub struct RecoveryStatus {
     last: Option<Attempt>,
     /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
     fell_back: Option<(FellBack, bool)>,
+    dropped: Option<Target>,
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
@@ -55,6 +57,7 @@ impl RecoveryStatus {
         attempts: 0,
         last: None,
         fell_back: None,
+        dropped: None,
     };
 
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
@@ -62,6 +65,7 @@ impl RecoveryStatus {
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
         if self.fell_back.is_some_and(|(_, reached)| reached) {
             self.fell_back = None;
+            self.dropped = None;
         }
         self.attempts = self.attempts.saturating_add(1);
         self.last = Some(Attempt {
@@ -122,12 +126,21 @@ impl RecoveryStatus {
 
     /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
     /// that reports the record.
-    pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause) {
+    pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
         self.fell_back = Some((FellBack { refusal, cause }, false));
+        self.dropped = Some(dropped);
     }
 
     pub fn fallen_back(&self) -> Option<FellBack> {
         self.fell_back.map(|(fell_back, _)| fell_back)
+    }
+
+    pub fn fallen_back_behind(&self, attach: Target) -> Option<FellBack> {
+        let behind = self.dropped.is_some_and(|dropped| {
+            (dropped.generation, dropped.owner) == (attach.generation, attach.owner)
+                && dropped.attempts < attach.attempts
+        });
+        self.fallen_back().filter(|_| behind)
     }
 
     pub fn acknowledge(&mut self, reported: FellBack) {

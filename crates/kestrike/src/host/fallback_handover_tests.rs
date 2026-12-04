@@ -302,14 +302,37 @@ fn cold_entry(
     ),
     status: RecoveryStatus,
 ) -> crate::failover::report::VolumeEntry {
-    let store = world.0;
     let dropped = status.fallen_back().expect("a cold-fallback record");
+    let (entry, installed) = live_entry(world, status);
+    assert_eq!(installed, 0, "the incarnation opens cold");
+    let carried = (entry.metadata, entry.load_refusal, entry.load_cause);
+    let open = Some(crate::failover::report::Metadata::Open);
+    assert_eq!(carried, (open, Some(dropped.refusal), Some(dropped.cause)));
+    assert!(!entry.held_load(), "the cold tenure is no held load");
+    let encoded = entry.encode().expect("the entry encodes");
+    let decoded = crate::failover::report::VolumeEntry::decode(&encoded);
+    assert_eq!(decoded, Ok(entry));
+    entry
+}
+
+/// The entry of the incarnation that reaches `Live` over `world` under the recovery status `status`, with the
+/// count of entries its warm load installed.
+fn live_entry(
+    world: (
+        &crate::storage::store::sim::Shared,
+        &crate::storage::gate_fixture::Control,
+        &crate::storage::device::sim::Media,
+    ),
+    status: RecoveryStatus,
+) -> (crate::failover::report::VolumeEntry, u64) {
+    let store = world.0;
     let entry = incarnation(world, |brought, _, _| {
         let Ok(owner) = brought else {
-            panic!("the cold incarnation ended short of Live");
+            panic!("the incarnation ended short of Live");
         };
         let opened = (owner.readiness(), owner.volume_metadata_outcome());
         assert_eq!(opened, (Readiness::Live, MetadataOutcome::Open));
+        let installed = owner.recovery_report().warm.installed;
         let mut reads = client(store);
         let key = crate::storage::store::Key::Shard(shard_now(store).shard);
         let shard = reads.read::<ShardRecord>(key).expect("the shard record");
@@ -320,17 +343,81 @@ fn cold_entry(
             recovery: Some(status),
             ..Observed::UNAVAILABLE
         };
-        owner.report_entry(2_000, &observed)
+        (owner.report_entry(2_000, &observed), installed)
     });
-    let entry = entry.expect("the cold owner's entry");
-    let carried = (entry.metadata, entry.load_refusal, entry.load_cause);
-    let open = Some(crate::failover::report::Metadata::Open);
-    assert_eq!(carried, (open, Some(dropped.refusal), Some(dropped.cause)));
-    assert!(!entry.held_load(), "the cold tenure is no held load");
-    let encoded = entry.encode().expect("the entry encodes");
-    let decoded = crate::failover::report::VolumeEntry::decode(&encoded);
-    assert_eq!(decoded, Ok(entry));
-    entry
+    (entry.0.expect("the live owner's entry"), entry.1)
+}
+
+/// The cold-fallback record belongs to the attach that opened cold behind the drop. An incarnation of the dropping
+/// host that loads a checkpoint warm under a status that still holds the record, as behind another tenure's new
+/// capture, reports no refusal and no cause, and `load-refused` stays quiet; so does a cold open under a record
+/// of another generation, of another owner, or of a tenure at or above its own `E`.
+#[test]
+fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_drop() {
+    use crate::failover::report::Metadata;
+    use crate::failover::retire::Target;
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media) = warm_volume();
+    let world = (&store, &registry, &media);
+    let earlier = Target::of(&shard_now(&store));
+    let mut status = no_attempt();
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    status.fell_back(DROPPED.refusal, DROPPED.cause, earlier);
+    status.start(RecoveryKind::Restart, 1_000);
+    status.complete();
+    let (entry, installed) = live_entry(world, status);
+    assert!(installed > 0, "the incarnation loads the checkpoint warm");
+    assert_eq!(
+        (entry.metadata, entry.load_refusal, entry.load_cause),
+        (Some(Metadata::Open), None, None),
+        "a warm open reports no cold-fallback record"
+    );
+    assert_eq!(entry.fell_back(), None);
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 0);
+
+    let (store, media, _) = warm_volume_with(true);
+    let world = (&store, &registry, &media);
+    let mut status = no_attempt();
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    let fallen = incarnation(world, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        fall_back(&gate, unbrought, &mut client(&store), &mut status)
+    });
+    assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    let dropped = Target::of(&shard_now(&store));
+    let elsewhere = [
+        Target {
+            generation: crate::net::ownership::ShardGeneration::new(dropped.generation.get() + 1)
+                .expect("a generation"),
+            ..dropped
+        },
+        Target {
+            owner: crate::failover::takeover::tests::c_host(),
+            ..dropped
+        },
+        Target {
+            attempts: dropped.attempts + 10,
+            ..dropped
+        },
+    ];
+    for other in elsewhere {
+        let mut unbound = no_attempt();
+        unbound.fell_back(DROPPED.refusal, DROPPED.cause, other);
+        let (entry, installed) = live_entry(world, unbound);
+        assert_eq!(installed, 0, "{other:?}: the incarnation opens cold");
+        assert_eq!(
+            (entry.load_refusal, entry.load_cause),
+            (None, None),
+            "{other:?}: a cold open that is not behind the record's drop"
+        );
+    }
+    let entry = cold_entry(world, status);
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

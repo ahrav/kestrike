@@ -500,6 +500,7 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
         attempts: u32::MAX,
         last: None,
         fell_back: None,
+        dropped: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -990,7 +991,8 @@ fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an
     let mut status = RecoveryStatus::NO_ATTEMPT;
     status.start(RecoveryKind::Restart, 0);
     status.complete();
-    status.fell_back(dropped.refusal, dropped.cause);
+    let tenure = crate::failover::retire::Target::of(&crate::storage::store_tests::record());
+    status.fell_back(dropped.refusal, dropped.cause, tenure);
     assert_eq!(status.fallen_back(), Some(dropped));
     status.start(RecoveryKind::Restart, 10);
     status.refuse(RecoveryRefusal {

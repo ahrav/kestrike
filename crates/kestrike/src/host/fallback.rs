@@ -283,7 +283,7 @@ where
                 let refused = owner.refused_load();
                 let cause = owner.recovery_report().warm.cause;
                 if let Some((load, cause)) = refused.zip(cause) {
-                    recovery.fell_back(load.refusal, cause);
+                    recovery.fell_back(load.refusal, cause, target);
                 }
             }
             match dropped {
