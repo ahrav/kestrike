@@ -2,7 +2,7 @@ use super::gate::{admitted_pairs, solo, tick};
 use super::*;
 use crate::net::ownership::ShardGeneration;
 
-fn handoff(world: &World, at: u32, id: u8) -> Command {
+pub(super) fn handoff(world: &World, at: u32, id: u8) -> Command {
     let record = &world.records[&shard(at)];
     Command::Handoff {
         id: operation(id),
@@ -12,7 +12,7 @@ fn handoff(world: &World, at: u32, id: u8) -> Command {
     }
 }
 
-fn gate_with(hosts: u32, handoffs: u32) -> Gate {
+pub(super) fn gate_with(hosts: u32, handoffs: u32) -> Gate {
     let mut gate = Gate::new(Bounds::new(hosts, handoffs, 10, 10_000, 5_000, 100, 0).unwrap());
     gate.rebuild([], 0).unwrap();
     gate
@@ -1837,7 +1837,7 @@ fn a_replayed_rebuild_of_a_row_whose_stamp_was_read_as_now_repeats_it() {
     assert_eq!(restarted.unreleased().count(), 1);
 }
 
-fn logged(world: &World, id: u8, at: u32) -> Action {
+pub(super) fn logged(world: &World, id: u8, at: u32) -> Action {
     let record = &world.records[&shard(at)];
     Action {
         id: operation(id),
