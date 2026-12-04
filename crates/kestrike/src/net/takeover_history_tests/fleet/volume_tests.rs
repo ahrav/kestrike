@@ -924,6 +924,27 @@ fn a_shard_id_that_names_no_row_fails_the_rule_that_reads_the_row() {
         let unserved = [(true, hosts::HANDED_OFF), (false, hosts::TARGET_SERVED)];
         assert_eq!(hosts::handed_off(&unplaced), unserved, "shard {id}");
     }
+    let ended = passing(&Config::handoff_ended(1));
+    let recovered = [
+        (true, hosts::HANDED_OFF),
+        (true, hosts::TARGET_PARKED),
+        (true, hosts::FRESH_DESIGNATED),
+        (true, hosts::DESIGNATED_RECOVERED),
+    ];
+    assert_eq!(hosts::handed_off(&ended), recovered);
+    for id in [0, ended.shards.len() as u32 + 1] {
+        let mut unplaced = ended.clone();
+        for handed in &mut unplaced.hosts.handoffs {
+            handed.shard = id;
+        }
+        let unrecovered = [
+            (true, hosts::HANDED_OFF),
+            (false, hosts::TARGET_PARKED),
+            (false, hosts::FRESH_DESIGNATED),
+            (false, hosts::DESIGNATED_RECOVERED),
+        ];
+        assert_eq!(hosts::handed_off(&unplaced), unrecovered, "shard {id}");
+    }
 }
 
 /// The volume counts that F2 judges excuse the lost shard alone. With s3's volume marked lost, a receipt and a
