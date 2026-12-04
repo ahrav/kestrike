@@ -60,8 +60,9 @@ store holds a format-4 shard record only after another build has written one.
 The recovery block's read range holds the root versions a build's decoders read (the same table). A build of this
 revision declares reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone: its attach writes
 the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and outside
-the crate's test build it attaches no device of those kinds. The gate admits a rollback from a build that declares
-writes of `0x8005` to it. That decision shows no attach: each `nvme` or `hdd` device the other build attached
+the crate's test build it attaches no device of those kinds. The gate admits a rollback to it from a build that
+reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision
+shows no attach: each `nvme` or `hdd` device the other build attached
 is refused under this one ahead of any root read, with its roots unwritten, until an artifact that attaches its
 kind runs. The gate also admits an artifact whose declared recovery block read range leaves `0x8005` out once
 every reported build's writes lie inside that range, as the writes of a build of this revision lie inside every
@@ -138,8 +139,9 @@ generations only rise across it.
   either direction: the gate will refuse; the procedure ends here with the current artifact in place. A wave in
   flight goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that refusal.
-  An earlier artifact that reads recovery block version `0x8005` passes this step for that family whatever kinds it
-  attaches. Where it attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
+  An earlier artifact whose declared read range holds recovery block version `0x8005` passes the second list's
+  stop whatever kinds it attaches; the comparison of that family must still pass in both directions. Where it
+  attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
   build, record each such device a present build attached: it stays refused under the earlier artifact, with its
   roots unwritten (What the code does), and serves again only under an artifact that attaches its kind.
   An earlier artifact that reads volume format 4 and names no shard passes this step. Where a shard's row of
