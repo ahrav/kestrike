@@ -843,6 +843,25 @@ every figure of spend.
   `contract-change-2947` states the refusal that left, and
   `a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm`
   holds the report it admits.
+- 2026-12-04 05:13. `took_over` reads a wave restart's own host as it reads
+  a transfer's target, and a restart's reading is the recovery kind
+  `takeover` on a record above the admitted attempt count. Reason: a
+  restart's record names its own host before and after, so a takeover of the
+  shard by its standby and back that no tick read shows no owner change, and
+  the gate released the restart. Three choices were weighed. The count bound
+  is written for the restart's reading alone: a transfer's record names its
+  target only above the admitted count, so the bound would change no
+  reachable grade of a transfer, and leaving it out keeps the transfer's
+  predicate as it was on every input. The bound is the admitted count and
+  not one above it: no chain of legal writes puts a takeover by the
+  restart's host on the count its own bump ends on, and a host that reports
+  one there ran no restart of the gate's, so the gate halts there too. The
+  reading stands ahead of the floor in `grade`, and a restart's floor
+  compares the two counts without a checked addition: of the forms measured
+  on the gate's ticks this one adds no instruction to the tick that reads a
+  restart's evidence, where the reading behind the floor added four. The
+  cost that stays: every grade of a restart's entry reads the recovery kind
+  once.
 - 2026-12-04 05:32. `parse_first` of `failover::restart` takes its parameters
   as the own pair, the Report, the limits, the bounds and the rows. Reason:
   the library exports the function for the instances of `Restart::run`, and
