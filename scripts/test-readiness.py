@@ -6500,7 +6500,8 @@ class Runbooks(unittest.TestCase):
                      "self.unheld(shard, attached.volume)?;",
                      "nameable(spare.value(), after.shard)?; let active = self .client "
                      ".read::<VolumeRecord>(Key::Volume(read.value().active))?; nameable(active.value(), "
-                     "after.shard)?; let activated = VolumeRecord {",
+                     "after.shard)?; let shard = Some(after.shard); let mut activated = spare.value().clone(); "
+                     "activated.shard = shard; self.client.replace(&spare, activated)?;",
                      "fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> { match "
                      "held.shard { Some(named) if named != shard => Err(ReconcileError::ForeignVolume), Some(_) | "
                      "None => Ok(()), } }"):

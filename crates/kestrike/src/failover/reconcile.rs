@@ -1787,17 +1787,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
-        let activated = VolumeRecord {
-            shard: Some(after.shard),
-            ..spare.value().clone()
-        };
+        let shard = Some(after.shard);
+        let mut activated = spare.value().clone();
+        activated.shard = shard;
         self.client.replace(&spare, activated)?;
-        let displaced = VolumeRecord {
-            state: active.value().state.max(VolumeState::Active),
-            shard: Some(after.shard),
-            ..active.value().clone()
-        };
-        if displaced != *active.value() {
+        if active.value().state < VolumeState::Active || active.value().shard != shard {
+            let mut displaced = active.value().clone();
+            displaced.state = displaced.state.max(VolumeState::Active);
+            displaced.shard = shard;
             self.client.replace(&active, displaced)?;
         }
         let receipt = self.unheld(after.shard, after.active)?;
