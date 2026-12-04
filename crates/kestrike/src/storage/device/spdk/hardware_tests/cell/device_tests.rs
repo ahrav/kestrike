@@ -1518,3 +1518,23 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
 }
+
+#[test]
+fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_of_its_poll() {
+    let latch = "Some(format!(\"{failure:?}\"));\n            let _ = volume.close();\n        }\n";
+    let rigs = [
+        (
+            include_str!("device.rs"),
+            "        let _ = volume.poll_storage(0, out);\n",
+        ),
+        (
+            include_str!("sim.rs"),
+            "        step(\n            volume,\n",
+        ),
+    ];
+    for (source, poll) in rigs {
+        let arm = format!("{latch}{poll}");
+        assert_eq!(source.matches(&arm).count(), 1, "{poll}");
+        assert_eq!(source.matches("volume.close()").count(), 1, "{poll}");
+    }
+}

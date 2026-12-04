@@ -748,3 +748,190 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
         }
     }
 }
+
+type Device = std::rc::Rc<std::cell::RefCell<Option<SimControl>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stepped {
+    readiness: crate::storage::Readiness,
+    writes: usize,
+    outstanding: usize,
+}
+
+struct Served {
+    served: Result<OwnerFile, Cut>,
+    /// `steps` records the device and volume state after each rig step's poll.
+    steps: Vec<Stepped>,
+    /// `armed` is the length of `steps` at the first turn that starts with the fill's writes outstanding.
+    armed: usize,
+    reply: String,
+    attached: bool,
+    /// `clock` records `serve`'s clock-read counts at the start of the turn identified by `armed` and when `serve`
+    /// returns.
+    clock: (u32, u32),
+}
+
+/// When `fail` is true, the first turn that starts with the fill's writes outstanding makes the shard record
+/// undecodable and advances the clock by `READ_DUE_US`.
+fn served_under_a_fill(fail: bool) -> Served {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use std::io::{Read, Write};
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let state = setup.state.clone();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let device = Device::default();
+    let watched = std::rc::Rc::clone(&device);
+    rig.watch = Some(Box::new(move |control| {
+        if let Some(control) = control {
+            *watched.borrow_mut() = Some(control.clone());
+        }
+    }));
+    let time = Time::default();
+    let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (clock, seen) = (std::rc::Rc::clone(&time), std::rc::Rc::clone(&steps));
+    let stepped = std::rc::Rc::clone(&device);
+    rig.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
+        held(volume, &clock);
+        let control = stepped.borrow().clone().expect("an attached device");
+        seen.borrow_mut().push(Stepped {
+            readiness: volume.readiness(),
+            writes: control.accepted(Operation::Write),
+            outstanding: control.outstanding(),
+        });
+    }));
+    let storages = Storages::default();
+    let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let line = super::super::channel::request_line(7, "made-run-1", 1, request(Op::Fill, 1));
+    let socket = scratch.path().join(super::super::channel::SOCKET);
+    let (mut client, mut armed, mut turns) = (None, None, 0);
+    let readings = std::cell::Cell::new(0);
+    let requested = || {
+        let control = device.borrow().clone().expect("an attached device");
+        let writes = control.accepted(Operation::Write);
+        if client.is_none() {
+            let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+            stream.write_all(line.as_bytes()).unwrap();
+            client = Some((stream, writes));
+        }
+        let sent = client.as_ref().map_or(0, |(_, sent)| *sent);
+        if armed.is_none() && control.outstanding() > 0 && writes > sent {
+            armed = Some((steps.borrow().len(), readings.get()));
+            if fail {
+                plant_undecodable_shard(&state);
+                time.set(time.get() + READ_DUE_US);
+            }
+        }
+        turns += usize::from(armed.is_some());
+        turns > 64
+    };
+    let served = super::super::exercise::serve(
+        &mut rig,
+        scratch.path(),
+        (&shape(), 7),
+        ("made-run-1", 1),
+        tenure,
+        requested,
+        (
+            || {
+                readings.set(readings.get() + 1);
+                Some(0)
+            },
+            || true,
+            60,
+        ),
+    );
+    let (mut stream, _) = client.expect("the request was sent");
+    let wait = std::time::Duration::from_secs(5);
+    stream.set_read_timeout(Some(wait)).unwrap();
+    let mut reply = String::new();
+    stream
+        .read_to_string(&mut reply)
+        .expect("the owner's end of the stream closed");
+    let (armed, read) =
+        armed.expect("premise: the fill's writes were outstanding at a turn's start");
+    Served {
+        served,
+        steps: steps.borrow().clone(),
+        armed,
+        reply,
+        attached: rig.attached(),
+        clock: (read, readings.get()),
+    }
+}
+
+#[test]
+fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_settles_nothing() {
+    use crate::failover::records::CodecError;
+    use crate::storage::Readiness;
+    use crate::storage::store::StoreError;
+    let whole = served_under_a_fill(false);
+    let at = whole.armed;
+    assert!(
+        whole.served.is_ok(),
+        "premise: a run with no failure stops clean"
+    );
+    assert_eq!(
+        whole.steps.len(),
+        77,
+        "a run with no failure steps the rig as often as it did, its open included"
+    );
+    assert!(
+        whole.steps[at + 1].writes > whole.steps[at].writes,
+        "premise: with no failure the turn of step {at} submits the fill's next writes: {:?}",
+        &whole.steps[at..at + 2]
+    );
+    assert!(
+        whole.reply.contains("\"acked\""),
+        "premise: with no failure the fill is answered: {}",
+        whole.reply
+    );
+
+    let cut = served_under_a_fill(true);
+    assert_eq!(
+        cut.armed, at,
+        "both runs reach the fill's first writes alike"
+    );
+    let refusal = crate::soak::SoakFailure::Records {
+        class: crate::failover::report::StoreClass::Codec,
+        error: StoreError::Codec(CodecError::Length),
+    };
+    let served = cut.served.expect_err("the read failure gave a clean stop");
+    assert_eq!(served.what, format!("read-step {refusal:?}"));
+    assert!(!served.unproven, "the stop quiesced the device");
+    assert!(!cut.attached, "the driver is stopped");
+    let (ahead, failing) = (cut.steps[at - 1], cut.steps[at]);
+    assert_eq!(ahead.readiness, Readiness::Live, "premise: {ahead:?}");
+    assert_eq!(
+        failing.readiness,
+        Readiness::Closed,
+        "the failing step closed admission: {failing:?}"
+    );
+    assert_eq!(
+        failing.writes, whole.steps[at].writes,
+        "premise: the writes submitted ahead of the failing step: {failing:?}"
+    );
+    for (step, seen) in cut.steps.iter().enumerate().skip(at) {
+        assert_eq!(
+            seen.writes, failing.writes,
+            "step {step} behind the failure submitted a write: {seen:?}"
+        );
+    }
+    let last = cut.steps.last().unwrap();
+    assert_eq!(
+        last.outstanding, 0,
+        "the writes submitted ahead of the failure came back: {last:?}"
+    );
+    assert_eq!(
+        cut.reply, "",
+        "the turn behind the failure settled the fill"
+    );
+    assert_eq!(
+        cut.clock.1 - cut.clock.0,
+        1,
+        "the failing turn read the clock, which a turn reads ahead of its settlement"
+    );
+}

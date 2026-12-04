@@ -171,6 +171,7 @@ impl<'a> Rig<'a> for Sim<'a> {
             && let Err(failure) = super::binding::read_step(volume, records)
         {
             reach.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
         }
         step(
             volume,

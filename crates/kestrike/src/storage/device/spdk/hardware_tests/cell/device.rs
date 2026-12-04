@@ -472,6 +472,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
         {
             noted("read-step", &failure);
             self.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
         }
         let _ = volume.poll_storage(0, out);
     }
