@@ -1429,12 +1429,15 @@ pub(crate) struct HostLog {
     /// names and a process whose host the record names owner while another member holds the cell: the tick steps
     /// the standby's wait alone and ends the other's with no role read. Each entry holds the round since the hosts
     /// started, the shard, the host the record names owner and the standby's host. The `Debug` form leaves the list
-    /// out, so no report line and no digest reads it.
+    /// out, so no report line and no digest reads it. The list is meant to stay out: the host run's digest test holds
+    /// a report that lists a dropped target to the run's digest, and a report's equality, which a replay is compared
+    /// by, covers the list.
     pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
 }
 
 /// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
-/// field printed here is part of every run's digest.
+/// field printed here is part of every run's digest, and the host run's digest test edits each printed field in
+/// turn: a field this impl stops printing fails its case there.
 impl core::fmt::Debug for HostLog {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {

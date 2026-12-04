@@ -1196,12 +1196,6 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     assert!(plan.steps.is_empty());
 }
 
-/// An owner entry whose attach refused a volume another build formatted (`foreign-format`) requests the active
-/// volume's retirement while it carries a serving state other than `Withdrawn` or `Closed`: the shard reads
-/// `RetirementRequested` and the plan has no step, as for a flip request. The same label on an entry whose machine
-/// withdrew with no flip request, or closed, requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in
-/// `host::serve`), and so does the label on an entry with no serving state, which no serving machine stands behind.
-/// An entry of `unsupported`, a root whose version field was damaged, requests nothing.
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -1250,18 +1244,27 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
         Some(Blocker::RetirementRequested),
     );
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].record.reach = reach;
-        scene.shards[0].entries = vec![owner_entry(1, |entry| {
-            entry.metadata = Some(Metadata::ForeignFormat);
-            entry.serving = Some(State::Recovering);
-        })];
-        let state = state_of(&scene.plan(), 1);
-        assert_eq!(
-            state == retirement,
-            reach == Reach::Shared,
-            "{reach:?}: {state:?}"
-        );
+        for serving in [State::PreBoundary, State::Recovering, State::Serving] {
+            for flip in [false, true] {
+                let mut scene = Scene::standby_needs(1);
+                scene.shards[0].record.reach = reach;
+                scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                    entry.metadata = Some(Metadata::ForeignFormat);
+                    entry.serving = Some(serving);
+                    entry.flip = flip;
+                })];
+                let plan = scene.plan();
+                let state = state_of(&plan, 1);
+                assert_eq!(
+                    state == retirement,
+                    reach == Reach::Shared || flip,
+                    "{reach:?} {serving:?} flip {flip}: {state:?}"
+                );
+                if state == retirement {
+                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                }
+            }
+        }
     }
 }
 

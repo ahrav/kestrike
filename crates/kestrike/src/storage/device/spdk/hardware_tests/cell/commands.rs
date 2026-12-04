@@ -19,7 +19,7 @@ use super::measure::{
     clock_us, collides, custody_begun, custody_ended, handed_back, inside, mark_written, marked,
     placed, release, released_then, returned as returned_node, state_rule, tagged, unrecorded_read,
 };
-use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
+use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
@@ -58,6 +58,13 @@ fn usage(why: &str) -> i32 {
 fn failed(why: &str) -> i32 {
     eprintln!("cell: {why}");
     1
+}
+
+/// `told` lets its caller continue after a write or flush error of the error stream. Each diagnostic between an
+/// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
+fn told(line: std::fmt::Arguments<'_>) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "cell: {line}").and_then(|()| err.flush());
 }
 
 /// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
@@ -301,7 +308,7 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
     }
 }
 
-const LINKS: usize = 40;
+pub(crate) const LINKS: usize = 40;
 
 pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     use std::path::Component;
@@ -482,9 +489,9 @@ pub(crate) fn yielded(
         };
         match &kept {
             Ok((_, Stopped::Unproven(why) | Stopped::Unfinished(why))) => {
-                eprintln!("cell: {why}");
+                told(format_args!("{why}"));
             }
-            Err(refused) => eprintln!("cell: {}", refused.why()),
+            Err(refused) => told(format_args!("{}", refused.why())),
             Ok((_, Stopped::Clean)) => {}
         }
         if kept != marked {
@@ -780,7 +787,7 @@ pub(crate) fn published(
     if publish(dir, name, spare.as_bytes()).is_err()
         && let Err(kept) = state::remove(dir, name)
     {
-        eprintln!("cell: {name} stays: {:?}", kept.kind());
+        told(format_args!("{name} stays: {:?}", kept.kind()));
     }
     Err(error)
 }
@@ -797,7 +804,7 @@ pub(crate) fn open_published(
     match published(&base.state, &name, (&line, &spare), publish) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: the open record: {:?}", error.kind());
+            told(format_args!("the open record: {:?}", error.kind()));
             false
         }
     }
@@ -856,7 +863,8 @@ fn tenure(
         }
     };
     drop(lock);
-    let Some((mut lock, env)) = hand.attached(bound(dir, &binding, &boot), &binding) else {
+    let Some((mut lock, env)) = hand.attached(bound(dir, &binding, &boot, shape.cpus), &binding)
+    else {
         return false;
     };
     if let Err(refused) = still_last(dir, ordinal, &lock) {
@@ -920,7 +928,7 @@ fn tenure(
                 base.limit_s,
             ),
         )
-        .map_err(|cut| eprintln!("cell: {}", cut.what))
+        .map_err(|cut| told(format_args!("{}", cut.what)))
         .is_ok(),
         (Some(tenure), false) => {
             let _ = super::owner::stop(&mut rig, tenure);
@@ -952,20 +960,18 @@ thread_local! {
 
 pub(crate) fn admitted_workload(exercise: &Exercise) -> Result<Vec<u8>, String> {
     let path = exercise.workload.as_path();
-    let named = || {
-        let entry = std::fs::symlink_metadata(path).map_err(|_| Reader::name("WORKLOAD"))?;
-        Ok::<_, String>((entry.dev(), entry.ino()))
-    };
-    let checked = named()?;
-    outside_state(&exercise.base.state, &[("WORKLOAD", path)])?;
-    if named()? != checked {
-        return Err(Reader::name("WORKLOAD"));
-    }
+    let held = super::workload::admitted(&exercise.base.state, path)?;
     #[cfg(test)]
     if let Some(between) = CHECKED.take() {
         between();
     }
-    exercise.snapshot_of(|opened| (opened.dev(), opened.ino()) == checked)
+    let named = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
+    match (std::fs::symlink_metadata(path), held.metadata()) {
+        (Ok(standing), Ok(opened)) if named(&standing) == named(&opened) => {
+            super::workload::captured(&held)
+        }
+        _ => Err(Reader::name("WORKLOAD")),
+    }
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -981,10 +987,13 @@ pub(crate) fn owner_as(
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
-            let (_, shape) = exercise.shaped(&workload)?;
+            let (_, mut shape) = exercise.shaped(&workload)?;
             let serial = serial_held(&exercise.base.state, &exercise.base)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
+            let pair = cpus()?;
+            startable(&pair)?;
+            shape.cpus = Some(pair);
             Ok((ordinal, shape, (serial, sha256_of(&workload))))
         });
         match read {
@@ -1464,9 +1473,12 @@ pub(crate) fn announced(
     match readied(base, ordinal, workload_sha256) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: the ready record: {:?}", error.kind());
+            told(format_args!("the ready record: {:?}", error.kind()));
             if let Err(kept) = state::remove(&base.state, &ready_name(ordinal)) {
-                eprintln!("cell: the ready record's removal: {:?}", kept.kind());
+                told(format_args!(
+                    "the ready record's removal: {:?}",
+                    kept.kind()
+                ));
             }
             false
         }

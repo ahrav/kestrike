@@ -95,6 +95,8 @@ fn number(text: &str, high: u64, what: &str) -> Result<u64, Refusal> {
         .ok_or_else(|| misprinted(what, &Text::from(text).repr()))
 }
 
+/// `signed` accepts canonical decimal `i64` text with an explicit sign. Zero must be `+0`; `signed`
+/// refuses `-0`.
 fn signed(text: &str, what: &str) -> Result<i64, Refusal> {
     text.parse::<i64>()
         .ok()
@@ -143,6 +145,11 @@ fn matched<'a>(name: &str, line: &'a Line, shape: &regex::Regex) -> Result<Captu
 /// `affected_bytes` equals `unmeasured`. It then checks each number's range and spelling in the member
 /// order of [`Measurements::value`], nested members in their own order, so the checkpoint of the
 /// injection's line comes last.
+///
+/// A line shape failure quotes the offending detail with [`Text::repr`], which writes an unassigned
+/// code point verbatim, where the script escapes each code point unassigned in its interpreter's
+/// Unicode, which is 13.0 under Python 3.9. Before `measure` reads a checkpoint, the containing line
+/// has matched its shape.
 pub fn measure(injection: Injection, lines: &Lines) -> Result<Measurements, Refusal> {
     let retained = matched("retained", &lines.retained, &RETAINED)?;
     let residual = matched("residual", &lines.residual, &RESIDUAL)?;
@@ -256,17 +263,26 @@ fn object<'a>(members: impl IntoIterator<Item = (&'a str, Value)>) -> Object {
 }
 
 impl Measurements {
-    /// `value` returns the measurements as a decoded object of 23 members. A member the lines leave
-    /// unmeasured is `null`.
+    /// `value` returns the measurements as a decoded object of 23 members in this order: `served`,
+    /// `eligible`, `bytes`, `wrong`, `eligible_bytes`, `damaged_units`, `omitted`, `installed`,
+    /// `reserved`, `overlapping`, `unaffected_bytes`, `affected_bytes`, `covered_miss`,
+    /// `first_hit_us`, `session`, `checkpoint_session`, `authority`, `coverage`, `episode`, and the
+    /// four objects `residuals`, `retirement`, `persisted` and `injection`. `residuals` and
+    /// `retirement` hold their members in the residual line's order; `persisted` holds `checkpoint`,
+    /// `slot`, `session`, `capture`, `units`, `entries`, `installed` and `omitted`; `injection` holds
+    /// `cc` and `csts` for a controller disable or `signal` and `pid` for a kill, then `after`. A
+    /// member the lines leave unmeasured is `null`.
     #[must_use]
     pub fn value(&self) -> Value {
         let residuals = RESIDUALS.iter().copied().zip(self.residuals.map(residue));
         let retirement = RETIREMENT.iter().copied().zip(self.retirement.map(whole));
-        let observed = match self.observed {
-            Observed::Registers { cc, csts } => [("cc", whole(cc)), ("csts", whole(csts))],
-            Observed::Killed { signal, pid } => [("signal", whole(signal)), ("pid", whole(pid))],
-        };
         let after = ("after", Value::String(self.after.clone()));
+        let injection = match self.observed {
+            Observed::Registers { cc, csts } => [("cc", whole(cc)), ("csts", whole(csts)), after],
+            Observed::Killed { signal, pid } => {
+                [("signal", whole(signal)), ("pid", whole(pid)), after]
+            }
+        };
         Value::Object(object([
             ("served", whole(self.served)),
             ("eligible", whole(self.eligible)),
@@ -305,10 +321,7 @@ impl Measurements {
                     ("omitted", whole(self.persisted_omitted)),
                 ])),
             ),
-            (
-                "injection",
-                Value::Object(object(observed.into_iter().chain([after]))),
-            ),
+            ("injection", Value::Object(object(injection))),
         ]))
     }
 
