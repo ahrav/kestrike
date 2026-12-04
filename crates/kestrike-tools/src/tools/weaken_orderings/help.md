@@ -399,8 +399,8 @@ directory above it, up to the checkout's top, are read for a
 declaration inside inline modules; a path attribute found there is
 refused as a declaration from another crate source. For a module file
 that reading goes on until a bare declaration gives it a production
-standing, since a path attribute loads the file's own bare declarations
-from another directory than a bare declaration of the file does. A module file's
+standing, since a path attribute loads the bare declarations of a file
+not named `mod.rs` from another directory than a bare declaration of that file does. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
