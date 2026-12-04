@@ -604,6 +604,18 @@ every figure of spend.
   device command, so the start brings back no registration, while a standby's
   start that waits for the owner's pair drop waits for a write the owner
   withholds as long as the record names the host.
+- 2026-12-04 01:10. The status builder keeps the runs of ENROLLING-PAST in a
+  vector ascending by shard, and each tick's builder fills the list the last
+  tick replaced. Its sibling memories (`since`, `held`, `stale`) stay maps
+  that each tick builds anew. Reason: a zone whose shards enroll rebuilt the
+  map on every tick, which cost one allocation and the map's insert and drop
+  paths a tick; the reused vector allocates nothing once two ticks have run.
+  The siblings hold an entry only for a shard with an exception row or a
+  stale claim, which a settled zone does not have, so they keep the simpler
+  form. A cursor that follows the feed's order was measured and left out: on
+  a zone of eight shards with four enrolling it saved 24 instructions a tick
+  more, for a field and two branches more in the builder and a compare more
+  for each shard that holds no run.
 - 2026-12-04 03:30. The last drop of a `blotter` pool without `close`
   keeps its workers' handles in `net::unjoined` too, and a worker that
   reads its queue disconnected drains that list as it leaves. This
