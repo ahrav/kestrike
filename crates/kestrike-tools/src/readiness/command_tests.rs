@@ -706,7 +706,10 @@ fn a_stale_file_named_two_dashes_in_the_starting_directory_is_not_opened() {
 /// the four measurement records from the texts of the worksheet's `check_recorded.json`, whose frame,
 /// statistics, policy and worksheet the row's recorded acceptance record pins, and
 /// `verification/obligations.json` and `verification/quint/expected.json` from the checkout. The
-/// row's pinned files write `scripts/hardware-profiles.json` from the recorded pins.
+/// row's pinned files write `scripts/hardware-profiles.json` from the recorded pins. The row's
+/// acceptance record comes from `context_recorded.json`, so a recording of `check_recorded.json` over
+/// other frame, statistics, policy or worksheet texts makes the twin's acceptance check refuse the
+/// record's pins until `context_recorded.json` is recorded over the same texts.
 const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     MANIFEST,
     OBLIGATIONS,
