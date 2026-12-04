@@ -11,12 +11,19 @@ use crate::text::Text;
 /// The ends of a run in the order of their exits, from `Passed` at 0 to `Deadline` at 6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// The run qualified: [`crate::guest_binder::Record::judge`] found every condition of a pass.
     Passed,
+    /// The guest exited and the record misses a condition of a pass.
     Failed,
+    /// A step refused the run's inputs or a harness resource.
     Rejected,
+    /// The console closed with no ready line.
     Handshake,
+    /// The console closed with a ready line and no guest exit.
     Crashed,
+    /// A signal ended the run.
     Interrupted,
+    /// The guest outlived the run deadline.
     Deadline,
 }
 

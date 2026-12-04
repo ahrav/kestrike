@@ -1,7 +1,7 @@
 //! A guest binder run's console: [`console_entries`] finds each line's report and its [`Kind`],
 //! [`ordered`] checks the order of the binder's witnesses, and [`namespace_gaps`] checks the namespace
 //! witnesses against the ids [`namespace_ids`] reads from the inventory's parsed `qemu` entry and
-//! against their place behind `released`. [`check`] validates [`Args`] and starts `<qemu> --version`,
+//! against their place behind `released`. [`check`](fn@check) validates [`Args`] and starts `<qemu> --version`,
 //! and a [`Run`] hashes the inputs, makes its directory and its backing and writes `guest.json`.
 //!
 //! The console's readers compute each value from their arguments alone. They count characters as

@@ -99,6 +99,8 @@ pub fn guest_argv(args: &Args, backing: &Path) -> Vec<OsString> {
             args.accel.as_str()
         )),
         word("-cpu"),
+        // `max` passes the host's CPU features under KVM and every model feature under TCG, which
+        // gives the guest's userspace the x86-64-v2 instructions it is built for.
         word("max"),
         word("-device"),
         word("intel-iommu,intremap=on,caching-mode=on"),

@@ -18,7 +18,7 @@ use super::outcome::{Ended, RunFault, Stop};
 use crate::json::Integer;
 use crate::process::{self, Interrupt, Interrupted};
 use crate::python;
-use crate::text::{self, Text};
+use crate::text::{self, text};
 
 /// The version's capture ends its child by SIGKILL once this long has passed on the monotonic clock.
 pub const VERSION_LIMIT: Duration = Duration::from_secs(10);
@@ -38,11 +38,6 @@ impl Checked {
     /// The first line of the stripped standard output of `<qemu> --version`, or the empty text.
     pub fn version(&self) -> &str {
         &self.version
-    }
-
-    /// The backing's size in bytes, `backing_mib` shifted left by 20.
-    pub fn backing_bytes(&self) -> u64 {
-        self.backing_bytes
     }
 }
 
@@ -73,11 +68,9 @@ pub fn check(args: &Args) -> Result<Checked, Ended> {
     let initrd = readable("--initrd", &args.initrd)?;
     let program = fs::metadata(&args.qemu).is_ok_and(|status| status.is_file());
     if !program || !access(&args.qemu, libc::X_OK) {
-        return Err(Stop::rejected(format!(
-            "--qemu {} is not an executable file",
-            Text::from_os(args.qemu.as_os_str())
-        ))
-        .into());
+        return Err(
+            Stop::rejected(text!("--qemu ", args.qemu, " is not an executable file")).into(),
+        );
     }
     if args.accel == Accel::Kvm && !access(Path::new(KVM), libc::R_OK | libc::W_OK) {
         return Err(Stop::rejected("--accel kvm needs read and write access to /dev/kvm").into());
@@ -100,12 +93,7 @@ pub fn check(args: &Args) -> Result<Checked, Ended> {
 /// `readable` opens `path` only after `access(2)` and the path's status show a regular file the real
 /// user may read, and then judges the opened file again.
 fn readable(flag: &str, path: &Path) -> Result<File, Stop> {
-    let refused = || {
-        Stop::rejected(format!(
-            "{flag} {} is not a readable file",
-            Text::from_os(path.as_os_str())
-        ))
-    };
+    let refused = || Stop::rejected(text!(flag, " ", path, " is not a readable file"));
     let regular = |status: fs::Metadata| status.is_file();
     if !access(path, libc::R_OK) || !fs::metadata(path).is_ok_and(regular) {
         return Err(refused());
@@ -119,22 +107,16 @@ fn readable(flag: &str, path: &Path) -> Result<File, Stop> {
 
 /// `access(2)` answers for the real user and group and follows a link; a path that holds a NUL byte
 /// makes `access` return `false`.
-fn access(path: &Path, mode: libc::c_int) -> bool {
+pub(super) fn access(path: &Path, mode: libc::c_int) -> bool {
     let Ok(named) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
-    // SAFETY: `named` is a NUL-terminated string that outlives the call, and `access` reads it and
-    // writes no memory of this process.
+    // SAFETY: `named` is a NUL-terminated string that outlives the call, and `access` only reads it.
     unsafe { libc::access(named.as_ptr(), mode) == 0 }
 }
 
 fn version(qemu: &Path) -> Result<String, Ended> {
-    let failed = |what: String| {
-        Stop::rejected(format!(
-            "--qemu {} --version failed: {what}",
-            Text::from_os(qemu.as_os_str())
-        ))
-    };
+    let failed = |what: String| Stop::rejected(text!("--qemu ", qemu, " --version failed: ", what));
     let mut child = Command::new(qemu)
         .arg("--version")
         .stdout(Stdio::piped())
@@ -160,22 +142,23 @@ fn version(qemu: &Path) -> Result<String, Ended> {
         let code = python::returncode(output.status);
         return Err(failed(format!("it exited {code}")).into());
     }
-    let first = Text::from(text::strip_str(&text::newlines(stdout)))
-        .splitlines()
-        .into_iter()
+    let stripped = text::newlines(stdout);
+    let first = text::strip_str(&stripped)
+        .split(|c: char| text::is_line_break(u32::from(c)))
         .next()
         .unwrap_or_default();
-    Ok(first
-        .to_str()
-        .expect("lines of UTF-8 text hold no lone surrogate")
-        .to_owned())
+    Ok(first.to_owned())
 }
 
-/// A failed capture can leave `child` unreaped. `ended` calls `wait` if `kill` succeeds and reports
-/// either call's error. The standard library treats a kill of a child it has already reaped as a
-/// successful no-op.
+/// A failed capture can leave `child` unreaped. `ended` sends SIGKILL and waits only where a poll
+/// shows `child` still unreaped, and reports a failed poll, kill or wait.
 pub(super) fn ended(child: &mut Child, cause: &dyn std::fmt::Display) -> String {
-    match child.kill().and_then(|()| child.wait()) {
+    let end = match child.try_wait() {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => child.kill().and_then(|()| child.wait()).map(drop),
+        Err(error) => Err(error),
+    };
+    match end {
         Ok(_) => format!("its capture failed: {cause}"),
         Err(error) => format!("its capture failed: {cause}, and its end failed: {error}"),
     }

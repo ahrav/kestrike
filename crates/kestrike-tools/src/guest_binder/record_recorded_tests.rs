@@ -10,13 +10,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 
 use super::check_tests::alive;
 use super::{
-    Accel, Args, Ended, Environment, OUTCOMES, Record, Run, RunFault, Stop, check, guest_argv,
-    remove_tree,
+    Accel, Args, Ended, Environment, OUTCOMES, Record, Run, RunFault, Stop, VERSION_LIMIT, check,
+    guest_argv, remove_tree,
 };
 use crate::chaos_replay::effective_user;
 use crate::fixtures::tests::script;
@@ -170,7 +171,10 @@ impl Bench {
     }
 
     fn marked(&self, text: &str) -> String {
-        let text = text.replace(self.scratch.0.to_str().expect("UTF-8"), "<scratch>");
+        let raw = self.scratch.0.to_str().expect("UTF-8");
+        let quoted = json::line(&Value::String(Text::from(raw)));
+        let escaped = &quoted[1..quoted.len() - 1];
+        let text = text.replace(escaped, "<scratch>").replace(raw, "<scratch>");
         let text = PRIVATE.replace_all(&text, "guest-binder-<private>");
         text.replace(&format!("local-{WALL}-{PID}"), "local-<wall>-<pid>")
     }
@@ -274,17 +278,31 @@ fn the_record_document_names_what_it_recorded_the_commit_the_interpreter_and_the
     );
 }
 
+/// `TAILS` pairs each version refusal row that has a `cut` with its expected Rust reason suffix.
+const TAILS: [(&str, &str); 5] = [
+    ("qemu broken", "it exited 1"),
+    ("T:305 broken qemu", "it exited 1"),
+    ("qemu exit 3 with output", "it exited 3"),
+    ("qemu killed", "it exited -9"),
+    ("qemu slow", "it ran past 10 seconds"),
+];
+
+fn stream_of(row: &str) -> &'static str {
+    if row == "qemu bad stderr" {
+        "standard error"
+    } else {
+        "standard output"
+    }
+}
+
 /// The `qemu slow` child records its PID in `in/qemu-slow.pid`; after the loop the case verifies
 /// that `/proc` has no entry for that PID. The control case is
-/// `ended_kills_and_reaps_the_child_a_failed_capture_left`.
+/// `ended_kills_and_reaps_the_child_a_failed_capture_left`. The test compares the `kvm` row when the
+/// real user lacks read and write access to `/dev/kvm` by `access(2)`, as `check` asks.
 #[test]
 fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
     let bench = Bench::new();
-    let kvm = fs::File::options()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm")
-        .is_ok();
+    let kvm = super::check::access(Path::new("/dev/kvm"), libc::R_OK | libc::W_OK);
     for row in rows("checks") {
         if skipped(&row) {
             continue;
@@ -294,12 +312,29 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
             continue;
         }
         let args = bench.args(&row);
+        let started = Instant::now();
         match (check(&args), row.get("refused"), row.get("raised")) {
             (Err(Ended::Stopped(stop)), Some(refused), None) => {
                 bench.refusal(&stop, refused, name(&row));
+                if let Some((_, tail)) = TAILS.iter().find(|(row_name, _)| *row_name == name(&row))
+                {
+                    let reason = stop.reason().to_str().expect("a UTF-8 reason");
+                    assert!(
+                        reason.ends_with(&format!(" --version failed: {tail}")),
+                        "{reason}"
+                    );
+                }
+                if name(&row) == "qemu slow" {
+                    let waited = started.elapsed();
+                    assert!(
+                        waited >= VERSION_LIMIT && waited < Duration::from_secs(30),
+                        "{waited:?}"
+                    );
+                }
             }
-            (Err(Ended::Fault(RunFault::VersionText(_))), None, Some(raised)) => {
+            (Err(Ended::Fault(RunFault::VersionText(stream))), None, Some(raised)) => {
                 assert_eq!(text_of(raised), "UnicodeDecodeError", "{}", name(&row));
+                assert_eq!(stream, stream_of(name(&row)), "{}", name(&row));
             }
             (Ok(checked), None, None) => {
                 assert_eq!(checked.version(), text_of(field(&row, "version")));
@@ -308,7 +343,26 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
                     .iter()
                     .map(|word| bench.marked(word.to_str().expect("a UTF-8 word")))
                     .collect();
-                assert_eq!(words, strings(field(&row, "argv")), "{}", name(&row));
+                let recorded = strings(field(&row, "argv"));
+                assert_eq!(words, recorded, "{}", name(&row));
+                let kvm_args = Args {
+                    accel: Accel::Kvm,
+                    ..bench.args(&row)
+                };
+                let mut expected = recorded.clone();
+                expected[2] = "q35,accel=kvm,kernel-irqchip=split".to_owned();
+                let words: Vec<String> = guest_argv(&kvm_args, &backing)
+                    .iter()
+                    .map(|word| bench.marked(word.to_str().expect("a UTF-8 word")))
+                    .collect();
+                assert_eq!(words, expected, "{} under kvm", name(&row));
+                let Value::Object(value) = Record::new(&kvm_args).value() else {
+                    panic!("a record is an object");
+                };
+                let Some(Value::Object(bounds)) = value.get("bounds") else {
+                    panic!("the record holds its bounds");
+                };
+                assert_eq!(bounds.get("accel"), Some(&Value::String(Text::from("kvm"))));
             }
             (got, _, _) => panic!("{}: {got:?}", name(&row)),
         }
@@ -317,10 +371,13 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
     assert!(!alive(pid.trim().parse().expect("a pid")));
 }
 
+/// An open that succeeds makes the recorded directory, and each entry made before the open keeps its
+/// kind and its bytes.
 #[test]
 fn every_recorded_open_names_the_recorded_directory_or_refuses() {
     let bench = Bench::new();
     for row in rows("opens") {
+        let mut before = Vec::new();
         for entry in strings(field(&row, "before")) {
             let (kind, path) = entry.split_once(':').expect("an entry names its kind");
             let target = PathBuf::from(bench.real(path));
@@ -330,11 +387,13 @@ fn every_recorded_open_names_the_recorded_directory_or_refuses() {
             } else {
                 fs::write(&target, "taken\n").expect("the taken file is written");
             }
+            before.push((kind == "dir", target));
         }
         let mut run = Run::new(bench.args(&row));
         match (run.open(&bench.environment(&row)), row.get("refused")) {
             (Ok(()), None) => {
                 let dir = run.dir().expect("the run has its directory");
+                assert!(dir.is_dir(), "{}", name(&row));
                 let shown = bench.marked(dir.to_str().expect("a UTF-8 directory"));
                 assert_eq!(shown, text_of(field(&row, "dir")), "{}", name(&row));
                 let (id, attempt) = run.record().run.clone().expect("the run is named");
@@ -348,6 +407,18 @@ fn every_recorded_open_names_the_recorded_directory_or_refuses() {
             }
             (Err(stop), Some(refused)) => bench.refusal(&stop, refused, name(&row)),
             (got, _) => panic!("{}: {got:?}", name(&row)),
+        }
+        for (directory, path) in before {
+            if directory {
+                assert!(path.is_dir(), "{}: {}", name(&row), path.display());
+            } else {
+                assert_eq!(
+                    fs::read(&path).expect("reads"),
+                    b"taken\n",
+                    "{}",
+                    name(&row)
+                );
+            }
         }
     }
 }
@@ -421,12 +492,17 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
         let raised = raised_by_supervision(&row);
         let keep = matches!(field(&row, "keep"), Value::Bool(true));
         let called = Cell::new(false);
+        let handed = RefCell::new(Vec::new());
         let kept = RefCell::new(Vec::new());
         let mut run = Run::new(bench.args(&row));
         let ended = run.guest(
             &bench.environment(&row),
-            |run, _| {
+            |run, argv| {
                 called.set(true);
+                *handed.borrow_mut() = argv
+                    .iter()
+                    .map(|word| bench.marked(word.to_str().expect("a UTF-8 word")))
+                    .collect();
                 apply(run.record_mut(), &supervised);
                 match &raised {
                     Some((code, reason)) => Err(Stop::new(OUTCOMES[*code], reason.as_str()).into()),
@@ -446,10 +522,11 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
             Err(Ended::Stopped(stop)) => run.finish(stop.outcome(), Some(stop.reason().clone())),
             Err(Ended::Fault(fault)) => {
                 assert!(
-                    matches!(fault, RunFault::VersionText(_)),
+                    matches!(fault, RunFault::VersionText("standard output")),
                     "{label}: {fault}"
                 );
                 assert_eq!(text_of(field(&row, "raised")), "UnicodeDecodeError");
+                assert!(run.dir().is_none() && !called.get(), "{label}");
                 continue;
             }
         }
@@ -497,5 +574,13 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
             .as_ref()
             .is_some_and(|text| text.contains("\"argv\""));
         assert_eq!(called.get(), argv, "{label}");
+        if argv {
+            let text = expected.as_ref().expect("the record is written");
+            let Ok(Value::Object(record)) = json::parse(text) else {
+                panic!("{label}: the recorded guest.json is an object");
+            };
+            let words = strings(field(&record, "argv"));
+            assert_eq!(*handed.borrow(), words, "{label}");
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! The run uses `<artifacts>/<run>-<attempt>-guest`. If that name is taken, the run tries suffixes in
 //! order: `.2`, `.3` and on. The backing lies in a private directory of mode 0700 that the run makes
-//! under the parent named by `TMPDIR`, or `/tmp` if unset. The run trusts the parent after checking its
+//! under the parent named by `TMPDIR`, or `/tmp` where `TMPDIR` is unset or empty. The run trusts the
+//! parent after checking its
 //! status with [`exposed`]. The run trusts the directory `--artifacts` names and makes its entries by
 //! name. [`Run::guest`] accepts QEMU's supervision and the private directory's removal as arguments.
 
@@ -8,6 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,10 +18,11 @@ use super::inputs::{Args, guest_argv};
 use super::outcome::{Ended, Outcome, RunFault, Stop};
 use super::record::{Input, Record};
 use crate::chaos_replay::{effective_user, exposed};
+use crate::fixtures::close;
 use crate::json;
 use crate::paths;
 use crate::temp_dir::make_temp_dir;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 #[derive(Clone, Debug)]
 pub struct Environment {
@@ -32,10 +35,14 @@ pub struct Environment {
 
 impl Environment {
     pub fn of_process() -> Self {
+        Self::of_lookup(|name| std::env::var_os(name))
+    }
+
+    pub(super) fn of_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Self {
         Self {
-            run_id: std::env::var_os("GITHUB_RUN_ID"),
-            run_attempt: std::env::var_os("GITHUB_RUN_ATTEMPT"),
-            tmpdir: std::env::var_os("TMPDIR"),
+            run_id: lookup("GITHUB_RUN_ID"),
+            run_attempt: lookup("GITHUB_RUN_ATTEMPT"),
+            tmpdir: lookup("TMPDIR"),
             pid: std::process::id(),
             wall: wall_seconds,
         }
@@ -44,8 +51,12 @@ impl Environment {
 
 /// The seconds since the Unix epoch, truncated toward zero.
 pub fn wall_seconds() -> i64 {
+    seconds_since_epoch(SystemTime::now())
+}
+
+pub(super) fn seconds_since_epoch(time: SystemTime) -> i64 {
     let whole = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
+    match time.duration_since(UNIX_EPOCH) {
         Ok(since) => whole(since.as_secs()),
         Err(before) => -whole(before.duration().as_secs()),
     }
@@ -93,7 +104,9 @@ impl Run {
     /// `open` uses a nonempty `GITHUB_RUN_ID` or falls back to `local-<seconds>-<pid>` from one
     /// reading of `wall`, and `GITHUB_RUN_ATTEMPT` as given, `1` where it is unset. `open` creates
     /// missing parent directories. Where `mkdir` reports that an entry stands at a name, `open` tries
-    /// the next suffix.
+    /// the next suffix. A symbolic link to nothing at `--artifacts` or above it makes `mkdir` report
+    /// `AlreadyExists` for every candidate, so `open` rejects the path after trying `.2` through
+    /// `u64::MAX`.
     ///
     /// # Errors
     ///
@@ -123,8 +136,7 @@ impl Run {
         loop {
             let path = PathBuf::from(OsString::from_vec(candidate));
             let refused = |error: &dyn std::fmt::Display| {
-                let shown = Text::from_os(path.as_os_str());
-                Stop::rejected(format!("--artifacts refused {shown}: {error}"))
+                Stop::rejected(text!("--artifacts refused ", path, ": ", error.to_string()))
             };
             match mkdir(&path, true, false) {
                 Ok(()) => {
@@ -147,8 +159,9 @@ impl Run {
 
     /// `guest` runs [`check`], hashes the three inputs, opens the run's directory, makes the private
     /// directory and its sparse `volume.raw`, and passes the words [`guest_argv`] returns to
-    /// `supervise`. `remove` then runs on the private directory whatever `supervise` returned, and
-    /// `backing_removed` is `Some(true)` where `fs::metadata` of that directory then fails.
+    /// `supervise`. `remove` then runs on the private directory whatever `supervise` returned, also
+    /// where `supervise` panics, and `backing_removed` is `Some(true)` where `fs::metadata` of that
+    /// directory then fails. A panic of `supervise` resumes behind the removal.
     ///
     /// # Errors
     ///
@@ -179,22 +192,26 @@ impl Run {
         let private = private(environment)?;
         let backing = private.join("volume.raw");
         self.record.backing = Some((Text::from_os(backing.as_os_str()), bytes));
-        let supervised = File::create_new(&backing)
-            .and_then(|file| file.set_len(bytes))
-            .map_err(|error| Ended::from(Stop::resource(&error)))
-            .and_then(|()| {
-                let argv = guest_argv(&self.args, &backing);
-                let words = argv.iter().map(|word| Text::from_os(word)).collect();
-                self.record.argv = Some(words);
-                supervise(self, &argv)
-            });
+        let supervised = panic::catch_unwind(AssertUnwindSafe(|| {
+            File::create_new(&backing)
+                .and_then(|file| match file.set_len(bytes) {
+                    Ok(()) => close(file),
+                    Err(error) => Err(error),
+                })
+                .map_err(|error| Ended::from(Stop::resource(&error)))
+                .and_then(|()| {
+                    let argv = guest_argv(&self.args, &backing);
+                    let words = argv.iter().map(|word| Text::from_os(word)).collect();
+                    self.record.argv = Some(words);
+                    supervise(self, &argv)
+                })
+        }));
         remove(&private);
         let removed = fs::metadata(&private).is_err();
         self.record.backing_removed = Some(removed);
-        let outcome = supervised?;
+        let outcome = supervised.unwrap_or_else(|panicked| panic::resume_unwind(panicked))?;
         if !removed {
-            let shown = Text::from_os(private.as_os_str());
-            return Err(Stop::rejected(format!("the host kept the backing under {shown}")).into());
+            return Err(Stop::rejected(text!("the host kept the backing under ", private)).into());
         }
         Ok(outcome)
     }
@@ -226,7 +243,7 @@ impl Run {
     ///
     /// # Errors
     ///
-    /// [`RunFault::Record`] where the create or the write fails.
+    /// `finish` returns [`RunFault::Record`] if creating, writing or closing `guest.json` fails.
     pub fn finish(&mut self, outcome: Outcome, reason: Option<Text>) -> Result<Finished, RunFault> {
         self.record.ending = Some((outcome, reason.clone()));
         let record_line = match &self.dir {
@@ -236,7 +253,10 @@ impl Run {
                 let mut text = json::indented_by_nonfinite(&self.record.value(), 2);
                 text.push('\n');
                 File::create_new(&path)
-                    .and_then(|mut file| file.write_all(text.as_bytes()))
+                    .and_then(|mut file| match file.write_all(text.as_bytes()) {
+                        Ok(()) => close(file),
+                        Err(error) => Err(error),
+                    })
                     .map_err(|error| RunFault::Record(path.clone(), error))?;
                 let mut line = Text::from("record: ");
                 line.push_text(&Text::from_os(path.as_os_str()));
@@ -257,19 +277,24 @@ impl Run {
 }
 
 /// The [`Run::guest`] removal a command passes: it removes the tree at `path` and ignores every error
-/// of the removal.
+/// of the removal. A symbolic link at `path` stays, so [`Run::guest`] judges the directory it names.
 pub fn remove_tree(path: &Path) {
+    if fs::symlink_metadata(path).is_ok_and(|status| status.file_type().is_symlink()) {
+        return;
+    }
     let _ = fs::remove_dir_all(path);
+}
+
+pub(super) fn parent_named(tmpdir: Option<&OsStr>) -> &OsStr {
+    tmpdir
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or(OsStr::new("/tmp"))
 }
 
 /// `private` returns `Stop::rejected` before it makes the directory where [`exposed`] gives a reason
 /// to refuse the parent.
 fn private(environment: &Environment) -> Result<PathBuf, Stop> {
-    let named = environment
-        .tmpdir
-        .as_deref()
-        .filter(|dir| !dir.is_empty())
-        .unwrap_or(OsStr::new("/tmp"));
+    let named = parent_named(environment.tmpdir.as_deref());
     let parent = abspath(Path::new(named)).map_err(|error| Stop::resource(&error))?;
     let judged = fs::metadata(&parent)
         .map_err(|error| error.to_string())
@@ -277,15 +302,17 @@ fn private(environment: &Environment) -> Result<PathBuf, Stop> {
             exposed(&status, effective_user()).map_or(Ok(()), |reason| Err(reason.to_owned()))
         });
     if let Err(reason) = judged {
-        let shown = Text::from_os(parent.as_os_str());
-        return Err(Stop::rejected(format!(
-            "the private directory cannot be made under {shown}: {reason}"
+        return Err(Stop::rejected(text!(
+            "the private directory cannot be made under ",
+            parent,
+            ": ",
+            reason
         )));
     }
     make_temp_dir("guest-binder-", &parent).map_err(|error| Stop::resource(&error))
 }
 
-fn abspath(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn abspath(path: &Path) -> io::Result<PathBuf> {
     let named = path.as_os_str().as_bytes();
     let joined = if named.starts_with(b"/") {
         named.to_vec()
