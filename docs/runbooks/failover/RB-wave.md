@@ -117,7 +117,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `holds`, `complete`, `client`, `gate`, and the shard rows. Read the release's format set for the target and for
   each digest a fresh host of the zone reports: `TBD - BLOCKS EXECUTION` (no production command prints a
   release's or a build's format set; a build's own set is `FormatSet::current`), as
-  [RB-rollback](RB-rollback.md) step 1.
+  [RB-rollback](RB-rollback.md) step 1. This step takes the release's entry for the target digest as the target's
+  declaration: no step of this runbook and no check of the gate compares that entry with the artifact of that
+  digest.
 - **Expected invariant:** no hold, every source complete, `client` `Admitted`, no shard `ReplacementHeld`,
   `RetirementRequested` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
   set for the target and one for each reported digest, and each such set and the target's read every version the

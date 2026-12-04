@@ -122,7 +122,10 @@ generations only rise across it.
   `failover/rollout/formats.rs`: shard record, volume record, coverage page, census, receipt, host record,
   activation, record header, recovery block, watermark, assignment, frame, clock contract, mappings, link, report,
   status, request, heartbeat, probe, attachment era). The comparison tool: `TBD - BLOCKS EXECUTION` (no production
-  command prints a build's format set).
+  command prints a build's format set). This step takes the earlier artifact's declared set from a source marked
+  `TBD - BLOCKS EXECUTION`, and step 2's target proof asks only that the release hold one format set for the
+  target: no step of this runbook and no check of the gate compares the release's entry with this step's set or
+  with the artifact of that digest.
 - **Expected invariant:** each build reads every version the other writes, in every family, against every
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
   against the store, and it reads recovery block version `0x8005` where a build that declares writes of it has
