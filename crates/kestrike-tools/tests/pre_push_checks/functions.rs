@@ -251,7 +251,7 @@ fn owning_paths() -> Vec<String> {
         }
     }
     // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 9, "{owning:?}");
+    assert_eq!(owning.len(), 8, "{owning:?}");
     owning
 }
 
@@ -350,7 +350,6 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "scripts/host-stop-controller.py",
         "scripts/test-host-stop-controller.py",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
-        "scripts/acceptance.py",
         "scripts/hardware-lane.py",
         "scripts/reproduce-test.py",
         "scripts/select-tests.py",

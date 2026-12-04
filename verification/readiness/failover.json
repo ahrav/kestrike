@@ -37,7 +37,7 @@
   },
   "store-qualification": {
    "owner": "#123",
-   "lifts_when": "#123 records the ST1 to ST8 store qualification, so acceptance.py check stops listing its conditional store gate",
+   "lifts_when": "#123 records the ST1 to ST8 store qualification, so scripts/tool.sh acceptance check stops listing its conditional store gate",
    "lifted": false
   },
   "real-path": {
@@ -57,7 +57,7 @@
   },
   "acceptance": {
    "owner": "#91",
-   "lifts_when": "scripts/acceptance.py judge accepts a receipt at the release revision, which needs every acceptance gate closed",
+   "lifts_when": "scripts/tool.sh acceptance judge accepts a receipt at the release revision, which needs every acceptance gate closed",
    "lifted": false
   },
   "trace-replay": {

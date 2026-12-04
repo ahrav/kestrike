@@ -848,23 +848,31 @@ the composed model joins, the implementation history records, the package
 proxies, the hardware packages, the actual-volume-loss record and the
 comparison receipts. Each failure class (host loss with warm takeover,
 same-host restart, controller reset, process kill and the actual-volume-loss
-cold control) cites those sources by evidence kind and column. `python3
-scripts/acceptance.py check` refuses a citation that crosses evidence kinds or
+cold control) cites those sources by evidence kind and column. `bash
+scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds or
 classes or claims cold retention, and lists the open gates and unrun domains.
-CI runs `check`. `python3 scripts/acceptance.py judge --inputs F` re-derives
-each supplied lane, package and comparison receipt through its own judge
-(`scripts/verify-receipts.py credit`, `scripts/recovery-packages.py` and
-`scripts/measurement-frame.py`) and writes per class the structural verdict
+CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
+each supplied lane, package and comparison receipt through its own judge (a
+lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+and a comparison's through the library calls `recovery_packages::judge` and
+`measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
-R6 and F apart. An optional sizing input adds the worksheet's conditional
-scenarios from `scripts/sizing-worksheet.py` with no verdict. A citation
+the policy's ceilings and F apart for a class with a frame class (a class
+without one reads `unscored`). An optional sizing input adds the worksheet's
+conditional scenarios from the library call `sizing_worksheet::evaluate` with no
+verdict. That call admits a cited comparison receipt only where its
+`judge_sha256` is the build-time digest of the measurement frame's Rust judge,
+so a receipt that `python3 scripts/measurement-frame.py report` wrote is a
+receipt problem there and the inputs that depend on it read withheld; the
+verdict stays as it reads. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
 `scripts/verify-receipts.py credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
-measurement-frame's check, which calls `cargo` to resolve source anchors, so
-they need the pinned Rust toolchain. `scripts/acceptance.py`'s header states
-the rules.
+the measurement frame's check, which builds its source lister with `cargo` and
+reads each cited Python source through `python3`, so they need the pinned Rust
+toolchain and `python3`. The module documentation of
+`crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
 names the 19 gates that keep failover closed, each with an owner, its lifting
@@ -893,7 +901,7 @@ for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
-acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
+acceptance check, which calls `cargo` and `python3`, so it needs the pinned Rust toolchain and `python3`.
 Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
 `crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 
