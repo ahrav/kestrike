@@ -52,6 +52,7 @@ pub mod process;
 mod process_support;
 pub mod production_text;
 pub mod python;
+pub mod qualified_envelope;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]

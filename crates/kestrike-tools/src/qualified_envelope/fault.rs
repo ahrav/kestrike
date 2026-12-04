@@ -1,0 +1,68 @@
+//! A gap rule returns a [`Fault`] in place of its whole list of gaps where the caller's function gives
+//! no inventory entry, where a member the rule computes on is absent or of another kind, or where a
+//! deadline's least bound in minutes lies past `f64::MAX`; the gaps the call found before the fault are
+//! dropped with the list.
+
+use std::fmt;
+
+use crate::json::Value;
+use crate::python::{repr, type_name};
+use crate::text::Text;
+
+/// Why a gap rule returns no list of gaps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fault {
+    /// The caller's function gave no `qemu` entry of the inventory; the text is the caller's reason.
+    Inventory(Text),
+    /// A member that a rule computes on is absent or holds a value of another kind.
+    Shape {
+        /// The member, from the input's name down, as `the inventory's qemu entry.namespace_cases[2]`.
+        member: String,
+        /// The repr of a scalar, the type name of a list or a record, or `None` for an absent member.
+        found: Option<String>,
+        wanted: &'static str,
+    },
+    /// The least bound of the named deadline, in minutes, lies past `f64::MAX`.
+    Unbounded { name: &'static str },
+}
+
+impl Fault {
+    pub(super) fn shape(
+        member: impl Into<String>,
+        found: Option<&Value>,
+        wanted: &'static str,
+    ) -> Self {
+        Self::Shape {
+            member: member.into(),
+            found: found.map(|value| match value {
+                Value::Array(_) | Value::Object(_) => type_name(value).to_owned(),
+                _ => repr(value),
+            }),
+            wanted,
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Inventory(reason) => write!(f, "the inventory's qemu entry is unread: {reason}"),
+            Self::Shape {
+                member,
+                found: Some(found),
+                wanted,
+            } => write!(f, "{member} holds {found}, where {wanted} is required"),
+            Self::Shape {
+                member,
+                found: None,
+                wanted,
+            } => write!(f, "{member} is absent, where {wanted} is required"),
+            Self::Unbounded { name } => write!(
+                f,
+                "the least bound of the {name} deadline lies past the largest double"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
