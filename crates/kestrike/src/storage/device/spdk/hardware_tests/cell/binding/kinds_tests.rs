@@ -1426,7 +1426,32 @@ fn a_release_under_the_owner_lock_of_another_state_directory_is_refused_with_bot
 fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_record_and_every_device()
  {
     let _quiet = spawn_quiet();
-    for replace in [false, true] {
+    let elsewhere = "release: override failed: the write names another address than the record's";
+    let unshown =
+        "release: override failed: the recorded address does not show the recorded device";
+    type Change = fn(&mut NvmeBinding);
+    let rows: [(&str, Option<Change>, &str); 4] = [
+        ("removed", None, "release: Mappings("),
+        (
+            "another address",
+            Some(|nvme| nvme.bdf = OTHER_BDF.to_owned()),
+            elsewhere,
+        ),
+        (
+            "another address under the recorded address as its override",
+            Some(|nvme| {
+                nvme.bdf = OTHER_BDF.to_owned();
+                nvme.original_override = Some(BDF.to_owned());
+            }),
+            elsewhere,
+        ),
+        (
+            "another override",
+            Some(|nvme| nvme.original_override = Some("vfio-pci".to_owned())),
+            unshown,
+        ),
+    ];
+    for (row, change, why) in rows {
         let handed = Handed::new();
         let (state, host) = (&handed.cell.state, &handed.cell.host);
         planted(host, "nvme2", OTHER_BDF, SPARE_SERIAL, INSTANCE_STORAGE);
@@ -1434,7 +1459,9 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         let aside = state.with_file_name("aside");
         std::fs::create_dir(&aside).unwrap();
         let record = Record::local().approved_on(host);
-        changed(&record, |nvme| nvme.bdf = OTHER_BDF.to_owned()).write(&aside);
+        if let Some(change) = change {
+            changed(&record, change).write(&aside);
+        }
         let (staged, copy) = (mappings_path(&aside), mappings_path(&state.join(HANDOFF)));
         let stood = || {
             let elsewhere = std::fs::read_to_string(&other).unwrap();
@@ -1444,47 +1471,51 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         let mut pending = true;
         let swap = move |step: RecordStep| {
             if pending && step == RecordStep::DirectorySync && copy.exists() {
-                match replace {
-                    true => std::fs::rename(&staged, &copy).unwrap(),
-                    false => std::fs::remove_file(&copy).unwrap(),
+                match change {
+                    Some(_) => std::fs::rename(&staged, &copy).unwrap(),
+                    None => std::fs::remove_file(&copy).unwrap(),
                 }
                 pending = false;
             }
         };
         let release = || freed(|| handed.local.release(LOCAL_SERIAL, Some(&handed.recorded)));
         let (released, _) = scripted(Vec::new(), Box::new(swap), release);
-        let row = if replace { "replaced" } else { "removed" };
         let refused = released.expect_err(row);
-        let why = match replace {
-            true => "release: override failed: the write names another address than the record's",
-            false => "release: Mappings(",
-        };
-        assert!(refused.starts_with(why), "{replace}: {refused}");
-        assert_eq!(stood(), before, "{replace}");
+        assert!(refused.starts_with(why), "{row}: {refused}");
+        assert_eq!(stood(), before, "{row}");
         drop(handed.cell.lock());
         let lock = handed.cell.lock();
         let forward =
             Owner::release_under(&handed.local, lock, LOCAL_SERIAL, Some(&handed.recorded));
-        assert_eq!(forward.as_ref(), Ok(&handed.recorded), "{replace}");
+        assert_eq!(forward.as_ref(), Ok(&handed.recorded), "{row}");
         let back = stood();
-        assert_eq!((back.0.0, back.0.2.as_str()), (None, "\n"), "{replace}");
-        assert_eq!(back.2, before.2, "{replace}");
+        assert_eq!((back.0.0, back.0.2.as_str()), (None, "\n"), "{row}");
+        assert_eq!(back.2, before.2, "{row}");
     }
 }
 
 #[test]
 fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bound() {
     use crate::bind::Kernel;
-    for linked in [true, false] {
+    let others = [
+        ("class/nvme/nvme1/serial", format!("{SPARE_SERIAL:<20}\n")),
+        ("class/nvme/nvme1/nvme1n1/nsid", "2\n".to_owned()),
+        ("class/nvme/nvme1/nvme1n1/size", "8\n".to_owned()),
+    ];
+    for (linked, at) in [(true, 0), (false, 0), (true, 1), (false, 2)] {
+        let (attribute, text) = &others[at];
+        let row = format!("{linked} {attribute}");
         let handed = Handed::new();
         let sys = handed.cell.host.sys();
         let bind = sys.join("bus/pci/drivers/nvme/bind");
-        let shown = sys.join("class/nvme/nvme1/serial");
+        let shown = sys.join(attribute);
         let kept = std::fs::read_to_string(&shown).unwrap();
-        std::fs::write(&shown, format!("{SPARE_SERIAL:<20}\n")).unwrap();
+        std::fs::write(&shown, text).unwrap();
         let other = on_driver(&handed.cell.host, OTHER_BDF, "nvme");
+        let link = handed.attribute.with_file_name("driver");
+        let driver = std::fs::read_link(&link).unwrap();
         if !linked {
-            std::fs::remove_file(handed.attribute.with_file_name("driver")).unwrap();
+            std::fs::remove_file(&link).unwrap();
         }
         let found = super::Restoring::of(&handed.local, &handed.recorded);
         let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
@@ -1494,21 +1525,69 @@ fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bou
             true => (Err(std::io::ErrorKind::InvalidData), "(null)\n"),
             false => (Ok(()), "nvme"),
         };
-        assert_eq!(first, ahead, "{linked}");
-        assert_eq!(read(&handed.attribute), standing, "{linked}");
+        assert_eq!(first, ahead, "{row}");
+        assert_eq!(read(&handed.attribute), standing, "{row}");
         for (path, value) in [(&other, "\n"), (&bind, OTHER_BDF)] {
             let refused = found.write(path, value).unwrap_err();
             assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
         }
         assert_eq!(read(&other), "(null)\n");
         found.write(&bind, BDF).unwrap();
+        let unlinked = found.write(&handed.attribute, "\n").unwrap_err();
+        assert_eq!(unlinked.kind(), std::io::ErrorKind::InvalidData, "{row}");
+        if !linked {
+            std::os::unix::fs::symlink(&driver, &link).unwrap();
+        }
         let last = found.write(&handed.attribute, "\n").unwrap_err();
-        assert_eq!(last.kind(), std::io::ErrorKind::InvalidData, "{linked}");
-        assert_eq!(read(&handed.attribute), standing, "{linked}");
+        assert_eq!(last.kind(), std::io::ErrorKind::InvalidData, "{row}");
+        assert_eq!(read(&handed.attribute), standing, "{row}");
         std::fs::write(&shown, kept).unwrap();
         found.write(&handed.attribute, "\n").unwrap();
-        assert_eq!(read(&handed.attribute), "\n", "{linked}");
+        assert_eq!(read(&handed.attribute), "\n", "{row}");
     }
+}
+
+#[test]
+fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_admitted_override() {
+    use crate::bind::Kernel;
+    let handed = Handed::new();
+    let sys = handed.cell.host.sys();
+    let found = super::Restoring::of(&handed.local, &handed.recorded);
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
+    let refused = |path: &PathBuf, value: &str| found.write(path, value).map_err(|why| why.kind());
+    let unshown = Err(std::io::ErrorKind::InvalidData);
+    let elsewhere = Err(std::io::ErrorKind::InvalidInput);
+    for value in ["vfio-pci", "nvme", ""] {
+        assert_eq!(refused(&handed.attribute, value), unshown, "{value:?}");
+    }
+    let link = handed.attribute.with_file_name("driver");
+    let driver = std::fs::read_link(&link).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(&link, "").unwrap();
+    for value in ["\n", "nvme"] {
+        assert_eq!(refused(&handed.attribute, value), unshown, "{value:?}");
+    }
+    std::fs::remove_file(&link).unwrap();
+    let drivers = sys.join("bus/pci/drivers");
+    std::fs::create_dir_all(drivers.join("vfio-pci")).unwrap();
+    std::os::unix::fs::symlink(drivers.join("vfio-pci"), &link).unwrap();
+    for value in ["\n", "nvme", "vfio-pci"] {
+        assert_eq!(refused(&handed.attribute, value), unshown, "{value:?}");
+    }
+    assert_eq!(read(&handed.attribute), "(null)\n");
+    let unbind = drivers.join("vfio-pci/unbind");
+    let kernel_unbind = drivers.join("nvme/unbind");
+    let sibling = handed.attribute.with_file_name("reset");
+    for (path, value) in [(&unbind, OTHER_BDF), (&kernel_unbind, BDF), (&sibling, BDF)] {
+        assert_eq!(refused(path, value), elsewhere, "{path:?}");
+        assert!(!path.exists(), "{path:?}");
+    }
+    assert_eq!(refused(&unbind, BDF), Ok(()));
+    assert_eq!(read(&unbind), BDF);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&driver, &link).unwrap();
+    assert_eq!(refused(&handed.attribute, "\n"), Ok(()));
+    assert_eq!(read(&handed.attribute), "\n");
 }
 
 #[test]
@@ -1737,18 +1816,21 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             (
                 "letbdf=self.record.bdf();",
-                "let(host,bdf)=(self.local.host(),self.record.bdf());\
-                 if!(path.starts_with(host.0.pci(bdf))||value==bdf)\
-                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidInput,why));}",
+                "let(host,bdf)=(self.local.host(),self.record.bdf());",
             ),
             ("self.host.0.pci(bdf)", "host.0.pci(bdf)"),
             (
-                "!self.bound.get()&&self.host.on_kernel(bdf)",
-                "(self.bound.get()||host.on_kernel(bdf))",
-            ),
-            (
-                "self.host.holds(self.record)",
-                "self.local.holds(self.record)",
+                "letstanding=overrides&&!self.bound.get()&&self.host.on_kernel(bdf);\
+                 ifstanding&&!self.host.holds(self.record){",
+                "letcontrols=[host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),];\
+                 if!(overrides||(value==bdf&&controls.iter().any(|file|path==file)))\
+                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidInput,why));}\
+                 letsaved=self.record.0.original_override.as_deref().unwrap_or(\"\");\
+                 letshown=||matchhost.0.driver_link(bdf){\
+                 Some(None)=>!self.bound.get()&&value==KERNEL_DRIVER,\
+                 Some(Some(driver))ifdriver==KERNEL_DRIVER=>\
+                 {value==saved&&self.local.holds(self.record)}_=>false,};\
+                 ifoverrides&&!shown(){",
             ),
             (
                 "self.host.0.bind_file(KERNEL_DRIVER)",

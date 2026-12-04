@@ -412,7 +412,7 @@ impl Local {
     }
 }
 
-/// Once `Restoring` binds the recorded address to the kernel driver or `host.on_kernel(bdf)` reports that binding, `Restoring` requires `local.holds(record)` for a `driver_override` write at that address.
+/// `Restoring` passes a `driver_override` write of the recorded address in two states of that address's driver link. With no driver and ahead of its own kernel-driver bind, it passes the kernel driver's name. On the kernel driver, it passes the admitted record's saved override while `local.holds(record)` is true.
 struct Restoring<'r> {
     local: &'r Local,
     record: &'r Recorded,
@@ -434,13 +434,24 @@ impl<'r> Restoring<'r> {
 impl Kernel for Restoring<'_> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
-        if !(path.starts_with(host.0.pci(bdf)) || value == bdf) {
+        let overrides = path == host.0.pci(bdf).join("driver_override");
+        let controls = [
+            host.0.unbind_file(bind::VFIO),
+            host.0.bind_file(KERNEL_DRIVER),
+        ];
+        if !(overrides || (value == bdf && controls.iter().any(|file| path == file))) {
             let why = "the write names another address than the record's";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
-        let overrides = path == host.0.pci(bdf).join("driver_override");
-        let standing = overrides && (self.bound.get() || host.on_kernel(bdf));
-        if standing && !self.local.holds(self.record) {
+        let saved = self.record.0.original_override.as_deref().unwrap_or("\n");
+        let shown = || match host.0.driver_link(bdf) {
+            Some(None) => !self.bound.get() && value == KERNEL_DRIVER,
+            Some(Some(driver)) if driver == KERNEL_DRIVER => {
+                value == saved && self.local.holds(self.record)
+            }
+            _ => false,
+        };
+        if overrides && !shown() {
             let why = "the recorded address does not show the recorded device";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
