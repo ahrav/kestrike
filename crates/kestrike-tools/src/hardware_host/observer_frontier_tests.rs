@@ -48,19 +48,33 @@ fn stable(event: &Object) -> Object {
 }
 
 /// `fault` maps the script's exception `class` and message `said` to the expected `EventError`.
-fn fault(class: &str, said: &str) -> EventError {
+fn fault(class: &str, said: &str, log: &str) -> EventError {
     match (class, said) {
         ("AttributeError", _) => EventError::NotObject(json::parse("[1]").expect("JSON")),
         ("KeyError", "'role'") => EventError::Missing("role"),
         ("KeyError", "'ordinal'") => EventError::Missing("ordinal"),
-        ("TypeError", _) => EventError::Role(json::parse("[\"owner\"]").expect("JSON")),
+        ("TypeError", _) => EventError::Role(role_of_another_kind(log)),
         other => panic!("no fault maps the script's {other:?}"),
     }
 }
 
-/// The script accepts a numeric role as a frontier key and writes the key as text. Rust requires a
-/// text role; both implementations reject list roles.
-const NUMBER_ROLE: &str = "a role that is a number";
+fn role_of_another_kind(log: &str) -> Value {
+    log.lines()
+        .filter_map(|line| match json::parse(line) {
+            Ok(Value::Object(event)) => event.get("role").cloned(),
+            _ => None,
+        })
+        .find(|role| !matches!(role, Value::String(_)))
+        .expect("the log holds a role of another kind")
+}
+
+/// The script makes a key of a numeric, boolean or null role and writes the key as text. Rust
+/// requires a text role; both implementations reject list and object roles.
+const KEYED_ROLES: [&str; 3] = [
+    "a role that is a number",
+    "a role that is a boolean",
+    "a role that is null",
+];
 
 #[test]
 fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
@@ -90,11 +104,15 @@ fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
         let mut record = Record::new(&delivered);
         let appended = observer.append_after(&mut System, &mut record, "observed", fields);
         let expected = match (row.get("result"), row.get("raises")) {
-            _ if name == NUMBER_ROLE => Err(EventError::Role(Value::Integer(7_u64.into()))),
-            (Some(Value::Object(event)), _) => Ok(event.clone()),
-            (_, Some(Value::String(class))) => {
-                Err(fault(class.to_str().expect("UTF-8"), &text(&row, "text")))
+            _ if KEYED_ROLES.contains(&name.as_str()) => {
+                Err(EventError::Role(role_of_another_kind(&before)))
             }
+            (Some(Value::Object(event)), _) => Ok(event.clone()),
+            (_, Some(Value::String(class))) => Err(fault(
+                class.to_str().expect("UTF-8"),
+                &text(&row, "text"),
+                &before,
+            )),
             other => panic!("{name}: the row holds a result or a fault, not {other:?}"),
         };
         let written = fs::read_to_string(&log).expect("the log reads");

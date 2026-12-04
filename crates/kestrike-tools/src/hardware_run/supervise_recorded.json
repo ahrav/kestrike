@@ -471,7 +471,7 @@
   },
   {
    "argv": [
-    "<scratch>/unrunnable-39/case"
+    "<scratch>/unrunnable-44/case"
    ],
    "code": null,
    "entry": {
@@ -483,7 +483,7 @@
    "name": "a spawn that fails",
    "raises": "PermissionError",
    "ran": false,
-   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-39/case'",
+   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-44/case'",
    "written": {
     "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
    }

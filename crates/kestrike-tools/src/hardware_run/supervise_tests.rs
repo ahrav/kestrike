@@ -14,12 +14,13 @@ use super::{Ended, Start, Supervised};
 use crate::environ::Environ;
 use crate::hardware_host::{ObserverError, System};
 use crate::hardware_run::held::{Held, held};
+use crate::hardware_run::lane::failure;
 use crate::hardware_run::lane::tests::{Hooked, Place, case, entry, recorded, role, text_of};
 use crate::hardware_run::{Error, Lane, Role};
 use crate::json::{self, Object, Value};
 use crate::process::Interrupt;
 use crate::restart::{Start as Token, started_again};
-use crate::test_run::{INTERRUPTED, REJECTED};
+use crate::test_run::{INTERRUPTED, REJECTED, Stop};
 use crate::text::Text;
 
 const STARTED: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_STARTED";
@@ -30,7 +31,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// The role sets SIGKILL as its parent-death signal, so it ends with the test process. `ready` and
 /// `observe` print `READY` and `observe: x y`, respectively; `wait`, `ready` and `observe` then sleep
 /// for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit` prints the
-/// readiness line and exits 0, `fork` starts a sleep in its group and exits 0, and `pass` returns.
+/// readiness line and exits 0, `fork` starts a sleep in its group and exits 0, `term` raises SIGTERM
+/// on itself, `fsize` runs [`past_the_size_limit`], and `pass` returns.
 #[test]
 fn role_of_the_supervised_cases() {
     if started_again(STARTED).is_none() {
@@ -62,9 +64,59 @@ fn role_of_the_supervised_cases() {
         "ready" => println!("READY"),
         "observe" => println!("\nobserve: x y"),
         "wait" => {}
+        "term" => {
+            // SAFETY: `raise` takes a signal number and reads no memory of the caller. SIGTERM starts
+            // at its default action in the case's child, so the role ends by it.
+            unsafe { libc::raise(libc::SIGTERM) };
+        }
+        "fsize" => past_the_size_limit(&directory),
         other => panic!("no mode {other}"),
     }
     thread::sleep(Duration::from_secs(120));
+}
+
+/// `past_the_size_limit` writes a log longer than 64 bytes, then ignores SIGXFSZ, sets the soft
+/// file size limit to 64 bytes, appends to the log and writes `write EFBIG failure` to `fault`
+/// where the append fails as [`ObserverError::Write`] with `EFBIG` and `failure` holds for it, and
+/// the append result's `Debug` representation otherwise. The signal disposition and file size
+/// limit apply to the role's process.
+fn past_the_size_limit(directory: &Path) -> ! {
+    let log = directory.join("observer");
+    fs::create_dir_all(&log).expect("the observer directory is made");
+    let line = "{\"profile\": \"p\", \"role\": \"r\", \"ordinal\": 1}\n";
+    fs::write(log.join("e1.jsonl"), line.repeat(4)).expect("the log is written");
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `signal` takes two integers; `getrlimit` and `setrlimit` read and write only `limit`,
+    // a live local of the type they take. The role runs alone in its process.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        limit.rlim_cur = 64;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+    let observer = crate::hardware_host::Observer::new(
+        log.as_os_str(),
+        std::ffi::OsStr::new("e1"),
+        Text::from("p"),
+        Text::from("r"),
+        Duration::from_secs(5),
+    );
+    let delivered = crate::host_stop::Delivered::new();
+    let mut record = crate::host_stop::Record::new(&delivered);
+    let appended = observer.append(&mut System, &mut record, "ready", Object::new());
+    let verdict = match &appended {
+        Err(error @ ObserverError::Write(io))
+            if io.raw_os_error() == Some(libc::EFBIG) && failure(error) =>
+        {
+            "write EFBIG failure".to_owned()
+        }
+        other => format!("{other:?}"),
+    };
+    fs::write(directory.join("fault"), verdict).expect("the verdict is written");
+    std::process::exit(0);
 }
 
 #[test]
@@ -677,11 +729,19 @@ fn left(argv: &[&str], mut entry: Object, arrange: &dyn Fn(&Place, &Interrupt)) 
     };
     let custody = place.custody.display().to_string();
     let mask = |text: &str| {
-        let text = text.replace(&custody, "<custody>");
-        let text = pgid.map_or(text.clone(), |pgid| {
-            text.replace(&pgid.to_string(), "<pgid>")
-        });
-        text.replace(&std::process::id().to_string(), "<pid>")
+        let mut text = text.replace(&custody, "<custody>");
+        if let Some(pgid) = pgid {
+            for (from, to) in [
+                (format!("{pgid}.json"), "<pgid>.json"),
+                (format!("\"pgid\": {pgid}"), "\"pgid\": <pgid>"),
+                (format!("process group {pgid} "), "process group <pgid> "),
+            ] {
+                text = text.replace(&from, to);
+            }
+        }
+        let own = std::process::id();
+        text.replace(&format!("starting-{own}"), "starting-<pid>")
+            .replace(&format!("\"supervisor\": {own}"), "\"supervisor\": <pid>")
     };
     let files = place.custody.is_dir().then(|| {
         place
@@ -866,4 +926,201 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
         other => panic!("the spawn fails, not {other:?}"),
     }
     assert_eq!(run.files, files_of(&row), "the sentinel went");
+}
+
+#[test]
+fn an_exit_by_a_signal_is_the_signal_s_negated_number() {
+    let place = Place::new("run-term");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "term");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let exited = Ended::Exited {
+        status: -libc::SIGTERM,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(-libc::SIGTERM)), exited);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Gone));
+}
+
+#[test]
+fn a_log_write_past_the_file_size_limit_is_an_observer_failure() {
+    let place = Place::new("run-fsize");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "fsize");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert!(matches!(
+        ended(&reaped, Held::Ended(0)),
+        Ended::Exited { status: 0, .. }
+    ));
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+    let verdict = fs::read_to_string(run.directory.join("fault")).expect("the role's verdict");
+    assert_eq!(verdict, "write EFBIG failure");
+}
+
+#[test]
+fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
+    let place = Place::new("run-unnamed");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = Object::new();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Running));
+    assert!(
+        matches!(
+            reaped.0.ended(),
+            Err(Error::Custody(crate::hardware_host::StopError::Entry("id")))
+        ),
+        "{:?}",
+        reaped.0.ended()
+    );
+    let sentinel = format!("starting-{}.json", std::process::id());
+    assert_eq!(
+        place.markers(),
+        std::slice::from_ref(&sentinel),
+        "the sentinel stays"
+    );
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
+    let pid = reaped.0.pid();
+    assert_eq!(state(pid), "T", "the ending step's hold stopped the group");
+    assert_eq!(member(&entry, "stop"), string("lane error"));
+    assert!(
+        lane.held().is_empty(),
+        "a hold that fails leaves the held list as it stood"
+    );
+    assert_eq!(place.markers(), [sentinel], "the sentinel guards the host");
+}
+
+#[test]
+fn a_start_that_start_leader_refuses_removes_the_sentinel() {
+    let place = Place::new("run-unopened");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "exit");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let blocked = place.scratch.0.join("file");
+    fs::write(&blocked, "").expect("the file is written");
+    let unopened = blocked.join("out");
+    let empty: Vec<OsString> = Vec::new();
+    for (argv, stdout) in [(&run.argv, unopened.as_path()), (&empty, place.stdout())] {
+        let start = Start {
+            argv,
+            environ: &run.environ,
+            cwd: None,
+            stdout,
+            stderr: place.stderr(),
+        };
+        match lane.supervise(&case("60"), &mut entry(), &start) {
+            Err(Error::Start(Stop::Refused { code, .. })) => assert_eq!(code, REJECTED),
+            Err(Error::Start(Stop::Fault(fault))) => {
+                assert!(fault.to_string().starts_with("supervise: "), "{fault}");
+            }
+            Err(error) => panic!("the shared start refuses, not {error}"),
+            Ok(supervised) => panic!("no case starts, not {}", supervised.pid()),
+        }
+        assert!(place.markers().is_empty(), "the sentinel went");
+    }
+    assert!(!run.ran(), "no case ran");
+}
+
+#[test]
+fn the_readiness_is_appended_once_across_turns() {
+    let place = Place::new("run-ready-once");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready");
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, System);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "1", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    assert_eq!(log.matches("\"kind\": \"ready\"").count(), 1, "{log}");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+}
+
+#[test]
+fn the_kill_point_waits_for_the_readiness() {
+    let place = Place::new("run-kill-unready");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, System);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop, "no readiness, no kill");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+}
+
+#[test]
+fn a_lane_runs_one_case_until_its_ending_step() {
+    let place = Place::new("run-one");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "exit");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    match lane.supervise(&case("60"), &mut self::entry(), &run.start(&place)) {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            assert!(reason.to_string().contains("another case of its lane runs"));
+        }
+        Err(error) => panic!("the second case is refused, not {error}"),
+        Ok(supervised) => panic!("the second case is refused, not {}", supervised.pid()),
+    }
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+    let after = entry.clone();
+    assert!(
+        lane.end(&mut reaped.0, &mut entry).is_ok(),
+        "a second ending step does nothing"
+    );
+    assert_eq!(entry, after);
+    let run = Run::new(&place, "exit");
+    let mut entry = self::entry();
+    let mut next = started(&mut lane, &place, &run, "60", &mut entry);
+    if let Err(error) = lane.end(&mut next.0, &mut entry) {
+        panic!("behind the ending step the next case runs and ends: {error}");
+    }
 }

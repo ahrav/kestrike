@@ -71,6 +71,7 @@ pub(crate) fn supervised(
         Ok(child) => child,
         Err(error) => return Ok(Supervised::Unstarted(error)),
     };
+    // A successful `start_leader` call guarantees that `argv.first()` holds the program name.
     let program = argv.first().map(OsString::as_os_str).unwrap_or_default();
     held(&child);
     let ended = || interrupt.recorded().is_some();

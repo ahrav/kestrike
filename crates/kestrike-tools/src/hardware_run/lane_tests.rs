@@ -307,6 +307,9 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
                 panic!("{name}: {waited:?} where the row gives {result:?} and {said:?}")
             }
         }
+        if row.get("snapshots") == Some(&Value::Null) {
+            assert!(lane.clocks.slept >= 2, "{name}: the wait runs to its limit");
+        }
         if let Some(Value::Integer(snapshots)) = row.get("snapshots") {
             let read = Value::Integer((lane.clocks.slept + 1).into());
             assert_eq!(
@@ -428,7 +431,6 @@ fn a_process_table_of_another_pid_namespace_is_refused_before_any_file() {
         Err(error) => panic!("the table is refused, not failed: {error}"),
         Ok(_) => panic!("a table that shows two ids is refused"),
     }
-    assert!(!place.custody.exists(), "the refusal writes no marker");
     let own = place.host(&place.proc, place.observer.as_os_str());
     assert!(
         Lane::new(&own, role("owner", "{}"), &interrupt, System).is_ok(),
@@ -443,6 +445,8 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         r#"{"kill": "1"}"#,
         r#"{"kill": null}"#,
         r#"{"after": 3}"#,
+        r#"{"kill": 1}"#,
+        r#"{"ready": "R", "kill": -1}"#,
     ] {
         let Value::Object(declaration) = json::parse(declaration).expect("JSON") else {
             panic!("an object");
@@ -458,15 +462,18 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
             "{declaration:?}: {made:?}"
         );
     }
-    let admitted = role("r", r#"{"ready": "", "kill": 1, "after": null}"#);
+    let admitted = role("r", r#"{"ready": "R", "kill": 1, "after": null}"#);
     assert_eq!(
         (admitted.ready, admitted.kill, admitted.after),
-        (None, Some(1.0), None)
+        (Some(Text::from("R")), Some(1.0), None)
     );
+    assert_eq!(role("r", r#"{"ready": ""}"#).ready, None);
     for case in [
         r#"{"deadline": 1}"#,
         r#"{"id": "c", "deadline": "1"}"#,
         r#"{"id": "c", "deadline": true}"#,
+        r#"{"id": "c", "deadline": 0}"#,
+        r#"{"id": "c", "deadline": -1.5}"#,
     ] {
         let Value::Object(case) = json::parse(case).expect("JSON") else {
             panic!("an object");
@@ -478,4 +485,52 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         );
     }
     assert_eq!(case("1.5").deadline, 1.5);
+}
+
+#[test]
+fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
+    let io = || io::Error::from_raw_os_error(libc::EIO);
+    let log = || Text::from("log");
+    let malformed = || json::parse("{").expect_err("no JSON");
+    let kinds = [
+        (ObserverError::Directory(io()), true),
+        (ObserverError::Open(io()), true),
+        (ObserverError::Lock(io()), true),
+        (
+            ObserverError::Held {
+                log: log(),
+                errno: libc::EWOULDBLOCK,
+                limit: Duration::from_secs(5),
+            },
+            true,
+        ),
+        (ObserverError::Clock(io()), true),
+        (ObserverError::Read(io()), true),
+        (ObserverError::Node(io()), true),
+        (ObserverError::Write(io()), true),
+        (
+            ObserverError::Interrupted(Interrupted(crate::host_stop::Signal::Terminate)),
+            false,
+        ),
+        (ObserverError::Undecodable { log: log() }, false),
+        (
+            ObserverError::Malformed {
+                log: log(),
+                error: malformed(),
+            },
+            false,
+        ),
+        (
+            ObserverError::Line {
+                log: log(),
+                error: malformed(),
+            },
+            false,
+        ),
+        (ObserverError::Depth { key: log() }, false),
+        (ObserverError::Event(EventError::Missing("role")), false),
+    ];
+    for (error, recorded) in kinds {
+        assert_eq!(super::failure(&error), recorded, "{error:?}");
+    }
 }

@@ -44,7 +44,8 @@ impl Role {
     /// # Errors
     ///
     /// `new` returns a [`REJECTED`] refusal when `ready` or `after` holds a value other than text or
-    /// null, or when a supplied `kill` is not a finite number.
+    /// null, or when a supplied `kill` is not a finite number of 0 seconds or more beside a readiness
+    /// line.
     pub fn new(
         episode: &OsStr,
         profile: Text,
@@ -61,7 +62,13 @@ impl Role {
         };
         let kill = match declaration.get("kill") {
             None => None,
-            Some(value) => Some(seconds_of(value).ok_or_else(|| refused("kill", "number"))?),
+            Some(value) => Some(
+                seconds_of(value)
+                    .filter(|kill| *kill >= 0.0 && ready.is_some())
+                    .ok_or_else(|| {
+                        refused("kill", "count of 0 seconds or more behind a readiness line")
+                    })?,
+            ),
         };
         let after = match declaration.get("after") {
             None | Some(Value::Null) => None,
@@ -91,7 +98,8 @@ impl Case {
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal unless `id` is text and `deadline` is a finite number.
+    /// `new` returns a [`REJECTED`] refusal unless `id` is text and `deadline` is a finite number
+    /// above 0.
     pub fn new(case: &Object) -> Result<Self, Error> {
         let Some(Value::String(id)) = case.get("id") else {
             return Err(Error::refused(Text::from("a case's id is no text")));
@@ -99,15 +107,14 @@ impl Case {
         let deadline = case
             .get("deadline")
             .and_then(seconds_of)
-            .ok_or_else(|| Error::refused(text!(id, "'s deadline is no number")))?;
+            .filter(|deadline| *deadline > 0.0)
+            .ok_or_else(|| {
+                Error::refused(text!(id, "'s deadline is no count of seconds above 0"))
+            })?;
         Ok(Self {
             id: id.clone(),
             deadline,
         })
-    }
-
-    pub fn id(&self) -> &Text {
-        &self.id
     }
 }
 
@@ -122,7 +129,8 @@ pub enum Error {
     Start(Stop),
     /// The spawn failed, or an environment name holds `=` after its first byte.
     Unstarted(io::Error),
-    /// An observer error that ends the case; the lane records each other observer error as a stop.
+    /// An observer error that `Lane::supervise` leaves to the ending step, or one of `wait_after`'s
+    /// reads and append.
     Observer(ObserverError),
     /// A custody marker's census, the group's admission as a leader or its hold failed.
     Custody(StopError),
@@ -135,11 +143,11 @@ pub enum Error {
     /// A sleep returned a signal.
     Sleep(Interrupted),
     /// The entry's `observed` holds a value other than an array.
-    Entry(&'static str),
+    Entry,
 }
 
 impl Error {
-    fn refused(reason: Text) -> Self {
+    pub(super) fn refused(reason: Text) -> Self {
         Self::Refused {
             code: REJECTED,
             reason,
@@ -156,15 +164,28 @@ impl fmt::Display for Error {
             Self::Observer(error) => write!(f, "{error}"),
             Self::Custody(error) => write!(f, "{error}"),
             Self::Processes(error) => write!(f, "{error}"),
-            Self::Process(error) => write!(f, "the case's leader cannot be read: {error}"),
+            Self::Process(error) => {
+                write!(f, "the case's leader cannot be read or stopped: {error}")
+            }
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Sleep(signal) => write!(f, "the lane's sleep ended by {signal}"),
-            Self::Entry(member) => write!(f, "the case's entry holds no list {member}"),
+            Self::Entry => write!(f, "the case's entry holds no list observed"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Start(stop) => Some(stop),
+            Self::Unstarted(error) | Self::Process(error) | Self::Clock(error) => Some(error),
+            Self::Observer(error) => Some(error),
+            Self::Custody(error) => Some(error),
+            Self::Processes(error) => Some(error),
+            Self::Refused { .. } | Self::Sleep(_) | Self::Entry => None,
+        }
+    }
+}
 
 pub struct Lane<'a, C: Clocks> {
     pub(super) custody: Custody,
@@ -177,6 +198,7 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) clocks: C,
     pub(super) held: Vec<(u32, Text)>,
     pub(super) first_failure: Option<Text>,
+    pub(super) running: Option<u32>,
 }
 
 impl<'a, C: Clocks> Lane<'a, C> {
@@ -228,6 +250,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
             clocks,
             held: Vec::new(),
             first_failure: None,
+            running: None,
         })
     }
 
@@ -306,7 +329,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// there. `relay` calls [`Observer::append_after`] for each `splitlines` line that starts with
     /// `observe: `, and splits the rest at its first space into the event's `name` and `detail`; a
     /// rest without a space supplies the whole `name` and an empty `detail`. When the append returns
-    /// `Some(event)`, `relay` returns `Error::Entry("observed")` if `observed` holds a non-array value.
+    /// `Some(event)`, `relay` returns `Error::Entry` if `observed` holds a non-array value.
     /// Otherwise, `relay` adds `event` to the array, creating it if the member is missing. `relay`
     /// skips a stream when opening, seeking or reading fails.
     ///
@@ -352,7 +375,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
                 if let Some(event) = appended {
                     match entry.get_mut("observed") {
                         Some(Value::Array(events)) => events.push(Value::Object(event)),
-                        Some(_) => return Err(Error::Entry("observed")),
+                        Some(_) => return Err(Error::Entry),
                         None => entry.insert("observed", Value::Array(vec![Value::Object(event)])),
                     }
                 }
@@ -365,17 +388,22 @@ impl<'a, C: Clocks> Lane<'a, C> {
 /// `failure` returns `true` for observer errors the lane records as the case's stop: `Directory`,
 /// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`.
 pub(super) fn failure(error: &ObserverError) -> bool {
-    matches!(
-        error,
+    match error {
         ObserverError::Directory(_)
-            | ObserverError::Open(_)
-            | ObserverError::Lock(_)
-            | ObserverError::Held { .. }
-            | ObserverError::Clock(_)
-            | ObserverError::Read(_)
-            | ObserverError::Node(_)
-            | ObserverError::Write(_)
-    )
+        | ObserverError::Open(_)
+        | ObserverError::Lock(_)
+        | ObserverError::Held { .. }
+        | ObserverError::Clock(_)
+        | ObserverError::Read(_)
+        | ObserverError::Node(_)
+        | ObserverError::Write(_) => true,
+        ObserverError::Interrupted(_)
+        | ObserverError::Undecodable { .. }
+        | ObserverError::Malformed { .. }
+        | ObserverError::Line { .. }
+        | ObserverError::Depth { .. }
+        | ObserverError::Event(_) => false,
+    }
 }
 
 fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error> {

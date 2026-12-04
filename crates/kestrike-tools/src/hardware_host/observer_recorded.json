@@ -265,6 +265,74 @@
      "7": 3
     }
    }
+  },
+  {
+   "name": "a role that is a number beside a text role",
+   "log": "{\"profile\": \"host-pair\", \"role\": 7, \"ordinal\": 1}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "raises": "TypeError",
+   "text": "'<' not supported between instances of 'str' and 'int'"
+  },
+  {
+   "name": "a role that is a boolean",
+   "log": "{\"profile\": \"host-pair\", \"role\": true, \"ordinal\": 1}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "true": 1
+    }
+   }
+  },
+  {
+   "name": "a role that is null",
+   "log": "{\"profile\": \"host-pair\", \"role\": null, \"ordinal\": 1}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "null": 1
+    }
+   }
+  },
+  {
+   "name": "a role that is an object",
+   "log": "{\"profile\": \"host-pair\", \"role\": {\"r\": 1}, \"ordinal\": 1}\n",
+   "fields": {},
+   "raises": "TypeError",
+   "text": "unhashable type: 'dict'"
+  },
+  {
+   "name": "another profile's event whose role is a list",
+   "log": "{\"profile\": \"spdk-volume\", \"role\": [\"owner\"], \"ordinal\": 1}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 2
+    }
+   }
   }
  ]
 }

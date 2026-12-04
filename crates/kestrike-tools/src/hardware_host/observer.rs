@@ -100,6 +100,9 @@ pub enum EventError {
     NotObject(Value),
     /// The event lacks this member.
     Missing(&'static str),
+    /// The `role` of an earlier event of this profile in [`Observer::append_after`]'s frontier is no
+    /// JSON string. The value came through [`json::parse`], so its nesting stays within that reader's
+    /// [`json::MAX_DEPTH`].
     Role(Value),
     /// [`Observer::ready`] orders an event's `ordinal` against the frontier when both are strings or
     /// both are numbers. For every other operand pair, it returns this error, whose fields name each
@@ -271,6 +274,8 @@ impl Observer {
     ///
     /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
     /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
+    /// [`Observer::append_after`] computes its frontier after the parse of the earlier lines and
+    /// before the clock's reading.
     pub fn append(
         &self,
         clocks: &mut impl Clocks,
