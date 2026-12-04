@@ -119,7 +119,9 @@ zeroing and ahead of the load's open; steady and saturation ahead of their openi
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
 behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
 wait reads the run's clock and looks at go: on an empty pipe whose writer stands open the look waits up to
-5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A wait ends with the cut
+5 ms, and it returns at once where the pipe holds a byte or its writer has closed. The command reads go 4096
+bytes at a time and keeps the bytes behind a word for the next wait, which compares them ahead of its look,
+so a packet of a packet-mode pipe is taken whole. A wait ends with the cut
 step at other bytes, at the end of go, or at a refused write or read, a ready with no room for the word among
 them; with clock at a failed reading; and with limit at the command's limit. A cut with the tenure open stops
 the tenure. The starter keeps one pipe pair a unit: it holds the write end of each unit's go and the read end

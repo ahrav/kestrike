@@ -33,10 +33,9 @@ pub(crate) struct Samples {
     limit: u64,
     begun: Spanned,
     spans: Vec<Spanned>,
-    sizes: Vec<u64>,
 }
 
-/// For get hits in the phase, `hit_bytes` sums `sample.bytes`, saturating at `u64::MAX`. `compared_bytes` sums `sizes[sample.key]`; an out-of-range key or `u64` overflow makes the total `None`.
+/// For get hits in the phase, `hit_bytes` sums `sample.bytes`, saturating at `u64::MAX`. [`Samples::end_compared`] sets `compared_bytes` to `Some(total)` only when every get hit supplies a size and the sum of those sizes fits `u64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spanned {
     pub(crate) phase: &'static str,
@@ -45,6 +44,9 @@ pub(crate) struct Spanned {
     pub(crate) hit_bytes: u64,
     pub(crate) compared_bytes: Option<u64>,
 }
+
+/// `Sized` returns the byte count the read path compares on a hit for the given key, or `None` if the size is unknown.
+pub(crate) type Sized<'s> = &'s dyn Fn(u64) -> Option<u64>;
 
 fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
     use Outcome::{Acked, Error, Hit, Miss, Refused};
@@ -106,16 +108,10 @@ impl Samples {
                 begin_us: 0,
                 end_us: 0,
                 hit_bytes: 0,
-                compared_bytes: Some(0),
+                compared_bytes: None,
             },
             spans: Vec::new(),
-            sizes: Vec::new(),
         }
-    }
-
-    /// For get hits, `sizes[sample.key]` supplies the byte count for `compared_bytes`.
-    pub(crate) fn sized(&mut self, sizes: Vec<u64>) {
-        self.sizes = sizes;
     }
 
     fn fits(&self, bytes: u64) -> Result<u64, Cut> {
@@ -179,7 +175,7 @@ impl Samples {
             begin_us,
             end_us: begin_us,
             hit_bytes: 0,
-            compared_bytes: Some(0),
+            compared_bytes: None,
         };
         Ok(())
     }
@@ -210,21 +206,20 @@ impl Samples {
     }
 
     pub(crate) fn rows(&mut self) -> Result<(), Cut> {
-        self.rows_and(0)
+        self.rows_and(0, None)
     }
 
-    fn rows_and(&mut self, closing: usize) -> Result<(), Cut> {
+    fn rows_and(&mut self, closing: usize, size: Option<Sized<'_>>) -> Result<(), Cut> {
         let owed = (self.bytes as usize).saturating_sub(self.text.len());
         let short = |_| Cut::new("samples: no memory for the rows");
         let reserved = owed.saturating_add(closing);
         self.text.try_reserve(reserved).map_err(short)?;
+        let mut compared = size.map(|_| 0u64);
         for sample in std::mem::take(&mut self.staged) {
             if (sample.op, sample.outcome) == (Op::Get, Outcome::Hit) {
                 self.begun.hit_bytes = self.begun.hit_bytes.saturating_add(sample.bytes);
-                let size = usize::try_from(sample.key).ok();
-                let size = size.and_then(|key| self.sizes.get(key));
-                let compared = self.begun.compared_bytes.zip(size);
-                self.begun.compared_bytes = compared.and_then(|(sum, size)| sum.checked_add(*size));
+                let size = size.and_then(|size| size(sample.key));
+                compared = (compared.zip(size)).and_then(|(sum, size)| sum.checked_add(size));
             }
             let _ = writeln!(
                 self.text,
@@ -238,11 +233,21 @@ impl Samples {
                 sample.outcome.word()
             );
         }
+        self.begun.compared_bytes = compared;
         debug_assert_eq!(self.text.len() as u64, self.bytes);
         Ok(())
     }
 
     pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
+        self.ended(end_us, None)
+    }
+
+    /// Like [`Samples::end`], `end_compared` closes the phase. As it writes staged rows, `end_compared` accumulates `size(sample.key)` for each get hit into `compared_bytes`.
+    pub(crate) fn end_compared(&mut self, end_us: u64, size: Sized<'_>) -> Result<(), Cut> {
+        self.ended(end_us, Some(size))
+    }
+
+    fn ended(&mut self, end_us: u64, size: Option<Sized<'_>>) -> Result<(), Cut> {
         let Some(phase) = self.open else {
             return self.rows();
         };
@@ -250,7 +255,7 @@ impl Samples {
         if let Err(cut) = self.fits(line.len() as u64 + 1) {
             return Err(unwritten(cut, self.rows()));
         }
-        self.rows_and(line.len() + 1 + OPENING_MAX)?;
+        self.rows_and(line.len() + 1 + OPENING_MAX, size)?;
         self.line(&line)?;
         self.open = None;
         self.spans.push(Spanned {
