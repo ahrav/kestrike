@@ -70,8 +70,8 @@ roots unwritten by this build, until an artifact that attaches its kind runs. Th
 every reported build's writes lie inside that range and the artifact's writes inside each reported build's read
 range, as the writes of a build of this revision lie inside every
 range that holds `0x8004`, and that artifact decodes no `0x8005` root. So once a build
-that declares writes of `0x8005` has attached a device of the zone, no artifact whose declared recovery block read
-range leaves `0x8005` out reads
+that declares writes of `0x8005` has attached a device of the zone, that device may hold a `0x8005` root, and no
+artifact whose declared recovery block read range leaves `0x8005` out can be shown to read
 every root the zone's devices hold, whatever the comparison of two format sets reads. Step 1 excludes such an
 artifact before it compares.
 
@@ -113,9 +113,9 @@ generations only rise across it.
   records that build named a shard on: the procedure ends here with the current artifact in place, as it does for a
   family that fails the comparison, whatever the comparison below and the gate would read. Where a build of the
   second list declares writes of recovery block version `0x8005` and `0x8005` lies outside the recovery block read
-  range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, the artifact decodes
-  no `0x8005` root that build wrote on a device the zone retains: the procedure ends here the
-  same way. Otherwise
+  range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, a device the zone
+  retains may hold a `0x8005` root that build wrote, which the artifact does not decode: the procedure ends here
+  the same way. Otherwise
   compare the earlier artifact's set with the set of every digest a fresh host of the zone reports,
   in both directions and family by family: the earlier artifact reads every version each present build writes,
   and each present build reads every version the earlier artifact writes (`rollout::compatible`; `Family` in

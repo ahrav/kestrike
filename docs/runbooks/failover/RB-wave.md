@@ -111,8 +111,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Action:** first read the list of the precondition. Where the list cannot be read, the wave ends here with the
   current artifact in place and no start sent: a list that was not read shows no build's writes. Where a build of
   the list declares writes of recovery block version `0x8005` and `0x8005` lies outside the recovery block read
-  range the target's set declares, the target decodes no `0x8005` root that build wrote on a device the zone
-  retains: the wave ends here the same way. Otherwise
+  range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
+  the target does not decode: the wave ends here the same way. Otherwise
   read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
   `holds`, `complete`, `client`, `gate`, and the shard rows. Read the release's format set for the target and for
   each digest a fresh host of the zone reports: `TBD - BLOCKS EXECUTION` (no production command prints a
