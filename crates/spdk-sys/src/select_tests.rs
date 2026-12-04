@@ -1,9 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, flags_line, include_root, matching, recorded, sanitizer,
+    INCLUDE_ROOT, Install, bindings_only, flags_line, include_root, matching, recorded,
+    recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -84,6 +86,115 @@ fn another_core_target_or_sanitizer_selects_no_record() {
             Vec::<String>::new(),
             "{target} {sanitizer:?} {cflags:?}"
         );
+    }
+}
+
+/// A bindings-only build reads the one record its name and target select,
+/// and only for a target other than the build host: the host's build
+/// checks and links its own install, and a record of another target or
+/// under another name holds other bindings.
+#[test]
+fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
+    const ARM: &str = "aarch64-unknown-linux-gnu";
+    const GRAVITON4: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
+    let installs = installs();
+    let read = |record: &str, target: &str, host: &str| -> Vec<String> {
+        installs
+            .iter()
+            .filter(|install| bindings_only(install, record, target, host))
+            .map(name)
+            .collect()
+    };
+    for record in [NATIVE, NATIVE_ASAN, PORTABLE] {
+        assert_eq!(read(record, X86, ARM), [record]);
+        assert_eq!(read(record, X86, X86), [""; 0], "{record} on its host");
+        assert_eq!(read(record, ARM, X86), [""; 0], "{record} for {ARM}");
+    }
+    assert_eq!(read(GRAVITON4, ARM, X86), [GRAVITON4]);
+    assert_eq!(read(GRAVITON4, ARM, ARM), [""; 0], "on its host");
+    assert_eq!(read(GRAVITON4, X86, ARM), [""; 0], "for {X86}");
+    for unnamed in ["", X86, "installs", "x86_64-unknown-linux-gnu-native-"] {
+        assert_eq!(read(unnamed, X86, ARM), [""; 0], "`{unnamed}`");
+    }
+}
+
+/// A bindings-only build compiles what the named record's own build
+/// compiles, so it takes the sanitizer from the record's target line: the
+/// ASan record alone states one, and the line reads back as it was formed.
+#[test]
+fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
+    let installs = installs();
+    let sanitized: Vec<(String, &str)> = installs
+        .iter()
+        .filter_map(|install| Some((name(install), recorded_sanitizer(install)?)))
+        .collect();
+    assert_eq!(sanitized, [(NATIVE_ASAN.to_string(), "address")]);
+    let cflags = flags("-I/usr/local/include", "-march=native");
+    for sanitizer in [None, Some("address"), Some("thread")] {
+        let formed = Install {
+            target: flags_line(X86, sanitizer, &cflags),
+            ..installs[0].clone()
+        };
+        assert_eq!(recorded_sanitizer(&formed), sanitizer, "{}", formed.target);
+    }
+}
+
+/// The build script, compiled as cargo compiles it.
+fn build_script() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = Path::new(env!("OUT_DIR")).join("bindings-only-build-script");
+    let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
+        .args(["--edition", "2024", "--cap-lints", "allow", "-o"])
+        .arg(&script)
+        .arg(manifest.join("build.rs"))
+        .env("CARGO_MANIFEST_DIR", manifest)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&compiled.stderr);
+    assert!(compiled.status.success(), "build.rs compiles:\n{stderr}");
+    script
+}
+
+/// The lines `script` hands cargo under a bindings-only build of `record`,
+/// run as cargo runs it for an x86-64 target on an aarch64 host.
+fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
+    let run = Command::new(script)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("SPDK_SYS_BINDINGS_ONLY", record)
+        .env("TARGET", X86)
+        .env("HOST", "aarch64-unknown-linux-gnu")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{record} is read:\n{stderr}");
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    stdout.lines().map(ToString::to_string).collect()
+}
+
+/// A bindings-only build of the ASan record hands cargo the sanitizer's cfg
+/// and probe flag, as that record's own build does, and a build of a record
+/// with no sanitizer hands it neither. Each links the one library that does
+/// not exist and searches no install.
+#[test]
+fn a_bindings_only_build_emits_the_sanitizer_cfg_of_the_asan_record_alone() {
+    const CFG: &str = "cargo::rustc-cfg=spdk_sys_asan";
+    const PROBE: &str = "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS=--target=x86_64-unknown-linux-gnu";
+    const LIBRARY: &str = "cargo::rustc-link-lib=static=spdk_sys_bindings_only";
+    let script = build_script();
+    let holds = |lines: &[String], line: &str| lines.iter().any(|held| held == line);
+    for (record, sanitizer) in [(NATIVE_ASAN, true), (NATIVE, false), (PORTABLE, false)] {
+        let lines = bindings_only_lines(&script, record);
+        let probe = match sanitizer {
+            true => std::format!("{PROBE}\x1f-Zsanitizer=address"),
+            false => PROBE.to_string(),
+        };
+        assert_eq!(holds(&lines, CFG), sanitizer, "{record}: {lines:?}");
+        assert!(holds(&lines, &probe), "{record}: {lines:?}");
+        let linked: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("cargo::rustc-link-"))
+            .collect();
+        assert_eq!(linked, [LIBRARY], "{record}");
     }
 }
 

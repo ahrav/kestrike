@@ -3561,6 +3561,20 @@ class LaneCancellation(unittest.TestCase):
         spent = sum(nested) * 60 + sum(sum(found) for found in seconds.values())
         self.assertGreaterEqual(budgets[1] * 60 - spent, 5 * 60, (budgets, nested, seconds))
 
+    def test_the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_the_manifests_have_outgrown(self):
+        """`check` is the workspace lane's first step that resolves the dependencies, and it runs under `--locked`:
+        where a manifest asks for more than the tracked Cargo.lock holds, Cargo ends that step with an error and
+        writes no lock file, so such a head fails the lane. A `check` that passes leaves the later steps of the lane
+        the same resolution, which they read and do not write. The build of verification/reach/measure.sh runs under
+        `--locked` too, so it ends ahead of the first batch and leaves the tracked file as it is."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        cargo = re.findall(r'"\$\{STABLE_CARGO\[@\]\}" ([^\n]*)', lane)
+        self.assertEqual(cargo[:2], ["fmt --all -- --check", "check --locked --workspace"], cargo)
+        measure = (ROOT / "verification/reach/measure.sh").read_text()
+        self.assertEqual(re.findall(r"\bcargo build [^|\n]*", measure),
+                         ["cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "])
+
     # The seconds the listing cases give one minute of a cut deadline. At ten, a stand-in listing has 20 s of wall
     # clock to print its one case, so a host under a load that holds a starting process back by seconds still ends
     # a sound listing inside its deadline. The case of the long build then takes about 22 s and the case of the
