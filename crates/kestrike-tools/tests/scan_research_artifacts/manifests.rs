@@ -1411,3 +1411,75 @@ fn a_target_table_harness_crate_of_an_admitted_manifest_passes() {
     ]);
     repo.passes();
 }
+
+#[test]
+fn the_admissions_checks_run_in_order_entry_by_entry() {
+    let repo = Repo::new("check-order");
+    repo.commit(&[
+        (
+            "a/Cargo.toml",
+            format!("{PACKAGE}\n[[bench]]\nname = \"x\"\n\n[[bench]]\nname = \"y\"\n"),
+        ),
+        (
+            "b/Cargo.toml",
+            format!("{PACKAGE}\n[[bench]]\nname = \"x\"\n"),
+        ),
+    ]);
+    let rows = [
+        (
+            list_of(&[entry(&[("name", "7"), ("reason", &quoted(" "))])]),
+            "entry 0 holds a value that is not a string",
+        ),
+        (
+            list_of(&[entry(&[("name", &quoted(" ")), ("reason", &quoted(" "))])]),
+            "entry 0 names no target",
+        ),
+        (
+            list_of(&[entry(&[("reason", &quoted(" "))]), "7".to_owned()]),
+            "entry 0 gives no reason",
+        ),
+        (
+            list_of(&[entry(&[]), entry(&[]), "7".to_owned()]),
+            "entry 1 repeats serve of crates/demo/Cargo.toml",
+        ),
+    ];
+    for (text, line) in rows {
+        repo.commit(&[(ADMISSIONS, text)]);
+        unjudged(&repo, &format!("{ADMISSIONS}: {line}\n"));
+    }
+    repo.commit(&[(
+        ADMISSIONS,
+        admitted(&[
+            &["a/Cargo.toml", "x", "r"],
+            &["a/Cargo.toml", "y", "r"],
+            &["b/Cargo.toml", "x", "r"],
+        ]),
+    )]);
+    repo.passes();
+}
+
+#[test]
+fn the_index_and_the_worktree_copies_of_a_manifest_and_the_admissions_file_change_no_verdict() {
+    let repo = Repo::new("dirty-copies");
+    let head = repo.commit(&[
+        ("crates/demo/Cargo.toml", bench()),
+        (ADMISSIONS, admitted(&[])),
+    ]);
+    let admits = admitted(&[&["crates/demo/Cargo.toml", "paths", "drives a whole GET"]]);
+    repo.write(ADMISSIONS.as_bytes(), admits.as_bytes());
+    repo.git(&["add", "--", ADMISSIONS]);
+    repo.write(b"crates/demo/Cargo.toml", ALLOWED.as_bytes());
+    repo.write(ADMISSIONS.as_bytes(), admitted(&[]).as_bytes());
+    repo.git(&["add", "--", "crates/demo/Cargo.toml"]);
+    repo.write(ADMISSIONS.as_bytes(), admits.as_bytes());
+    repo.write(b"crates/demo/Cargo.toml", bench().as_bytes());
+    let run = repo.scan(&[]);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr),
+        (
+            Some(1),
+            "refuses bench-target:crates/demo/Cargo.toml paths\n",
+            summary(&head, 1)
+        )
+    );
+}
