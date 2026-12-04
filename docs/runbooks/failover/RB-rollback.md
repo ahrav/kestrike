@@ -63,9 +63,9 @@ the sealed root `0x8005` only on a device admitted as sealed blocks, a device of
 the crate's test build it attaches no device of those kinds. The gate admits a rollback to it from a build that
 reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision
 shows no attach, and the wave it installs restarts no host that owns a shard of `Instance` or `Attached` reach:
-the gate refuses that host's candidate `no-standby`, so the host keeps running the other build with its `nvme` or
-`hdd` device attached and written, and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's
-deviation). A host that comes to run this build with such a device refuses it ahead of any root read, with its
+the shard's record names no standby, so every check of that host's candidate ends in a refusal, `no-standby`
+where no earlier check refuses. The host keeps running the other build with its `nvme` or `hdd` device attached,
+and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's deviation). A host that comes to run this build with such a device refuses it ahead of any root read, with its
 roots unwritten by this build, until an artifact that attaches its kind runs. The gate also admits an artifact whose declared recovery block read range leaves `0x8005` out once
 every reported build's writes lie inside that range, as the writes of a build of this revision lie inside every
 range that holds `0x8004`, and that artifact decodes no `0x8005` root. So once a build
@@ -146,7 +146,7 @@ generations only rise across it.
   attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
   build, record each such device a build of the second list attached, with its host; the read that lists those
   devices: `TBD - BLOCKS EXECUTION`. The wave restarts no host that owns a shard of `Instance` or `Attached` reach
-  and can stand `Held` on it, so such a host keeps running its build with the device attached and written (What
+  and can stand `Held` on it, so such a host keeps running its build with the device attached (What
   the code does). A device that comes under the earlier artifact is refused under it ahead of any root read, with
   its roots unwritten by that artifact, and serves again only under an artifact that attaches its kind.
   An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format

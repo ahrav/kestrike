@@ -894,9 +894,10 @@ While the remedy is open, the operator does not:
   a build that writes `0x8005` to a build whose declared read range leaves `0x8005` out; the rollback still needs
   every other family
   and the rest of step 1 to pass. A rollback that passes to this build restarts no host that owns a shard of
-  `Instance` or `Attached` reach: the gate refuses that host's candidate `no-standby`, the host keeps running the
-  other build with its `nvme` or `hdd` device attached and written, and the wave can stand `Held` on it
-  ([RB-wave](RB-wave.md) step 1's deviation). A host that comes to run this build with such a device refuses it
+  `Instance` or `Attached` reach: the shard's record names no standby, so every check of that host's candidate
+  ends in a refusal, `no-standby` where no earlier check refuses. The host keeps running the other build with its
+  `nvme` or `hdd` device attached, and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's
+  deviation). A host that comes to run this build with such a device refuses it
   as above, retained and unwritten by this build, until a build that attaches its kind runs. A
   device of the zone that a build declaring writes of `0x8005` attached may hold a `0x8005` root after that build
   has left the reports, and the comparison can then pass a build whose declared read range leaves `0x8005` out:
