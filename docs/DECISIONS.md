@@ -1279,4 +1279,28 @@ every figure of spend.
   barrier steps, which name the one architecture they run on: the lane
   builds for `x86_64-unknown-linux-gnu`, and both sanitized records are of
   x86-64 installs.
+- 2026-12-04 14:51. The precondition of a bind of a volume, that no process holds the
+  volume's namespace open, stands in a runbook of the bind itself,
+  `docs/runbooks/failover/RB-bind-volume.md`, with the read that shows it
+  and what a miss costs. Reason: the bind's in-use check can answer while
+  a process holds the namespace, and no runbook, guide or game day named
+  the bind. The tool's help text names it and is production code, which
+  this change leaves as it is. The other place weighed, a prerequisite in
+  the step of `RB-host-replacement.md` or `RB-zone-return.md` that adds or
+  starts a host, is met ahead of two kinds of bind only, in procedures
+  that end where a host's own setup begins, and the operators who run the
+  tool on this tree, those of the hardware lane and of the host pair, open
+  neither. The runbook lies with the failover runbooks because the
+  readiness check reads that one directory and its index. The debt it
+  leaves: the tool's help text sends no operator to the runbook.
+- 2026-12-04 14:52. The bind's runbook classes its bind step IRREVERSIBLE and sets no
+  two-person overlay on it. Reason: a release returns the controller to
+  `nvme`, but where a process holds the namespace and the tool's check
+  misses it, the writes that process loses do not return, and the
+  runbooks' README has a header state the strongest class of any step.
+  Under that class the readiness check holds the runbook to a live rung
+  before it reads verified, and a tabletop cannot stand in for a driver
+  move. The README asks two persons for destructive cleanup and for an
+  irreversible hold release; a bind is neither, and an approver on every
+  bind, a lane host's included, is the owner's to add.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

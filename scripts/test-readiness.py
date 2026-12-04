@@ -2332,7 +2332,7 @@ class Runbooks(unittest.TestCase):
         stated = {e["file"]: rd.stated_effect(committed(e["file"])) for e in entries}
         self.assertEqual({path for path, effect in stated.items() if effect is None}, set())
         counts = {effect: sorted(stated.values()).count(effect) for effect in ("mild", "risky")}
-        self.assertEqual(counts, {"mild": 12, "risky": 16})
+        self.assertEqual(counts, {"mild": 12, "risky": 17})
 
     def test_a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung(self):
         guide, name, alarm = "docs/runbooks/failover/RB-route-device.md", Path(RUNBOOK).name, "volume-impaired"
@@ -3513,6 +3513,229 @@ class Runbooks(unittest.TestCase):
         found = re.search(rf"^### Step {number}: .*?(?=^#|\Z)", text, re.M | re.S)
         assert found is not None, (name, number)
         return " ".join(found.group().split())
+
+    def test_a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs(self):
+        # The bind's in-use check can answer while a process holds the namespace, so the runbook has the operator
+        # establish and show that none does; each sentence it takes from the code is pinned to that code below.
+        name = "RB-bind-volume.md"
+        text = " ".join((ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8").split())
+
+        def part(title, end):
+            return text.partition(title)[2].partition(end)[0]
+
+        def field(number, title, end):
+            return self.step(name, number).partition(f"**{title}:**")[2].partition(f"- **{end}:**")[0]
+
+        read, bind = self.step(name, 2), self.step(name, 3)
+        for where, marks in (
+                (self.row(name, "Entry conditions"),
+                 ("every service that opens the volume's namespace on that host is stopped and stays stopped until "
+                  "step 3 returns",)),
+                (self.row(name, "Highest effect and overlays"), ("IRREVERSIBLE (step 3,",)),
+                (self.row(name, "Global abort"), ("Step 2 prints a line behind its two headings.",)),
+                (self.row(name, "Verification"), ("printed no line behind its two headings",)),
+                (part("## The precondition", "## What the code does"),
+                 ("Ahead of a bind, 0 processes hold the volume's namespace open.",
+                  "The tool's own check is a second guard and no proof")),
+                (part("## What the code does", "## What a miss costs"),
+                 ("each by its device number", "counts by the last part of its name",
+                  "It does not keep out a plain open.",
+                  "Nothing between that answer and that write reads a process again.",
+                  "behind the check's last read of its table", "later than 100 ms after it copied the table",
+                  "no task holds the ring as a descriptor", "the check reads no mapping",
+                  "in flight between two processes over a socket")),
+                (part("## What a miss costs", "### Step 1:"),
+                 ("every buffered write that had returned success and that the kernel had not yet written to the "
+                  "volume is dropped", "The `write` reported no error.",
+                  "every later write through the descriptor fails",
+                  "passes to the process that drives the controller through `vfio-pci`",
+                  "This is by a reading of the kernel's source", "No run on a controller has shown it")),
+                (part("## What has been run", "### Step 1:"),
+                 ("No bind has been made by this runbook", "0 runs on a controller.",
+                  "one run of the walk a bind makes ahead of the driver move, over a fixture file",
+                  "held the file by a shared mapping and no descriptor the walk answered that no process holds it",
+                  "0 cases ran on a block device.",
+                  "as an unprivileged user, against three scratch holders of `/dev/zero`",
+                  "The read ran 0 times as root", "The read ran 0 times on an NVMe namespace.",
+                  "no run shows which error lines, if any, a read as root prints on a host at rest")),
+                (field(2, "Effect", "Precondition"), ("READ-ONLY",)),
+                (field(2, "Expected invariant", "Timeout"),
+                 ("no line behind the two headings: 0 processes hold the namespace open",)),
+                (field(2, "Deviation", "Retry or reconcile"),
+                 ("Do not bind.", "Stop that process by the procedure of the service it belongs to",
+                  "or wait for it to end", "then run this step again from its start")),
+                (read.partition("```sh")[2].partition("```")[0],
+                 ("find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' -print0",
+                  "find /proc -maxdepth 3 -name net -prune -o -path '/proc/[0-9]*/map_files/*' -print0",
+                  "find /proc -maxdepth 4 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/maps' -print |",
+                  "find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' \\ "
+                  "-lname 'anon_inode:\\[io_uring\\]' -print |")),
+                (field(2, "Action", "Expected invariant"),
+                 ("No scan opens a directory named `net`",
+                  "Behind those it prints one line for each error of a scan",
+                  "It leaves out the two errors that a process which ended during the read produces under its own "
+                  "`/proc/PID`: no such file or directory, and no such process.")),
+                (field(2, "Deviation", "Retry or reconcile"),
+                 ("a line: a holder stands, or a scan could not read.",
+                  "a process the read could not see into is not shown to hold nothing",
+                  "where the line stays, escalate to `{escalation_owner}` with the read's output")),
+                (read.partition("```sh")[2].partition("```")[0],
+                 ("-path '/proc/[0-9]*/task/[0-9]*/fd/*' -print0", "-path '/proc/[0-9]*/map_files/*' -print0",
+                  "stat -L -c '%F %t:%T %n'", "-path '/proc/[0-9]*/task/[0-9]*/maps'",
+                  "-lname 'anon_inode:\\[io_uring\\]'", "s,/fd/,/fdinfo/,")),
+                (read.partition("```sh")[2].partition("```")[0],
+                 ("errors=$( export LC_ALL=C", "xargs -0 -r stat -L -c '%F %t:%T %n' | grep -F \"$want\"",
+                  "} 2>&1 >&3 | grep -v -E \"/proc/[0-9]+.*: No such (file or directory|process)\\$\" ); } 3>&1",
+                  "[ -z \"$errors\" ] || printf '%s\\n' \"$errors\"",
+                  "grep -H -E \"^ *[0-9]+: (.*/)?($names)(\\\\\\\\040\\\\(deleted\\\\))?\\$\"")),
+                (read.partition("What the read does not see:")[2],
+                 ("a process that opens the namespace after the read", "a task the host is still starting",
+                  "a ring that no task holds as a descriptor", "a descriptor in flight between two processes")),
+                (field(3, "Effect", "Precondition"),
+                 ("IRREVERSIBLE where a process holds the namespace open and the tool's check misses it",)),
+                (field(3, "Precondition", "Target proof"),
+                 ("step 2, made by the operator who binds, right before this step, printed no line",)),
+                (field(3, "Precondition", "Target proof"), ("printed no line behind its two headings",)),
+                (field(3, "Action", "Expected invariant"),
+                 ("`kestrike-bind --wc-manifest {wc_manifest} --volume {volume_id} --state-dir {bind_state_dir}`",)),
+                (field(3, "Action", "Expected invariant"),
+                 ("`--other-state-dir {other_state_dir}` once for each other owner's state directory on "
+                  "`{bind_host}`",
+                  "`--allow-no-iommu` where `{bind_host}` is on the no-IOMMU allowlist `{no_iommu_allowlist}`",
+                  "a controller that owner's mappings file records no longer refuses with `OtherOwner`",
+                  "refuses with `Posture` unless `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` reads `Y` "
+                  "and the command carries `--allow-no-iommu`",
+                  "on a host with a guest IOMMU it refuses with `Posture` while that parameter reads `Y`")),
+                (bind.partition("**Rollback or roll-forward:**")[2],
+                 ("`--other-state-dir {other_state_dir}` for each other owner as in the bind",)),
+                (field(3, "Deviation", "Retry or reconcile"),
+                 ("`Identity(InUse(...))`", "`Identity(Unverifiable(\"processes\"))`")),
+                (bind.partition("**Rollback or roll-forward:**")[2],
+                 ("`kestrike-bind --release --state-dir {bind_state_dir}`",
+                  "It returns nothing that a process lost to a miss."))):
+            for mark in marks:
+                with self.subTest("the runbook's text", mark=mark):
+                    self.assertIn(mark, where)
+        source = ROOT / "crates/kestrike/src"
+        code = {path: " ".join((source / path).read_text(encoding="utf-8").split())
+                for path in ("bind/binder.rs", "bind/identity.rs", "bind/walk.rs", "bind/rings.rs",
+                             "bin/kestrike-bind.rs")}
+        for path, pinned in (
+                ("bind/binder.rs", "self.preflight(volume, request.posture, true) })?; if again != controller || "
+                                   "state != original { return Err(BindError::Changed); } self.host "
+                                   ".check_wc_loaded(request.wc) .map_err(BindError::Wc)?; "
+                                   "moved.push(controller.bdf.clone()); self.move_to_vfio(&controller.bdf, "
+                                   "KERNEL_DRIVER, Some(claim))?;"),
+                ("bind/binder.rs", "VFIO, )?; self.write(\"unbind\", bdf, self.host.unbind_file(driver), bdf)?; "
+                                   "drop(claim); self.write(\"bind\", bdf, self.host.bind_file(VFIO), bdf)?;"),
+                ("bind/binder.rs", "other => write!(f, \"{other:?}\"),"),
+                ("bind/binder.rs", "checkpoint::step(\"consultRecords\", \"\", || { self.check_unrecorded(&bdfs, "
+                                   "request.others) })?;"),
+                ("bind/binder.rs", "checkpoint::step(\"releaseConsult\", \"\", || { self.check_unrecorded(&bdfs, "
+                                   "others) })?;"),
+                ("bind/binder.rs", "fn check_unrecorded(&self, bdfs: &[&str], others: &[PathBuf]) -> Result<(), "
+                                   "BindError> { let own = fs::metadata(&self.state_dir).ok(); for state_dir in "
+                                   "others {"),
+                ("bind/binder.rs", "let consistent = if guest_iommu { !no_iommu } else { no_iommu && "
+                                   "posture.allow_no_iommu };"),
+                ("bind/binder.rs", "let parameter = sys.join(\"module/vfio/parameters/enable_unsafe_noiommu_mode\");"),
+                ("bind/binder.rs", "Ok(value) => value.trim() == \"Y\", Err(error) if error.kind() == "
+                                   "io::ErrorKind::NotFound => false, Err(_) => return Err(BindError::Posture), };"),
+                ("bind/binder.rs", "if !shown(&driver).is_ok_and(Path::is_dir) || !consistent { return "
+                                   "Err(BindError::Posture); }"),
+                ("bind/identity.rs", ".opened_through( |node| nodes.contains(&node) || characters.contains(&node), "
+                                     "closing, )"),
+                ("bind/identity.rs", "devices.iter().any(|device| device == name) || "
+                                     "(characters_named.as_ref()).is_some_and(|(controller, generic)| { controller "
+                                     "== name || generic == name })"),
+                ("bind/identity.rs", ".custom_flags(libc::O_EXCL | libc::O_NONBLOCK)"),
+                ("bind/identity.rs", "let serial = serial_of(volume).ok_or(IdentityError::VolumeId)?;"),
+                ("bind/identity.rs", "InUse(String),"),
+                ("bind/identity.rs", "Unverifiable(&'static str),"),
+                ("bind/walk.rs", "pub(super) const ENTRY: Duration = Duration::from_millis(100);"),
+                ("bind/walk.rs", "Some(Self::Device { block: kind == libc::S_IFBLK, major: found.stx_rdev_major, "
+                                 "minor: found.stx_rdev_minor, })"),
+                ("bind/rings.rs", "const RING: &str = \"anon_inode:[io_uring]\";"),
+                ("bind/rings.rs", "const DELETED: &str = \"\\\\040(deleted)\";"),
+                ("bind/rings.rs", "Some(name.strip_suffix(DELETED).unwrap_or(name))"),
+                ("bin/kestrike-bind.rs", "\"--other-state-dir\" => value().map(|v| "
+                                            "others.push(PathBuf::from(v))),"),
+                ("bin/kestrike-bind.rs", "\"--allow-no-iommu\" =>"),
+                ("bin/kestrike-bind.rs", "Action::Release => binder.release(&others).map(|()| "
+                                            "println!(\"released\")),"),
+                ("bin/kestrike-bind.rs", "\"--wc-manifest\" =>"), ("bin/kestrike-bind.rs", "\"--volume\" =>"),
+                ("bin/kestrike-bind.rs", "\"--state-dir\" =>"), ("bin/kestrike-bind.rs", "\"--release\" =>"),
+                ("bin/kestrike-bind.rs", "eprintln!(\"kestrike-bind: must run in the host's PID namespace\");"),
+                ("bin/kestrike-bind.rs", ".map(|mappings| println!(\"bound {mappings:?}\"))")):
+            with self.subTest("the code the sentences are written from", path=path, code=pinned):
+                self.assertEqual(code[path].count(pinned), 1)
+        for path in ("bind/identity.rs", "bind/walk.rs", "bind/rings.rs"):
+            with self.subTest("the check reads no memory mapping", path=path):
+                self.assertNotIn("map_files", code[path])
+                self.assertNotIn("/maps", code[path])
+                self.assertNotIn("\"maps\"", code[path])
+
+    def test_a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_registered(self):
+        # No line of step 2's read stands for no holder, so a holder's line the read fails to print is a miss. The
+        # ring scan's own command runs here over a ring's listing: the kernel prints an unlinked file's name with
+        # an escaped ` (deleted)` behind it, and the tool strips that suffix before it compares the name.
+        raw = (ROOT / rd.RUNBOOKS / "RB-bind-volume.md").read_text(encoding="utf-8")
+        block = raw.partition("### Step 2:")[2].partition("```sh\n")[2].partition("```")[0]
+        scans = re.findall(r'xargs -r (grep -H -E "\^ \*\[0-9\]\+: [^\n]*")\n', block)
+        self.assertEqual(len(scans), 1, block)
+        slots = ("/dev/nvme7n1", "/dev/nvme7n1\\040(deleted)", "ng7n1", "/tmp/nvme7n1p2\\040(deleted)",
+                 "/dev/nvme7n10", "/dev/nvme7n1\\040(deleted)x", "/dev/xnvme7", "<none>")
+        with tempfile.TemporaryDirectory() as temp:
+            listing = Path(temp) / "fdinfo"
+            listing.write_text("UserFiles:\t8\n" + "".join(f"{slot:5}: {name}\n" for slot, name in enumerate(slots))
+                               + "UserBufs:\t0\n", encoding="utf-8")
+            done = subprocess.run(["sh", "-c", f'names="nvme7n1|nvme7n1p2|nvme7|ng7n1"; {scans[0]} "$1"', "sh",
+                                   str(listing)], capture_output=True, text=True, check=False,
+                                  env={**os.environ, "LC_ALL": "C"})
+        self.assertEqual(done.stderr, "")
+        self.assertEqual([line.rpartition(": ")[2] for line in done.stdout.splitlines()], list(slots[:4]))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the read's scans are GNU programs over a proc tree")
+    def test_a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_read(self):
+        # No line of step 2's read stands for no holder, so a scan that could not read a process must print a line
+        # too. The read's own scans run here over a tree shaped as proc: task 100's `maps` cannot be read, task 200
+        # holds the wanted file by descriptor and maps a wanted name, and its descriptor 5 is on a file that is
+        # gone, as an ended process leaves it; task 300 holds a ring with an unlinked file registered. Each `net`
+        # directory refuses its listing, as the kernel does for a process that ended and is not reaped: no scan
+        # reads one, so none may open one.
+        raw = (ROOT / rd.RUNBOOKS / "RB-bind-volume.md").read_text(encoding="utf-8")
+        block = raw.partition("### Step 2:")[2].partition("```sh\n")[2].partition("```")[0]
+        scans = block.partition("paste -s -d ';'\n")[2]
+        self.assertIn("find /proc ", scans)
+        with tempfile.TemporaryDirectory() as temp:
+            proc, held = Path(temp) / "proc", Path(temp) / "held"
+            held.write_text("held\n", encoding="utf-8")
+            tasks = {}
+            for pid in ("100", "200", "300"):
+                tasks[pid] = proc / pid / "task" / pid
+                (tasks[pid] / "fd").mkdir(parents=True)
+                for net in (proc / pid / "net", tasks[pid] / "net"):
+                    net.mkdir(mode=0)
+            (tasks["100"] / "maps").mkdir()
+            (tasks["200"] / "fd" / "4").symlink_to(held)
+            (tasks["200"] / "fd" / "5").symlink_to(Path(temp) / "gone")
+            mapping = "ffff8000-ffff9000 rw-s 00000000 103:00 12                    /dev/nvme7n1"
+            other = "ffff9000-ffffa000 r--p 00000000 103:02 7 /usr/lib/libc.so.6"
+            (tasks["200"] / "maps").write_text(f"{mapping}\n{other}\n", encoding="utf-8")
+            (tasks["300"] / "maps").write_text("", encoding="utf-8")
+            (tasks["300"] / "fd" / "3").symlink_to("anon_inode:[io_uring]")
+            (tasks["300"] / "fdinfo").mkdir()
+            slot = "    0: /dev/nvme7n1\\040(deleted)"
+            (tasks["300"] / "fdinfo" / "3").write_text(f"UserFiles:\t1\n{slot}\nUserBufs:\t0\n", encoding="utf-8")
+            done = subprocess.run(["sh", "-c", scans.replace("/proc", str(proc))], capture_output=True, text=True,
+                                  check=False, env={**os.environ, "want": f"regular file 0:0 {proc}",
+                                                    "names": "nvme7n1|nvme7"})
+            for net in proc.glob("**/net"):
+                net.chmod(0o700)
+            self.assertEqual(done.stderr, "")
+            self.assertEqual(done.stdout.splitlines(),
+                             [f"regular file 0:0 {tasks['200']}/fd/4", f"{tasks['200']}/maps:{mapping}",
+                              f"{tasks['300']}/fdinfo/3:{slot}", f"grep: {tasks['100']}/maps: Is a directory"])
 
     def test_a_committed_abandon_proof_names_the_operation_released_and_reads_a_hibernated_host_as_running(self):
         proof = self.step("RB-wave.md", 7).partition("**Target proof:**")[2].partition("- **Action:**")[0]
