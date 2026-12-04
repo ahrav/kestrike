@@ -75,9 +75,14 @@ fn an_annotated_tag_is_scanned_as_its_commit_and_a_negated_head_gives_no_verdict
 #[test]
 fn the_named_commit_s_tree_is_judged_and_not_the_worktree_or_the_index() {
     let repo = Repo::new("named");
-    let planted = repo.commit(&[("a.folded", "\n")]);
+    let bench = format!("{HASH}[bench]\n");
+    let planted = repo.commit(&[
+        ("a.folded", "\n"),
+        ("crates/demo/src/lib.rs", bench.as_str()),
+    ]);
     repo.git(&["rm", "-q", "--", "a.folded"]);
-    repo.git(&["commit", "-q", "-m", "removed"]);
+    repo.commit(&[("crates/demo/src/lib.rs", "\n")]);
+    repo.write(b"crates/demo/src/lib.rs", bench.as_bytes());
     repo.write(b"crates/demo/benches/hot.rs", b"fn main() {}\n");
     repo.write(b"staged.folded", b"\n");
     repo.git(&["add", "--", "staged.folded"]);
@@ -87,8 +92,9 @@ fn the_named_commit_s_tree_is_judged_and_not_the_worktree_or_the_index() {
         (run.code, run.stdout.as_str(), run.stderr),
         (
             Some(1),
-            "refuses profile-output:a.folded is named as folded stacks\n",
-            summary(&planted, 1)
+            "refuses bench-line:crates/demo/src/lib.rs line 1 holds #[bench]\n\
+             refuses profile-output:a.folded is named as folded stacks\n",
+            summary(&planted, 2)
         )
     );
 }
@@ -96,13 +102,20 @@ fn the_named_commit_s_tree_is_judged_and_not_the_worktree_or_the_index() {
 #[test]
 fn a_replaced_head_is_judged_by_its_own_tree() {
     let repo = Repo::new("replaced");
-    let planted = repo.commit(&[("a.folded", "\n")]);
+    let bench = format!("{HASH}[bench]\n");
+    let planted = repo.commit(&[
+        ("a.folded", "\n"),
+        ("crates/demo/src/hot.rs", bench.as_str()),
+    ]);
     repo.git(&["replace", &planted, &repo.base]);
     assert_eq!(
         repo.git(&["ls-tree", "--name-only", "HEAD", "a.folded"]),
         ""
     );
-    repo.refused(&["profile-output:a.folded is named as folded stacks"]);
+    repo.refused(&[
+        "bench-line:crates/demo/src/hot.rs line 1 holds #[bench]",
+        "profile-output:a.folded is named as folded stacks",
+    ]);
 }
 
 /// Git that cannot start ends the scan with exit 1 and the start's error; the control arm, the same
@@ -148,9 +161,10 @@ fn under(repo: &Repo, locale: &[(&str, &str)]) -> Run {
     finished(spawn_with_input(&mut command, ""))
 }
 
-/// Where `LC_ALL` is unset and the character type is `C`, `POSIX`, absent or a name the C library
-/// cannot load, `git grep` reads `[[:space:]]` under a UTF-8 character type and selects a line opened
-/// by U+3000; under `LC_ALL=C` it reads ASCII white space alone, and the tree passes.
+/// Where `LC_ALL` is unset or empty and the first nonempty of `LC_CTYPE` and `LANG` is `C`, `POSIX`,
+/// absent or a name the C library cannot load, `git grep` reads `[[:space:]]` under a UTF-8 character
+/// type and selects a line opened by U+3000. Under `LC_ALL=C`, and under a loadable single-byte
+/// character type the host lists, Git reads that character type and the tree passes.
 #[test]
 fn a_line_opened_by_an_ideographic_space_is_refused_under_a_c_character_type() {
     let repo = Repo::new("locale");
@@ -164,6 +178,9 @@ fn a_line_opened_by_an_ideographic_space_is_refused_under_a_c_character_type() {
         &[("LANG", "xx_YY")][..],
         &[("LANG", "C")][..],
         &[("LC_CTYPE", "C.UTF-8")][..],
+        &[("LC_ALL", ""), ("LC_CTYPE", "C")][..],
+        &[("LC_CTYPE", ""), ("LANG", "C")][..],
+        &[("LC_CTYPE", "C"), ("LANG", "C.UTF-8")][..],
     ] {
         let run = under(&repo, locale);
         assert_eq!(
@@ -181,4 +198,17 @@ fn a_line_opened_by_an_ideographic_space_is_refused_under_a_c_character_type() {
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (Some(0), "", "")
     );
+    let listed = std::process::Command::new("locale")
+        .arg("-a")
+        .output()
+        .expect("locale starts");
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    if let Some(latin) = listed.lines().find(|name| name.ends_with(".iso88591")) {
+        let run = under(&repo, &[("LC_CTYPE", latin)]);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(0), "", ""),
+            "{latin}"
+        );
+    }
 }
