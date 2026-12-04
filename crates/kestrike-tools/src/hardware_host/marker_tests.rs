@@ -617,6 +617,22 @@ fn a_member_nested_to_the_reader_s_depth_is_refused_and_one_level_less_is_writte
             ("deep", nested(json::MAX_DEPTH - 1, object)),
         ]);
         write_custody_marker(&custody, "kept", &deepest, &boot).expect("written");
+        let depth = json::MAX_DEPTH - 1;
+        let (open, close) = if object {
+            ("{\"a\": ", "}")
+        } else {
+            ("[", "]")
+        };
+        let line = format!(
+            "{{\"boot\": \"{BOOT}\", \"deep\": {}null{}, \"pgid\": null}}\n",
+            open.repeat(depth),
+            close.repeat(depth)
+        );
+        assert_eq!(
+            fs::read_to_string(custody.join("kept.json")).expect("read"),
+            line,
+            "the deepest marker's bytes"
+        );
         let read = held_custody(&custody, &proc, &boot).expect("judged");
         let shallow = held(&[("pgid", Value::Null), ("deep", Value::Null)]);
         write_custody_marker(&custody, "kept", &shallow, &boot).expect("written");

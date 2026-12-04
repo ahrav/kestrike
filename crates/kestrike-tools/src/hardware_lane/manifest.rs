@@ -18,7 +18,7 @@ use super::shape::{
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::paths;
-use crate::python::{repr, str_of, truthy};
+use crate::python::{hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
@@ -45,21 +45,46 @@ fn read_manifest_closing(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Object, Error> {
-    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
-    let mut file = File::open(spelled).map_err(Error::System)?;
-    let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
-    close(file).map_err(Error::System)?;
-    read.map_err(Error::System)?;
+    let (mut top, _) = read_checked(path, close)?;
+    match top.remove("platforms") {
+        Some(Value::Object(platforms)) => Ok(platforms),
+        _ => unreachable!("a checked manifest's platforms are an object"),
+    }
+}
+
+/// `read_checked` reads the file at `path` as [`read_manifest`] does and returns the whole document that
+/// [`check_manifest`] accepted beside the SHA-256 of every byte of that one read, as 64 lowercase
+/// hexadecimal digits. `close` takes the file once the read has ended.
+///
+/// # Errors
+///
+/// The errors of [`read_manifest`].
+pub(super) fn read_checked(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(Object, Text), Error> {
+    let bytes = read_whole(path, close).map_err(Error::System)?;
     let document = decode(&bytes)?;
     check_manifest(&document)?;
     match document {
-        Value::Object(mut top) => match top.remove("platforms") {
-            Some(Value::Object(platforms)) => Ok(platforms),
-            _ => unreachable!("a checked manifest's platforms are an object"),
-        },
+        Value::Object(top) => Ok((top, Text::from(hexdigest(&bytes)))),
         _ => unreachable!("a checked manifest is an object"),
     }
+}
+
+/// `read_whole` opens `path` as a pure POSIX path and reads the file to its end. `close` takes the file
+/// once the read has ended; its error stands ahead of the read's.
+pub(super) fn read_whole(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
+    let mut file = File::open(spelled)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file)?;
+    read?;
+    Ok(bytes)
 }
 
 /// `decode` drops one leading UTF-8 byte order mark and reads the rest as strict UTF-8 holding one JSON
