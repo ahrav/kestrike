@@ -37,7 +37,9 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
         filter: filter.as_ptr().cast_mut(),
     };
     let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes only scalar arguments.
+    // SAFETY: `prctl` reads its four operands after the option as `unsigned
+    // long` values, the `c_ulong` type of each operand here, and
+    // `PR_SET_NO_NEW_PRIVS` reads no memory.
     let unprivileged =
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
     assert_eq!(
@@ -46,6 +48,9 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
         "premise: this thread sets no_new_privs: {}",
         io::Error::last_os_error()
     );
+    // `libc::syscall` is variadic and reads each operand after the number as
+    // a `long`, so the mode, the flags and the program's address each pass
+    // as a `c_long`.
     let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
     let asked = flags as libc::c_long;
     let address = (&raw const program) as usize as libc::c_long;
