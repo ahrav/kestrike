@@ -1904,8 +1904,10 @@ fn signalled_role() {
         while !stands(&marker) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+        let started = stands(&marker);
         crate::process::INTERRUPT.record(libc::SIGTERM);
         put(&go, b"");
+        started
     });
     let command = [OsString::from(SH), script.into_os_string()];
     let target = top.join("target");
@@ -1918,8 +1920,9 @@ fn signalled_role() {
         &Value::Null,
         &environ(),
     );
-    recorder.join().expect("the recorder ends");
+    let started = recorder.join().expect("the recorder ends");
     let mut report = Object::new();
+    report.insert("started", Value::Bool(started));
     let fault = match ended {
         Err(refusal) => Value::String(refusal.sentence().clone()),
         Ok(value) => value,
@@ -1946,6 +1949,7 @@ fn a_signal_recorded_during_the_wait_gives_the_interruption_s_fault_behind_the_r
             "the rerun of the game-day judge was interrupted by signal 15"
         )))
     );
+    assert_eq!(report.get("started"), Some(&Value::Bool(true)));
     assert_eq!(report.get("left"), Some(&Value::Array(Vec::new())));
 }
 
