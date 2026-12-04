@@ -88,7 +88,8 @@ fn role() {
     };
     let (mut out, mut err) = (stream("/dev/fd/3"), stream("/dev/fd/4"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sources = FactSources::new(&proc, &sys, &kernel);
+    let boot = state.join("boot_id");
+    let sources = FactSources::new(&proc, &sys, &kernel, &boot);
     let held = std::env::var(HELD).ok();
     let flags = |held: &str| {
         let held: libc::c_int = held.parse().expect("a descriptor is a number");

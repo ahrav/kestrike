@@ -56,8 +56,14 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
                 found.push(format!("{stream} {got:?}, not {wanted:?}"));
             }
         }
-        let events: Vec<Value> = state
-            .events("ep-1")
+        let observed = state.events("ep-1");
+        if !observed
+            .iter()
+            .all(|event| matches!(event.get("host"), Some(Value::String(host)) if !host.is_empty()))
+        {
+            found.push("an event's host is no text that is not empty".to_owned());
+        }
+        let events: Vec<Value> = observed
             .into_iter()
             .map(|event| {
                 let mut kept = json::Object::new();

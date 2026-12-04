@@ -46,17 +46,27 @@ const UNCREDITED: u8 = 1;
 static LANE: Interrupt = Interrupt::new();
 
 /// The roots [`run`] reads the host facts from in place of `/proc` and `/sys`, with the kernel's
-/// record.
+/// record and the path of the boot identity.
 #[derive(Clone, Copy, Debug)]
 pub struct FactSources<'a> {
     proc: &'a Path,
     sys: &'a Path,
     kernel: &'a Kernel,
+    boot: &'a Path,
 }
 
 impl<'a> FactSources<'a> {
-    pub fn new(proc: &'a Path, sys: &'a Path, kernel: &'a Kernel) -> Self {
-        Self { proc, sys, kernel }
+    pub fn new(proc: &'a Path, sys: &'a Path, kernel: &'a Kernel, boot: &'a Path) -> Self {
+        Self {
+            proc,
+            sys,
+            kernel,
+            boot,
+        }
+    }
+
+    pub fn boot(&self) -> &'a Path {
+        self.boot
     }
 }
 
