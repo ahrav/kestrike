@@ -11,6 +11,8 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// # Panics
 ///
 /// When `flags` is neither 0 nor `SECCOMP_FILTER_FLAG_NEW_LISTENER`; when
+/// `flags` asks for a listener and the thread's status reports a seccomp mode
+/// above `0` or the status read fails; when
 /// `prctl(PR_SET_NO_NEW_PRIVS)` fails or `seccomp` refuses the filter, each
 /// with the kernel's error; and when `filter.len()` exceeds `u16::MAX`.
 pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Option<OwnedFd> {
@@ -19,6 +21,17 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
         listening || flags == 0,
         "install takes flags 0 or SECCOMP_FILTER_FLAG_NEW_LISTENER, not {flags:#x}"
     );
+    if listening {
+        // A filter already in force can answer `seccomp` with a
+        // filter-supplied value, such as the 0 of a `SECCOMP_RET_ERRNO`
+        // verdict whose error number is 0. With the thread's seccomp mode at
+        // 0, the kernel itself makes the return value.
+        let mode = filter_mode();
+        assert!(
+            matches!(mode.as_deref(), Ok("0")),
+            "premise: this thread runs under no seccomp filter before it installs one with a listener: {mode:?}"
+        );
+    }
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
         filter: filter.as_ptr().cast_mut(),
@@ -58,4 +71,15 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     // SAFETY: under `SECCOMP_FILTER_FLAG_NEW_LISTENER` a successful install
     // returns a new listener descriptor and transfers ownership to the caller.
     Some(unsafe { OwnedFd::from_raw_fd(listener) })
+}
+
+/// Returns the value of the `Seccomp` field of the calling thread's status:
+/// `0` means seccomp is disabled; `2` means filter mode is active.
+fn filter_mode() -> io::Result<String> {
+    let status = std::fs::read_to_string("/proc/thread-self/status")?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Seccomp:"))
+        .map(|mode| mode.trim().to_owned())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a status with no Seccomp field"))
 }
