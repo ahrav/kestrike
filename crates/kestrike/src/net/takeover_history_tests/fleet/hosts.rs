@@ -3275,9 +3275,14 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
         // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
         // where (g, a) is the post-drop tenure.
         let reopened = drop.zip(last).is_some_and(|(at, last)| {
-            let (g, a) = tenure(&versions[at + 1]);
-            let bumped = (versions[at + 2..].iter())
-                .any(|record| tenure(record) == (g, a + 2) && record.checkpoint.is_none());
+            let cleared = &versions[at + 1];
+            let (g, a) = tenure(cleared);
+            let bumped = (versions[at + 2..].iter()).any(|record| {
+                tenure(record) == (g, a + 2)
+                    && record.checkpoint.is_none()
+                    && record.owner == last.host
+                    && (record.owner, record.active) == (cleared.owner, cleared.active)
+            });
             (last.tenure.g, last.tenure.a) == (g, a + 2)
                 && bumped
                 && last.sweep == Some((0, 0))
@@ -3289,9 +3294,9 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
         ];
     }
     let restored = last.is_some_and(|last| {
-        let bump = versions
-            .iter()
-            .find(|record| tenure(record) == (last.tenure.g, last.tenure.a));
+        let bump = versions.iter().find(|record| {
+            tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host
+        });
         let served =
             (last.sweep).is_some_and(|(eligible, served)| eligible > 0 && served == eligible);
         served && bump.is_some_and(certified)

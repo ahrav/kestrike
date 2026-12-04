@@ -345,6 +345,35 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         [(false, hosts::SUFFIX_RESTORED)],
         "a warm recovery that served nothing"
     );
+    let warm_recovery = intact.shards[FAULTED].recoveries.last().copied();
+    let warm_recovery = warm_recovery.expect("the warm recovery");
+    let bump = (versions(&intact).iter()).find(|record| tenure_of(record) == warm_recovery.tenure);
+    let bump = bump.expect("the restart's bump");
+    assert_eq!(bump.owner, warm_recovery.host);
+    let standby = bump.standby.expect("the bump's standby");
+    let mut elsewhere_bumped = intact.clone();
+    let id = elsewhere_bumped.shards[FAULTED].placement.shard;
+    for record in &mut elsewhere_bumped.evidence.histories[FAULTED].1 {
+        if tenure_of(record) == warm_recovery.tenure {
+            record.owner = standby;
+        }
+    }
+    for (shard, tenure, host) in &mut elsewhere_bumped.evidence.activations {
+        if (*shard, *tenure) == (id, warm_recovery.tenure) {
+            *host = standby;
+        }
+    }
+    for (tenure, host) in &mut elsewhere_bumped.shards[FAULTED].activated {
+        if *tenure == warm_recovery.tenure {
+            *host = standby;
+        }
+    }
+    elsewhere_bumped.verdicts = elsewhere_bumped.judged();
+    assert_eq!(
+        hosts::expected(&elsewhere_bumped),
+        Verdict::Unrun(hosts::SUFFIX_RESTORED),
+        "a warm recovery whose bump names another owner"
+    );
     let reopened = Verdict::Unrun(hosts::COLD_REOPENED);
     let unrecovered: Edit<'_> = &|report| report.shards[FAULTED].recoveries.clear();
     let warm: Edit<'_> = &|report| report.shards[FAULTED].recoveries[0].sweep = Some((0, 1));
@@ -362,10 +391,39 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         ],
         "a drop recorded with another cause"
     );
+    let cleared = versions(&legal)[2];
+    let (dropping, moved_to) = (tenure_of(&cleared), cleared.standby);
+    let moved_to = moved_to.expect("the clearing record's standby");
+    assert_ne!(moved_to, cleared.owner);
+    let cold = Tenure {
+        g: dropping.g,
+        a: dropping.a + 2,
+    };
+    let moved: Edit<'_> = &|report| {
+        let id = report.shards[FAULTED].placement.shard;
+        for record in &mut report.evidence.histories[FAULTED].1[3..] {
+            assert_eq!(tenure_of(record), cold);
+            record.owner = moved_to;
+        }
+        for (shard, tenure, host) in &mut report.evidence.activations {
+            if (*shard, *tenure) == (id, cold) {
+                *host = moved_to;
+            }
+        }
+        for (tenure, host) in &mut report.shards[FAULTED].activated {
+            if *tenure == cold {
+                *host = moved_to;
+            }
+        }
+    };
+    let last = legal.shards[FAULTED].recoveries.last().copied();
+    let last = last.expect("the cold recovery");
+    assert_eq!((last.tenure, last.host), (cold, cleared.owner));
     for (name, edit) in [
         ("no recovery", unrecovered),
         ("a sweep that served an object", warm),
         ("a recovery on another host", elsewhere),
+        ("cold records and an activation of another owner", moved),
     ] {
         assert_eq!(hosts::expected(&altered(edit)), reopened, "{name}");
     }
