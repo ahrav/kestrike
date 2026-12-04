@@ -38,10 +38,11 @@ use crate::text::{Text, is_line_break, strip_str, text};
 /// `<what> is not JSON: <reason>` for invalid UTF-8, a JSON syntax error, nesting past
 /// [`json::MAX_DEPTH`] levels or an integer token of more than [`json::MAX_INTEGER_DIGITS`] digits.
 /// The reason for invalid UTF-8 ends with ` from byte <offset>` and each other reason with
-/// ` at byte <offset>`; the offset counts the byte order mark.
+/// ` at byte <offset>`; the offset counts the byte order mark. `parse` returns [`Refusal::unfit`]
+/// where a reservation for a container, a text or an object's keys fails.
 pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
-    json::parse_unique(decoded).map_err(|error| match error {
+    json::try_parse_unique(decoded)?.map_err(|error| match error {
         UniqueError::Repeated(..) => Refusal::refused(text!(what, " repeats an object key")),
         UniqueError::Syntax(error) => Refusal::refused(text!(
             what,
