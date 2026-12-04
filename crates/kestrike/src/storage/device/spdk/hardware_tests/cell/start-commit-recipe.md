@@ -55,7 +55,8 @@ asserts that the tick reads `1 << 20` and names the tick it found when it fails;
 starts it by its exact name on each of its three executables, with no build between an executable's build and
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
 command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
-with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0.
+with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0; the
+exit is the probe's own status, compared as a number.
 
 ## Commands
 
@@ -66,6 +67,7 @@ pipeline included: a `cargo tree` that fails ends its block ahead of the listing
 ```bash
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
+export CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false
 start=a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3
 head="$(git rev-parse HEAD)"
 cell=crates/kestrike/src/storage/device/spdk/hardware_tests/cell
@@ -81,11 +83,12 @@ built() {
     END { exit n != 1 }'
 }
 reads() {
-  local text code=0 line
-  text="$("$1" --ignored --exact "$probe" 2>&1)" || code=$?
+  local want="$1" file="$2" text code=0 line
+  text="$("$file" --ignored --exact "$probe" 2>&1)" || code=$?
   printf '%s\nexit %s\n' "$text" "$code" >&2
-  shift
-  for line; do printf '%s\nexit %s\n' "$text" "$code" | grep -qx -- "$line" || return 1; done
+  test "$code" = "$want" || return 1
+  shift 2
+  for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
 
 git worktree add --detach "$tree" "$start"
@@ -97,8 +100,8 @@ EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' "$tree/$parent"
 git -C "$tree" diff --stat
-git ls-tree -r --format='%(objectname) %(path)' "$head" -- "${overlay[@]}" \
-  | while read -r blob path; do test "$(git hash-object -- "$tree/$path")" = "$blob" || exit 1; done
+git ls-tree -r "$head" -- "${overlay[@]}" | while IFS=$'\t' read -r entry path; do
+  test "$(git hash-object --no-filters -- "$tree/$path")" = "${entry##* }" || exit 1; done
 cmp <(git -C "$tree" status --porcelain --untracked-files=all --ignored | LC_ALL=C sort) \
   <({ printf ' M %s\n' "$parent" "$volume/warm.rs" "$volume/warm_cycle_tests.rs"
       git ls-tree -r --name-only "$head" -- "${overlay[@]}" | sed 's/^/?? /'; } | LC_ALL=C sort)
@@ -126,13 +129,13 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list
 sha256sum --quiet -c <<<"$held"
-reads "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
+reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
 release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
 held="$(sha256sum "$release")"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
-reads "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
+reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
   2>&1 | built)"
@@ -140,11 +143,11 @@ copy="$kind/measure-$start-$head"
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
 chmod 0755 "$staged"
+reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*' || { rm -f "$staged"; false; }
 mv -f -T "$staged" "$copy"
 sha256sum "$copy"
-reads "$copy" 'test result: ok\. 1 passed; 0 failed; .*' 'exit 0'
 cargo build --locked --release -p kestrike --bin kestrike-bind
-sha256sum target/release/kestrike-bind
+sha256sum "$(dirname "$(dirname "$measured")")/kestrike-bind"
 sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
 
@@ -158,6 +161,7 @@ checkout, with `kind` set as above:
 ```bash
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
+export CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false
 head="$(git rev-parse HEAD)"
 probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
 built() {
@@ -166,12 +170,14 @@ built() {
     END { exit n != 1 }'
 }
 reads() {
-  local text code=0 line
-  text="$("$1" --ignored --exact "$probe" 2>&1)" || code=$?
+  local want="$1" file="$2" text code=0 line
+  text="$("$file" --ignored --exact "$probe" 2>&1)" || code=$?
   printf '%s\nexit %s\n' "$text" "$code" >&2
-  shift
-  for line; do printf '%s\nexit %s\n' "$text" "$code" | grep -qx -- "$line" || return 1; done
+  test "$code" = "$want" || return 1
+  shift 2
+  for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
+test -z "$(git status --porcelain --untracked-files=all)"
 cp "$kind/Cargo.lock" Cargo.lock
 cargo metadata --format-version 1 > /dev/null
 cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
@@ -185,13 +191,13 @@ held="$(sha256sum "$lane")"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
-reads "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
+reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
 release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
 held="$(sha256sum "$release")"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
-reads "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
+reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
   2>&1 | built)"
@@ -199,18 +205,22 @@ copy="$kind/measure-$head-$head"
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
 chmod 0755 "$staged"
+reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*' || { rm -f "$staged"; false; }
 mv -f -T "$staged" "$copy"
 sha256sum "$copy"
-reads "$copy" 'test result: ok\. 1 passed; 0 failed; .*' 'exit 0'
 cargo build --locked --release -p kestrike --bin kestrike-bind
-sha256sum target/release/kestrike-bind
+sha256sum "$(dirname "$(dirname "$measured")")/kestrike-bind"
 sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
 
 ## What each step holds
 
 - Each block first ends where `KESTRIKE_MEASURE_INSTALL_RUN` stands in its environment, set or empty, so every
-  ordinary build of the block is made with the variable unset.
+  ordinary build of the block is made with the variable unset. It then sets Cargo's color, quiet and verbose
+  settings, so the line that names an executable reads alike under the caller's environment and configuration.
+- A later build next ends where its checkout's status lists a modified, staged or untracked file, ignored files
+  apart, so the tree its first Cargo command reads is the commit that the copy's name states. The status is
+  read once: the block does not hold the checkout through its builds.
 - The functions `warmed` and `install_run` reach the start checkout as the file `cell/warmed.patch`, a diff
   against the start commit's `storage/volume/warm_cycle_tests.rs`: eleven added lines. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
@@ -258,10 +268,12 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   and ends where it reads none or more than one. The executable built with the lane's values is the one whose
   plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
-  `--release` build there compiles the crate again. The block copies the measure executable to
-  `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
-  ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), replaces
-  an earlier copy of that name, and prints the copy's SHA-256.
+  `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
+  a fresh name, probes that file and removes it where the probe refuses it, so a refused build leaves an
+  earlier copy as it stood. Behind a pass it renames the file to `$kind/measure-<T>-<H>`, with `<T>` the full
+  commit of the tree built and `<H>` the full commit whose recipe ran (the start commit and `head` in the first
+  block, the checkout's `HEAD` twice in a later build), in place of an earlier copy of that name, and prints
+  the copy's SHA-256.
 - The copy is the executable a measured run starts, by its ignored case
   `storage::device::spdk::hardware_tests::cell::measure::measure`, and a run counts where its record's
   `executable_sha256` equals the printed digest and its `warm.install_run` reads 1048576. The same copy is the
@@ -269,7 +281,9 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   ordinary `--release` test executable is named in no gate file that runs the cache.
 - Each block also builds the binder, `kestrike-bind`, in its tree under the kind's lock and prints its SHA-256
   beside the test executable's: the device-tests check of the cell stack binds with the binder of the same tree
-  as the test executable, since the binding record's form differs between the start commit and the head.
+  as the test executable, since the binding record's form differs between the start commit and the head. The
+  block reads the binder's file from the profile directory that holds the measure executable's `deps`
+  directory, the one the measure build's output names.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   seven: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick` and `measure::measure`. The test files of `cell/` name the binding file's
