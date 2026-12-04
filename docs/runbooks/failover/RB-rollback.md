@@ -265,8 +265,8 @@ generations only rise across it.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
   admits and delivers restarts: the hold of step 2's action stands until the wave reads `Done` or is
   stopped with every unreleased restart toward the artifact accounted for. Ahead of a `Resume` of this wave,
-  alone or in a batch, [RB-wave](RB-wave.md) step 6 reads its one list: read both lists of step 1 here and apply
-  both of its stops to the earlier artifact; where a list cannot be read or a stop holds, send no `Resume`, leave
+  alone or in a batch, read both lists of step 1 again and apply both of its stops to the earlier artifact, as
+  [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
