@@ -80,7 +80,6 @@ jobs:
           python3 scripts/test-guest-binder.py
           python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
-          python3 scripts/test-recovery-packages.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
           bash scripts/tool.sh acceptance check

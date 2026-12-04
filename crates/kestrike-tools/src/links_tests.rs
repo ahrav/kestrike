@@ -20,7 +20,7 @@ use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, 
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, rerun, started_again};
 use crate::text::Text;
 
 /// The stand-in's first lines.
@@ -484,12 +484,56 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
     assert_eq!(links.close(), Ok(()));
 }
 
+/// The variable that names the start of a case that [`alone`] runs again.
+const ALONE: &str = "KESTRIKE_LINKS_ALONE_STARTED";
+
+/// The variable the guard rows set on the process that claims no start. [`alone`] takes it out of
+/// the child's environment, and [`claimed`] panics if the variable is set.
+const UNCLAIMED: &str = "KESTRIKE_LINKS_ALONE_UNCLAIMED";
+
+const FAILED_LOAD: &str = "a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start";
+const HOST_LOAD: &str = "the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load";
+
+/// `alone` runs the case `name` of this file again in a process of its own with one test thread and
+/// requires that the child ran that one case and it passed. A forked child holds a copy of each
+/// close-on-exec descriptor its parent has open at the fork until its `execve`, and the writing end
+/// of an answers' pipe is such a descriptor while a start spawns its child. The restarted process
+/// runs the one case on one test thread, which forks the case's own children one at a time, so the
+/// stand-in of a start is the one child of the restarted process that inherits the writing end of
+/// that start's pipe.
+fn alone(name: &str) {
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable resolves"));
+    command.env_remove(UNCLAIMED);
+    rerun(command, module_path!(), name, ALONE);
+}
+
+/// `claimed` returns `stand` for its start. It panics in a process that carries [`UNCLAIMED`], so a
+/// guard row fails where the process that claimed no start reaches a start of the case.
+fn claimed<T>(stand: &T) -> &T {
+    assert!(
+        std::env::var_os(UNCLAIMED).is_none(),
+        "a process that claimed no start reached a start of the case"
+    );
+    stand
+}
+
 /// A failed load of the runner or of the judge is the start's answer, after the child's exit, as is
 /// a load whose error could not be rendered; the child is reaped. An exit other than 0 after it is
 /// the child's failure, a status that only the module's wait gives, and the sentence keeps the
 /// load's file and error.
+///
+/// Each stand-in exits behind its answer, and the five starts run under [`alone`]. In the shared
+/// test process a child that another test thread forked can still hold the answers' writing end
+/// once the module's wait behind the stand-in's exit has passed. The close behind the load's answer
+/// then fails with the clause "while another process held its answers open": the three starts that
+/// expect the load's answer get a failure in its place, and the two sentences of an exit of 3 gain
+/// the clause.
 #[test]
 fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
+    if started_again(ALONE).is_none() {
+        return alone(FAILED_LOAD);
+    }
     let after =
         "the load of tla/check.py raised: invalid syntax; `python3` exited 3 once its input closed";
     for (file, status, outcome) in [
@@ -502,7 +546,7 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
         );
         let body = format!("/bin/cat \"$d/0\"\nexit {status}\n");
         let stand = Stand::new("links-load", &body, &[&answer]);
-        match (stand.start(), outcome) {
+        match (claimed(&stand).start(), outcome) {
             (
                 Ok(Started::Refused {
                     file: failed,
@@ -523,7 +567,7 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
         file,
         class,
         text: error,
-    }) = stand.start()
+    }) = claimed(&stand).start()
     else {
         panic!("the load's error was not rendered");
     };
@@ -535,13 +579,22 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
     let answer = "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
     let stand = Stand::new("links-load", "/bin/cat \"$d/0\"\nexit 3\n", &[answer]);
     assert_eq!(
-        stand.start().map(drop),
+        claimed(&stand).start().map(drop),
         Err(Failure(text(
             "the load of scripts/judge-verus.py raised: ValueError: bad str; `python3` exited 3 \
              once its input closed"
         )))
     );
     assert!(stand.left(), "the child is reaped");
+}
+
+/// A process that claims no start starts each case again and reaches none of its starts: its output
+/// shows that one start claimed, and a start it reached would panic in [`claimed`].
+#[test]
+fn the_cases_run_alone_make_their_starts_only_with_the_token_of_their_start() {
+    for name in [FAILED_LOAD, HOST_LOAD] {
+        crate::restart::runs_its_own_rows(module_path!(), name, ALONE, &[UNCLAIMED], 1);
+    }
 }
 
 /// A load's answer of another number or shape is refused, and the module's SIGKILL ends the child,
@@ -2020,10 +2073,15 @@ fn the_host_s_python_runs_the_question_through_one_session() {
 
 /// Under `/usr/bin/python3`, a start whose runner raises at its load answers with the runner's file and
 /// message. The judge runs only after the runner loads successfully.
+///
+/// The interpreter exits behind the failed load's answer, and the two starts run under [`alone`].
 #[test]
 fn the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load() {
+    if started_again(ALONE).is_none() {
+        return alone(HOST_LOAD);
+    }
     let host = Host::new("links-host-loaded", HOST_RUNNER);
-    let Ok(Started::Loaded(links)) = host.start() else {
+    let Ok(Started::Loaded(links)) = claimed(&host).start() else {
         panic!("the question loads the runner and then the judge");
     };
     assert_eq!(links.close(), Ok(()));
@@ -2035,7 +2093,7 @@ fn the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load() {
         "links-host-refused",
         "raise RuntimeError('the runner as it stands')\n",
     );
-    match host.start() {
+    match claimed(&host).start() {
         Ok(Started::Refused { file, error }) => {
             assert_eq!(
                 (file, error),
