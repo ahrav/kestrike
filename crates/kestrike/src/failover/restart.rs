@@ -580,7 +580,7 @@ impl Restart<'_> {
             .report()
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
         let Parsed { report, room } =
-            parse_first(self.limits, &self.bounds, own, &first, &mut entries)
+            parse_first(own, &first, self.limits, &self.bounds, &mut entries)
                 .map_err(|refusal| refuse(Check::NotHolding(refusal)))?;
         if room == Room::Above {
             return Err(refuse(self.above(
@@ -1061,11 +1061,15 @@ enum Room {
 /// row removed: under limits above `N_reg` its count would stand one below the rows those pairs must account for.
 /// There a count of `limits.registrants() + 1` reads through [`parse`], which refuses it [`NotSole::Excess`] as it
 /// refuses every count above the limits.
+///
+/// The library exports this function for the instances of [`Restart::run`], which call it once a restart. With
+/// `own` ahead of the Report and `bounds` ahead of the rows, `bytes`, `limits` and `entries` arrive on aarch64 in
+/// the argument registers in which the rows' parse takes the Report, the bound and the rows.
 fn parse_first<'e>(
-    limits: ReservationLimits,
-    bounds: &Bounds,
     own: Pair,
     bytes: &[u8],
+    limits: ReservationLimits,
+    bounds: &Bounds,
     entries: &'e mut [Registrant],
 ) -> Result<Parsed<'e>, NotSole> {
     let above = limits.registrants() <= bounds.registrant_max()

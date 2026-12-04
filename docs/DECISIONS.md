@@ -776,3 +776,16 @@ every figure of spend.
   `contract-change-2947` states the refusal that left, and
   `a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm`
   holds the report it admits.
+- 2026-12-04 05:32. `parse_first` of `failover::restart` takes its parameters
+  as the own pair, the Report, the limits, the bounds and the rows. Reason:
+  the library exports the function for the instances of `Restart::run`, and
+  in that order the Report, the limits and the rows arrive in the argument
+  registers of the parse it calls, so the exported function moves none of
+  them. The order is judged by the release library's text, the build that
+  ships. Another order was weighed, the Report first and the bounds last. It
+  reads eight instructions fewer a restart in the `cfg(test)` build, where
+  the function is internal and the compiler gives it another calling
+  convention, and five more in the release library, so it was not taken. No
+  order is the shortest in both builds: the two conventions pass the return
+  slot in different registers, and the Report stands in place in one of them
+  alone.
