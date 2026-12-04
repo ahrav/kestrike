@@ -118,13 +118,15 @@ pub(super) const QUIET: Duration = Duration::from_secs(300);
 /// Returns the guard of [`LIVE`] once its count is zero, waiting at most
 /// `bound` from the call's entry into the wait with the lock held. A count
 /// still above zero at the bound sets `expired`, drops the guard and panics
-/// with the count and the bound. Once `expired` is set, a call that finds
-/// the count above zero panics immediately with that count and the call's
-/// `bound`, and one that finds it zero returns the guard. The failure leaves
-/// the count as it is.
+/// with the count and the bound. While `expired` is set, a call that finds
+/// the count above zero panics immediately and names the earlier expiry. A
+/// call that finds the count at zero clears `expired` and returns the
+/// guard, and the next call that finds live memberships waits up to its
+/// `bound`. The panic leaves the count unchanged.
 pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<'static, u32> {
     let live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
-    let live = if expired.load(Ordering::Relaxed) {
+    let latched = expired.load(Ordering::Relaxed);
+    let live = if latched {
         live
     } else {
         LIVE.1
@@ -133,11 +135,17 @@ pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<
             .0
     };
     if *live == 0 {
+        expired.store(false, Ordering::Relaxed);
         return live;
     }
     expired.store(true, Ordering::Relaxed);
     let count = *live;
     drop(live);
+    if latched {
+        panic!(
+            "{count} memberships live and an earlier wait of this process expired: this call did not wait"
+        )
+    }
     panic!("{count} memberships live after {bound:?}: a fixture or a lock-holding test stays live")
 }
 
@@ -565,11 +573,15 @@ impl Drop for Fixture {
 }
 
 /// For a failed inotify allocation, `inotify_premise` reports `error`, its
-/// errno (0 if unavailable) and the host's per-user limit of instances, or
-/// `unreadable`.
+/// errno (0 if unavailable) and the host's per-user limit of instances. If
+/// the limit read fails, `inotify_premise` reports `unreadable` with the
+/// read error; a process at its descriptor limit fails that read with
+/// `EMFILE`.
 pub(crate) fn inotify_premise(error: io::Error) -> String {
-    let limit = fs::read_to_string("/proc/sys/fs/inotify/max_user_instances");
-    let limit = limit.as_deref().map_or("unreadable", str::trim);
+    let limit = match fs::read_to_string("/proc/sys/fs/inotify/max_user_instances") {
+        Ok(limit) => limit.trim().to_owned(),
+        Err(unread) => format!("unreadable ({unread})"),
+    };
     let errno = error.raw_os_error().unwrap_or(0);
     format!(
         "premise: the kernel grants an inotify instance; it refused one with errno {errno} ({error}) under fs.inotify.max_user_instances {limit}"

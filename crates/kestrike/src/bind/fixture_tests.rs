@@ -3,11 +3,13 @@
 //! lock-holding test lives, and none begins until the child has executed, so
 //! the child shares no lock file that one of them has open.
 
+use std::any::Any;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
@@ -235,7 +237,13 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
     let later = later
         .expect("the later wait gave no verdict within its limit")
         .expect("the later wait returned while a membership lived");
-    assert_expiry(&later, QUIET);
+    let latched =
+        " memberships live and an earlier wait of this process expired: this call did not wait";
+    let count = later.strip_suffix(latched).map(str::parse::<u32>);
+    assert!(
+        matches!(count, Some(Ok(1..))),
+        "{later:?} is the failure of a latched call"
+    );
     assert!(took < LET_IN / 10, "the later wait failed after {took:?}");
 }
 
@@ -243,7 +251,39 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
 fn an_expired_latch_returns_the_guard_where_no_membership_lives() {
     let id = "bind::fixture_tests::an_expired_latch_returns_the_guard_where_no_membership_lives";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        assert_eq!(*quiet_within(QUIET, &AtomicBool::new(true)), 0);
+        let expired = AtomicBool::new(true);
+        assert_eq!(*quiet_within(QUIET, &expired), 0);
+        assert!(!expired.into_inner(), "the call kept the latch");
+    });
+}
+
+#[test]
+fn a_wait_behind_a_latch_cleared_at_a_count_of_zero_runs_its_own_bound() {
+    let id =
+        "bind::fixture_tests::a_wait_behind_a_latch_cleared_at_a_count_of_zero_runs_its_own_bound";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let expired = Arc::new(AtomicBool::new(false));
+        let wait = |bound| {
+            let expired = Arc::clone(&expired);
+            verdict_of(move || drop(quiet_within(bound, &expired)))
+                .expect("the wait gave no verdict within its limit")
+        };
+        let live = Live::enter();
+        let first = wait(BRIEF).expect("the first wait returned while a membership lived");
+        drop(live);
+        assert_expiry(&first, BRIEF);
+        assert_eq!(
+            wait(BRIEF),
+            None,
+            "a latched wait failed with no membership live"
+        );
+        let live = Live::enter();
+        let began = Instant::now();
+        let later = wait(HELD).expect("the later wait returned while a membership lived");
+        let took = began.elapsed();
+        drop(live);
+        assert_expiry(&later, HELD);
+        assert!(took >= HELD, "the later wait failed after {took:?}");
     });
 }
 
@@ -259,6 +299,54 @@ fn the_inotify_premise_names_the_errno_and_the_instance_limit() {
     );
 }
 
+#[test]
+fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
+    let id = "bind::fixture_tests::the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        super::tool_tests::refuse(libc::SYS_openat, libc::EMFILE);
+        assert_eq!(
+            inotify_premise(io::Error::from_raw_os_error(libc::EMFILE)),
+            "premise: the kernel grants an inotify instance; it refused one with errno 24 (Too many open files (os error 24)) under fs.inotify.max_user_instances unreadable (Too many open files (os error 24))"
+        );
+    });
+}
+
+fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd) -> (PathBuf, Box<dyn Any + Send>) {
+    let fixture = super::fixture::Fixture::new(512);
+    let root = fixture.root.clone();
+    super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
+    // SAFETY: each call takes descriptors this process holds.
+    let saved = unsafe {
+        let saved = libc::dup(2);
+        assert!(saved > 2 && libc::dup2(stderr.as_raw_fd(), 2) == 2);
+        saved
+    };
+    let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
+        let _fixture = fixture;
+        panic!("the case's own panic")
+    }));
+    // SAFETY: `saved` is open.
+    unsafe { assert_eq!(libc::dup2(saved, 2), 2) };
+    (root, caught.unwrap_err())
+}
+
+#[test]
+fn a_fixture_dropped_in_a_panic_under_a_refused_inotify_instance_prints_the_premise() {
+    let id = "bind::fixture_tests::a_fixture_dropped_in_a_panic_under_a_refused_inotify_instance_prints_the_premise";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let (mut printed, stderr) = io::pipe().unwrap();
+        let _ = fixture_dropped_in_a_panic(&stderr);
+        drop(stderr);
+        let Err(refused) = super::changes::Changes::new() else {
+            panic!("the kernel granted an inotify instance")
+        };
+        let line = format!("at the fixture's drop, {}\n", inotify_premise(refused));
+        let mut text = String::new();
+        printed.read_to_string(&mut text).unwrap();
+        assert!(text.contains(&line), "{text:?} lacks {line:?}");
+    });
+}
+
 /// `Fixture::drop` keeps its thread's panic and removes its tree where
 /// `inotify_init1` fails and every write to standard error fails.
 #[test]
@@ -266,25 +354,11 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
     let id =
         "bind::fixture_tests::a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        let fixture = super::fixture::Fixture::new(512);
-        let root = fixture.root.clone();
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
             .unwrap();
-        // SAFETY: each call takes descriptors this process holds.
-        let saved = unsafe {
-            let saved = libc::dup(2);
-            assert!(saved > 2 && libc::dup2(full.as_raw_fd(), 2) == 2);
-            saved
-        };
-        super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
-        let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
-            let _fixture = fixture;
-            panic!("the case's own panic")
-        }));
-        // SAFETY: `saved` is open.
-        unsafe { assert_eq!(libc::dup2(saved, 2), 2) };
+        let (root, payload) = fixture_dropped_in_a_panic(&full);
         let left = fs::symlink_metadata(&root).map_err(|error| error.kind());
         let _ = fs::remove_dir_all(&root);
         assert_eq!(
@@ -293,7 +367,6 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
             "the fixture's drop left its tree"
         );
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
-        let payload = caught.unwrap_err();
         assert_eq!(payload.downcast_ref(), Some(&"the case's own panic"));
     });
 }

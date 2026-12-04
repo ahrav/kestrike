@@ -3327,12 +3327,14 @@ fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
 
 /// Replaces `path` with a pipe whose reads return `first`, then `vfio-pci` on every later read. Each read is one
 /// open of the pipe; the feeder waits for the reader's close before it serves the next, so no read sees two answers.
-fn answer_reads(path: &std::path::Path, first: &'static [u8]) {
+fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::JoinHandle<()> {
     use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     fs::remove_file(path).unwrap();
-    // SAFETY: `name` is a NUL-terminated path; the calls keep no pointer.
+    // SAFETY: `name` is a NUL-terminated path, the calls keep no pointer, and `watch` has no other owner.
     let watch = unsafe {
         assert_eq!(libc::mkfifo(name.as_ptr(), 0o600), 0);
         let watch = libc::inotify_init1(libc::IN_CLOEXEC);
@@ -3341,23 +3343,35 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) {
             "{}",
             super::fixture::inotify_premise(io::Error::last_os_error())
         );
-        assert!(libc::inotify_add_watch(watch, name.as_ptr(), libc::IN_CLOSE_NOWRITE) >= 0);
+        let watch = OwnedFd::from_raw_fd(watch);
+        let close = libc::IN_CLOSE_NOWRITE;
+        assert!(libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), close) >= 0);
         watch
     };
     let path = path.to_owned();
     std::thread::spawn(move || {
+        let mut pipe = fs::File::options();
+        pipe.write(true).custom_flags(libc::O_NONBLOCK);
         for answer in std::iter::once(first).chain(std::iter::repeat(&b"vfio-pci\n"[..])) {
-            // Blocks until a reader opens the pipe; the fixture's removal ends the feeder.
-            let Ok(mut pipe) = fs::File::options().write(true).open(&path) else {
-                return;
+            // A non-blocking open for writing fails with `ENXIO` while no reader has the pipe open.
+            let mut pipe = loop {
+                match pipe.open(&path) {
+                    Ok(pipe) => break pipe,
+                    Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => return,
+                }
             };
             pipe.write_all(answer).unwrap();
             drop(pipe);
             let mut event = [0u8; 64];
             // SAFETY: reads one close event into a live buffer of the length given.
-            assert!(unsafe { libc::read(watch, event.as_mut_ptr().cast(), event.len()) } > 0);
+            let read =
+                unsafe { libc::read(watch.as_raw_fd(), event.as_mut_ptr().cast(), event.len()) };
+            assert!(read > 0);
         }
-    });
+    })
 }
 
 /// A release whose restored override cannot be read once and then reads `vfio-pci` fails as the `restore` step and
@@ -3371,9 +3385,10 @@ fn release_does_not_verify_an_override_it_could_not_read() {
         let binder = new_binder(&fixture);
         bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
         let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
+        let (started, feeder) = std::sync::mpsc::channel();
         binder.kernel.after_write.replace(Some((
             "0000:00:06.0/driver_override=\n",
-            Box::new(move || answer_reads(&override_file, first)),
+            Box::new(move || started.send(answer_reads(&override_file, first)).unwrap()),
         )));
         let refused = binder.release(&[]);
         assert!(
@@ -3388,6 +3403,17 @@ fn release_does_not_verify_an_override_it_could_not_read() {
             "{first:?}: {refused:?}"
         );
         assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
+        drop((binder, fixture));
+        let feeder = feeder.recv().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !feeder.is_finished() {
+            assert!(
+                std::time::Instant::now() < until,
+                "{first:?}: the feeder outlived its fixture"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        feeder.join().unwrap();
     }
 }
 
