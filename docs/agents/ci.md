@@ -2367,16 +2367,16 @@ require:
   `cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
   tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
-  at or under `crates/kestrike-tools/src/gameday/`, at or under
-  `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again, to
+  at or under `crates/kestrike-tools/src/gameday/`, to
   `crates/kestrike-tools/src/tools/gameday_judge.rs`,
   `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a
   path under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
-  `crates/kestrike/src/failover/standbys.rs`). A push that removes the cases
+  `crates/kestrike/src/failover/standbys.rs`), or at or under
+  `crates/kestrike-tools/src/restart/` or
+  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
+  cases start their test executable again. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
