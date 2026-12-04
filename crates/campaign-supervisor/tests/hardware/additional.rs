@@ -167,17 +167,36 @@ fn the_hardware_lane_parser_refuses_a_fleet_command() {
     assert!(stderr.contains("invalid choice: 'fleet'"), "{stderr}");
 }
 
+fn names(directory: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
 fn a_fleet_target_is_refused_before_it_stages_or_launches() {
     let refusal =
         "campaign hardware: --fleet is refused: the hardware lane holds no fleet command\n";
     let document =
         r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#;
-    for (row, written, operator, profile) in [
-        ("document", true, false, Some("profile")),
-        ("operator", true, true, Some("profile")),
-        ("no-file", false, false, Some("profile")),
-        ("no-profile", true, false, None),
+    let every_option = [
+        "--profile",
+        "--platform",
+        "--wall",
+        "--grace",
+        "--manifest",
+        "--lane",
+        "--custody",
+    ]
+    .map(|option| (option, None));
+    for (row, written, operator, alone) in [
+        ("document", true, false, false),
+        ("operator", true, true, false),
+        ("no-file", false, false, false),
+        ("alone", true, false, true),
     ] {
         let case = Case::new(&format!("fleet-refused-{row}"));
         let manifest = case.root.join("fleet.json");
@@ -189,7 +208,11 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
             &lane,
             "import pathlib, sys\npathlib.Path(sys.argv[0]).with_name('launched').write_text('')\n",
         );
-        let mut command = case.options(&[("--profile", profile), ("--lane", lane.to_str())]);
+        let mut command = if alone {
+            case.options(&every_option)
+        } else {
+            case.options(&[("--lane", lane.to_str())])
+        };
         command.arg("--fleet").arg(&manifest);
         if operator {
             command
@@ -202,27 +225,34 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
         assert_eq!(output.status.code(), Some(2), "{row}: {stderr}{stdout}");
         assert!(stdout.is_empty(), "{row}: {stdout}");
         assert_eq!(stderr, refusal, "{row}");
-        assert!(case.state.join("hardware").is_dir(), "{row}");
-        assert!(!case.state.join("hardware/runs").exists(), "{row}");
-        assert!(!case.state.join("hardware/fleet").exists(), "{row}");
+        let hardware = case.state.join("hardware");
+        assert_eq!(names(&hardware), [".staging", ".state"], "{row}");
+        assert!(names(&hardware.join(".staging")).is_empty(), "{row}");
         assert!(!case.root.join("launched").exists(), "{row}");
     }
     let case = Case::new("fleet-refused-held");
     result(&case.run("marker", 0), 4);
     let manifest = case.root.join("fleet.json");
     create(&manifest, document);
-    let output = case
-        .command()
-        .arg("--fleet")
-        .arg(&manifest)
-        .output()
-        .unwrap();
+    let fleet = || {
+        case.command()
+            .arg("--fleet")
+            .arg(&manifest)
+            .output()
+            .unwrap()
+    };
+    let output = fleet();
     assert_eq!(
         output.status.code(),
         Some(4),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(!case.dir(2).exists());
+    result(&case.dispose("contained: operator log /evidence/host"), 0);
+    let output = fleet();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refusal);
     assert!(!case.dir(2).exists());
     let case = Case::new("fleet-refused-twice");
     let output = case
@@ -239,39 +269,47 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
 }
 
 #[test]
-fn a_stored_fleet_run_is_reported_and_admits_its_successor() {
-    let case = Case::alone("fleet-stored");
-    result(&case.run("exit", 2), 0);
-    let store = Store::open(&case.state.join("hardware")).unwrap();
-    let runs = store
-        .open_dir(store.root(), &Name::new("runs").unwrap())
-        .unwrap()
-        .unwrap();
-    let run = store
-        .open_dir(&runs, &Name::new("0001").unwrap())
-        .unwrap()
-        .unwrap();
-    for phase in ["intent", "started", "finished"] {
-        let name = Name::new(phase).unwrap();
-        let mut record = store
-            .read_record::<Hardware>(&run, &name)
+fn stored_fleet_runs_are_reported_admitted_by_class_and_disposed() {
+    for (code, class) in [(2, "rejected"), (4, "held")] {
+        let case = Case::alone(&format!("fleet-stored-{class}"));
+        let held = class == "held";
+        result(&case.run("exit", code), if held { 4 } else { 0 });
+        let store = Store::open(&case.state.join("hardware")).unwrap();
+        let runs = store
+            .open_dir(store.root(), &Name::new("runs").unwrap())
             .unwrap()
+            .unwrap();
+        let run = store
+            .open_dir(&runs, &Name::new("0001").unwrap())
             .unwrap()
-            .record()
-            .clone();
-        record.kind = campaign_supervisor::record::HardwareKind::Fleet;
-        record.custody_directory = None;
-        fs::remove_file(case.dir(1).join(phase)).unwrap();
-        store.create_record(&run, &name, &record).unwrap();
+            .unwrap();
+        for phase in ["intent", "started", "finished"] {
+            let name = Name::new(phase).unwrap();
+            let mut record = store
+                .read_record::<Hardware>(&run, &name)
+                .unwrap()
+                .unwrap()
+                .record()
+                .clone();
+            record.kind = campaign_supervisor::record::HardwareKind::Fleet;
+            record.custody_directory = None;
+            fs::remove_file(case.dir(1).join(phase)).unwrap();
+            store.create_record(&run, &name, &record).unwrap();
+        }
+        drop(store);
+        let stored = &case.report()["hardware"][0];
+        assert_eq!(stored["kind"], "fleet");
+        assert_eq!(stored["phase"], "finished");
+        assert_eq!(stored["exit"], code);
+        assert_eq!(stored["class"], class);
+        if held {
+            assert_eq!(case.run("exit", 0).status.code(), Some(4));
+            assert!(!case.dir(2).exists());
+            result(&case.dispose("contained: operator log /evidence/host"), 0);
+        }
+        assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
+        assert!(case.dir(2).join("ready").exists());
     }
-    drop(store);
-    let stored = &case.report()["hardware"][0];
-    assert_eq!(stored["kind"], "fleet");
-    assert_eq!(stored["phase"], "finished");
-    assert_eq!(stored["exit"], 2);
-    assert_eq!(stored["class"], "rejected");
-    assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
-    assert!(case.dir(2).join("ready").exists());
 }
 
 #[test]

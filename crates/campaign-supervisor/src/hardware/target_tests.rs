@@ -96,6 +96,25 @@ fn fis_defaults_to_900_seconds_and_accepts_override() {
 }
 
 #[test]
+fn a_fleet_target_is_refused_before_any_host_step() {
+    use crate::store::fixture::scripted;
+    let case = Case::new();
+    let mut args = args(&case);
+    let document = case.root.join("fleet.json");
+    std::fs::write(&document, "{}").unwrap();
+    args.values
+        .insert("--fleet".into(), document.to_str().unwrap().into());
+    let (result, steps) = scripted([], || Target::parse(&args));
+    let error = result.unwrap().err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "--fleet is refused: the hardware lane holds no fleet command"
+    );
+    assert_eq!(error.exit(), crate::exit::Supervisor::Rejected);
+    assert_eq!(steps, []);
+}
+
+#[test]
 fn catalog_read_fault_remains_a_host_fault() {
     use crate::step::{Outcome, Step};
     use crate::store::fixture::scripted;
