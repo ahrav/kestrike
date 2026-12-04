@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). |
@@ -110,7 +110,9 @@ abandoned action is accounted for.
   authorization check, and the retry of a handoff, which belongs to no release, reads no authorization
   (`failover/rollout/gate.rs`). The gate then reads `Held` with `Resumed` during the retry's backoff, `Held` with
   `Moved` or the reason of a refused admission check, `Verifying` under a refusal the gate waits out (`Busy`,
-  `HostCap`, `HandoffCap` or `Spacing`), and `Admitting` on the tick that admits the retry. The retry is an
+  `HostCap`, `HandoffCap` or `Spacing`), and `Admitting` on the tick that admits the retry. A `Busy` for another
+  unreleased action of the gate on the handoff's host or on its target reads `Held`, not `Verifying`
+  ([RB-wave](RB-wave.md) step 4). The retry is an
   unreleased action under a new id; an `Abandon` of the handoff it replaced abandons the retry. If the expiry
   cannot be proved, keep dispatch stopped and escalate. Then, and not before, send `Abandon { id }` for each
   unreleased action through the controller's command path (`{controller_abandon}`; the path into

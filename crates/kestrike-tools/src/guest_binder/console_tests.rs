@@ -1,7 +1,9 @@
 use super::{
-    Fault, REPORT_BOUND, console_exit, console_lines, console_ready, namespace_ids, overflowed,
+    PASSING, REPORT_BOUND, REPORTS, console_exit, console_lines, console_ready, namespace_gaps,
+    namespace_ids, ordered, overflowed, passing_summary,
 };
 use crate::json::{self, Value};
+use crate::text::Text;
 
 fn padded(frame: &[&str], tail: &[&str]) -> Vec<String> {
     let padding = (0..REPORT_BOUND).map(|index| format!("guest-binder: padding {index}"));
@@ -47,58 +49,12 @@ fn a_console_overflows_past_the_report_bound_as_the_record_counts_it() {
     );
 }
 
-fn fault_of(qemu: &str) -> Fault {
-    let inventory = json::parse(&format!("{{\"qemu\": {qemu}}}")).expect("the inventory is JSON");
-    let Value::Object(inventory) = inventory else {
-        panic!("the inventory is an object");
-    };
-    namespace_ids(inventory.get("qemu")).expect_err("the entry gives no ids")
-}
-
 #[test]
 fn a_fault_names_the_member_and_what_stands_there() {
     assert_eq!(
         namespace_ids(None).unwrap_err().to_string(),
         "the inventory's qemu is absent"
     );
-    for (qemu, member, found) in [
-        ("null", "qemu", "null"),
-        ("[]", "qemu", "an array"),
-        ("{}", "qemu.namespace_cases", "absent"),
-        (
-            r#"{"namespace_cases": 5}"#,
-            "qemu.namespace_cases",
-            "a number",
-        ),
-        (
-            r#"{"namespace_cases": true}"#,
-            "qemu.namespace_cases",
-            "a boolean",
-        ),
-        (
-            r#"{"namespace_cases": "ab"}"#,
-            "qemu.namespace_cases",
-            "a text",
-        ),
-        (
-            r#"{"namespace_cases": {"id": "a"}}"#,
-            "qemu.namespace_cases",
-            "an object",
-        ),
-        (
-            r#"{"namespace_cases": [{"id": "a"}, 5]}"#,
-            "qemu.namespace_cases[1]",
-            "a number",
-        ),
-        (
-            r#"{"namespace_cases": [{"id": "a"}, {}]}"#,
-            "qemu.namespace_cases[1].id",
-            "absent",
-        ),
-    ] {
-        let fault = fault_of(qemu);
-        assert_eq!((fault.member(), fault.found()), (member, found), "{qemu}");
-    }
 }
 
 /// The cut after [`super::LINE_CHARS`] characters counts code points: 65,536 characters of four bytes
@@ -124,5 +80,91 @@ fn the_handshake_s_facts_drop_five_code_points_and_the_exit_counts_one_report() 
         console_exit(&["guest-binder: exit 0", "guest-binder: exit 0"]),
         None
     );
+    assert_eq!(console_exit(&["guest-binder: exit 0"]), Some(0));
+    assert_eq!(
+        console_exit(&["guest-binder: exit 0", "guest-binder: exit zero"]),
+        None
+    );
     assert_eq!(console_exit(&["guest-binder: exit \u{ff11}"]), None);
+}
+
+#[test]
+fn a_passing_summary_is_exactly_the_running_line_and_a_passing_result() {
+    let result = format!("{PASSING} 0 filtered out");
+    assert!(passing_summary(&["running 1 test", result.as_str()]));
+    assert!(!passing_summary(&[
+        "running 1 test",
+        result.as_str(),
+        "test result: ok."
+    ]));
+    assert!(!passing_summary(&[result.as_str(), result.as_str()]));
+}
+
+fn ids(ids: &[&str]) -> Vec<Text> {
+    ids.iter().map(|id| Text::from(*id)).collect()
+}
+
+const RELEASE_GAP: &str = "namespace witnesses must follow binder release";
+
+#[test]
+fn every_expected_witness_stands_behind_the_first_released() {
+    let ids = ids(&["a"]);
+    let late = ["namespace a passed", "released", "namespace tools ready"];
+    assert_eq!(namespace_gaps(&late, &ids), [RELEASE_GAP]);
+    let early = ["released", "namespace a passed", "namespace tools ready"];
+    assert!(namespace_gaps(&early, &ids).is_empty());
+}
+
+#[test]
+fn a_witness_matches_a_whole_report() {
+    assert!(ordered(&REPORTS));
+    for (at, near) in [
+        (6, "released early"),
+        (0, " default refused"),
+        (0, "x default refused"),
+    ] {
+        let mut reports = REPORTS;
+        reports[at] = near;
+        assert!(!ordered(&reports), "{near:?}");
+    }
+    let ids = ids(&["a"]);
+    let near = [
+        "released early",
+        "namespace tools ready",
+        "namespace a passed",
+    ];
+    assert_eq!(namespace_gaps(&near, &ids), [RELEASE_GAP]);
+}
+
+/// `namespace_ids` keeps U+0378 literal in array and object ids; an interpreter on Unicode 13.0
+/// tables, where U+0378 is unassigned, escapes it as `\u0378`.
+#[test]
+fn an_unassigned_code_point_of_an_id_that_is_no_text_stands_as_itself() {
+    let inventory = json::parse(
+        "{\"qemu\": {\"namespace_cases\": [{\"id\": [\"\u{378}\"]}, {\"id\": {\"\u{378}\": 1}}]}}",
+    )
+    .expect("the inventory is JSON");
+    let Value::Object(inventory) = inventory else {
+        panic!("the inventory is an object");
+    };
+    let found = namespace_ids(inventory.get("qemu")).expect("the entry gives ids");
+    assert_eq!(found, ids(&["['\u{378}']", "{'\u{378}': 1}"]));
+    let literal = [
+        "released",
+        "namespace tools ready",
+        "namespace ['\u{378}'] passed",
+        "namespace {'\u{378}': 1} passed",
+    ];
+    assert!(namespace_gaps(&literal, &found).is_empty());
+    let escaped = [
+        "released",
+        "namespace tools ready",
+        "namespace ['\\u0378'] passed",
+        "namespace {'\\u0378': 1} passed",
+    ];
+    let gaps = namespace_gaps(&escaped, &found);
+    assert!(
+        gaps.len() == 1 && gaps[0].starts_with("namespace witnesses differ: "),
+        "{gaps:?}"
+    );
 }

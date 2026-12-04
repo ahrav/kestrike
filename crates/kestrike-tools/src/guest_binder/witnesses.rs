@@ -15,6 +15,8 @@ pub const REPORTS: [&str; 7] = [
 
 const TOOLS: &str = "namespace tools ready";
 
+/// A witness matches a whole report alone, and only its first position counts, so a later repeat
+/// changes no verdict.
 pub fn ordered<S: AsRef<str>>(reports: &[S]) -> bool {
     let found: Vec<usize> = REPORTS
         .iter()

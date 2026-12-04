@@ -305,7 +305,7 @@ fn a_free_returns_while_its_thread_still_drops_the_value() {
 #[test]
 fn the_start_of_the_input_reader_detaches_no_thread() {
     let (tx, _rx) = mpsc::sync_channel(1);
-    let before = crate::detaches::detaches();
+    let before = kept_threads::detaches::detaches();
     spawn_input_reader(tx).unwrap();
-    assert_eq!(crate::detaches::detaches() - before, 0);
+    assert_eq!(kept_threads::detaches::detaches() - before, 0);
 }
