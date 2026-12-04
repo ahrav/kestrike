@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise Git hooks in disposable repositories without changing this checkout, and scan this checkout's head
-for what the research-artifact rule keeps out of the tree."""
+"""Exercise Git hooks in disposable repositories without changing this checkout, scan this checkout's head for
+what the research-artifact rule keeps out of the tree, and hold this checkout's decision record to the fold of
+its entry files."""
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -497,13 +499,13 @@ class PrePushChecks(unittest.TestCase):
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def push(self, local, remote=ZERO, *more, cwd=None, to="origin", **status):
+    def push(self, local, remote=ZERO, *more, cwd=None, to="origin", ref="refs/heads/x", **status):
         env = dict(self.env, **{f"STUB_{k.upper()}": str(v) for k, v in status.items()})
         lines = [(local, remote), *zip(more[::2], more[1::2])]
         return subprocess.run(
             ("bash", str(ROOT / ".githooks/pre-push"), to, "url"), cwd=cwd or self.repo, env=env,
             text=True, capture_output=True,
-            input="".join(f"refs/heads/x {a} refs/heads/x {b}\n" for a, b in lines),
+            input="".join(f"refs/heads/x {a} {ref} {b}\n" for a, b in lines),
         )
 
     def ran(self):
@@ -1620,6 +1622,79 @@ class PrePushChecks(unittest.TestCase):
             "test-select-tests.py", "verify-receipts.py admit", "judge-verus.py reconcile",
         ])
 
+    RECORD = "# Decisions\n\n- 2026-12-01 10:00. A standing ruling.\n"
+    BY_HAND = "- 2026-12-04 09:30. A ruling appended by hand.\n"
+
+    def record_on_main(self):
+        """Commit a decision record and make that commit the clone's `origin/main`."""
+        landed = self.commit({"docs/DECISIONS.md": self.RECORD})
+        self.git("update-ref", "refs/remotes/origin/main", landed)
+        return landed
+
+    def test_a_pushed_head_that_edits_the_decision_record_fails_the_push_and_the_checks_still_run(self):
+        landed = self.record_on_main()
+        head = self.commit({"docs/DECISIONS.md": self.RECORD + self.BY_HAND,
+                            "scripts/test-inventory.json": '{"rows": []}'})
+        result = self.push(head, landed)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses docs/DECISIONS.md: the head changes the record at line 4; a head adds its entry as a "
+                      "file docs/decisions/YYYY-MM-DD-HHMM-<slug>.md and leaves the record as main holds it\n",
+                      result.stderr)
+        self.assertIn(f"failed: scripts/fold-decisions.py --base {landed} --head {head}", result.stderr)
+        self.assertEqual(self.ran(), ["test-select-tests.py", "verify-receipts.py admit"])
+
+    def test_a_pushed_head_that_adds_an_entry_file_passes_the_push_and_is_held_once(self):
+        landed = self.record_on_main()
+        head = self.commit({"docs/decisions/2026-12-04-0930-a-ruling.md": "A ruling. Reason: one.\n"})
+        result = self.push(head, landed, head, landed)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count(f"pre-push: {head[:12]}: fold-decisions.py --base {landed[:12]}\n"), 1,
+                         result.stderr)
+        self.assertIn(f"fold-decisions: {head[:12]} adds 1 entry file to the 0 of its base and leaves the record as it "
+                      "is\n", result.stderr)
+
+    def test_a_head_is_held_to_the_record_of_its_merge_base_with_main_whatever_the_remote_branch_holds(self):
+        landed = self.record_on_main()
+        edited = self.commit({"docs/DECISIONS.md": self.RECORD + self.BY_HAND})
+        head = self.commit({"crates/plain.rs": "edited\n"})
+        result = self.push(head, edited)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"failed: scripts/fold-decisions.py --base {landed} --head {head}", result.stderr)
+
+    def test_a_head_on_a_newer_main_than_the_clone_fetched_is_refused_until_a_fetch_moves_the_ref(self):
+        landed = self.record_on_main()
+        newer = self.commit({"docs/DECISIONS.md": self.RECORD + self.BY_HAND})
+        head = self.commit({"docs/decisions/2026-12-04-0930-a-ruling.md": "A ruling. Reason: one.\n"})
+        result = self.push(head)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"failed: scripts/fold-decisions.py --base {landed} --head {head}", result.stderr)
+        self.git("update-ref", "refs/remotes/origin/main", newer)
+        result = self.push(head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"pre-push: {head[:12]}: fold-decisions.py --base {newer[:12]}\n", result.stderr)
+
+    def test_a_push_to_the_main_branch_is_a_landing_and_is_not_held_as_a_head(self):
+        landed = self.record_on_main()
+        folded = self.commit({"docs/DECISIONS.md": self.RECORD + self.BY_HAND})
+        result = self.push(folded, landed, ref="refs/heads/main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("fold-decisions", result.stderr)
+        for ref in ("refs/heads/x", "refs/heads/main-2", "refs/tags/main"):
+            with self.subTest(ref=ref):
+                result = self.push(folded, landed, ref=ref)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"failed: scripts/fold-decisions.py --base {landed} --head {folded}", result.stderr)
+
+    def test_a_tip_with_no_merge_base_with_main_is_not_held_to_the_decision_record(self):
+        self.record_on_main()
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        head = self.commit({"docs/DECISIONS.md": self.RECORD + self.BY_HAND})
+        result = self.push(head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"pre-push: {head[:12]}: no merge base with origin/main; decision-record check skipped\n",
+                      result.stderr)
+        self.assertNotIn("fold-decisions", result.stderr)
+
     def test_a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_run(self):
         manifest = '[package]\nname = "demo"\n\n[[bench]]\nname = "paths"\npath = "src/bench.rs"\nharness = false\n'
         head = self.commit({"crates/demo/Cargo.toml": manifest, "scripts/test-inventory.json": '{"rows": []}'})
@@ -2420,6 +2495,583 @@ class ResearchArtifactScan(unittest.TestCase):
         result = subprocess.run((sys.executable, str(self.SCANNER)), cwd=ROOT,
                                 env=env, text=True, capture_output=True)
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+
+class DecisionFold(unittest.TestCase):
+    """The fold of the decision entries over disposable Git repositories and over this checkout.
+
+    Each refusing clause of the program has a tree or a head that it alone refuses.
+    """
+
+    FOLD = ROOT / "scripts/fold-decisions.py"
+    RECORD = "docs/DECISIONS.md"
+    HINT = "docs/agents/ci.md states the rule under \"The decision record\"\n"
+    # A record as it stands ahead of its first fold: a heading, a paragraph and two bullets written by hand.
+    STANDING = ("# Decisions\n\nOne entry a decision.\n\n"
+                "- 2026-12-01 10:00. The first standing ruling. Reason: it\n  stood before the fold.\n"
+                "- 2026-12-02 11:30, corrected 12:00. The second standing ruling.\n")
+    # Each entry as (file name, file text, the bullet the fold writes for it).
+    NINE = ("2026-12-04-0900-first-ruling.md",
+            "The first ruling of the day stands.\nReason: the morning asked for it.\n",
+            "- 2026-12-04 09:00. The first ruling of the day stands.\n  Reason: the morning asked for it.\n")
+    TEN = ("2026-12-04-1000-second-ruling.md", "The second ruling stands. Reason: one line.\n",
+           "- 2026-12-04 10:00. The second ruling stands. Reason: one line.\n")
+    # An entry text of the form, for a case that turns on the file's name or on another file.
+    RULING = "A ruling. Reason: one.\n"
+    REWORDED = "The first ruling, reworded. Reason: a later thought.\n"
+    NAMED = ("an entry file is named YYYY-MM-DD-HHMM-<slug>.md, by the UTC time of its decision and a slug of "
+             "lower-case letters, digits and single hyphens")
+
+    @staticmethod
+    def fold_line(standing):
+        """The record's last line behind a fold over the text standing."""
+        return (f"<!-- fold: lines 1 to {standing.count(chr(10))} stand as written (SHA-256 "
+                f"{hashlib.sha256(standing.encode()).hexdigest()}). scripts/fold-decisions.py writes every line "
+                "after them from the files under docs/decisions/: add an entry as a file there and leave this "
+                "file as it is. -->\n")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-decisions-")
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name) / "repo"
+        self.repo.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+        self.env.update(
+            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(Path(self.temp.name) / "global"),
+            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
+        )
+        self.git("init", "-q", "-b", "main")
+        self.base = self.commit({self.RECORD: self.STANDING})
+
+    def git(self, *args):
+        return subprocess.run(("git", *args), cwd=self.repo, env=self.env, text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    def write(self, name, content):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+
+    def entry(self, *entries):
+        for name, text, *_ in entries:
+            self.write(f"docs/decisions/{name}", text)
+
+    def commit(self, files=None, message="change"):
+        for name, content in (files or {}).items():
+            self.write(name, content)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def fold(self, *args, cwd=None):
+        return subprocess.run((sys.executable, str(self.FOLD), *args), cwd=cwd or self.repo, env=self.env,
+                              text=True, capture_output=True)
+
+    def record(self):
+        return (self.repo / self.RECORD).read_bytes().decode()
+
+    def folded(self, *entries, standing=None):
+        """The record the fold writes over standing for entries, in the order given."""
+        standing = self.STANDING if standing is None else standing
+        return standing + "".join(bullet for _, _, bullet in entries) + self.fold_line(standing)
+
+    def refused(self, result, *lines):
+        """Assert that result refuses with exactly lines on stdout, in order, and the count and the hint on stderr."""
+        self.assertEqual((result.returncode, result.stdout), (1, "".join(f"refuses {line}\n" for line in lines)),
+                         result.stderr)
+        self.assertEqual(result.stderr, f"fold-decisions: {len(lines)} refused, the first at "
+                                        f"{lines[0].partition(': ')[0]}; {self.HINT}")
+
+    def unwritten(self, *lines):
+        """Assert that `--check` and `--write` both refuse with lines and that `--write` leaves the record's bytes."""
+        before = (self.repo / self.RECORD).read_bytes() if (self.repo / self.RECORD).is_file() else None
+        self.refused(self.fold("--check"), *lines)
+        self.refused(self.fold("--write"), *lines)
+        if before is not None:
+            self.assertEqual((self.repo / self.RECORD).read_bytes(), before)
+
+    def written(self, expected, said):
+        result = self.fold("--write")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, f"fold-decisions: {said}\n", ""))
+        self.assertEqual(self.record(), expected)
+
+    def test_a_tree_with_no_entry_file_keeps_its_record_byte_for_byte(self):
+        self.written(self.STANDING, "the fold leaves docs/DECISIONS.md as it stands, with 0 entry files")
+        result = self.fold("--check")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "fold-decisions: the record is the fold of the tree's 0 entry files\n", ""))
+
+    def test_an_entry_file_is_folded_behind_the_standing_text_ahead_of_the_fold_line(self):
+        self.entry(self.NINE)
+        # The whole record written out once, so the fold line's form rests on no helper of this class.
+        self.written(
+            self.STANDING + "- 2026-12-04 09:00. The first ruling of the day stands.\n"
+            "  Reason: the morning asked for it.\n"
+            "<!-- fold: lines 1 to 7 stand as written (SHA-256 "
+            "5e77c547671d891eca8d1468100d8e9b35e5ad637467d360325864f5b9380cb5). scripts/fold-decisions.py writes "
+            "every line after them from the files under docs/decisions/: add an entry as a file there and leave "
+            "this file as it is. -->\n",
+            "wrote docs/DECISIONS.md with 1 entry, 1 of them new")
+        self.assertEqual(self.record(), self.folded(self.NINE))
+        self.written(self.folded(self.NINE), "the fold leaves docs/DECISIONS.md as it stands, with 1 entry file")
+
+    def test_two_heads_with_one_entry_each_give_one_record_in_time_order_whichever_lands_first(self):
+        self.git("checkout", "-q", "-b", "late")
+        self.entry(self.TEN)
+        self.commit()
+        self.git("checkout", "-q", "-b", "early", self.base)
+        self.entry(self.NINE)
+        self.commit()
+        records = {}
+        for order in (("late", "early"), ("early", "late")):
+            self.git("checkout", "-q", "-B", "landing", self.base)
+            for head in order:
+                self.git("merge", "-q", "--no-ff", "--no-edit", head)
+                self.assertEqual(self.fold("--write").returncode, 0)
+                self.assertEqual(self.git("status", "--porcelain"), f"M {self.RECORD}")
+                self.commit()
+            records[order] = self.record()
+        self.assertEqual(records, dict.fromkeys(records, self.folded(self.NINE, self.TEN)))
+
+    def test_entries_stand_by_their_time_and_two_of_one_minute_by_their_slugs(self):
+        named = ("2026-12-04-0900-b.md", "2026-12-04-0900-a.md", "2026-12-04-0900-a-10.md", "2026-12-04-0900-a-2.md",
+                 "2026-12-04-0859-z.md", "2026-12-03-2359-zz.md", "2027-01-01-0000-a.md")
+        for name in named:
+            self.entry((name, f"The ruling of {name}.\nReason: its name.\n"))
+        self.assertEqual(self.fold("--write").returncode, 0)
+        self.assertEqual(
+            [line.split(" of ")[1].rstrip(".\n") for line in self.record().splitlines() if "The ruling of" in line],
+            ["2026-12-03-2359-zz.md", "2026-12-04-0859-z.md", "2026-12-04-0900-a-10.md", "2026-12-04-0900-a-2.md",
+             "2026-12-04-0900-a.md", "2026-12-04-0900-b.md", "2027-01-01-0000-a.md"])
+
+    def test_a_later_fold_puts_an_earlier_entry_ahead_of_the_folded_ones_and_names_the_waiting_one(self):
+        self.entry(self.TEN)
+        self.written(self.folded(self.TEN), "wrote docs/DECISIONS.md with 1 entry, 1 of them new")
+        self.entry(self.NINE)
+        result = self.fold("--check")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "fold-decisions: the record is the fold of the tree's 2 entry files but for "
+                             "docs/decisions/2026-12-04-0900-first-ruling.md, which the fold of a landing "
+                             "adds\n", ""))
+        self.written(self.folded(self.NINE, self.TEN), "wrote docs/DECISIONS.md with 2 entries, 1 of them new")
+        result = self.fold("--check")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "fold-decisions: the record is the fold of the tree's 2 entry files\n", ""))
+
+    def test_a_landing_folds_a_head_s_merge_and_leaves_a_merge_that_takes_main_into_a_head(self):
+        left = "the merge takes {} of the main branch into a head, and a head leaves the record to its landing: " \
+               "nothing is written"
+        self.git("checkout", "-q", "-b", "head")
+        self.entry(self.NINE)
+        self.commit({"notes.txt": "the head's line\n"})
+        self.git("checkout", "-q", "main")
+        moved = self.commit({"elsewhere.txt": "main moves\n"})
+        self.git("update-ref", "refs/remotes/origin/main", moved)
+        # The landing's merge: the head goes into the main branch, and the commit merged in is none of main's.
+        self.git("checkout", "-q", "-b", "landing", moved)
+        self.git("merge", "-q", "--no-ff", "--no-edit", "head")
+        result = self.fold("--landing")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "fold-decisions: wrote docs/DECISIONS.md with 1 entry, 1 of them new\n", ""))
+        self.assertEqual(self.record(), self.folded(self.NINE))
+        self.git("checkout", "-q", "--", self.RECORD)
+        # The head's own merge of main, committed: the record stays as main holds it.
+        self.git("checkout", "-q", "head")
+        self.git("merge", "-q", "--no-edit", "main")
+        result = self.fold("--landing")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {left.format(moved[:12])}\n", ""))
+        self.assertEqual(self.record(), self.STANDING)
+        # `--write` asks for no merge's kind: it folds the same tree.
+        self.assertEqual(self.fold("--write").returncode, 0)
+        self.assertEqual(self.record(), self.folded(self.NINE))
+        self.git("checkout", "-q", "--", self.RECORD)
+        # The head's merge of a later main that stops on a conflict in another file.
+        self.git("checkout", "-q", "main")
+        later = self.commit({"notes.txt": "main's line\n"})
+        self.git("update-ref", "refs/remotes/origin/main", later)
+        self.git("checkout", "-q", "head")
+        stopped = subprocess.run(("git", "merge", "-q", "--no-edit", "main"), cwd=self.repo, env=self.env,
+                                 capture_output=True)
+        self.assertEqual((stopped.returncode, self.git("rev-parse", "MERGE_HEAD")), (1, later))
+        result = self.fold("--landing")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {left.format(later[:12])}\n", ""))
+        self.assertEqual(self.record(), self.STANDING)
+        # A clone with no `origin/main` has no main branch to tell the two merges apart by: the merge is folded.
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(self.fold("--landing").returncode, 0)
+        self.assertEqual(self.record(), self.folded(self.NINE))
+
+    def test_a_landing_on_a_head_that_is_no_merge_folds_as_a_write_does(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.entry(self.NINE)
+        self.commit()
+        result = self.fold("--landing")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "fold-decisions: wrote docs/DECISIONS.md with 1 entry, 1 of them new\n", ""))
+        self.assertEqual(self.record(), self.folded(self.NINE))
+
+    def test_an_entry_file_with_no_time_in_its_name_is_refused(self):
+        refused = ("one-file-an-entry.md", "2026-12-04-one-file-an-entry.md", "2026-12-04-09-00-a.md",
+                   "2026-12-04T0900Z-a.md", "README.md", "2026-12-04-0900.md", "2026-12-04-0900-.md",
+                   "2026-12-04-0900-Upper.md", "2026-12-04-0900-a--b.md", "2026-12-04-0900-a_b.md",
+                   "2026-12-04-0900-a.txt", "x2026-12-04-0900-a.md")
+        for name in refused:
+            with self.subTest(name=name):
+                self.entry((name, self.RULING))
+                self.unwritten(f"docs/decisions/{name}: {self.NAMED}")
+                (self.repo / "docs/decisions" / name).unlink()
+        self.entry(("2026-12-04-0000-a.md", self.RULING), ("2026-12-04-2359-a1-b2.md", self.RULING))
+        self.assertEqual(self.fold("--check").returncode, 0)
+
+    def test_a_name_whose_digits_are_no_time_of_the_calendar_is_refused(self):
+        for name in ("2026-02-30-0900-a.md", "2026-13-01-0900-a.md", "2026-12-04-2400-a.md", "2026-12-04-0960-a.md"):
+            with self.subTest(name=name):
+                self.entry((name, self.RULING))
+                self.unwritten(f"docs/decisions/{name}: the digits of the name are no time of the calendar")
+                (self.repo / "docs/decisions" / name).unlink()
+        self.entry(("2028-02-29-0900-a.md", self.RULING))
+        self.assertEqual(self.fold("--check").returncode, 0)
+
+    def test_an_entry_that_is_no_regular_file_is_refused(self):
+        name = self.NINE[0]
+        self.write("elsewhere.md", self.NINE[1])
+        (self.repo / "docs/decisions").mkdir()
+        (self.repo / "docs/decisions" / name).symlink_to("../../elsewhere.md")
+        self.unwritten(f"docs/decisions/{name}: an entry is a regular file, and this is none")
+        (self.repo / "docs/decisions" / name).unlink()
+        self.write(f"docs/decisions/{name}/inner.md", self.NINE[1])
+        self.unwritten(f"docs/decisions/{name}: an entry is a regular file, and this is none")
+
+    def test_an_entry_directory_that_is_a_link_is_refused(self):
+        self.write(f"elsewhere/{self.NINE[0]}", self.NINE[1])
+        (self.repo / "docs/decisions").symlink_to("../elsewhere")
+        self.unwritten("docs/decisions: the entry files stand in a directory of the tree, and this is none")
+
+    def test_a_record_that_is_a_link_is_refused_and_nothing_is_written_through_it(self):
+        self.entry(self.NINE)
+        self.write("elsewhere.md", self.STANDING)
+        (self.repo / self.RECORD).unlink()
+        (self.repo / self.RECORD).symlink_to("../elsewhere.md")
+        self.unwritten("docs/DECISIONS.md: the record is a regular file, and this is none")
+        self.assertEqual((self.repo / "elsewhere.md").read_text(), self.STANDING)
+
+    def test_entry_files_with_no_record_are_refused_and_a_tree_with_neither_passes(self):
+        (self.repo / self.RECORD).unlink()
+        result = self.fold("--check")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "fold-decisions: the tree holds no record and no entry file\n", ""))
+        self.entry(self.NINE)
+        self.unwritten("docs/DECISIONS.md: the tree holds entry files and no record")
+        self.assertFalse((self.repo / self.RECORD).exists())
+
+    def test_an_entry_text_that_is_no_paragraph_of_utf_8_is_refused(self):
+        name = self.NINE[0]
+        texts = (
+            (b"A ruling in Latin-1: caf\xe9. Reason: one.\n", "the text is no UTF-8"),
+            (b"", "the text is empty or ends with no newline"),
+            (b"A ruling with no newline at its end. Reason: one.", "the text is empty or ends with no newline"),
+            (b"A ruling. Reason: one.\n\nA second paragraph.\n", "line 2 is blank, and an entry is one paragraph"),
+            (b"A ruling.\n \t\nReason: one.\n", "line 2 is blank, and an entry is one paragraph"),
+            (b"A ruling. Reason: one.\n\n", "line 2 is blank, and an entry is one paragraph"),
+            (b"\nA ruling. Reason: one.\n", "line 1 is blank, and an entry is one paragraph"),
+        )
+        for text, why in texts:
+            with self.subTest(text=text):
+                self.entry((name, text))
+                self.unwritten(f"docs/decisions/{name}: {why}")
+        self.entry((name, "Ein Beschlu\u00df, in UTF-8.\n   Reason: a line that opens with spaces stays a line.\n"))
+        self.written(self.STANDING + "- 2026-12-04 09:00. Ein Beschlu\u00df, in UTF-8.\n"
+                     "     Reason: a line that opens with spaces stays a line.\n" + self.fold_line(self.STANDING),
+                     "wrote docs/DECISIONS.md with 1 entry, 1 of them new")
+
+    def test_an_entry_text_with_a_time_or_with_no_decision_or_no_reason_is_refused(self):
+        name = self.NINE[0]
+        no_reason = ("the text holds no `Reason:` as a word of its own, and an entry is the decision, then `Reason:` "
+                     "and the reason")
+        timed = "line 1 opens with a time, and the fold writes the time of the file's name"
+        texts = (
+            ("A ruling.\n", no_reason),
+            ("A ruling. reason: the word in lower case.\n", no_reason),
+            ("A ruling.\nThe reason: it follows no mark.\n", no_reason),
+            ("A ruling uses NoReason: variants.\n", no_reason),
+            ("A ruling names the mark `Reason:` and gives none.\n", no_reason),
+            ("A ruling. Reason:its reason stands with no blank behind the mark.\n", no_reason),
+            ("Reason: a reason with no decision ahead of it.\n", "no decision stands ahead of `Reason:`"),
+            ("   Reason: a reason behind spaces alone.\n", "no decision stands ahead of `Reason:`"),
+            ("A ruling. Reason:\n", "no reason stands behind `Reason:`"),
+            ("A ruling.\nReason: \t\n", "no reason stands behind `Reason:`"),
+            ("2026-12-04 09:00. A ruling. Reason: the name states the time.\n", timed),
+            (" 2026-12-04 09:00 A ruling. Reason: the time stands behind a space.\n", timed),
+            ("- 2026-12-04 09:00. A ruling. Reason: copied from the record.\n", timed),
+            (" -  2026-12-04 09:00. A ruling. Reason: the bullet mark stands among blanks.\n", timed),
+        )
+        for text, why in texts:
+            with self.subTest(text=text):
+                self.entry((name, text))
+                self.unwritten(f"docs/decisions/{name}: {why}")
+        # A time that opens a later line, or that stands inside the first, is the entry's own text, and so is a
+        # `Reason:` inside another word ahead of the mark.
+        self.entry((name, "The entry of 2026-12-03 21:30, which held no `Reason:`, is withdrawn.\nReason:\n"
+                    "2026-12-04 08:00 showed it wrong.\n"))
+        self.written(self.STANDING + "- 2026-12-04 09:00. The entry of 2026-12-03 21:30, which held no `Reason:`, is "
+                     "withdrawn.\n  Reason:\n"
+                     "  2026-12-04 08:00 showed it wrong.\n" + self.fold_line(self.STANDING),
+                     "wrote docs/DECISIONS.md with 1 entry, 1 of them new")
+
+    def test_every_refused_file_is_named_in_one_run(self):
+        self.entry(("no-time.md", self.RULING), ("2026-12-04-0900-a.md", self.RULING + "\nTwo paragraphs.\n"),
+                   ("2026-02-30-0900-a.md", "A ruling.\n"))
+        self.unwritten("docs/decisions/2026-02-30-0900-a.md: the digits of the name are no time of the calendar",
+                       "docs/decisions/2026-12-04-0900-a.md: line 2 is blank, and an entry is one paragraph",
+                       f"docs/decisions/no-time.md: {self.NAMED}")
+
+    def test_a_record_that_ends_with_no_newline_is_refused(self):
+        self.write(self.RECORD, self.STANDING.rstrip("\n"))
+        self.entry(self.NINE)
+        self.unwritten("docs/DECISIONS.md: the record is empty or ends with no newline")
+        self.write(self.RECORD, "")
+        self.unwritten("docs/DECISIONS.md: the record is empty or ends with no newline")
+
+    def test_a_folded_entry_that_no_file_gives_in_its_place_is_refused(self):
+        self.entry(self.NINE, self.TEN)
+        self.assertEqual(self.fold("--write").returncode, 0)
+        whole, line = self.folded(self.NINE, self.TEN), self.fold_line(self.STANDING)
+        by_hand = "- 2026-12-04 09:30. A ruling written into the record by hand.\n"
+        why = ("no entry file gives the entry that opens here at this place, `{}`: an entry file changed after its "
+               "landing, or the entry was written, moved or repeated by hand")
+        cases = {
+            "a file changed after its fold": (whole, (self.NINE[0], self.REWORDED), 8,
+                                              "- 2026-12-04 09:00. The first ruling of the day stands."),
+            "a bullet written by hand": (self.STANDING + self.NINE[2] + by_hand + self.TEN[2] + line, None, 10,
+                                         by_hand.rstrip("\n")),
+            "two bullets in the other order": (self.STANDING + self.TEN[2] + self.NINE[2] + line, None, 9,
+                                               "- 2026-12-04 09:00. The first ruling of the day stands."),
+            "a bullet twice": (self.STANDING + self.NINE[2] + self.NINE[2] + self.TEN[2] + line, None, 10,
+                               "- 2026-12-04 09:00. The first ruling of the day stands."),
+            "a line that opens no entry": (self.STANDING + "By hand.\n" + self.NINE[2] + self.TEN[2] + line, None, 8,
+                                           "By hand."),
+            "a first line behind two spaces": (self.STANDING + "  By hand.\n" + self.NINE[2] + self.TEN[2] + line,
+                                               None, 8, "  By hand."),
+        }
+        for case, (record, changed, at, opens) in cases.items():
+            with self.subTest(case=case):
+                self.write(self.RECORD, record)
+                self.entry(changed or self.NINE)
+                self.unwritten(f"docs/DECISIONS.md:{at}: " + why.format(opens))
+        self.write(self.RECORD, whole)
+        self.entry(self.NINE)
+        self.assertEqual(self.fold("--check").returncode, 0)
+
+    def test_text_behind_the_fold_line_is_refused(self):
+        self.entry(self.NINE)
+        self.write(self.RECORD, self.folded(self.NINE) + "- 2026-12-04 09:30. A ruling appended by hand.\n")
+        self.unwritten("docs/DECISIONS.md:11: text stands behind the fold line of line 10: the fold alone writes the "
+                       "record, and an entry is a file under docs/decisions/")
+
+    def test_a_record_that_lost_its_fold_line_is_refused_and_no_entry_is_written_twice(self):
+        self.entry(self.NINE, self.TEN)
+        for case, record in {"the first entry": self.STANDING + self.NINE[2],
+                             "a later entry": self.STANDING + "- 2026-12-04 09:59. By hand.\n" + self.TEN[2],
+                             "an entry at the record's start": self.TEN[2] + self.STANDING}.items():
+            with self.subTest(case=case):
+                self.write(self.RECORD, record)
+                name = self.NINE[0] if case == "the first entry" else self.TEN[0]
+                self.unwritten(f"docs/DECISIONS.md: the record holds the bullet of docs/decisions/{name} and no fold "
+                               "line: a hand wrote the entry into the record or removed the fold line")
+
+    def test_standing_text_that_differs_from_what_the_fold_line_pins_is_refused(self):
+        self.entry(self.NINE)
+        whole, line = self.folded(self.NINE), self.fold_line(self.STANDING)
+        why = ("docs/DECISIONS.md:{}: the fold line is not the one the fold writes over the lines it counts: the "
+               "standing text or the fold line was changed by hand")
+        cases = {
+            "a standing line reworded": (whole.replace("The second standing ruling.", "The second ruling."), 10),
+            "a standing line removed": (whole.replace("- 2026-12-02 11:30, corrected 12:00. The second standing "
+                                                      "ruling.\n", ""), 9),
+            "a count that takes the folded entry in": (whole.replace("lines 1 to 7 ", "lines 1 to 9 "), 10),
+            "a count that leaves a standing line out": (whole.replace("lines 1 to 7 ", "lines 1 to 6 "), 10),
+            "a count past the record's end": (whole.replace("lines 1 to 7 ", "lines 1 to 70 "), 10),
+            "words behind the digest changed": (whole.replace("leave this file as it is", "edit away"), 10),
+            "no count": (whole.replace("lines 1 to 7 ", "the lines above "), 10),
+        }
+        for case, (record, at) in cases.items():
+            with self.subTest(case=case):
+                self.assertNotEqual(record, whole)
+                self.write(self.RECORD, record)
+                self.unwritten(why.format(at))
+        self.write(self.RECORD, self.STANDING + line)
+        (self.repo / "docs/decisions" / self.NINE[0]).unlink()
+        self.written(self.STANDING + line, "the fold leaves docs/DECISIONS.md as it stands, with 0 entry files")
+
+    def test_a_head_that_adds_entry_files_and_leaves_the_record_passes(self):
+        self.git("checkout", "-q", "-b", "head")
+        self.entry(self.NINE, self.TEN)
+        head = self.commit()
+        result = self.fold("--base", self.base, "--head", head)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {head[:12]} adds 2 entry files to the 0 of its base and leaves the record "
+                             "as it is\n", ""))
+        # The main branch gains an entry in its record behind the head's start: the head is held against the commit
+        # it left the main branch at, and what main gained since is no change of the head's.
+        self.git("checkout", "-q", "main")
+        moved = self.commit({self.RECORD: self.STANDING + "- 2026-12-03 09:00. A ruling main gained since.\n"})
+        result = self.fold("--base", moved, "--head", head)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {head[:12]} adds 2 entry files to the 0 of its base and leaves the record "
+                             "as it is\n", ""))
+        self.git("checkout", "-q", "--detach", head)
+        # The work tree is no part of the reading: the commits are judged with a file of no entry's name beside them.
+        self.entry(("no-time.md", self.RULING))
+        self.assertEqual(self.fold("--base", self.base).returncode, 0)
+        self.refused(self.fold("--check"), f"docs/decisions/no-time.md: {self.NAMED}")
+        (self.repo / "docs/decisions/no-time.md").unlink()
+        # A head that left the main branch behind a fold: the record holds both bullets in both commits.
+        self.assertEqual(self.fold("--write").returncode, 0)
+        landed = self.commit()
+        self.entry(("2026-12-04-0930-third-ruling.md", "A third ruling. Reason: one.\n"))
+        head = self.commit()
+        result = self.fold("--base", landed, "--head", head)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {head[:12]} adds 1 entry file to the 2 of its base and leaves the record "
+                             "as it is\n", ""))
+
+    def test_a_head_that_edits_the_record_by_hand_is_named(self):
+        cure = ("a head adds its entry as a file docs/decisions/YYYY-MM-DD-HHMM-<slug>.md and leaves the record as "
+                "main holds it")
+        cases = {
+            "a bullet appended": (self.STANDING + "- 2026-12-04 09:30. A ruling appended by hand.\n",
+                                  f"the head changes the record at line 8; {cure}"),
+            "a standing line reworded": (self.STANDING.replace("One entry", "An entry"),
+                                         f"the head changes the record at line 3; {cure}"),
+            "the last line removed": (self.STANDING.rsplit("- ", 1)[0],
+                                      f"the head changes the record at line 7; {cure}"),
+            "the record removed": (None, f"the head removes the record; {cure}"),
+            "the record made executable": (self.STANDING, f"the head changes the record's mode; {cure}"),
+        }
+        for case, (record, why) in cases.items():
+            with self.subTest(case=case):
+                self.git("checkout", "-q", "--detach", self.base)
+                if record is None:
+                    self.git("rm", "-q", self.RECORD)
+                elif record == self.STANDING:
+                    (self.repo / self.RECORD).chmod(0o755)
+                head = self.commit({} if record is None else {self.RECORD: record})
+                self.refused(self.fold("--base", self.base, "--head", head), f"docs/DECISIONS.md: {why}")
+
+    def test_an_entry_file_changed_after_its_landing_is_refused(self):
+        self.entry(self.NINE, self.TEN)
+        landed = self.commit()
+        cure = ("a landed entry file stays as it landed, also where a head reverts the change that brought it; a "
+                "correction or a withdrawal is a new entry file that names the entry")
+        name = f"docs/decisions/{self.NINE[0]}"
+        cases = {
+            "its text reworded": (lambda: self.entry((self.NINE[0], self.REWORDED)),
+                                  [f"{name}: the file changed after its landing; {cure}"]),
+            "the file made executable": (lambda: (self.repo / name).chmod(0o755),
+                                         [f"{name}: the file changed after its landing; {cure}"]),
+            "the file removed": (lambda: (self.repo / name).unlink(),
+                                 [f"{name}: the file left the tree after its landing; {cure}"]),
+            "the file under a later time": (
+                lambda: (self.repo / name).rename(self.repo / "docs/decisions/2026-12-04-0930-first-ruling.md"),
+                [f"{name}: the file left the tree after its landing; {cure}"]),
+        }
+        for case, (change, lines) in cases.items():
+            with self.subTest(case=case):
+                self.git("checkout", "-q", "--detach", landed)
+                change()
+                self.refused(self.fold("--base", landed, "--head", self.commit()), *lines)
+        # A revert of the commit that brought the two files takes them out, and is refused for each.
+        self.git("checkout", "-q", "--detach", landed)
+        self.git("revert", "--no-edit", landed)
+        self.refused(self.fold("--base", landed), f"{name}: the file left the tree after its landing; {cure}",
+                     f"docs/decisions/{self.TEN[0]}: the file left the tree after its landing; {cure}")
+        self.git("checkout", "-q", "--detach", landed)
+        self.entry(("2026-12-04-1100-first-ruling-corrected.md", "The ruling of 09:00 is corrected. Reason: one.\n"))
+        self.assertEqual(self.fold("--base", landed, "--head", self.commit()).returncode, 0)
+
+    def test_a_head_s_own_entry_files_are_held_to_the_form(self):
+        self.entry(("no-time.md", self.RULING), ("2026-12-04-0900-a.md", self.RULING + "\nTwo paragraphs.\n"))
+        head = self.commit()
+        self.refused(self.fold("--base", self.base, "--head", head),
+                     "docs/decisions/2026-12-04-0900-a.md: line 2 is blank, and an entry is one paragraph",
+                     f"docs/decisions/no-time.md: {self.NAMED}")
+        self.git("rm", "-q", "-r", "docs/decisions")
+        self.write(f"elsewhere/{self.NINE[0]}", self.NINE[1])
+        (self.repo / "docs/decisions").mkdir()
+        (self.repo / "docs/decisions" / self.NINE[0]).symlink_to(f"../../elsewhere/{self.NINE[0]}")
+        self.refused(self.fold("--base", self.base, "--head", self.commit()),
+                     f"docs/decisions/{self.NINE[0]}: an entry is a regular file, and this is none")
+        shutil.rmtree(self.repo / "docs/decisions")
+        (self.repo / "docs/decisions").symlink_to("../elsewhere")
+        self.refused(self.fold("--base", self.base, "--head", self.commit()),
+                     "docs/decisions: the entry files stand in a directory of the tree, and this is none")
+
+    def test_a_base_or_a_head_that_names_no_commit_gives_no_verdict(self):
+        for args in (("--base", "no-such-commit"), ("--base", self.base, "--head", "no-such-commit")):
+            result = self.fold(*args)
+            self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+            self.assertIn("fold-decisions: git rev-parse", result.stderr)
+        # A base that shares no history with the head has no commit the head left it at.
+        self.git("checkout", "-q", "--orphan", "apart")
+        apart = self.commit({self.RECORD: self.STANDING}, message="a root of another history")
+        result = self.fold("--base", apart, "--head", self.base)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn("fold-decisions: git merge-base", result.stderr)
+
+    def test_a_run_names_one_mode_and_a_head_only_beside_a_base(self):
+        self.entry(self.NINE)
+        for args in ((), ("--write", "--check"), ("--landing", "--write"), ("--check", "--base", self.base),
+                     ("--head", "HEAD"), ("--write", "--head", "HEAD")):
+            with self.subTest(args=args):
+                result = self.fold(*args)
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertIn("name one of --write, --landing, --check and --base BASE; --head goes with --base",
+                              result.stderr)
+                self.assertEqual(self.record(), self.STANDING)
+
+    def test_the_fold_reads_the_whole_tree_from_a_directory_inside_it(self):
+        self.entry(self.NINE)
+        (self.repo / "docs/inner").mkdir()
+        result = self.fold("--write", cwd=self.repo / "docs/inner")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(self.record(), self.folded(self.NINE))
+
+    def checkout_tree(self):
+        """Copy this checkout's record and entry files into the repository; return the record's standing text."""
+        record = (ROOT / self.RECORD).read_bytes().decode()
+        self.write(self.RECORD, record)
+        for path in sorted((ROOT / "docs/decisions").iterdir()):
+            self.write(f"docs/decisions/{path.name}", path.read_bytes())
+        last = re.fullmatch(r"<!-- fold: lines 1 to (\d+) .*\n", record.splitlines(keepends=True)[-1])
+        return "".join(record.splitlines(keepends=True)[:int(last.group(1))]) if last else record
+
+    def test_this_checkout_s_record_is_the_fold_of_its_entry_files_or_waits_for_some(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run((sys.executable, str(self.FOLD), "--check"), cwd=ROOT, env=env, text=True,
+                                capture_output=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+
+    def test_the_fold_keeps_every_byte_of_this_checkout_s_standing_text(self):
+        standing = self.checkout_tree()
+        self.assertEqual(self.fold("--write").returncode, 0)
+        self.assertTrue(self.record().startswith(standing))
+        self.assertEqual(sum(line.startswith("- ") for line in self.record()[len(standing):].splitlines()),
+                         len(list((ROOT / "docs/decisions").iterdir())))
+        shutil.rmtree(self.repo / "docs/decisions")
+        self.write(self.RECORD, standing)
+        self.written(standing, "the fold leaves docs/DECISIONS.md as it stands, with 0 entry files")
+
+    def test_a_pull_request_s_test_merge_adds_entry_files_and_leaves_the_record(self):
+        """In a `pull_request` run the checkout is the test merge, whose first parent is the base it merged into."""
+        if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+            self.skipTest("no pull request's test merge is checked out")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run((sys.executable, str(self.FOLD), "--base", "HEAD^1", "--head", "HEAD"), cwd=ROOT,
+                                env=env, text=True, capture_output=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
 
 
 class ArtifactMap(unittest.TestCase):

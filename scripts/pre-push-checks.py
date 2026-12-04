@@ -143,6 +143,21 @@ commit of the main branch, whose tree may hold what the rule refuses today,
 is pushed as before. Every nonzero exit is a failed check, and the worktree
 checks still run after it.
 
+Every ref line whose destination is another ref than `refs/heads/main` also
+runs `scripts/fold-decisions.py --base BASE --head TIP`, the copy beside this
+script, which reads the two commits through Git. BASE is the tip's merge base
+with `origin/main`, whatever commit the remote branch holds, so the check
+covers everything the tip changed since it left the main branch. It refuses a
+tip that changes `docs/DECISIONS.md`, that changes or removes a file BASE
+holds under `docs/decisions/`, or whose entry files break the form that
+script's header states. A push to `refs/heads/main` is a landing, which
+carries the fold's own change of the record, and is not held. A ref line
+with no merge base with `origin/main` prints that its check was skipped.
+`origin/main` is the ref as this clone last fetched it: a tip that merged a
+newer main branch than the ref holds carries folds that BASE lacks, and the
+check refuses it for them until a fetch moves the ref. Every nonzero exit is
+a failed check, and the worktree checks still run after it.
+
 The worktree checks run the pushed tip's own scripts, including a fetched
 commit pushed under a new name. A deleted ref needs no check. A ref line with
 no comparison base runs every worktree check, the links checks only at a tip
@@ -177,7 +192,10 @@ from pathlib import Path
 ZERO = "0" * 40
 SCANNER = Path(__file__).with_name("scan-weakened-tests.py")
 ARTIFACT_SCANNER = Path(__file__).with_name("scan-research-artifacts.py")
+FOLD = Path(__file__).with_name("fold-decisions.py")
 UPSTREAM = "refs/remotes/origin/main"
+# The ref of the main branch at the destination: a push to it is a landing and no head.
+MAIN = "refs/heads/main"
 SELECTION_INPUTS = (
     "scripts/test-inventory.json", "scripts/test-registry.json",
     "scripts/select-tests.py", "scripts/test-select-tests.py",
@@ -294,7 +312,16 @@ def comparison_base(local, remote):
         ("git", "cat-file", "-e", f"{remote}^{{commit}}"), capture_output=True,
     ).returncode == 0:
         return remote
-    if not git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/main"):
+    return main_base(local)
+
+
+def main_base(local):
+    """Return the tip's merge base with `origin/main`, the commit it left the main branch at.
+
+    None means the clone lacks `origin/main` or the tip shares no history with it. Any other failure to compute
+    the merge base raises `GitError`.
+    """
+    if not git("for-each-ref", "--format=%(refname)", UPSTREAM):
         return None
     return merge_base("origin/main", local)
 
@@ -327,9 +354,7 @@ def admit_base(local):
     """
     if '"--base"' not in blob_texts([f"{local}:{ADMIT[1]}"])[0]:
         return None
-    if not git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/main"):
-        return None
-    return merge_base("origin/main", local)
+    return main_base(local)
 
 
 def order(command):
@@ -539,6 +564,15 @@ def artifact_scan(commit):
     return []
 
 
+def fold_check(base, commit):
+    """Hold commit, a head that left the main branch at base, to the decision record; return the failure, if any."""
+    print(f"pre-push: {commit[:12]}: fold-decisions.py --base {base[:12]}", file=sys.stderr)
+    sys.stderr.flush()
+    if subprocess.run(("python3", str(FOLD), "--base", base, "--head", commit), stdout=sys.stderr).returncode != 0:
+        return [f"scripts/fold-decisions.py --base {base} --head {commit}"]
+    return []
+
+
 def sent_commits(local, known):
     """Return the commits the push of local sends, local first where it is one of them.
 
@@ -670,7 +704,7 @@ def main(lines, destination=""):
     os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     for mode in PATHSPEC_MODES:
         os.environ.pop(mode, None)
-    planned, scans, guarded, pushed, sent = {}, [], [], [], []
+    planned, scans, heads, guarded, pushed, sent = {}, [], [], [], [], []
     tracked = destination_refs(destination, git("remote").split() if destination else ())
     for line in lines:
         if not line.strip():
@@ -679,9 +713,16 @@ def main(lines, destination=""):
         if len(fields) != 4:
             print(f"pre-push: malformed ref line: {line!r}", file=sys.stderr)
             return 2
-        _, local, _, remote = fields
+        _, local, ref, remote = fields
         if local == ZERO:
             continue
+        if ref != MAIN:
+            left = main_base(local)
+            if left is None:
+                print(f"pre-push: {local[:12]}: no merge base with origin/main; decision-record check skipped",
+                      file=sys.stderr)
+            elif (left, local) not in heads:
+                heads.append((left, local))
         base = comparison_base(local, remote)
         links = link_inputs(local)
         if base is None:
@@ -741,6 +782,8 @@ def main(lines, destination=""):
         failures += scan(base, commit)
     for commit in sent:
         failures += artifact_scan(commit)
+    for left, commit in heads:
+        failures += fold_check(left, commit)
     records = []
     for commit in guarded:
         found, held = tip_records(commit)

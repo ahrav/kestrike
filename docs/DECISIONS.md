@@ -918,3 +918,30 @@ every figure of spend.
   variant names the two files would write one reason two ways. A state
   reads otherwise, as `status.json` prints it, because the runbooks name
   the field `gate.state` beside its value.
+- 2026-12-04 05:48. A decision is recorded as one new file,
+  `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`, named by its UTC time, and a head
+  leaves `docs/DECISIONS.md` as `main` holds it. `scripts/fold-decisions.py`
+  writes the record at a landing: the text that stood ahead of the first fold,
+  byte for byte, then one bullet for each entry file in the order of the file
+  names, then a last line that counts the standing lines and gives their
+  SHA-256. An entry file does not change after its landing; a correction is a
+  new entry file that names the entry it corrects. Reason: every head appended
+  to the one file, so each landing put every other open head in conflict with
+  `main` and cost it a merge and a new review, while two heads that add two
+  files merge clean. The bullets stand behind the standing text and not among
+  its entries by time, so no fold moves a line that stood. The last line pins
+  the standing text because the fold reads a work tree and no history: a record
+  that a hand changed would otherwise fold without a word.
+- 2026-12-04 08:05. `scripts/fold-decisions.py` refuses an entry text that holds no `Reason:`, no
+  decision ahead of it or no reason behind it, and one whose first line opens
+  with a time. A rule of `AGENTS.md` or of a guide that has a change record
+  something in `docs/DECISIONS.md` is kept by the change's entry file; the
+  section "The decision record" of `docs/agents/ci.md` states that, with one
+  sentence of the working rule in `AGENTS.md` beside it, and the sentences of
+  the other guides stay as they stand. Reason: a landed entry file stays as it
+  landed, so the check ahead of the landing is the one place that can hold an
+  entry to its form, and the working rule already said the check names a head
+  that breaks it. One statement in the rule's home covers every sentence that
+  names the record, those written later included, where a rewording of each
+  guide would repeat the rule in each of them.
+<!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

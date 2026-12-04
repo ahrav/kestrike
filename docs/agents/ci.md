@@ -2058,6 +2058,89 @@ between a pull request's base and its head: a commit that went out past the
 hook and whose file a later commit removed reaches the branch unseen by CI,
 and review reads the pull request's commits for it.
 
+Every ref line whose destination is another ref than `refs/heads/main` also
+runs `scripts/fold-decisions.py --base BASE --head TIP`, the copy beside
+`scripts/pre-push-checks.py`, which reads the two commits through Git. BASE
+is the tip's merge base with `origin/main`, whatever commit the remote branch
+holds, so the check covers everything the tip changed since it left `main`.
+It fails the push of a tip that changes `docs/DECISIONS.md`, that changes or
+removes an entry file BASE holds, or whose entry files break their form, as
+[the decision record](#the-decision-record) states. A push to
+`refs/heads/main` is a landing, which carries the fold's own change of the
+record, and is not held. A tip with no merge base with `origin/main` prints
+that its check was skipped. The hook reads `origin/main` as the clone last
+fetched it: a head that merged a newer `main` than that ref holds carries
+folds the base lacks and is refused for them, so run `git fetch origin main`
+before the push of such a head.
+
+## The decision record
+
+`docs/DECISIONS.md` is the record of decisions. A change adds its decision as
+one new file and leaves the record as `main` holds it; a landing folds the
+files into the record. Two changes that each add a file merge clean, where
+two that each append to the record conflict.
+
+A rule that has a change record a decision, a reason or an approval in
+`docs/DECISIONS.md`, in `AGENTS.md`, in this guide or in another, is kept by
+an entry file: the change the rule names adds the file, and the landing's
+fold writes it into the record. A text that cites an entry, as the `approval`
+of an exclusion does, cites the entry file by its path; the fold writes the
+entry under the time of that name.
+
+Write the entry as `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`: the UTC time
+of the decision, then a slug of lower-case letters, digits and single
+hyphens. The file holds the entry's text and no time: the decision, then
+`Reason:` and the reason, as one paragraph of UTF-8 lines with a newline at
+its end and no blank line. Until the change lands, edit the file freely. A
+landed entry file stays as it landed: correct or withdraw a landed entry with
+a new entry file that names it. A change that reverts a landed change keeps
+the entry file that change brought, since the record on `main` holds its
+bullet. The text that stood in the record ahead of the first fold stays as it
+stands as well. Before pushing, run
+`python3 scripts/fold-decisions.py --base origin/main --head HEAD`: it exits
+0 for a head that keeps these rules, and each line it prints names the file
+or the record's line that breaks one. Where the head merged a newer `main`
+than `origin/main` names, run `git fetch origin main` first.
+
+`python3 scripts/fold-decisions.py --write` writes the record from the work
+tree: the standing text byte for byte, then one bullet for each entry file in
+the order of the file names, then the fold line, an HTML comment that counts
+the standing lines and gives their SHA-256. A bullet is `- YYYY-MM-DD HH:MM. `
+and the file's first line, then each further line behind two spaces. Two
+entries of one minute stand in the order of their slugs.
+
+A campaign that lands branches on `main` runs
+`python3 scripts/fold-decisions.py --landing` on each of its merges and
+commits the record with the merge, so no change runs the fold for itself.
+`--landing` is `--write`, but for a merge that takes `main` into a head: the
+merge that stands in the work tree, or else the merge commit at `HEAD`, where
+`origin/main` holds the commit it merges in. There it writes nothing, so a
+session that runs a landing's merge rules on its own merge of `main` keeps
+the record as `main` holds it. A merge that Git makes by moving the branch
+forward has no second side, and a landing that runs the fold only on a merge
+of two sides leaves that entry file waiting: `--check` names it, and the
+next fold writes it.
+
+`python3 scripts/fold-decisions.py --check` judges a work tree and writes
+nothing. It passes a record that is the fold of the entry files or of a part
+of them, and it refuses what the fold refuses: a file name of another form,
+an entry text that breaks the form, standing text or a fold line that a hand
+changed, and a bullet that no entry file gives at its place. The script's
+header lists each refusal. `--base BASE --head TIP` holds TIP as a head.
+BASE names a commit of `main`, and the head is held against the merge base
+of the two, the commit it left `main` at: the record is the same blob in
+both, every entry file of that commit stands unchanged in TIP, and TIP's
+tree passes `--check`.
+
+Three places run those checks. [The pre-push hook](#pre-push-checks) holds
+each pushed tip to `--base` with its merge base with `origin/main`.
+`scripts/test-agent-hooks.py`, which the `comment-policy` job runs in its
+`Hook regression tests` step and a landing's gate runs on the joined tree,
+holds the fold's cases and runs `--check` on its checkout. In a
+`pull_request` run it also holds the checkout, the pull request's test merge,
+to `--base HEAD^1`. The runs of that script are the fold's only runs in CI
+and at a landing's gate.
+
 ## Lane evidence and flaky tests
 
 Reviewers and authors apply these rules to CI results;

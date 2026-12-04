@@ -63,6 +63,21 @@ next. List every behavior change, including small ones.
   `chaos/approval-policy.md` that names an approval, a stop or an act of the
   owner binds for the work it covers. Where such a rule is outdated, rewrite
   it in a change that says why; do not read past it.
+- Record a decision as one new file,
+  `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`, named by the decision's UTC
+  time, and leave `docs/DECISIONS.md` as `main` holds it. The file holds the
+  entry's text and no time: the decision, then `Reason:` and the reason, as
+  one paragraph. A landing folds the entry files into the record, and a
+  change that edits the record itself conflicts with every other open
+  change. A landed entry file stays as it landed, also through a revert:
+  correct or withdraw it with a new entry that names it. Where a rule of this
+  file or of a guide has a change record something in `docs/DECISIONS.md`,
+  the change does so with its entry file, and a citation of the entry names
+  that file. Before pushing, run
+  `python3 scripts/fold-decisions.py --base origin/main --head HEAD`, which
+  exits 0 for a head that keeps this rule and names the file or line of one
+  that breaks it. See
+  [the decision record](docs/agents/ci.md#the-decision-record).
 - Never stash or discard working changes. Preserve concurrent user edits. The
   section's "Revert first" is a `git revert` of your own commit, never a reset
   or a restore over edits you do not own.
