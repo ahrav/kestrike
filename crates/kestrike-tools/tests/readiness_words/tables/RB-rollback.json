@@ -392,7 +392,7 @@
   {"case": "a_committed_wave_ends_ahead_of_a_target_that_leaves_the_sealed_root_version_out_once_a_writer_of_it_attached_a_device",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "1"}, {"after": "**Precondition:**"}, {"before": "- **Target proof:**"}],
-   "starts": " a release to deploy; the list of the builds that have attached a device of the zone, each with its declared format set. The record that holds the list: `TBD - BLOCKS EXECUTION`"},
+   "starts": " a release to deploy and the format set it lists for the target; the list of the builds that have attached a device of the zone, each with its declared format set. The record that holds the list: `TBD - BLOCKS EXECUTION`"},
   {"case": "a_committed_wave_ends_ahead_of_a_target_that_leaves_the_sealed_root_version_out_once_a_writer_of_it_attached_a_device",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "1"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],

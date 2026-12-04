@@ -105,8 +105,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 1: Check the zone before the wave
 
 - **Effect:** READ-ONLY
-- **Precondition:** a release to deploy; the list of the builds that have attached a device of the zone, each with
-  its declared format set. The record that holds the list: `TBD - BLOCKS EXECUTION`.
+- **Precondition:** a release to deploy and the format set it lists for the target; the list of the builds that
+  have attached a device of the zone, each with its declared format set. The record that holds the list: `TBD - BLOCKS EXECUTION`.
 - **Target proof:** the zone `{zone_name}` and the color.
 - **Action:** first read the list of the precondition. Where the list cannot be read, the wave ends here with the
   current artifact in place and no start sent: a list that was not read shows no build's writes. Where a build of
