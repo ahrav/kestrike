@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 17 |
 | Status | DRAFT |
-| Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1 cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact reads volume formats 2 to 3, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
+| Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1 cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact reads volume formats 2 to 3, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or step 2's read of the two lists ahead of a send meets one of step 1's stops, and the procedure ends there with that send not made; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A retained earlier artifact with its declared format set; a halted or finished wave, or an operator's decision to return; after an emergency stop, a proof for each action it abandoned ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | The gate refuses the rollback (its decision reads `Refused` with `digest` or `incompatible`): the procedure ends. A step would restart hosts outside the gate, restart the fleet cold or rewind a counter. |
@@ -13,10 +13,10 @@
 | Decision authority | `{oncall}` requests; `{approver}` approves. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (an abandon by RB-wave step 7, which step 2's `busy` deviation and step 3 reach); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes. |
-| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's record shows that one of its two lists could not be read, and no rollback command was sent; or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact's set reads volume formats 2 to 3, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
+| Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's record shows that one of its two lists could not be read, and no rollback command was sent; or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact's set reads volume formats 2 to 3, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or step 2's recorded read of the two lists ahead of a send met one of step 1's stops, and that send was not made; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned rollback; `wave-halted` through the deploy guide `RB-route-deploy`. |
-| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, the gate's documents, in `{evidence_store}`. |
+| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 made ahead of a send, the gate's documents, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -158,7 +158,8 @@ generations only rise across it.
 ### Step 2: Submit the rollback
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** step 1; `{approver}` agrees; the controller's authorization for this release; every unreleased
+- **Precondition:** step 1, and the action's read of its two lists ahead of each send; `{approver}` agrees; the
+  controller's authorization for this release; every unreleased
   restart of another release and every unreleased handoff reads verified or was abandoned
   ([RB-wave](RB-wave.md) step 7), since the gate refuses the rollback `busy` while one stands. A restart of this
   release may stand.
@@ -180,7 +181,11 @@ generations only rise across it.
   newest `observed_us` proves nothing: the proof needs it ahead of that `observed_us` by every tick the command
   can wait and one tick period more. A shorter margin can read `Refused` with `authorization`, which the deviation
   below corrects.
-- **Action:** `TBD - BLOCKS EXECUTION`. The rollback is `Command::Rollback { release, authorization }` through
+- **Action:** before each send of the rollback, the first included, read step 1's two lists again and apply its
+  stops; where a list changed, return to step 1. That read excludes no attach between it and the gate's decision
+  on the command: a controller's hold on attaches by builds that declare writes of recovery block version
+  `0x8005`, from that read to the decision, is `TBD - BLOCKS EXECUTION`. The send: `TBD - BLOCKS EXECUTION`. The
+  rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.
 - **Expected invariant:** the command's decision reads `Refused` with `digest` or `incompatible` and the rollback
   admits nothing, or it reads `Accepted` and the tick that took the command runs the wave (`Gate::tick`,
@@ -209,26 +214,27 @@ generations only rise across it.
   `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
   restart of another release or a handoff, which belongs to no release; release it on its
   evidence or by an approved `Abandon` ([RB-wave](RB-wave.md) step 7: IRREVERSIBLE, TWO-PERSON-REQUIRED), then send
-  the rollback again. The abandon's target proof is that step's. For a live host it holds a proof for a resumed
+  the rollback again behind the action's read of the two lists. The abandon's target proof is that step's. For a live host it holds a proof for a resumed
   action under a `moved` hold, for an unreleased canary whose shard record moved and for a retry that halted the
   gate `resumed-twice`; for a live host that none of its proofs covers, the target proof reads
   `TBD - BLOCKS EXECUTION`: do not abandon, and escalate to `{escalation_owner}`. `Refused` with `authorization`,
   `rebuilding`, `store` or `order`: the gate and any latched halt are unchanged; correct the named input and send
-  again.
+  again behind the action's read of the two lists.
   `authorization` also reads for a release id bound to another target or descriptor (the target proof), where the
-  authorization itself can be in order: send the changed release under a new release id, for the first color of
+  authorization itself can be in order: send the changed release under a new release id, behind the action's read of the two lists,
+  for the first color of
   its color order, since the new id carries no evidence of the old one (the target proof). `order` reads where a
   color ahead of the command's in the release's color order is not done under this release id (`Gate::start`):
-  send the release for that color first.
+  send the release for that color first, behind the action's read of the two lists.
   A rollback clears the halt only when the gate installs it. A repeat of the installed release under the installed
   authorization, and a rollback of an earlier color of the installed release, read `Accepted` and change nothing, a
   latched halt included (`Gate::start`): the installed wave and its color stay. Read that halt by
   [RB-wave](RB-wave.md) step 5 and clear it by step 6.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION` (the
   published `gate` holds only `state` and `reason`); send the rollback again only once that readback shows it
-  neither applied nor remains queued.
+  neither applied nor remains queued, and behind the action's read of the two lists.
 - **Rollback or roll-forward:** none needed after a refusal.
-- **Evidence:** the documents.
+- **Evidence:** the documents, and the two lists as read ahead of each send.
 
 ### Step 3: Run it as a wave
 

@@ -885,7 +885,8 @@ While the remedy is open, the operator does not:
   device of the zone that a build declaring writes of `0x8005` attached may hold a `0x8005` root after that build
   has left the reports, and the comparison can then pass a build whose declared read range leaves `0x8005` out:
   step 1 reads the list of
-  the builds that attached a device of the zone ahead of its comparison and ends the rollback there. Do not roll
+  the builds that attached a device of the zone ahead of its comparison and ends the rollback there, and step 2
+  reads it again ahead of each send. Do not roll
   the zone back to a build whose declared read range leaves `0x8005` out while such a device is retained, and
   escalate to
   `{escalation_owner}`. A build that meets volumes a newer
