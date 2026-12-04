@@ -1,5 +1,6 @@
 //! The tests scan each file of [`CHECKS_AND_BOUNDS`] after [`code`] blanks its comments and literals,
-//! for the spellings of [`EFFECTS`] and [`FILE_READS`].
+//! for the spellings of [`EFFECTS`] and [`FILE_READS`]. One test scans `seam.rs`, `system.rs` and
+//! `run.rs` the same way for the close of a launch's log.
 
 use std::fs;
 use std::path::PathBuf;
@@ -106,4 +107,38 @@ fn the_lane_close_is_the_one_file_that_reads_a_file() {
         .map(|(name, _)| name)
         .collect();
     assert_eq!(readers, ["lane_role.rs"]);
+}
+
+/// The code of `name` under `src/fis_controller`, comments and literals blanked by [`code`], with
+/// each run of whitespace as one space.
+fn squeezed(name: &str) -> String {
+    let path = tree()
+        .join("crates/kestrike-tools/src/fis_controller")
+        .join(name);
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    code(&text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `seam.rs` imports `close` from `crate::fixtures` and defines no `close` of its own, the body of
+/// `Seam::close_log` is `close(log)` alone, and `system.rs`, which holds the production seam,
+/// names `close_log` nowhere. The launch in `run.rs` passes its log to `seam.close_log` once. The
+/// appended snippet is the positive control for the scan of `system.rs`.
+#[test]
+fn the_seam_s_own_close_of_a_log_is_the_crate_s_close_and_the_real_seam_keeps_it() {
+    const DEFAULT: &str = "fn close_log(&mut self, log: File) -> io::Result<()> { close(log) }";
+    let seam = squeezed("seam.rs");
+    assert_eq!(seam.matches(DEFAULT).count(), 1, "{seam}");
+    assert_eq!(seam.matches("fn close_log").count(), 1);
+    assert_eq!(seam.matches("use crate::fixtures::close;").count(), 1);
+    assert_eq!(seam.matches("fn close(").count(), 0);
+    assert_eq!(seam.matches("close(").count(), 1, "one call of `close`");
+    let system = squeezed("system.rs");
+    assert!(system.contains("impl Seam for Real"), "{system}");
+    assert_eq!(system.matches("close_log").count(), 0);
+    let planted = format!("{system} fn close_log(&mut self, log: File) {{}}");
+    assert_eq!(planted.matches("close_log").count(), 1);
+    let run = squeezed("run.rs");
+    assert_eq!(run.matches("seam.close_log(log)").count(), 1);
+    assert_eq!(run.matches("close_log").count(), 1);
 }

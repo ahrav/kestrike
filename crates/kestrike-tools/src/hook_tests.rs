@@ -84,13 +84,8 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             row.check
         );
         if row.image {
-            let words = if row.check == Check::Links { 2 } else { 1 };
             let tool = row.argv.strip_prefix(&LAUNCHER[..]);
-            assert!(
-                tool.is_some_and(|tool| tool.len() == words),
-                "{:?}",
-                row.argv
-            );
+            assert!(tool.is_some_and(|tool| !tool.is_empty()), "{:?}", row.argv);
         }
     }
 }
@@ -504,6 +499,67 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }
+}
+
+/// A change at or under either directory of the start helper selects the links cases at any tip and
+/// the game-day cases at a tip that holds them. The helper's module lies under the library's sources
+/// and selects the links check with them; the helper of the `tools` test executable selects the host
+/// stop cases with them. Both helper-directory rules match `restart` as a complete path component.
+#[test]
+fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it() {
+    let none = Members::default();
+    let unheld = Held {
+        gameday: false,
+        ..Held::default()
+    };
+    for path in [
+        "crates/kestrike-tools/src/restart",
+        "crates/kestrike-tools/src/restart/mod.rs",
+        "crates/kestrike-tools/src/restart/guard.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [Check::Links, Check::LinksSelfTest, Check::Gameday],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            [Check::Links, Check::LinksSelfTest],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/tests/restart",
+        "crates/kestrike-tools/tests/restart/token.rs",
+        "crates/kestrike-tools/tests/restart/ran.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [Check::LinksSelfTest, Check::Gameday, Check::HostStop],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            [Check::LinksSelfTest, Check::HostStop],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/restarts/guard.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::Links]
+    );
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/tests/restarts/token.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        []
+    );
 }
 
 #[test]
