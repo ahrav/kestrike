@@ -235,7 +235,7 @@ impl Sources<'static> {
     fn committed() -> Self {
         Sources {
             cited: workspace_tests(&OBLIGATIONS),
-            anchors: anchors(&INVENTORY),
+            anchors: anchors(&INVENTORY, &OBLIGATIONS),
             cases: aarch64_cases(MANIFEST),
             record: record_tests(&OBLIGATIONS, RECORD),
         }

@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/mutants-diff.py"
 FIXTURES = ROOT / "target"
 SOURCE = "crates/kestrike/src"
-DEFAULT_TESTS = ["--lib", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak"]
+DEFAULT_TESTS = ["--lib", "--test", "net_unit", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak"]
 DIFF = ["diff", "--full-index"]
 CONFIG = textwrap.dedent('''\
     # Tool pin: cargo-mutants 27.1.0

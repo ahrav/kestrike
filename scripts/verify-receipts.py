@@ -190,9 +190,12 @@ from the bytes whose digest the receipt names: a run whose filter selects no
 case exits 0 and prints no such line, and a file without the line, a file
 of another digest or no file is `missing-result`. It needs as well the
 library's test process within the lane's bound, `LIBRARY_PEAK_MIB`, in the
-`peak-rss.txt` it binds: the bytes whose digest the receipt names go to the
+`peak-rss.txt` it binds, and `net_unit`'s, which runs the library's unit
+tests of `net`, each by a row of its own: the bytes whose digest the
+receipt names go, once for each process of the lane's `UNIT_TEST_PROCESSES`,
+to the
 check the lane's `peak_bound` runs, `verdict` of `scripts/peak-rss.py`. A
-record that check fails is `missing-result` under the check's line, and a
+record that check fails for either process is `missing-result` under the check's line, and a
 file of another digest or no file is `missing-result` as well. An
 admission refusal refuses credit under its own code before the receipt is
 judged, and a receipt whose provenance is empty or differs from `pins.txt` is
@@ -431,14 +434,14 @@ FUZZ_LOGS = {"frame": "run.txt", "campaign": "campaign.txt", "record": "record.t
 # The raw log of each worker target's seed pass, as rust-lane.sh's `target_seeds` writes it.
 FUZZ_SEEDED = {target: f"{target}-seeded.txt" for target in ("campaign", "record", "wire")}
 FUZZ_LOG_BYTES = 256 << 20
-# The workspace lane's protocol contract case, its bound in MiB on the peak resident memory of the library's test
-# process and the pattern of that process's file name, each read where scripts/rust-lane.sh declares it, as
+# The workspace lane's protocol contract case, its bound in MiB on the peak resident memory of the processes that run
+# the library's unit tests and the pattern of those processes' file names, each read where scripts/rust-lane.sh declares it, as
 # `unheld_gap` reads `MOUNT_CASE` there, so the lane and credit judge by one value. The lane's contract step writes
 # the case's run to contract.txt, and its peak runner each test process's peak to peak-rss.txt.
 LANE_SCRIPT = (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8")
 CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", LANE_SCRIPT, re.M).group(1)
 LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", LANE_SCRIPT, re.M).group(1))
-LIBRARY_PROCESS = re.search(r"""check "\$EVIDENCE/peak-rss\.txt" '([^']+)' "\$LIBRARY_PEAK_MIB"\)""", LANE_SCRIPT).group(1)
+LIBRARY_PROCESSES = tuple(re.findall(r"'([^']+)'", re.search(r"^UNIT_TEST_PROCESSES=\(([^()]+)\)$", LANE_SCRIPT, re.M).group(1)))
 LANE_EVIDENCE = {
     "workspace": ("report.json", "pins.txt", UNHELD, "contract.txt", "peak-rss.txt", *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
     **{lane: ("report.json", "pins.txt", *SELECTED) for lane in QUALIFIED},
@@ -2870,15 +2873,21 @@ def contract_passed(evidence, inputs):
 
 def peak_gap(evidence, inputs):
     """Why the bytes of the workspace lane's `peak-rss.txt` that the receipt's `inputs` bind do not hold the library's
-    test process within the lane's bound, or None where they do. The bytes go to the check the lane's `peak_bound`
-    runs, `verdict` of scripts/peak-rss.py, under LIBRARY_PROCESS and LIBRARY_PEAK_MIB: a record that check fails is a
-    gap under the check's own line, and so is a file the receipt does not bind, for which `bound_bytes` yields none."""
+    test process and `net_unit`'s, each by a row of its own, within the lane's bound, or None where they do. The bytes
+    go to the check the lane's `peak_bound` runs, `verdict` of scripts/peak-rss.py, under each pattern of
+    LIBRARY_PROCESSES in the lane's order and under LIBRARY_PEAK_MIB: a record that check fails for a process is a gap
+    under the check's own line for the first such process, and so is a file the receipt does not bind, for which
+    `bound_bytes` yields none."""
     gap = f"the library's test process has no peak within its bound of {LIBRARY_PEAK_MIB} MiB in the peak-rss.txt the receipt binds"
     record = bound_bytes(evidence, inputs, "peak-rss.txt")
     if record is None:
         return gap
-    code, line = load_script("peak_rss", ROOT / "scripts/peak-rss.py").verdict(record, "peak-rss.txt", LIBRARY_PROCESS, LIBRARY_PEAK_MIB)
-    return f"{gap}: {line}" if code else None
+    verdict = load_script("peak_rss", ROOT / "scripts/peak-rss.py").verdict
+    for process in LIBRARY_PROCESSES:
+        code, line = verdict(record, "peak-rss.txt", process, LIBRARY_PEAK_MIB)
+        if code:
+            return f"{gap}: {line}"
+    return None
 
 
 def raw_gaps(receipt):

@@ -19,6 +19,14 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
 
+// The tests of this module and of the modules below it build in the
+// library's test target, where `net`'s own `unit_test!` would give them to
+// `net_unit`: the plant runner runs a test of `owner::tests` there by name.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use crate::index::Key;
 use crate::storage::CacheVersion;
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};

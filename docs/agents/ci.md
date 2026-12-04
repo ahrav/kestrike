@@ -13,8 +13,8 @@ Pull requests and pushes to `main` run, in dependency order:
    file, including the Verus, GenMC, and fuzz sources outside the workspace.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
-3. The workspace after native preflight: format, check, clippy, the build of
-   the test binaries, their two listings, the ordinary
+3. The workspace after native preflight: format, check, clippy, the build
+   of the test binaries in three steps, their two listings, the ordinary
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
@@ -33,9 +33,12 @@ Pull requests and pushes to `main` run, in dependency order:
    lane's bound again in the bytes it binds, so a completed receipt whose
    record does not show that process within the bound is refused. The
    lane fails when the
-   library's test process, `kestrike-<hash>`, peaked above
+   library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
+   which runs the library's unit tests of `net`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), and the message names the figure. Where
+   threads), or when the record holds no row of one of the two, and the
+   message names that process's figure; credit refuses the same records.
+   Where
    `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
@@ -64,12 +67,45 @@ Pull requests and pushes to `main` run, in dependency order:
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
    and soak tests keep their state.
+   Kestrike's unit tests build as two test targets from one module
+   tree, the library's and `net_unit`, which holds the tests of `net` but
+   those of the test modules `crates/kestrike/src/net/mod.rs` declares
+   above its `unit_test!` and those of `client` and `owner`, which define
+   their own; `crates/kestrike/src/lib.rs` states how, and the
+   lane-script tests refuse a group of tests that no root, or more than one,
+   keeps. A test keeps its name in the listings, the inventory and the
+   catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
+   crate's own code below it, reads `net_unit::net::` where it read
+   `kestrike::net::`, so a search of a log for a frame of such a test
+   takes `net_unit::`. Those two
+   and the simulation worker's target each compile the whole tree, so the
+   lane builds the worker's in `build-worker`, `net_unit` in `build-net` and
+   the rest of the selection in `build`, one of the three compilers at a
+   time, ahead of the listings, which then compile nothing. Each build
+   step's Cargo starts through `scripts/peak-rss.py`, which records the
+   step's largest process in `<step>-peak.txt` in the evidence, and the
+   lane's output and its summary state the three figures. On two Cargo
+   workers, the workflow's
+   count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
+   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
+   another count it states the figure and goes on.
+   [Runner capacity and isolation](#runner-capacity-and-isolation) states
+   what the bound is for. The listing judge refuses a listing in which
+   the library's target and `net_unit`, the crate's `unit_tests` in the
+   inventory, hold one test name, which a test compiled into both leaves.
+   A test of
+   `net_unit` that the catalog's `workspace` job cites stands in the
+   `net_unit` entry of `scripts/test-inventory.json` by name, since the
+   listing judge requires a job's cited tests of the one target that names
+   the job, less those another target of the crate lists.
 
-   Check and clippy link no test binary, so the lane's step `build`,
-   `cargo test --workspace --no-run`, is its first command that compiles
-   and links the test binaries, every one of them on a runner whose
-   target directory holds none. The step has a 50-minute deadline and
-   writes `build.txt` in the evidence. The two listings behind it name
+   Check and clippy link no test binary, so the lane's three build steps,
+   `cargo test --workspace --no-run` with `--test sim_worker`, with
+   `--test net_unit` and with neither, are its first commands that compile
+   and link the test binaries, every one of them on a runner whose
+   target directory holds none. The steps have deadlines of 8, 15 and 31
+   minutes and write `build-worker.txt`, `build-net.txt` and `build.txt`
+   in the evidence. The two listings behind them name
    the same selection, so Cargo compiles no crate in them. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
    time it lists them and keeps none, so no build step can do that ahead
@@ -78,18 +114,23 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 9 minutes and clippy 15. The lane's deadlines, the
+   hung. Check has 6 minutes and clippy 14. In a run of the lane on such
+   a host at two Cargo jobs, from an empty target directory, in a cgroup
+   with a runner service's four-CPU quota and 12 GiB memory maximum,
+   check took 17 seconds, clippy 191 and the three build steps 211, 443
+   and 897: each build step's deadline holds twice its build. The lane's
+   deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
    The protocol contract case's target directory holds nothing the
-   `build` step built, so where that directory is empty the `contract`
+   build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
    In a hand run on the same host, from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
-   twice that, as the build's 50 minutes hold twice the build.
+   twice that, as each build step's deadline holds twice its build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -484,8 +525,13 @@ when the step's test selection or the nightly pin changes.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
-  lanes. Its deadlines derive from `verification/asan/measurement.json`,
-  taken on a workstation. Re-measure on the runner at the lane's first
+  lanes. It runs the unit tests of `spdk-sys` and both unit-test targets
+  of `kestrike`, the library's and `net_unit`, and builds the two in a
+  step each, `build` and `build-net`, since each compiles Kestrike's
+  whole module tree and the two sanitized compilers at once pass a runner's
+  memory. Its deadlines derive from `verification/asan/measurement.json`,
+  taken on a workstation before the unit tests built as two targets.
+  Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   A header digest that differs on the runner calls for a portable sanitized
   install and record (`--target-arch=x86-64-v2 --enable-asan`).
@@ -2486,34 +2532,65 @@ prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating
-routing. In a hand run of the workspace lane's build on an m8g.2xlarge aarch64
-host (Neoverse V2, 8 CPUs), the `rustc` process that compiles the
-`kestrike` library test target peaked at 13.6 GiB resident at two Cargo
+routing.
+
+While the `kestrike` library test target held every unit test of the
+crate, its compiler did not fit a runner service. In a hand run of the
+workspace lane's build on an m8g.2xlarge aarch64
+host (Neoverse V2, 8 CPUs), the `rustc` process that compiled that
+target peaked at 13.6 GiB resident at two Cargo
 jobs and 16.1 GiB at eight, and in a cgroup with a 12 GiB memory maximum and a
 four-CPU quota the kernel killed it at two jobs, which Cargo reports as
 `signal: 9, SIGKILL: kill`; those figures are observations of one host and one
-revision.
-
-No workspace build was measured on an x64 registration, so no figure here says
-whether that compile fits a runner service's 12 GiB maximum. The runners' own
-jobs say it does not. On 29 and 30 November and on 2 and 3 December 2026, three
+revision. The runners' own jobs ended the same way. On 29 and 30 November and
+on 2 and 3 December 2026, three
 scheduled workspace jobs on `kestrike-ci-heavy` registrations and one push job
 on a `kestrike-vm-build` registration ended with that Cargo line for the
 `kestrike` library test target and with no deadline line, three at four
-Cargo workers and one at two. Expect that end whenever the target compiles on
-such a registration: the workspace lane then fails at its `build` step with
-`build failed` and the compiler's line in `build.txt`, and the jobs that need
-`workspace` are skipped. The `build` step's deadline does not change this; it
-bounds a compile that the memory maximum lets finish.
-
-The same build compiles the simulation worker, `sim_worker`, from the same
-module tree. In a second hand run, at two Cargo workers from an empty target
+Cargo workers and one at two. A workspace lane whose compiler a registration
+kills fails at that build step with `<step> failed` and the compiler's line
+in the step's file, and the jobs that need `workspace` are skipped. A build
+step's deadline does not change this; it
+bounds a compile that the memory maximum lets finish. That build compiled the
+simulation worker, `sim_worker`, from the same
+module tree beside the library test target. In a second hand run, at two Cargo
+workers from an empty target
 directory on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs), the build took
 1410 seconds. The worker's `rustc` peaked at 4.9 GiB resident and ran beside
 the library test target's for 148 of its 247 seconds, and the two held at most
 11.8 GiB together. The library test target's `rustc` reached its own peak,
 14.0 GiB in that run, after the worker's had ended, so the worker's compile
 did not raise the build's peak there.
+
+No workspace build has been measured on an x64 registration, so no figure
+here says whether a compile fits a runner service's 12 GiB maximum there.
+
+The memory maximum bounds the compilers a job runs at once. The largest
+compilers are those of Kestrike's test targets, each of which compiles
+the crate's whole module tree: the simulation worker's, `net_unit` and the
+library's test target. The workspace lane builds them one at a time, each in
+a build step of its own, and on two Cargo workers it holds each step's
+largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
+one gibibyte under the maximum: a step above the bound fails the lane with
+its figure while its compiler still fits a runner, and the lane's summary
+states each step's figure in every run. In a run of the lane on 2026-12-03 on
+an aarch64 host (Neoverse V2, 16 CPUs), on two workers from an empty target
+directory, in a cgroup with a 12 GiB memory maximum, no swap and a four-CPU
+quota, the three steps read 5.05 GiB for the worker's target, 8.70 GiB for
+`net_unit` and 10.38 GiB for the library's test target, with no kill. With
+every unit test in the library's target no profile
+setting for debug info, codegen units, incremental state or LTO took off
+more than 0.4 GiB of that compiler's peak, because 11.2 GiB of it stand
+before code generation. The summary of
+the lane's run on an x64 registration states that runner's figures. A compiler started through a
+wrapper that does not pass Cargo's jobserver on runs its code generation on
+every core and reads more than a gibibyte higher, so read the figure from
+the lane's own steps. When the library's test target passes the bound, move
+another module's unit tests to a target of their own, as the tests of `net`
+moved to `net_unit`; `storage` and `failover` hold the most. A change that
+adds a test target whose root is a file of `crates/kestrike/src` gives it
+a build step of its own in the workspace lane and names the step in the
+lane's call of `compiler_bound`.
 
 Hetzner keeps the root-owned aggregate limit of six CPUs and 12 GiB across all
 runner services; each service keeps its 11 GiB memory-high threshold, 12 GiB

@@ -76,9 +76,14 @@ next. List every behavior change, including small ones.
   `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
   then only the tests for the changed code and `/doc-rigor`. Select tests by
   the crate and module touched, for example
-  `cargo test -p kestrike --lib -- net::` for a change under
-  `crates/kestrike/src/net/`, and add the tests of any module whose
-  callers the change reaches. Run `cargo test --workspace` only when a change
+  `cargo test -p kestrike --lib -- net::` and then
+  `cargo test -p kestrike --test net_unit -- net::` for a change under
+  `crates/kestrike/src/net/`, whose unit tests build in the library's
+  target and in `net_unit`. Run the two as separate commands, one after the
+  other: each target's compiler holds 9 to 11 GiB, and one Cargo command that
+  names both targets starts the two compilers side by side. Add the tests of
+  any module whose callers the change reaches. Run `cargo test --workspace`
+  only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
