@@ -435,13 +435,14 @@ fn one_of(dir: &Path, name: &str, lines: &[String]) -> Result<Option<usize>, Str
 
 /// `end_status` accepts only the three lines `end_record` and `pending_end_record` write for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error. The pending clean text reads as status 1.
 pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
-    let lines = [
-        end_record(base, ordinal, Ended::Clean),
-        end_record(base, ordinal, Ended::Failed),
-        pending_end_record(base, ordinal),
+    let read = [
+        (end_record(base, ordinal, Ended::Clean), 0),
+        (end_record(base, ordinal, Ended::Failed), 1),
+        (pending_end_record(base, ordinal), 1),
     ];
+    let lines = read.clone().map(|(line, _)| line);
     let status = one_of(dir, &record_name("end", ordinal), &lines)?;
-    Ok(status.map(|index| i64::from(index != 0)))
+    Ok(status.map(|index| read[index].1))
 }
 
 pub(crate) fn opening(

@@ -906,6 +906,28 @@ fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    Confirmed,
+    Pending,
+    Other,
+    Absent,
+    Unread(std::io::ErrorKind),
+}
+
+/// `held` returns `Other` for readable content that differs from both the pending and confirmed texts, including
+/// malformed content, and `Unread` where the read itself fails.
+fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
+    match state::read(dir, name) {
+        Ok(Some(text)) if text == line => Held::Confirmed,
+        Ok(Some(text)) if text == pending => Held::Pending,
+        Ok(Some(_)) => Held::Other,
+        Ok(None) => Held::Absent,
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Held::Other,
+        Err(error) => Held::Unread(error.kind()),
+    }
+}
+
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1186,31 +1208,27 @@ pub(crate) fn end_published_by(
 ) -> i32 {
     let (dir, name) = (&base.state, record_name("end", ordinal));
     let spare = end_record(base, ordinal, Ended::Failed);
-    let first = match ended {
-        Ended::Clean => pending_end_record(base, ordinal),
-        Ended::Failed => spare.clone(),
-    };
-    if let Err(error) = published(dir, &name, (&first, &spare), publish) {
-        eprintln!("cell: the end record: {:?}", error.kind());
+    if ended == Ended::Failed {
+        if let Err(error) = published(dir, &name, (&spare, &spare), publish) {
+            told(format_args!("the end record: {:?}", error.kind()));
+        }
         return 1;
     }
-    if ended == Ended::Failed {
+    let pending = pending_end_record(base, ordinal);
+    if let Err(error) = published(dir, &name, (&pending, &spare), publish) {
+        told(format_args!("the end record: {:?}", error.kind()));
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
     let Err(error) = publish(dir, &name, line.as_bytes()) else {
         return 0;
     };
-    told(format_args!("the clean end record: {:?}", error.kind()));
-    match state::read(dir, &name) {
-        Ok(Some(text)) if text == line => 0,
-        Ok(Some(text)) if text == first => 1,
-        read => {
-            let held = (read.map(|text| text.map(|_| "other text"))).map_err(|error| error.kind());
-            told(format_args!("{name} behind the failure: {held:?}"));
-            1
-        }
-    }
+    let read = held(dir, &name, (&pending, &line));
+    told(format_args!(
+        "the clean end record: {:?}; {name} holds {read:?}",
+        error.kind()
+    ));
+    i32::from(read != Held::Confirmed)
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
@@ -1701,17 +1719,13 @@ pub(crate) fn announced(
     let Err(error) = readied(base, ordinal, workload_sha256) else {
         return true;
     };
+    let line = ready_record(base, ordinal, workload_sha256);
+    let read = held(dir, &name, (&pending, &line));
     told(format_args!(
-        "the ready record's confirmation: {:?}",
+        "the ready record's confirmation: {:?}; {name} holds {read:?}",
         error.kind()
     ));
-    match state::read(dir, &name) {
-        Ok(read) => read == Some(ready_record(base, ordinal, workload_sha256)),
-        Err(unread) => {
-            told(format_args!("the ready record: {:?}", unread.kind()));
-            true
-        }
-    }
+    matches!(read, Held::Confirmed | Held::Unread(_))
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {

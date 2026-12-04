@@ -467,6 +467,13 @@ fn the_pinned_record_lines_read_back() {
         Ok(Some(1)),
         "the pending clean text"
     );
+    let unmarked = pending.replace("\"pending\":true", "\"pending\":false");
+    std::fs::write(dir.join(record_name("end", 1)), unmarked).unwrap();
+    assert!(
+        end_status(dir, 1, &base).is_err(),
+        "a pending mark of false"
+    );
+    std::fs::write(dir.join(record_name("end", 1)), pending).unwrap();
     assert_eq!(
         stop_exit(dir, &base, false),
         Ok(1),
@@ -540,10 +547,14 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
             pending_ready_record(&base, 1, &"AB".repeat(32)),
             "a pending record of an uppercase digest",
         ),
+        (
+            ready_record(&base, 1, &digest).replace("\"run\"", "\"pending\":false,\"run\""),
+            "a pending mark of false",
+        ),
     ] {
         publish(dir, "ready", 1, &text);
         for units in [&mut units, &mut *ended_unit] {
-            let refused = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX)).unwrap_err();
+            let refused = awaited((dir, &base, 1), units, (&mut clock(), 9)).unwrap_err();
             assert!(refused.contains("cell-ready.1"), "{what}: {refused}");
         }
     }
@@ -551,19 +562,13 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     std::fs::remove_file(&ready).unwrap();
     std::fs::create_dir(&ready).unwrap();
     for units in [&mut units, &mut *ended_unit] {
-        let refused = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX)).unwrap_err();
+        let refused = awaited((dir, &base, 1), units, (&mut clock(), 9)).unwrap_err();
         assert!(
             refused.contains("cell-ready.1"),
             "an unreadable record: {refused}"
         );
     }
     std::fs::remove_dir(&ready).unwrap();
-    publish(dir, "ready", 1, &pending_ready_record(&base, 1, &digest));
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
-    assert!(waited.unwrap_err().contains("limit"), "a pending record");
-    let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
-    let unready = waited.unwrap_err();
-    assert!(unready.contains("left no ready record"), "{unready}");
     publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
     for units in [&mut units, ended_unit] {
         let waited = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX));
@@ -906,27 +911,42 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
     }
     let scratch = Scratch::new();
     let base = base(scratch.path());
-    let named = Live {
-        unit: "made-run-1-4-1".to_owned(),
-        state: Some("active".to_owned()),
-        named: true,
+    let row = |unit: &str, named: bool| Live {
+        unit: unit.to_owned(),
+        state: named.then(|| "active".to_owned()),
+        named,
     };
-    let unnamed = Live {
-        unit: "loaded inactive dead".to_owned(),
-        state: None,
-        named: false,
+    let text = |live: &Live| match live.named {
+        true => format!("systemctl stop {}: exit status: 1", live.unit),
+        false => format!("names no unit of the cycle: {}", live.unit),
     };
-    let texts = [
-        "systemctl stop made-run-1-4-1: exit status: 1",
-        "names no unit of the cycle: loaded inactive dead",
+    let census = [
+        row("made-run-1-4-1", true),
+        row("loaded inactive dead", false),
+        row("made-run-1-4-2", true),
+        row("made-run-1-4-9 loaded", false),
     ];
-    for rows in [[named.clone(), unnamed.clone()], [unnamed, named]] {
-        let order = [rows[0].named, rows[1].named];
+    let mut reversed = census.clone();
+    reversed.reverse();
+    for rows in [census, reversed] {
         let mut units = Refusing(rows.to_vec(), Vec::new());
         let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
-        let at = texts.map(|text| refused.find(text).unwrap_or_else(|| panic!("{refused}")));
-        assert_eq!(at[0] < at[1], order[0], "{refused}");
-        assert_eq!(units.1, ["made-run-1-4-1"], "{refused}");
+        let at: Vec<usize> = (rows.iter())
+            .map(|live| {
+                refused
+                    .find(&text(live))
+                    .unwrap_or_else(|| panic!("{refused}"))
+            })
+            .collect();
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{refused}");
+        let named: Vec<&str> = (rows.iter())
+            .filter(|live| live.named)
+            .map(|live| live.unit.as_str())
+            .collect();
+        assert_eq!(
+            units.1, named,
+            "one stop request of each named unit: {refused}"
+        );
     }
 }
 

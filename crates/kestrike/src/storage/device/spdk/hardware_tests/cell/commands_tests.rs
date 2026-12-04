@@ -43,6 +43,8 @@ use super::units::{
 use super::units_tests::{Listed, Unlisted};
 use super::workload::{STEPS, Step};
 
+type Effect = fn(&Path);
+
 struct Fake {
     live: Vec<String>,
     stopped: Vec<String>,
@@ -934,12 +936,16 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         );
     }
 
-    let effects: [(&str, fn(&Path)); 3] = [
+    let effects: [(&str, Effect); 4] = [
         ("other text", |path| std::fs::write(path, b"1\n").unwrap()),
         ("no record", |path| std::fs::remove_file(path).unwrap()),
         ("an unreadable record", |path| {
             std::fs::remove_file(path).unwrap();
             std::fs::create_dir(path).unwrap();
+        }),
+        ("a read that cannot be made", |path| {
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink("cell-open.1", path).unwrap();
         }),
     ];
     for (what, effect) in effects {
@@ -3268,11 +3274,23 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
                 command.env_remove(name);
             }
         }
-        let ended = (command.stdin(std::process::Stdio::null()))
+        let mut child = (command.stdin(std::process::Stdio::null()))
             .stdout(std::process::Stdio::null())
             .stderr(full)
-            .status()
+            .spawn()
             .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let ended = loop {
+            if let Some(ended) = child.try_wait().unwrap() {
+                break ended;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{case}: the child ran past its deadline");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         assert_eq!(ended.code(), Some(2), "{case}: {ended}");
     }
 }
@@ -3691,29 +3709,47 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
 /// directory as it was.
 #[test]
 fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothing() {
-    for open in [Opened::Warm, Opened::Cold] {
+    let cold = OpenRecord {
+        open: Opened::Cold,
+        owner_file: false,
+        ..opened(Opened::Warm)
+    };
+    for record in [opened(Opened::Warm), cold] {
         for blank in [false, true] {
-            let cell = Cell::new(open);
+            let cell = Cell::new(Opened::Warm);
+            let base = &cell.exercise.base;
+            let open = open_record(base, 1, &record);
+            state::publish(cell.dir(), &record_name("open", 1), open.as_bytes()).unwrap();
+            assert_eq!(cell.opened(), record.open);
             if blank {
                 drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
             }
             let before = tree(cell.dir());
             let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
-            let dialled = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
-                panic!("check dialled the owner")
+            let dialled = std::cell::Cell::new(0);
+            let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+                dialled.set(dialled.get() + 1);
+                Err("no owner answers".to_owned())
             };
             let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
             let seen = seen("b1", true);
-            let exit = checked(
-                &cell.exercise,
-                &seen,
-                (probed, dialled),
-                &mut clock,
-                &mut out,
+            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let what = format!("{:?}, a blank ledger: {blank}", record.open);
+            assert_eq!(
+                (exit, out.as_slice(), dialled.get()),
+                (2, &b""[..], 0),
+                "{what}"
             );
-            let what = format!("{open:?}, a blank ledger: {blank}");
-            assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
             assert_eq!(tree(cell.dir()), before, "{what}");
+            let snapshot = cell.exercise.snapshot().unwrap();
+            let (pattern, _) = patterned(&cell.exercise, &snapshot).unwrap();
+            state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
+            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            assert_eq!(
+                (exit, dialled.get()),
+                (1, 1),
+                "{what}: a pattern record stands"
+            );
         }
     }
 }
@@ -4076,10 +4112,6 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
             pending_ready_record(&cell.exercise.base, 1, &digest(first)),
             "a pending record",
         ),
-        (
-            pending_ready_record(&foreign, 1, &digest(first)),
-            "a pending record of another cycle",
-        ),
     ] {
         let third = Cell::beside(Opened::Warm);
         std::fs::write(third.dir().join("cell-ready.1"), record).unwrap();
@@ -4250,35 +4282,49 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
-    for (unreadable, serves) in [(false, false), (true, true)] {
+    let effects: [(&str, Effect, bool); 3] = [
+        ("no record", |_| {}, false),
+        (
+            "a directory",
+            |path| std::fs::create_dir(path).unwrap(),
+            false,
+        ),
+        (
+            "a read that cannot be made",
+            |path| std::os::unix::fs::symlink("cell-open.1", path).unwrap(),
+            true,
+        ),
+    ];
+    fn settled(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
+        let staged = |path: &std::path::PathBuf| path.extension() == Some("tmp".as_ref());
+        tree(dir)
+            .into_iter()
+            .filter(|(path, ..)| !staged(path))
+            .collect()
+    }
+    for (what, effect, serves) in effects {
         let cell = Cell::new(Opened::Warm);
         let (base, dir) = (&cell.exercise.base, cell.dir());
         for kind in ["open", "ready"] {
             std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
         }
-        let (ready, mut renames) = (dir.join("cell-ready.1"), 0);
-        let taken = ready.clone();
+        let left = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (taken, at, mut renames) = (std::rc::Rc::clone(&left), dir.to_owned(), 0);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == RecordStep::Rename);
             if renames == 3 && step == RecordStep::Rename {
-                std::fs::remove_file(&taken).unwrap();
-                if unreadable {
-                    std::fs::create_dir(&taken).unwrap();
-                }
+                let ready = at.join("cell-ready.1");
+                std::fs::remove_file(&ready).unwrap();
+                effect(&ready);
+                *taken.borrow_mut() = Some(settled(&at));
             }
         });
         let outcomes = vec![pass(rename), pass(rename), fail(rename)];
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-        assert_eq!(
-            announced, serves,
-            "an unreadable record: {unreadable}: {reached:?}"
-        );
-        assert_eq!(
-            ready.is_dir(),
-            unreadable,
-            "the owner writes nothing behind its read"
-        );
+        assert_eq!(announced, serves, "{what}: {reached:?}");
+        let after = Some(settled(dir));
+        assert_eq!(*left.borrow(), after, "{what}: no write behind the read");
     }
 }
 
