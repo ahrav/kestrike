@@ -54,13 +54,11 @@ pub(in crate::failover) enum Reply {
 }
 
 /// A wait of an operation's device half: the device call it stands before, by the name the operation gives it,
-/// every device event the operation's driver double logged so far, in order, and the registrant table and
-/// reservation type that double holds.
+/// and every device event the operation's driver double logged so far, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::failover) struct Asked {
     pub(in crate::failover) call: &'static str,
     pub(in crate::failover) log: Vec<String>,
-    pub(in crate::failover) table: (Vec<Registrant>, u8),
 }
 
 /// The answer to a device wait: the registrant table and reservation type the call's commands execute on, `None` to

@@ -3931,10 +3931,10 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
     }
 }
 
-/// HELD-RESTART-LATCH's clearings and its successor rule: a later status of the volume, a new incarnation's
-/// `Starting` status, a sync that no longer names this host owner of the volume at the read target or one above it,
-/// and the agent's restart each clear the latch; a late final status of a process a successor replaced latches
-/// nothing.
+/// HELD-RESTART-LATCH's clearings and its successor rule: a later status of the volume, with a tenure or without
+/// one, a new incarnation's `Starting` status, a sync that no longer names this host owner of the volume at the
+/// read target or one above it, and the agent's restart each clear the latch; a late final status of a process a
+/// successor replaced latches nothing.
 #[test]
 fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status() {
     let records = [record(1, OWN, None)];
@@ -3947,6 +3947,19 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     let mut agent = synced(&records, &[held]);
     let later = Status::idle(held.shard, held.volume, run(7), Phase::Recovering);
     assert!(!latched(&mut agent, REPORT_US, &[later], None));
+    // A later status of the volume that names a tenure, an owner's and a `Standby` one.
+    for phase in [Phase::Serving, Phase::Standby] {
+        let mut agent = synced(&records, &[held]);
+        let tenured = Status {
+            tenure: status(1, Phase::Serving).tenure,
+            ..Status::idle(held.shard, held.volume, run(7), phase)
+        };
+        assert!(tenured.tenure.is_some(), "the status names a tenure");
+        assert!(
+            !latched(&mut agent, REPORT_US, &[tenured], None),
+            "{phase:?}"
+        );
+    }
     // A new incarnation's first status, which it publishes before its sequence can bump.
     let mut agent = synced(&records, &[held]);
     let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
