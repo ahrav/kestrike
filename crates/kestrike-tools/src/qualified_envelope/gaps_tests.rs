@@ -770,13 +770,18 @@ fn the_run_deadline_covers_the_namespace_members_after_the_measured_binder_check
     };
     let minutes =
         |name: &str| whole(object(deadline(name).arg("deadlines"), name).get("run_minutes"));
-    let (deadlines, drain) = members(deadline("the least run deadline"));
-    let sum: u64 = deadlines.iter().map(|seconds| seconds + drain).sum();
-    let least = (30 * 10 + sum).div_ceil(60);
-    let without_drains = (30 * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
-    assert!(least > without_drains, "the members' drains move the bound");
-    assert_eq!(minutes("the least run deadline"), least);
-    assert_eq!(minutes("one minute below"), least - 1);
+    let mut bounds = Vec::new();
+    for name in ["the least run deadline", "one minute below"] {
+        let seconds = whole(object(deadline(name).arg("measured"), name).get("run_seconds"));
+        let (deadlines, drain) = members(deadline(name));
+        let sum: u64 = deadlines.iter().map(|seconds| seconds + drain).sum();
+        let least = (seconds * 10 + sum).div_ceil(60);
+        let without_drains = (seconds * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
+        assert!(least > without_drains, "the members' drains move the bound");
+        bounds.push(least);
+    }
+    assert_eq!(minutes("the least run deadline"), bounds[0]);
+    assert_eq!(minutes("one minute below"), bounds[1] - 1);
     check_writer_rows(
         GROUP,
         &[
