@@ -300,7 +300,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RTerminal",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "1f9c9cf26edd08d2d4e283346b86271910258050b315a1137fefda0ebc89fb88"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "ac62bb412eae6aaa8a92444786fb595453be839ade8cd665903f97fa26153285"}
       ],
       "note": "`apply_read` takes a read command's terminal: the current command's bytes move to verification and a command ahead's wait as `arrived`. The model's terminal has no failure; the code's failed, short and quiesced terminals end the read."
     },

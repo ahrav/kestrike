@@ -6,7 +6,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
-    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, InvalidateError,
+    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
     LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
     ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
@@ -215,10 +215,25 @@ struct Reading {
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
+    /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
+    ahead: u8,
     kept: Vec<u8>,
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+impl Reading {
+    /// A result other than `Ok(Grant::Added)` or `Ok(Grant::Exhausted)` defers the remaining read-ahead demand to the next `grant` call.
+    fn grant<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>) {
+        while self.ahead > 0 {
+            self.ahead = match volume.grant_read(self.op) {
+                Ok(Grant::Added) => self.ahead - 1,
+                Ok(Grant::Exhausted) => 0,
+                _ => break,
+            };
+        }
+    }
+}
+
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -229,6 +244,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
+    /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
+    draining: Vec<(u64, ReadOp, Outcome)>,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
@@ -236,10 +253,11 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(super) staged_limit: usize,
     prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
-    /// class's record length; exceeding that length discards the entire retained buffer.
+    /// class's record length; exceeding that length discards the entire retained buffer. With `keep_hits`, `get` panics if another get is reading or draining.
     ///
     /// A completed read whose key matches the requested key sets `verified.bytes` to an empty buffer if its metadata length or body length differs from the requested class's.
     pub(crate) keep_hits: bool,
+    /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
 }
 
@@ -274,6 +292,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             classes,
             fills: Vec::new(),
             reads: Vec::new(),
+            draining: Vec::new(),
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
@@ -293,6 +312,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     #[cfg(test)]
+    pub(super) fn report(&self) -> crate::storage::VolumeReport {
+        self.volume.report()
+    }
+
+    #[cfg(test)]
     pub(super) fn prepared(&self) -> Option<(Request, bool, Option<usize>)> {
         let prepared = self.prepared.as_ref()?;
         let body = prepared.body.as_ref().map(Vec::len);
@@ -309,14 +333,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.settling.len()
+        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
     }
 
     fn retire(&mut self) -> bool {
         self.marks.retire().is_ok()
     }
 
+    /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
+        assert!(
+            !self.keep_hits || (self.reads.is_empty() && self.draining.is_empty()),
+            "a get starts under `keep_hits` while another get reads or drains"
+        );
         let lease = match self.reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
             Ok(lease) => lease,
             Err(LookupError::Missing | LookupError::Expired) => return Some(Outcome::Miss),
@@ -335,8 +364,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     seen: 0,
                     pattern: None,
                     matched: true,
+                    ahead: self.storage.read_ahead,
                     kept: Vec::new(),
                 });
+                if let Some(reading) = self.reads.last_mut() {
+                    reading.grant(self.volume);
+                }
                 None
             }
             Err(refused) => Some(unread(refused.refusal)),
@@ -463,12 +496,21 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (seed, keep) = (self.seed, self.keep_hits);
         let mut events = std::mem::take(&mut self.events);
+        let volume = &*self.volume;
+        self.draining.retain(|&(id, op, outcome)| {
+            let drained = volume.read_drained(op);
+            if drained {
+                ended.push((id, outcome));
+            }
+            !drained
+        });
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
                     op, info, chunk, ..
                 } => {
-                    if let Some(reading) = self.reads.iter_mut().find(|reading| reading.op == op) {
+                    let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
+                    if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
                         let (_, pattern) = (reading.pattern).get_or_insert_with(|| {
                             (version, Pattern::new(seed, reading.key, version))
@@ -484,7 +526,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                         }
                     }
-                    let _ = self.volume.grant_read(op);
+                    // A kept grant admits one command however many grants merged into it.
+                    let granted = self.volume.grant_read(op);
+                    if let (Ok(Grant::Merged), Some(reading)) = (granted, reading) {
+                        reading.ahead =
+                            (reading.ahead.saturating_add(1)).min(self.storage.read_ahead);
+                    }
                 }
                 ReadEvent::Done { op, info, status } => {
                     let Some(at) = self.reads.iter().position(|reading| reading.op == op) else {
@@ -509,9 +556,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                         });
                     }
-                    ended.push((reading.id, outcome));
+                    if self.volume.read_drained(op) {
+                        ended.push((reading.id, outcome));
+                    } else {
+                        self.draining.push((reading.id, op, outcome));
+                    }
                 }
             }
+        }
+        for reading in &mut self.reads {
+            reading.grant(self.volume);
         }
         self.events = events;
     }
