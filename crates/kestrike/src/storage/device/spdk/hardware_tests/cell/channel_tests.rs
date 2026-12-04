@@ -1536,7 +1536,7 @@ fn a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_t
 
 #[test]
 fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error() {
-    for unread in [false, true] {
+    for (unread, held) in [(false, true), (true, true), (true, false)] {
         let scratch = Scratch::new();
         let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
         let (go, gone) = std::sync::mpsc::channel::<()>();
@@ -1550,11 +1550,14 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
             let acked = format!("{}\n", told(0, 9, "acked"));
             (&stream).write_all(acked.as_bytes()).unwrap();
             gone.recv().unwrap();
-            // Where the peer read the request, `kept` holds the peer's socket open through the remote's calls, so `shutdown` causes the remote's EOF.
-            let kept = (!unread).then(|| {
-                stream.shutdown(Shutdown::Both).unwrap();
-                stream.try_clone().unwrap()
-            });
+            // While `kept` holds the peer's socket open, `Shutdown::Both` causes EOF on the remote read, and `Shutdown::Read` causes `BrokenPipe` on the remote write.
+            let how = if unread {
+                Shutdown::Read
+            } else {
+                Shutdown::Both
+            };
+            stream.shutdown(how).unwrap();
+            let kept = held.then(|| stream.try_clone().unwrap());
             drop((stream, reader));
             tell.send(()).unwrap();
             kept
@@ -1564,19 +1567,24 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
         go.send(()).unwrap();
         let mut ended = Vec::new();
         remote.step(&mut ended);
-        assert_eq!(ended, [(0, Outcome::Acked)], "unread: {unread}");
+        assert_eq!(
+            ended,
+            [(0, Outcome::Acked)],
+            "unread: {unread}, held: {held}"
+        );
         go.send(()).unwrap();
         left.recv_timeout(Duration::from_secs(30)).unwrap();
         let sent = remote.call(asked(Op::Fill, 2, 1));
-        // On Linux, when the last descriptor for the peer's socket closes with the request unread, the remote's next read or write can report a reset or a broken pipe.
-        let ended: &[&str] = match unread {
-            false => &["the channel ended"],
-            true => &["the channel: ConnectionReset", "the channel: BrokenPipe"],
+        // On Linux, closing the peer's last descriptor with the request unread can surface as `ConnectionReset` on a remote read or `BrokenPipe` on a remote write.
+        let ended: &[&str] = match (unread, held) {
+            (false, _) => &["the channel ended"],
+            (true, true) => &["the channel: BrokenPipe"],
+            (true, false) => &["the channel: ConnectionReset", "the channel: BrokenPipe"],
         };
         let named = |error: &String| ended.contains(&error.as_str());
         assert!(
             sent.as_ref().is_err_and(named),
-            "unread: {unread}: {sent:?}"
+            "unread: {unread}, held: {held}: {sent:?}"
         );
         let later = remote.call(asked(Op::Fill, 3, 1));
         assert!(
