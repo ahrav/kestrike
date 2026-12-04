@@ -67,7 +67,8 @@ the shard's record names no standby, so every check of that host's candidate end
 where no earlier check refuses. The host keeps running the other build with its `nvme` or `hdd` device attached,
 and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's deviation). A host that comes to run this build with such a device refuses it ahead of any root read, with its
 roots unwritten by this build, until an artifact that attaches its kind runs. The gate also admits an artifact whose declared recovery block read range leaves `0x8005` out once
-every reported build's writes lie inside that range, as the writes of a build of this revision lie inside every
+every reported build's writes lie inside that range and the artifact's writes inside each reported build's read
+range, as the writes of a build of this revision lie inside every
 range that holds `0x8004`, and that artifact decodes no `0x8005` root. So once a build
 that declares writes of `0x8005` has attached a device of the zone, no artifact whose declared recovery block read
 range leaves `0x8005` out reads
