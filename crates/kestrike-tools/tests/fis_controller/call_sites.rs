@@ -590,7 +590,12 @@ fn launches(sources: &[Source]) -> Vec<Launch> {
                 && punct(t.get(at - 1), ':')
                 && punct(t.get(at - 2), ':')
                 && ident(t.get(at - 3), "git");
-            if new || barred || through_git || free_call(t, at, "output_within") {
+            if new
+                || barred
+                || through_git
+                || free_call(t, at, "output_within")
+                || free_call(t, at, "command_within")
+            {
                 found.push(holder(sources, file, at));
             }
         }
@@ -613,7 +618,8 @@ fn starts(sources: &[Source]) -> Vec<Start> {
                 && ["spawn", "output", "status"].contains(&called)
                 || method && ["spawn_holding", "child"].contains(&called)
                 || called == "output" && free_call(t, at, "output")
-                || free_call(t, at, "output_within");
+                || free_call(t, at, "output_within")
+                || free_call(t, at, "command_within");
             if runs {
                 let (path, held) = holder(sources, file, at);
                 found.push((path, held, called.to_owned()));
@@ -1078,6 +1084,21 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             Change {
                 launch: Some(("src/fis_controller/lane_case.rs", "start")),
                 start: Some(("src/fis_controller/lane_case.rs", "start", "spawn")),
+                ..Change::default()
+            },
+        ),
+        (
+            "a second registry child",
+            "src/hardware_host/registry.rs",
+            "    let input = json::text(profiles);\n",
+            "    let _ = output_within(python, &args, root, environ, None, limit);\n",
+            Change {
+                launch: Some(("src/hardware_host/registry.rs", "registry_rows")),
+                start: Some((
+                    "src/hardware_host/registry.rs",
+                    "registry_rows",
+                    "output_within",
+                )),
                 ..Change::default()
             },
         ),

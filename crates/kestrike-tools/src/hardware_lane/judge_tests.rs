@@ -863,6 +863,38 @@ fn an_attached_double_dash_is_the_option_s_value() {
     assert_eq!(revisions.get(), 0);
 }
 
+/// `--manifest=--` fails to read the relative path `--` in the empty working directory, and
+/// `--profile=--` finds no profile `--`; each gives exit 2 with no revision read.
+#[test]
+fn an_attached_double_dash_names_the_manifest_or_the_profile() {
+    isolated(|| {
+        let receipts = ["@receipt:paired-owner", "@receipt:paired-client"];
+        let cases = [
+            (
+                ["--profile", "host-pair", "--manifest=--"],
+                "rejected input: the hardware manifest '--' cannot be read: No such file or directory (os error 2)\n",
+            ),
+            (
+                ["--profile=--", "--manifest", "@manifest:plain"],
+                "rejected input: KeyError: '--'\n",
+            ),
+        ];
+        for (words, line) in cases {
+            let mut written = Written::new();
+            let words = words.into_iter().chain(receipts);
+            let args: Vec<OsString> = words.map(|token| written.token(token)).collect();
+            let revisions = Cell::new(0);
+            let top = Path::new("/recorded/top");
+            let judged = run_judge_at(top, &args, |_: &Value| Ok(()), Ok("f"), &revisions);
+            assert_eq!(
+                (judged.code, judged.out.as_str(), judged.err.as_str()),
+                (2, line, "")
+            );
+            assert_eq!(revisions.get(), 0);
+        }
+    });
+}
+
 /// After options close the receipt run, the parser reports a trailing `--` as unrecognized, along
 /// with each following argument, before checking the manifest or reading the revision. The recorded
 /// arguments with an empty tail earn credit.
