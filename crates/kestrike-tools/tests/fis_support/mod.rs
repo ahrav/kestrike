@@ -55,6 +55,11 @@ use kestrike_tools::temp_dir::make_temp_dir;
 /// The volume of the base contract.
 pub(crate) const VOLUME: &str = "vol-0123456789abcdef0";
 
+/// The tool's binary, which a controller inside the test executable starts as its judge.
+pub(crate) fn image() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+}
+
 /// The checkout's top level.
 pub(crate) fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

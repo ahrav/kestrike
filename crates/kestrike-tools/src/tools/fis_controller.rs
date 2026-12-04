@@ -21,10 +21,11 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return 2;
     }
     let environ: Environ = std::env::vars_os().collect();
+    let image = std::path::Path::new("/proc/self/exe");
     let (mut out, mut err) = (io::stdout(), io::stderr());
     std::panic::set_hook(Box::new(|_| {}));
     reported(
-        || entry(top, args, &environ, &mut out, &mut err, &DELIVERED),
+        || entry(top, image, args, &environ, &mut out, &mut err, &DELIVERED),
         &mut io::stderr(),
     )
 }

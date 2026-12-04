@@ -33,6 +33,7 @@ pub(crate) fn enter_bytes(
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = entry(
         &tree(),
+        super::image(),
         args,
         &environ.to_vec(),
         &mut out,

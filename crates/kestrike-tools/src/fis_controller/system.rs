@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::aws::Aws;
@@ -17,14 +18,16 @@ pub struct Real {
     aws: Result<Aws, Failure>,
     clocks: System,
     start: LaneStart,
+    image: PathBuf,
 }
 
 impl Real {
-    pub fn new(aws: &Text) -> Self {
+    pub fn new(aws: &Text, image: &Path) -> Self {
         Self {
             aws: Aws::new(aws),
             clocks: System,
             start: LaneStart,
+            image: image.to_owned(),
         }
     }
 }
@@ -69,6 +72,6 @@ impl Seam for Real {
         record: &mut Record<'_>,
         judgment: &Judgment<'_>,
     ) -> Result<Judged, Interrupted> {
-        judge(record, judgment)
+        judge(record, &self.image, judgment)
     }
 }

@@ -21,19 +21,21 @@ const SHAPES: [(&str, &str); 9] = [
     ("fis", "stop-experiment"),
 ];
 
-const LAUNCHES: [(&str, &str); 5] = [
+const LAUNCHES: [(&str, &str); 6] = [
     ("src/fis_controller/aws.rs", "child"),
+    ("src/fis_controller/judge.rs", "spawned"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/hardware_host/launch.rs", "git_revision_until"),
     ("src/hardware_host/registry.rs", "registry_rows"),
     ("src/hardware_host/registry.rs", "registry_rows_recorded"),
 ];
 
-const STARTS: [(&str, &str, &str); 10] = [
+const STARTS: [(&str, &str, &str); 11] = [
     ("src/fis_controller/aws.rs", "call", "child"),
     ("src/fis_controller/aws.rs", "call", "output"),
     ("src/fis_controller/aws.rs", "started_by", "child"),
     ("src/fis_controller/aws.rs", "started_by", "spawn"),
+    ("src/fis_controller/judge.rs", "spawned", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
     ("src/hardware_host/launch.rs", "git_revision_until", "spawn"),
@@ -824,13 +826,18 @@ const ITEMS: [(&str, &str); 32] = [
     ("plants", "files"),
 ];
 
-const PROCESS: [&str; 6] = [
+const PROCESS: [&str; 11] = [
     "refuse_ignored_sigchld",
     "ignore_file_size_signal",
     "FIRST_PAUSE",
     "POLL",
     "drain",
     "joined",
+    "stop_group",
+    "leader",
+    "GroupStop",
+    "GroupStopped",
+    "Leader",
 ];
 
 fn modules() -> Vec<String> {

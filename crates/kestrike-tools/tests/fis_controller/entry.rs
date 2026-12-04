@@ -263,6 +263,7 @@ fn a_signal_recorded_before_a_rejection_stays_in_the_record_and_the_rejection_ex
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = kestrike_tools::fis_controller::entry(
         &crate::fis_support::tree(),
+        crate::fis_support::image(),
         &args,
         &fixture.environ(&[]),
         &mut out,
@@ -448,6 +449,7 @@ fn into_broken(
     let mut err = Vec::new();
     let code = kestrike_tools::fis_controller::entry(
         &crate::fis_support::tree(),
+        crate::fis_support::image(),
         args,
         &environ.to_vec(),
         &mut Broken { on_write },
@@ -539,6 +541,7 @@ fn a_verdict_an_unrun_or_the_matrix_line_that_standard_output_refuses_is_rejecte
         let mut err = Vec::new();
         let code = kestrike_tools::fis_controller::entry(
             &crate::fis_support::tree(),
+            crate::fis_support::image(),
             &args,
             &environ.clone(),
             &mut out,
@@ -1243,6 +1246,7 @@ fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, 
     let mut out = Vec::new();
     let code = kestrike_tools::fis_controller::entry(
         &crate::fis_support::tree(),
+        crate::fis_support::image(),
         args,
         &environ.to_vec(),
         &mut out,
@@ -1313,6 +1317,7 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
     let mut named = Vec::new();
     let code = kestrike_tools::fis_controller::entry(
         &crate::fis_support::tree(),
+        crate::fis_support::image(),
         &help,
         &environ.clone(),
         &mut Broken { on_write: true },
@@ -1327,6 +1332,7 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
     );
     let code = kestrike_tools::fis_controller::entry(
         &crate::fis_support::tree(),
+        crate::fis_support::image(),
         &help,
         &environ.clone(),
         &mut Broken { on_write: true },

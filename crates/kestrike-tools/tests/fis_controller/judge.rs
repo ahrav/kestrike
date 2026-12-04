@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,13 +20,16 @@ use kestrike_tools::host_stop::{Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::fis_support::{Scratch, delivered, hardware_manifest, member, member_mut, tree, value};
+use crate::fis_support::{
+    Scratch, delivered, hardware_manifest, image, member, member_mut, tree, value,
+};
 use crate::process_support::Pinned;
-use crate::restart::executable;
+use crate::restart::{bounded, executable};
 
 const STAND_IN: &str = r#"#!/bin/sh
 state="${0%/*}"
 read -r mode < "$state/mode"
+printf '%s\n' "$PPID" > "$state/parent"
 printf '%s\n' "$$" > "$state/pid"
 printf '%s\n' "$0" > "$state/program"
 printf '%s\n' "$$" >> "$state/starts"
@@ -160,6 +163,7 @@ impl Bench {
     fn judge(&self, receipt: &[u8]) -> Judged {
         judge(
             &mut unarmed(),
+            image(),
             &self.judgment(receipt, Duration::from_secs(30)),
         )
         .expect("an unarmed record raises nothing")
@@ -222,6 +226,27 @@ impl Bench {
         let pid = self.pid().parse().expect("a process id");
         Pinned::carrying(pid, "JUDGE_CASE", token)
             .unwrap_or_else(|error| panic!("the stand-in {pid} is pinned: {error}"))
+    }
+
+    /// `judging` pins the stand-in's parent, the judge child that started it, which carries this
+    /// bench's `JUDGE_CASE` in the environment `judge` gives it. The stand-in writes `parent`
+    /// ahead of `pid`, so `parent` is whole once [`Bench::pid`] returns.
+    ///
+    /// # Panics
+    ///
+    /// [`Bench::pid`] panics, `parent` holds no process id, or that process fails the
+    /// `JUDGE_CASE` check of [`Pinned::carrying`].
+    fn judging(&self) -> Pinned {
+        let (_, token) = self
+            .environ
+            .iter()
+            .find(|(name, _)| name == "JUDGE_CASE")
+            .expect("the bench's environment holds JUDGE_CASE");
+        self.pid();
+        let parent = String::from_utf8(self.read("parent")).expect("UTF-8");
+        let pid = parent.trim().parse().expect("a process id");
+        Pinned::carrying(pid, "JUDGE_CASE", token)
+            .unwrap_or_else(|error| panic!("the judge child {pid} is pinned: {error}"))
     }
 
     /// `hold` pins the stand-in, opens a reader on the stand-in's profiles' pipe, and then writes the
@@ -377,7 +402,8 @@ fn a_root_with_no_absolute_form_is_a_fault_ahead_of_any_child() {
         top: Path::new(""),
         ..bench.judgment(b"{}", Duration::from_secs(30))
     };
-    let judged = judge(&mut unarmed(), &judgment).expect("an unarmed record raises nothing");
+    let judged =
+        judge(&mut unarmed(), image(), &judgment).expect("an unarmed record raises nothing");
     assert_eq!(unjudged(judged), why);
     assert_eq!(bench.starts(), 0);
     assert_eq!(bench.check(&bench.profiles), Ok(()));
@@ -740,6 +766,19 @@ fn unarmed() -> Record<'static> {
     Record::new(delivered())
 }
 
+/// `gone` waits up to 5 s for the pinned process to exit, because the group stop can return
+/// before the pinned process exits.
+fn gone(pinned: &Pinned) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pinned.ended() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
 /// `since(later, earlier)` returns `later - earlier` and panics if `later` precedes `earlier`.
 fn since(later: Instant, earlier: Instant) -> Duration {
     later
@@ -1009,9 +1048,11 @@ fn fifo(path: &Path) {
 }
 
 /// `fed` opens the named pipe at `path` for writing once a reader holds it, asks for the pipe's
-/// smallest capacity, calls `opened`, then writes `bytes` and closes the pipe. A write that the
-/// full pipe refuses or takes in part is retried until 20 s have passed.
-fn fed(path: &Path, opened: impl FnOnce(), bytes: &[u8]) {
+/// smallest capacity, calls `opened`, and writes `bytes`, going on behind a partial write. It
+/// retries a write that gives `WouldBlock` or `Interrupted` while its deadline of 20 s is ahead.
+/// `fed` returns `false` at a write that gives `EPIPE`, which the kernel gives where no process
+/// holds the pipe open for reading, and `true` behind the write of the last byte.
+fn fed(path: &Path, opened: impl FnOnce(), bytes: &[u8]) -> bool {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut pipe = loop {
         match fs::OpenOptions::new()
@@ -1045,9 +1086,11 @@ fn fed(path: &Path, opened: impl FnOnce(), bytes: &[u8]) {
                 assert!(Instant::now() < deadline, "the judge reads the manifest");
                 thread::sleep(Duration::from_millis(1));
             }
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return false,
             Err(error) => panic!("the manifest's bytes are written: {error}"),
         }
     }
+    true
 }
 
 #[test]
@@ -1066,7 +1109,7 @@ fn the_judgment_reads_the_record_ahead_of_the_receipt_and_behind_the_judgment() 
             Instant::now()
         };
         let judgment = bench.judgment(b"{", Duration::from_secs(25));
-        let ended = judge_at(&mut record, &judgment, clock);
+        let ended = judge_at(&mut record, image(), &judgment, clock);
         if armed {
             assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
             assert_eq!(readings, 0, "the signal is raised ahead of the clock");
@@ -1088,7 +1131,7 @@ fn the_judgment_reads_the_record_ahead_of_the_receipt_and_behind_the_judgment() 
         let judgment = bench.judgment(b"{}", Duration::from_secs(25));
         let ended = thread::scope(|scope| {
             scope.spawn(|| fed(&bench.manifest, || store.deliver(Signal::Terminate), b"{"));
-            judge(&mut record, &judgment)
+            judge(&mut record, image(), &judgment)
         });
         if armed {
             assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
@@ -1110,6 +1153,7 @@ fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_
     store.deliver(Signal::Interrupt);
     let ended = judge(
         &mut Record::new(store),
+        image(),
         &bench.judgment(b"{}", Duration::from_secs(25)),
     );
     assert!(matches!(ended, Ok(Judged::Reasons(_))), "{ended:?}");
@@ -1124,42 +1168,45 @@ fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_
     let mut record = Record::new(store);
     record.arm();
     let judgment = bench.judgment(b"{}", Duration::from_secs(25));
-    let (ended, took, pinned) = thread::scope(|scope| {
+    let (ended, took, (pinned, judging)) = thread::scope(|scope| {
         let sender = scope.spawn(|| {
             let pinned = bench.pinned();
+            let judging = bench.judging();
             bench.asleep(&pinned);
             let sent = Instant::now();
             store.deliver(Signal::Terminate);
-            (sent, pinned)
+            (sent, (pinned, judging))
         });
-        let ended = judge(&mut record, &judgment);
+        let ended = judge(&mut record, image(), &judgment);
         let returned = Instant::now();
         let (sent, pinned) = sender.join().expect("the signal is sent");
         (ended, since(returned, sent), pinned)
     });
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
     assert!(took < Duration::from_secs(2), "{took:?}");
-    assert!(pinned.reaped());
+    assert!(judging.reaped(), "the judge child is reaped");
+    assert!(gone(&pinned), "the registry's child has ended");
 
     let bench = Bench::new("judge-record-limit", "never", "{}\n");
     let limit = Duration::from_millis(1500);
     let judgment = bench.judgment(b"{}", limit);
     let begun = Instant::now();
-    let (judged, pinned, started) = bench.watched(|| judge_at(&mut unarmed(), &judgment, || begun));
-    let returned = Instant::now();
-    let (took, since_start) = (since(returned, begun), since(returned, started));
-    let judged = judged.expect("no signal");
+    let (judged, (pinned, judging)) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| (bench.pinned(), bench.judging()));
+        let judged = judge(&mut unarmed(), image(), &judgment);
+        (judged, watcher.join().expect("the children are pinned"))
+    });
+    let took = since(Instant::now(), begun);
+    assert_eq!(
+        judged,
+        Ok(Judged::Unjudged(Text::from(
+            "the hardware judge gave no answer: timed out after 1.5s"
+        )))
+    );
     assert!(took >= limit, "{took:?}");
-    assert!(
-        since_start < limit + Duration::from_secs(2),
-        "{since_start:?}"
-    );
-    let why = unjudged(judged);
-    assert!(
-        why.starts_with("the registry's check gave no answer: timed out after 1.5s"),
-        "{why}"
-    );
-    assert!(pinned.reaped());
+    assert!(took < limit + Duration::from_secs(2), "{took:?}");
+    assert!(judging.reaped(), "the judge child is reaped");
+    assert!(gone(&pinned), "the registry's child has ended");
 }
 
 #[test]
@@ -1369,25 +1416,21 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// The longest time a held case waits for its call before the feeder gives the manifest up.
 const WATCH: Duration = Duration::from_secs(20);
 
-/// `held_open` runs `call` while a feeder holds the named pipe at `manifest` open for writing and
-/// unwritten, and returns the call's result. The feeder calls `opened` once a reader holds the
-/// pipe, then writes one byte and closes the pipe when `call` has returned or panicked.
-///
-/// # Panics
-///
-/// `call` had not returned [`WATCH`] after the reader held the pipe: the feeder then gives the
-/// manifest up, which ends the read that held `call` or its thread.
-fn held_open<T>(manifest: &Path, opened: impl FnOnce() + Send, call: impl FnOnce() -> T) -> T {
+fn held_open<T>(
+    manifest: &Path,
+    opened: impl FnOnce() + Send,
+    call: impl FnOnce() -> T,
+) -> (T, bool) {
     let (release, released) = mpsc::channel::<()>();
-    let (ended, expired) = thread::scope(|scope| {
+    let (ended, (expired, whole)) = thread::scope(|scope| {
         let feeder = scope.spawn(move || {
             let mut expired = false;
             let held = || {
                 opened();
                 expired = released.recv_timeout(WATCH) == Err(mpsc::RecvTimeoutError::Timeout);
             };
-            fed(manifest, held, b"{");
-            expired
+            let whole = fed(manifest, held, b"{");
+            (expired, whole)
         });
         let ended = call();
         drop(release);
@@ -1397,7 +1440,7 @@ fn held_open<T>(manifest: &Path, opened: impl FnOnce() + Send, call: impl FnOnce
         !expired,
         "the call had not returned {WATCH:?} after its manifest was held"
     );
-    ended
+    (ended, whole)
 }
 
 #[test]
@@ -1426,10 +1469,10 @@ fn a_judgment_held_on_its_manifest_is_cut_at_its_limit_and_credited_inside_it() 
                 }
                 if held { begun + LIMIT } else { begun }
             };
-            judge_at(&mut unarmed(), &judgment, clock)
+            judge_at(&mut unarmed(), image(), &judgment, clock)
         },
     );
-    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(TIMEOUT))));
+    assert_eq!(judged, (Ok(Judged::Unjudged(Text::from(TIMEOUT))), false));
     assert!(held, "the limit passed once the judgment held the manifest");
     assert_eq!(bench.starts(), 0);
 
@@ -1451,13 +1494,15 @@ fn a_judgment_held_on_its_manifest_is_cut_at_its_limit_and_credited_inside_it() 
         if bench.starts() == 0 { begun } else { inside }
     };
     let judged = thread::scope(|scope| {
-        scope.spawn(|| {
-            fed(&bench.manifest, || {}, plain.as_bytes());
+        let feeder = scope.spawn(|| {
+            let whole = fed(&bench.manifest, || {}, plain.as_bytes());
             feeds.send(()).expect("the case waits for the manifest");
+            whole
         });
-        judge_at(&mut unarmed(), &judgment, clock)
+        let judged = judge_at(&mut unarmed(), image(), &judgment, clock);
+        (judged, feeder.join().expect("the feeder ends"))
     });
-    assert_eq!(judged, Ok(Judged::Reasons(Vec::new())));
+    assert_eq!(judged, (Ok(Judged::Reasons(Vec::new())), true));
     assert_eq!(bench.starts(), 1);
 }
 
@@ -1473,7 +1518,7 @@ fn a_signal_ends_a_judgment_held_on_its_manifest() {
     let mut record = Record::new(store);
     record.arm();
     let (sends, sent) = mpsc::channel();
-    let (judged, returned) = held_open(
+    let ((judged, returned), whole) = held_open(
         &bench.manifest,
         move || {
             let at = Instant::now();
@@ -1481,11 +1526,12 @@ fn a_signal_ends_a_judgment_held_on_its_manifest() {
             sends.send(at).expect("the case waits for the signal");
         },
         || {
-            let judged = judge(&mut record, &judgment);
+            let judged = judge(&mut record, image(), &judgment);
             (judged, Instant::now())
         },
     );
     assert_eq!(judged, Err(Interrupted(Signal::Terminate)));
+    assert!(!whole, "no reader holds the manifest behind the signal");
     let took = since(returned, sent.recv().expect("the signal was sent"));
     assert!(took < Duration::from_secs(5), "{took:?}");
     assert_eq!(bench.starts(), 0);
@@ -1513,13 +1559,12 @@ fn a_signal_stored_in_the_turn_that_passes_the_limit_is_the_call_s_answer() {
             store.deliver(Signal::Terminate);
             begun + LIMIT
         };
-        let judged = judge_at(&mut record, &judgment, clock);
+        let judged = judge_at(&mut record, image(), &judgment, clock);
         if armed {
             assert_eq!(judged, Err(Interrupted(Signal::Terminate)));
         } else {
             assert_eq!(judged, Ok(Judged::Unjudged(Text::from(TIMEOUT))));
         }
-        assert_eq!(bench.starts(), 0);
     }
 }
 
@@ -1549,7 +1594,7 @@ fn reasons_behind_the_limit_are_unjudged_and_the_registry_s_refusal_and_fault_ke
         let bench = launched("judge-limit-behind", &plain, &identity);
         let judgment = bench.judgment(receipt, LIMIT);
         let clock = || if bench.starts() == 0 { begun } else { behind };
-        let judged = judge_at(&mut unarmed(), &judgment, clock);
+        let judged = judge_at(&mut unarmed(), image(), &judgment, clock);
         assert_eq!(judged, Ok(expected), "row {at}");
         assert_eq!(bench.starts(), 1, "row {at}");
     }
@@ -1562,8 +1607,8 @@ fn reasons_behind_the_limit_are_unjudged_and_the_registry_s_refusal_and_fault_ke
             .expect("the answer is written");
         let expected = [said.clone(), format!("the registry's check raised {said}")];
         let judgment = bench.judgment(&credited, LIMIT);
-        let clock = || if bench.starts() == 0 { begun } else { late };
-        let judged = judge_at(&mut unarmed(), &judgment, clock);
+        let clock = || if bench.starts() == 0 { begun } else { inside };
+        let judged = judge_at(&mut unarmed(), image(), &judgment, clock);
         assert_eq!(
             judged,
             Ok(Judged::Unjudged(Text::from(expected[at].as_str()))),
@@ -1581,7 +1626,11 @@ fn a_limit_of_zero_gives_the_timeout_s_sentence_and_starts_no_judgment() {
     let manifest = bench.path("manifest.fifo");
     fifo(&manifest);
     let read = std::mem::replace(&mut bench.manifest, manifest);
-    let judged = judge(&mut unarmed(), &bench.judgment(&receipt, Duration::ZERO));
+    let judged = judge(
+        &mut unarmed(),
+        image(),
+        &bench.judgment(&receipt, Duration::ZERO),
+    );
     assert_eq!(
         unjudged(judged.expect("an unarmed record raises nothing")),
         "the hardware judge gave no answer: timed out after 0ns"
@@ -1611,25 +1660,22 @@ fn the_registry_s_check_runs_under_the_time_left_of_the_limit() {
     let mut bench = Bench::new("judge-limit-left", "never", "{}\n");
     bench.manifest = bench.scratch.file("manifest.json", plain.as_bytes());
     bench.identity = identity.clone();
-    let judgment = bench.judgment(&receipt, LIMIT);
+    let limit = Duration::from_millis(1500);
+    let judgment = bench.judgment(&receipt, limit);
     let begun = Instant::now();
-    let mut read = false;
-    let clock = || {
-        let at = if read {
-            begun + LIMIT - Duration::from_secs(1)
-        } else {
-            begun
-        };
-        read = true;
-        at
-    };
-    let (judged, pinned, _) = bench.watched(|| judge_at(&mut unarmed(), &judgment, clock));
+    let (judged, (pinned, judging)) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| (bench.pinned(), bench.judging()));
+        let judged = judge_at(&mut unarmed(), image(), &judgment, || begun);
+        (judged, watcher.join().expect("the children are pinned"))
+    });
+    let took = since(Instant::now(), begun);
     let why = unjudged(judged.expect("an unarmed record raises nothing"));
-    assert!(
-        why.starts_with("the registry's check gave no answer: timed out after 1s"),
-        "{why}"
-    );
-    assert!(pinned.reaped());
+    let words = "the registry's check gave no answer: timed out after ";
+    let left = why.strip_prefix(words).unwrap_or_else(|| panic!("{why}"));
+    assert!(left.starts_with("1.") && !left.starts_with("1.5s"), "{why}");
+    assert!(took < limit + Duration::from_secs(2), "{took:?}");
+    assert!(judging.reaped(), "the judge child is reaped");
+    assert!(gone(&pinned), "the registry's child has ended");
 
     let bench = launched("judge-limit-none-left", &plain, &identity);
     let judgment = bench.judgment(&receipt, LIMIT);
@@ -1639,9 +1685,8 @@ fn the_registry_s_check_runs_under_the_time_left_of_the_limit() {
         read = true;
         at
     };
-    let judged = judge_at(&mut unarmed(), &judgment, clock);
+    let judged = judge_at(&mut unarmed(), image(), &judgment, clock);
     assert_eq!(judged, Ok(Judged::Unjudged(Text::from(TIMEOUT))));
-    assert_eq!(bench.starts(), 0);
 }
 
 #[test]
@@ -1660,7 +1705,8 @@ fn a_receipt_s_parse_is_held_to_the_limit_and_gives_its_sentence_inside_it() {
             at
         };
         let why = unjudged(
-            judge_at(&mut unarmed(), &judgment, clock).expect("an unarmed record raises nothing"),
+            judge_at(&mut unarmed(), image(), &judgment, clock)
+                .expect("an unarmed record raises nothing"),
         );
         match expected {
             Some(sentence) => assert_eq!(why, sentence),
@@ -1668,47 +1714,106 @@ fn a_receipt_s_parse_is_held_to_the_limit_and_gives_its_sentence_inside_it() {
         }
         assert_eq!(bench.starts(), 0);
     }
+}
 
-    let long = format!("{{\"a\": \"{}", "\\u00e9".repeat(1 << 17)).into_bytes();
-    let parse = cpu_seconds(|| {
-        let parsed = json::parse(std::str::from_utf8(&long).expect("UTF-8"));
-        assert!(parsed.is_err());
-    });
-    let judgment = bench.judgment(&long, LIMIT);
-    let judging = cpu_seconds(|| {
-        let judged = judge_at(&mut unarmed(), &judgment, || begun);
-        let why = unjudged(judged.expect("an unarmed record raises nothing"));
-        assert!(why.starts_with("the lane receipt is no JSON: "), "{why}");
-    });
+const WORD: &str = "--judge-child-of-the-controller";
+
+const HANDED: &[u8] = b"kestrike hardware judge input\n";
+
+/// `memory` gives a memory file named as the controller names the judge child's input, holding
+/// `bytes` and read from its start.
+fn memory(bytes: &[u8]) -> File {
+    // SAFETY: `memfd_create` reads the NUL-terminated literal name, which outlives the call.
+    let fd = unsafe { libc::memfd_create(c"kestrike-judge".as_ptr(), libc::MFD_CLOEXEC) };
     assert!(
-        judging * 2.0 < parse,
-        "the calling thread spent {judging} s where the parse alone takes {parse} s"
+        fd >= 0,
+        "the memory file is made: {}",
+        io::Error::last_os_error()
     );
+    // SAFETY: `fd` is the open descriptor that `memfd_create` returned, and `file` owns it alone.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.write_all(bytes).expect("the memory file is written");
+    io::Seek::rewind(&mut file).expect("the memory file is rewound");
+    file
 }
 
-/// `cpu_seconds` runs `work` and returns the processor time the calling thread spent in it.
-fn cpu_seconds(work: impl FnOnce()) -> f64 {
-    let spent = || {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `time` is a valid `timespec` for `clock_gettime` to write.
-        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
-        assert_eq!(read, 0, "the thread's processor time reads");
-        Duration::new(
-            time.tv_sec.try_into().expect("seconds"),
-            time.tv_nsec.try_into().expect("nanoseconds"),
-        )
+/// `worded` starts the tool's binary with the private word, `words` behind it and `input` as its
+/// standard input, and returns its exit code, its standard output and its standard error. A binary
+/// still running at 60 s takes SIGKILL through its pin when the case panics.
+fn worded(words: &[&str], input: Stdio) -> (Option<i32>, String, String) {
+    let child = Command::new(image())
+        .arg(tree())
+        .args(["fis-controller", WORD])
+        .args(words)
+        .env_clear()
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let pinned = Pinned::child(&child);
+    let (sends, waited) = mpsc::channel();
+    thread::spawn(move || sends.send(child.wait_with_output()));
+    let output = waited
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the binary ends within 60 s")
+        .expect("the binary's output reads");
+    pinned.released();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+#[test]
+fn the_private_word_is_refused_on_each_start_that_lacks_the_controller_s_input() {
+    let scratch = Scratch::new("judge-word");
+    let manifest = hardware_manifest();
+    let manifest = manifest.to_str().expect("UTF-8");
+    let words = [manifest, "{}", "30.000000000"];
+    let handed = [HANDED, b"{"].concat();
+    let file = scratch.file("input", &handed);
+    let (reader, mut writer) = io::pipe().expect("the pipe is made");
+    writer.write_all(&handed).expect("the pipe takes the input");
+    drop(writer);
+    let refused = format!("fis-controller: {WORD} takes the controller's input alone\n");
+    let rows: [(&str, &[&str], Stdio); 5] = [
+        ("no words", &[], Stdio::from(memory(&handed))),
+        ("no input", &words, Stdio::null()),
+        (
+            "a file",
+            &words,
+            Stdio::from(File::open(&file).expect("the input opens")),
+        ),
+        ("a pipe", &words, Stdio::from(reader)),
+        ("no mark", &words, Stdio::from(memory(b"{"))),
+    ];
+    for (row, words, input) in rows {
+        let ended = worded(words, input);
+        assert_eq!(ended, (Some(2), String::new(), refused.clone()), "{row}");
+    }
+    let (code, out, err) = worded(&words, Stdio::from(memory(&handed)));
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let answer = value(&out);
+    let Value::String(why) = &answer else {
+        panic!("the answer is a sentence: {out}");
     };
-    let before = spent();
-    work();
-    since_cpu(spent(), before)
-}
+    assert!(
+        why.to_str()
+            .is_some_and(|why| why.starts_with("the lane receipt is no JSON: ")),
+        "{out}"
+    );
 
-fn since_cpu(later: Duration, earlier: Duration) -> f64 {
-    later
-        .checked_sub(earlier)
-        .expect("the processor time does not step back")
-        .as_secs_f64()
+    let mut command = Command::new(image());
+    command
+        .arg(tree())
+        .args(["fis-controller", "--help"])
+        .env_clear()
+        .stdin(Stdio::null());
+    let help = bounded(command, Duration::from_secs(60));
+    let shown = String::from_utf8(help.stdout).expect("UTF-8");
+    assert!(shown.contains("usage: fis-controller"), "{shown}");
+    assert!(!shown.contains("judge-child"), "{shown}");
 }

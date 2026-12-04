@@ -141,7 +141,15 @@ fn controller(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i3
     install_each(&DELIVERED, &[Signal::Terminate, Signal::Interrupt])
         .expect("the handlers are installed");
     let environ: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    i32::from(entry(&super::tree(), args, &environ, out, err, &DELIVERED))
+    i32::from(entry(
+        &super::tree(),
+        super::image(),
+        args,
+        &environ,
+        out,
+        err,
+        &DELIVERED,
+    ))
 }
 
 fn ignore_file_size_signal() {
