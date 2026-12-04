@@ -3,11 +3,13 @@
 
 import contextlib
 import copy
+import functools
 import importlib.util
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -113,12 +115,16 @@ FLEET_SITUATIONS = (
 FLEET_SCENARIOS_ROW = next(row for row in INVENTORY["qualified"]["long-run"]["rows"] if row["id"] == "fleet-scenarios")
 FLEET_JUDGED = {name: group for group in FLEET_SCENARIOS_ROW["judged"] for name in group["scenarios"]}
 # The outcome a run line of each hostile catalog entry carries, from its profile to its reached situations: the verdicts
-# its run judges, and the credit and the count of situations the row's hostile table declares.
+# the row's hostile table names for it, in their order, each with the word its run prints, and the credit and the
+# count of situations the table declares. Every verdict of a store-kill run passes; the foreign registrant's run fails
+# `volume kept` by its credit and leaves `untouched shards` unrun.
 FLEET_FLIP = "FAIL [a recovery requested a flip with no volume lost] at 1 requests"
+FLEET_FOREIGN_WORDS = {"volume kept": FLEET_FLIP,
+                       "untouched shards": "unrun [no request reached an untouched shard during a recovery]"}
 FLEET_HOSTILE = {
-    name: f"profile {outcome['profile']}: one owner per tenure pass; "
-          + (f"volume kept {FLEET_FLIP}; untouched shards unrun [no request reached an untouched shard during a recovery]"
-             if name == "foreign" else "volume kept pass")
+    name: f"profile {outcome['profile']}: "
+          + "; ".join(f"{verdict} {FLEET_FOREIGN_WORDS.get(verdict, 'pass') if name == 'foreign' else 'pass'}"
+                      for verdict in outcome["verdicts"])
           + f"; credit {outcome['credit']}; situations {outcome['situations']} of {outcome['situations']}"
     for name, outcome in FLEET_SCENARIOS_ROW["hostile"].items()
 }
@@ -248,6 +254,16 @@ ROW_LINES = {
         "cycles: discovery: 16 seeds of 32 cycles, unpowered; every run passed its four verdicts and its quiescent conservation, "
         "and no run is a confirmation",
     ],
+    "torn-row-units": [
+        *(f"cycles: seed {seed} cycles 6: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
+          f"publish-aligned conservation inconclusive [no checkpoint or frontier publication follows a quiescent boundary]; "
+          f"plateau inconclusive [no accepted plateau band]; identity {identity}"
+          for seed, identity in ((1, "a7cf6b64d59c1df4"), (8, "6b7ea9e9db09ab55"), (11, "cda07ef286b40c31"))),
+        *(f"cycles: torn: seed {seed} tore one row unit before cycle {cycle}; every later recovery counted 1 failed unit and "
+          "exposed none of its 41 entries"
+          for seed, cycle in ((1, 1), (8, 2), (11, 4))),
+        "cycles: torn: 3 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation",
+    ],
     "publishing-cycles": [
         "publishing: seed 1 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 5ab696ba1ee89fca",
         "publishing: seed 2 cycles 8: every warm load held the published cut plus the suffix; publications 17; fills 29; removals 27; checks 96; suffix loads 7; identity 378c0418eced25bb",
@@ -286,6 +302,13 @@ ROW_LINES = {
         "rolling: seed 16 cycles 8: every tenure after a roll held every acknowledged mutation; handoff 1; slot 1; placement 3; early 3; fills 89; removals 86; checks 108; identity 83933b03f36b5d8d",
         "rolling: 16 seeds of 8 rolls; handoff 25; slot 36; placement 37; early 30; fills 1713; removals 1678; checks 1728",
     ],
+    "warm-load-next-generation": [
+        *(f"warm-loads: wl6: root {root}: {name} ended as declared"
+          for root in (1, 2, 4302617955180736441)
+          for name in ("wl6-next-generation-load-refused", "wl6-same-generation-probe-restored",
+                       "wl6-next-generation-judged-restored")),
+        "warm-loads: wl6: 3 histories on 3 roots, each as declared",
+    ],
     "handoff-cycles": [
         "handoff: seed 1 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 4; restarts 4; fills 36; removals 35; checks 108; identity 59d3ea764c62f61e",
         "handoff: seed 2 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 5; restarts 3; fills 33; removals 36; checks 108; identity 2bad465d22292ee2",
@@ -304,6 +327,11 @@ ROW_LINES = {
         "handoff: seed 15 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 4; restarts 4; fills 37; removals 36; checks 108; identity 004e8d0980edded7",
         "handoff: seed 16 cycles 8: every tenure after a planned exit held every acknowledged mutation; transfers 6; restarts 2; fills 37; removals 37; checks 108; identity b57cd57c9c490c94",
         "handoff: 16 seeds of 8 planned exits; transfers 62; restarts 66; fills 570; removals 554; checks 1728",
+    ],
+    "collision-roots": [
+        *(f"boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+          for root in range(1, 17)),
+        "boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive",
     ],
     "fleet-replay": [
         *(f"fleet: pinned {member}: credit pass; digest {'f1' * 32}"
@@ -363,6 +391,7 @@ ROW_LINES = {
                                                                "wave-unenrolled root 1", "wave-unenrolled root 2",
                                                                "wave-refused root 1", "wave-refused root 2",
                                                                "wave-apart root 1", "wave-apart root 2",
+                                                               "wave-retried root 1", "wave-retried root 2",
                                                                "control wave-order root 1",
                                                                "planned-handoff root 2",
                                                                "control planned-handoff-request-removed root 1",
@@ -371,7 +400,7 @@ ROW_LINES = {
           for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
         *(f"fleet: scheduled zone control handoff-{cell}-unarmed root 1: pass"
           for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies")),
-        "fleet: scheduled zone: 37 checks passed",
+        "fleet: scheduled zone: 39 checks passed",
         *(f"fleet: scheduled repair-and-host {check} root 2: pass"
           for check in ("settle", "reenroll", "standby-loss", "double-loss", "partition-repair", "census-full", "attach-cap", "foreign",
                         "racing", "partition-loss", "false-suspicion", "deposed-owner", "dense",
@@ -420,7 +449,7 @@ ROW_LINES = {
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"
           for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "record-namespace", "settle", "forged", "reconciler-namespace", "reconciler-regressed", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "quorum-loss", "unknown-bump", "partition-repair", "partition-repair-at", "census-full", "past-target", "attach-survivor", "attach-closed", "foreign", "foreign-attach", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed",
                            "impaired", "impaired-brief", "stall", "lost-alone", "correlated", "correlated-late",
-                           "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused",
+                           "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused", "wave-retried",
                            "planned-handoff", "planned-handoff-ended")),
         *(f"fleet: scheduled alarms-handoff-{cell} root 1: pass"
           for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
@@ -434,7 +463,7 @@ ROW_LINES = {
           for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
           for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 121 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -492,6 +521,204 @@ def put_census_problems(registry, sources):
         for row in rows if row["class"] != "flaky-quarantine"
     ]
     return problems
+
+
+# The architectures of the hosts that run the workspace lane.
+LANE_ARCHES = ("x86_64", "aarch64")
+# The cfg options the workspace lane's test build sets or leaves unset on a 64-bit Linux host of either
+# architecture, and the values of its key-value options but `target_arch`: the dev profile with its debug
+# assertions, under no model checker or interpreter.
+LANE_OPTIONS = {"test": True, "debug_assertions": True, "miri": False, "loom": False}
+LANE_VALUES = {"target_os": {"linux"}, "target_pointer_width": {"64"}, "target_has_atomic": {"8", "16", "32", "64", "ptr"}}
+# The values one architecture's build holds beside those: aarch64 has 128-bit atomics.
+LANE_ARCH_VALUES = {"aarch64": {"target_has_atomic": {"128"}}}
+CFG_ATTRIBUTE = re.compile(r"#!?\[\s*cfg\s*\(")
+INNER_ATTRIBUTE = re.compile(r"^[ \t]*(" + RECEIPTS.ATTRIBUTE.replace("#", "#!", 1) + ")", re.M)
+
+
+def lane_values(name, arch):
+    """The values the workspace lane's test build on a host of `arch` holds for the key-value option `name`."""
+    return LANE_VALUES[name] | LANE_ARCH_VALUES.get(arch, {}).get(name, set())
+
+
+def cfg_holds(predicate, arch):
+    """Whether the cfg predicate `predicate` holds in the workspace lane's test build on a host of `arch`: `all`,
+    `any` and `not` over the options of `LANE_OPTIONS`, the key-value options of `LANE_VALUES` and `target_arch`.
+    A predicate that names another option, or that does not parse, raises ValueError."""
+    tokens = re.findall(r'\w+|"[^"]*"|[(),=]|\S', predicate)
+
+    def parse(at):
+        name = tokens[at]
+        if name in ("all", "any", "not") and tokens[at + 1] == "(":
+            values, at = [], at + 2
+            while tokens[at] != ")":
+                value, at = parse(at)
+                values.append(value)
+                if tokens[at] not in (",", ")"):
+                    raise ValueError(f"cfg({predicate}) does not parse")
+                at += tokens[at] == ","
+            if name == "not" and len(values) != 1:
+                raise ValueError(f"not() takes one predicate in cfg({predicate})")
+            return (not values[0] if name == "not" else all(values) if name == "all" else any(values)), at + 1
+        if tokens[at + 1:at + 2] == ["="]:
+            value = tokens[at + 2]
+            if not value.startswith('"'):
+                raise ValueError(f"cfg({predicate}) does not parse")
+            if name != "target_arch" and name not in LANE_VALUES:
+                raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
+            return (value[1:-1] == arch if name == "target_arch" else value[1:-1] in lane_values(name, arch)), at + 3
+        if name not in LANE_OPTIONS:
+            raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
+        return LANE_OPTIONS[name], at + 1
+
+    try:
+        value, at = parse(0)
+    except IndexError:
+        raise ValueError(f"cfg({predicate}) does not parse") from None
+    if at != len(tokens):
+        raise ValueError(f"cfg({predicate}) does not parse")
+    return value
+
+
+def attributes_hold(attributes, arch):
+    """Whether every `cfg` attribute of the attribute text `attributes` holds on a host of `arch`, as `cfg_holds`
+    reads each. Another attribute that names `target_arch` or holds a `cfg(...)`, as a `cfg_attr` that applies one
+    does, raises ValueError: this reader does not evaluate it."""
+    held, rest, at = True, "", 0
+    for opened in CFG_ATTRIBUTE.finditer(attributes):
+        depth, end = 1, opened.end()
+        while depth and end < len(attributes):
+            depth += {"(": 1, ")": -1}.get(attributes[end], 0)
+            end += 1
+        held = cfg_holds(attributes[opened.end():end - 1], arch) and held
+        rest, at = rest + attributes[at:opened.start()], end
+    rest += attributes[at:]
+    if "target_arch" in rest:
+        raise ValueError(f"an attribute that is no cfg names target_arch: {' '.join(attributes.split())}")
+    if re.search(r"\bcfg\s*\(", rest):
+        raise ValueError(f"an attribute that is no cfg applies one: {' '.join(attributes.split())}")
+    return held
+
+
+def outside_blocks(masked, at):
+    """Whether the offset `at` of a scope's masked code stands outside every brace block of the scope."""
+    return masked.count("{", 0, at) == masked.count("}", 0, at)
+
+
+@functools.lru_cache(maxsize=None)
+def scope_views(root, directory, names):
+    """Return the code and the masked code, as `rust_views` gives them, of the one module scope the module path
+    `names` leads to from the crate root text `root`, whose modules resolve under `directory`, and the text of each
+    inner attribute the scope holds outside every brace block: one inside an inline `mod` block or a fn body is
+    that item's. A path that leads to no scope, or to scopes of differing text, raises LookupError."""
+    scopes = {scope for scope, left in RECEIPTS.module_texts(root, directory, names) if not left}
+    if len(scopes) != 1:
+        raise LookupError(f"the module path {'::'.join(names)!r} resolves to {len(scopes)} module scopes")
+    code, masked, _ = RECEIPTS.rust_views(scopes.pop(), "::".join(names))
+    inner = tuple(code[found.start(1):found.end(1)] for found in INNER_ATTRIBUTE.finditer(masked)
+                  if outside_blocks(masked, found.start()))
+    return code, masked, inner
+
+
+def lane_compiles(root, directory, test, arch, module=False):
+    """Whether the workspace lane's test build on a host of `arch` compiles the fn that the test ID `test` names
+    from the crate root text `root`, whose modules resolve under `directory`, or with `module` the module the path
+    names: every `cfg` on the way holds there. The way is the inner attributes of each scope from the root to the
+    last module, and the outer attributes of one declaration of each `mod` item and of the fn: a name declared
+    twice counts where either declaration's attributes hold. A declaration stands outside every brace block of
+    its scope, so a method of the fn's name is none. A name the scope before it does not declare directly raises
+    LookupError."""
+    names = test.split("::")
+    for depth in range(len(names) + module):
+        code, masked, inner = scope_views(root, directory, tuple(names[:depth]))
+        if not all([attributes_hold(attributes, arch) for attributes in inner]):
+            return False
+        if depth == len(names):
+            break
+        kind = "mod" if module or depth < len(names) - 1 else "fn"
+        declared = [code[found.start(1):found.end(1)]
+                    for found in RECEIPTS.direct_matches(masked, (0, len(masked)), kind, names[depth])
+                    if outside_blocks(masked, found.start())]
+        if not declared:
+            raise LookupError(f"{'::'.join(names[:depth]) or 'the crate root'} declares no {kind} {names[depth]} for {test}")
+        if not any([attributes_hold(attributes, arch) for attributes in declared]):
+            return False
+    return True
+
+
+def libtest_roots():
+    """Yield `(crate, target, root text, module directory)` for each ordinary target that requires witnesses and
+    runs libtest: the crate's library, read as `crate_roots` reads it, or the integration test `tests/TARGET.rs`.
+    A custom-harness target names its cases in a table of its own, which `lane_compiles` does not read."""
+    for crate, declared in INVENTORY["ordinary"].items():
+        custom = select_tests.custom_harnesses(crate)
+        for target in declared.get("required", {}):
+            source = ROOT / "crates" / crate
+            if target in custom:
+                continue
+            if target == crate.replace("-", "_"):
+                yield (crate, target, *RECEIPTS.crate_roots(source / "src")[0])
+            else:
+                yield crate, target, (source / "tests" / f"{target}.rs").read_text(encoding="utf-8"), source / "tests"
+
+
+TEST_ATTRIBUTE = re.compile(r"^[ \t]*#\[test\]", re.M)
+
+
+def lane_witness(root, directory, module, arch):
+    """Return the ID of one test that the workspace lane's test build on a host of `arch` compiles at or below the
+    module `module`, from the crate root text `root` whose modules resolve under `directory`, or None where the
+    reader finds none. The tests read are the `#[test]` fns that the module's scope and then the scopes of the
+    modules below it declare directly, outside every brace block and under no `#[cfg(any())]`, and the one
+    returned is the first that `lane_compiles` holds. A scope `scope_views` cannot read and a test whose `cfg`
+    `lane_compiles` cannot read are passed over, and a test a macro declares, as `include!` does, is not read:
+    None says that the reader found no test, not that the build compiles none."""
+    pending = [tuple(module.split("::"))]
+    for path in pending:
+        try:
+            code, masked, _ = scope_views(root, directory, path)
+        except LookupError:
+            continue
+        for (kind, name), matches in RECEIPTS.item_index(masked).items():
+            direct = [code[found.start(1):found.end(1)] for found in matches
+                      if outside_blocks(masked, found.start()) and not RECEIPTS.UNBUILT.search(found[1])]
+            test = "::".join((*path, name))
+            if kind == "mod":
+                pending.append((*path, name))
+            elif any(TEST_ATTRIBUTE.search(attributes) for attributes in direct):
+                try:
+                    if lane_compiles(root, directory, test, arch):
+                        return test
+                except ValueError:
+                    continue
+    return None
+
+
+def lane_listing(crate, target, root, directory, arch, required=None):
+    """Return the runnable names the workspace lane lists for `target` on a host of `arch`, as far as its witnesses
+    `required` go, the target's own unless given: each required control that host's build compiles, and the test
+    `lane_witness` finds under each required module, or no name where it finds none. A module the witnesses
+    declare unbuilt for `arch` adds no name where a `cfg` on the way to it keeps it from that build, which holds
+    for every test under it. Where the build compiles the module, the listing holds the test `lane_witness` finds
+    under it, and where it finds none this raises ValueError, since the reader cannot tell a module with no
+    compiled test from one whose tests a macro declares. Each name stands once."""
+    required = INVENTORY["ordinary"][crate]["required"][target] if required is None else required
+    names = [name for name in required["tests"] if lane_compiles(root, directory, name, arch)]
+    names += [lane_witness(root, directory, module, arch) for module in required["modules"]]
+    for module in required.get("unbuilt", {}).get(arch, []):
+        if lane_compiles(root, directory, module, arch, module=True):
+            names.append(lane_witness(root, directory, module, arch))
+            if names[-1] is None:
+                raise ValueError(f"the build for {arch} compiles the module {module}, declared unbuilt for it, and "
+                                 "the reader finds no test under it: gate the module, since a test a macro declares is not read")
+    return [name for name in dict.fromkeys(names) if name is not None]
+
+
+def lane_ignores(crate, target, root, directory, arch, ignored=None):
+    """Return the ignored names the workspace lane lists for `target` on a host of `arch`: each test of `ignored`,
+    the ones the registry ignores for the target unless given, that the host's build compiles."""
+    ignored = INVENTORY["ordinary"][crate]["ignored"].get(target, []) if ignored is None else ignored
+    return [name for name in ignored if lane_compiles(root, directory, name, arch)]
 
 
 def listing(names, header=None):
@@ -595,18 +822,208 @@ class SelectTests(unittest.TestCase):
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args)
 
-    def ordinary(self, runnable=ORDINARY_RUNNABLE, ignored=None, output=None, exit_code=0):
+    def ordinary(self, runnable=ORDINARY_RUNNABLE, ignored=None, output=None, exit_code=0, arch=None):
         declared = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
         ignored = declared if ignored is None else ignored
         args = [
             "run" if output is not None else "listing", "--cfg", "ordinary", "--crate", "kestrike",
-            "--target", "kestrike",
+            "--target", "kestrike", *(["--arch", arch] if arch else []),
             "--list", self.file("list", listing(runnable + ignored, ORDINARY_HEADER)),
             "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
         ]
         if output is not None:
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args)
+
+    def judged(self, *args, inventory=None):
+        """The judge's exit code and report for `args`, run in this process, against `inventory` in the committed
+        one's place when given."""
+        path = select_tests.INVENTORY if inventory is None else self.file("inventory.json", json.dumps(inventory))
+        with unittest.mock.patch.object(select_tests, "INVENTORY", path), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
+            code = select_tests.main(list(args))
+        try:
+            return code, json.loads(stdout.getvalue())
+        except ValueError:
+            self.fail(f"no JSON report: {stdout.getvalue()!r}")
+
+    def test_an_aarch64_listing_omits_the_controls_of_its_unbuilt_modules_and_no_other(self):
+        """`--arch aarch64` requires no control under the modules an inventory declares unbuilt there and refuses a
+        listed test of them; no `--arch`, and `--arch x86_64`, require every control. The module declared here holds
+        anchors that no catalog record cites; a declaration that holds every test of a record is refused for it, and
+        one the sources contradict is refused by the listing they compile. The committed inventory declares no
+        module unbuilt, so `--arch` requires every control of it."""
+        modules = ["bind::uptime_tests"]
+        declared = copy.deepcopy(COMMITTED)
+        declared["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": modules}
+        gated = sorted(name for name in REQUIRED["tests"] if name.startswith(modules[0] + "::"))
+        kept = [name for name in ORDINARY_RUNNABLE if name not in gated]
+        self.assertTrue(gated and set(gated) < set(ORDINARY_RUNNABLE), gated)
+        ignored = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+
+        def ordinary(runnable, arch, output=None):
+            return self.judged(
+                "run" if output else "listing", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike",
+                *(["--arch", arch] if arch else []),
+                "--list", self.file("list", listing(runnable + ignored, ORDINARY_HEADER)),
+                "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
+                *(["--output", self.file("output", output), "--exit", "0"] if output else []),
+                inventory=declared,
+            )
+
+        code, report = ordinary(kept, "aarch64", output=ordinary_run(runnable=kept))
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["targets"]["kestrike"]["witnesses"]["controls"], sorted(set(REQUIRED["tests"]) - set(gated)))
+        for arch in (None, "x86_64"):
+            code, report = ordinary(kept, arch)
+            self.assertEqual(code, 1, report)
+            self.assertIn(f"omits required controls {gated}", report["reason"])
+        code, report = ordinary(kept + gated[:1], "aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated[:1]}", report["reason"])
+        for unbuilt in ({"riscv64": modules}, {"aarch64": []}, {"aarch64": modules * 2}, [modules]):
+            broken = copy.deepcopy(COMMITTED)
+            broken["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = unbuilt
+            with self.subTest(unbuilt=unbuilt), self.assertRaisesRegex(select_tests.Refusal, "malformed inventory"):
+                select_tests.load_inventory(self.file("inventory.json", json.dumps(broken)))
+        bare = copy.deepcopy(COMMITTED)
+        bare["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": ["entropy::syscall_tests"]}
+        catalog = copy.deepcopy(CATALOG)
+        catalog["records"] += [
+            {"id": "another-job", "job": "loom", "tests": ["entropy::syscall_tests::a_test"], "controls": []},
+            {"id": "cites-nothing", "job": "workspace", "tests": [], "controls": []},
+            "no record",
+        ]
+        registry = select_tests.load_registry(select_tests.REGISTRY, COMMITTED["baseline"])
+        with self.assertRaises(select_tests.Refusal) as refused:
+            select_tests.declare(bare, registry, catalog)
+        self.assertEqual(refused.exception.code, 1)
+        self.assertEqual(str(refused.exception), (
+            "crate kestrike declares unbuilt for aarch64 every runnable test of the catalog workspace records "
+            "['boot-nonce-requires-complete-entropy', 'entropy-progress-after-finite-interruptions'] in kestrike"))
+        root, directory = RECEIPTS.crate_roots(ROOT / "crates/kestrike/src")[0]
+        compiled = lane_listing("kestrike", "kestrike", root, directory, "aarch64")
+        code, report = self.lane_judgment("kestrike", "kestrike", compiled, ignored, "aarch64", inventory=declared)
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated}", report["reason"])
+        code, report = self.ordinary(runnable=kept + gated, arch="aarch64")
+        self.assertEqual(code, 0, report)
+        code, report = self.ordinary(runnable=kept, arch="aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"omits required controls {gated}", report["reason"])
+        result = subprocess.run([sys.executable, str(SCRIPT), "listing", "--cfg", "ordinary", "--arch", "riscv64",
+                                 "--list", self.file("l", ""), "--ignored", self.file("i", "")],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("argument --arch: invalid choice: 'riscv64'", result.stderr)
+
+    def test_a_declaration_is_refused_for_a_record_no_runnable_test_would_hold(self):
+        """A record of the target's catalog job is held on an architecture by a cited test that a listing of that
+        architecture must hold as runnable. A cited test under the target's unbuilt modules is none, nor is one the
+        registry ignores for the target, nor one another target requires and declares unbuilt there, whether or not
+        the target of the catalog job declares a module itself."""
+        module, ignore = "bind::uptime_tests", ORDINARY_IGNORED[0]
+        worker = WORKER_REQUIRED["tests"][0]
+        cited = f"{module}::a_cited_test"
+        self.assertFalse(ignore.startswith(module + "::") or worker.startswith(module + "::"))
+        catalog = copy.deepcopy(CATALOG)
+        catalog["records"] += [
+            {"id": "cites-an-ignore", "job": "workspace", "tests": [cited, ignore], "controls": []},
+            {"id": "cites-outside", "job": "workspace", "tests": [cited, "bind::beside_tests::a_cited_test"], "controls": []},
+            {"id": "cites-another-target", "job": "workspace", "tests": [cited, worker], "controls": []},
+            {"id": "cites-only-another-target", "job": "workspace", "tests": [worker], "controls": []},
+        ]
+        registry = select_tests.load_registry(select_tests.REGISTRY, COMMITTED["baseline"])
+
+        def refusal(**unbuilt):
+            declared = copy.deepcopy(COMMITTED)
+            for target, modules in unbuilt.items():
+                declared["ordinary"]["kestrike"]["required"][target]["unbuilt"] = {"aarch64": modules}
+            with self.assertRaises(select_tests.Refusal) as refused:
+                select_tests.declare(declared, registry, catalog)
+            return str(refused.exception)
+
+        reason = "crate kestrike declares unbuilt for aarch64 every runnable test of the catalog workspace records {} in kestrike"
+        self.assertEqual(refusal(kestrike=[module]), reason.format(["cites-an-ignore"]))
+        self.assertEqual(refusal(sim_worker=[worker.rsplit("::", 1)[0]]), reason.format(["cites-only-another-target"]))
+        self.assertEqual(refusal(kestrike=[module], sim_worker=[worker.rsplit("::", 1)[0]]),
+                         reason.format(["cites-an-ignore", "cites-another-target", "cites-only-another-target"]))
+        catalog["records"] = [record for record in catalog["records"]
+                              if not isinstance(record, dict) or record["id"] != "cites-an-ignore"]
+        declared = copy.deepcopy(COMMITTED)
+        declared["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": [module]}
+        select_tests.declare(declared, registry, catalog)
+
+    def test_an_aarch64_listing_owes_no_runnable_test_of_a_required_module_it_does_not_build(self):
+        """A module under `modules` that the inventory also declares unbuilt for aarch64, or that lies below such a
+        module, holds no test in an aarch64 build: `--arch aarch64` requires no runnable test of it. No `--arch`,
+        and `--arch x86_64`, require one, and a module whose name only begins with an unbuilt module's stays required.
+        The committed inventory declares no module unbuilt, so the entry judged here declares one of its own."""
+        unbuilt = "bind::uptime_tests"
+        self.assertNotIn("unbuilt", REQUIRED)
+        self.assertNotIn(unbuilt, REQUIRED["modules"])
+        kept = [name for name in ORDINARY_RUNNABLE if not name.startswith(unbuilt + "::")]
+        declared = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+        names = select_tests.parse_listing(listing(kept + declared, ORDINARY_HEADER), "--list")
+        ignored = select_tests.parse_listing(listing(declared, ORDINARY_HEADER), "--ignored")
+
+        def judged(arch, *modules):
+            required = dict(REQUIRED, unbuilt={"aarch64": [unbuilt]}, modules=REQUIRED["modules"] + list(modules))
+            entry = {"required": {"kestrike": required}, "ignored": {}}
+            report, _ = select_tests.judge_ordinary(INVENTORY, ["kestrike"], ["kestrike"], names, ignored, entry, arch)
+            return sorted(report["kestrike"]["witnesses"]["runnable_modules"])
+
+        self.assertEqual(judged("aarch64", unbuilt, unbuilt + "::inner"), sorted(REQUIRED["modules"]))
+        for arch in (None, "x86_64"):
+            with self.subTest(arch=arch), self.assertRaises(select_tests.Refusal) as refused:
+                judged(arch, unbuilt)
+            self.assertIn(f"lists no runnable test of required modules {[unbuilt]}", str(refused.exception))
+        with self.assertRaises(select_tests.Refusal) as refused:
+            judged("aarch64", unbuilt, unbuilt + "_beside")
+        self.assertIn(f"lists no runnable test of required modules {[unbuilt + '_beside']}", str(refused.exception))
+
+    def test_an_aarch64_listing_owes_no_ignore_of_a_module_it_does_not_build(self):
+        """A test the registry ignores under a module an inventory declares unbuilt for aarch64 is in no aarch64
+        listing: `--arch aarch64` owes no ignore of that module, in the listing and in the run, and refuses a
+        listing that holds one as a test of an unbuilt module. No `--arch`, and `--arch x86_64`, owe every ignore.
+        The sources compile the module declared here on aarch64, so the listing they compile is refused under it."""
+        module = "storage::device::arena_tests"
+        declared = copy.deepcopy(COMMITTED)
+        declared["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": [module]}
+        ignores = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+        gated = sorted(name for name in ignores if name.startswith(module + "::"))
+        kept = [name for name in ignores if name not in gated]
+        self.assertTrue(gated and kept and not any(name.startswith(module + "::") for name in ORDINARY_RUNNABLE), gated)
+
+        def ordinary(ignored, arch, output=None):
+            return self.judged(
+                "run" if output else "listing", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike",
+                *(["--arch", arch] if arch else []),
+                "--list", self.file("list", listing(ORDINARY_RUNNABLE + ignored, ORDINARY_HEADER)),
+                "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
+                *(["--output", self.file("output", output), "--exit", "0"] if output else []),
+                inventory=declared,
+            )
+
+        code, report = ordinary(kept, "aarch64", output=ordinary_run(ignored=kept))
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["targets"]["kestrike"]["declared_ignored"], len(kept))
+        for arch in (None, "x86_64"):
+            code, report = ordinary(kept, arch)
+            self.assertEqual(code, 1, report)
+            self.assertIn(f"declares ignores absent from the --ignored listing {gated}", report["reason"])
+            code, report = ordinary(ignores, arch, output=ordinary_run())
+            self.assertEqual(code, 0, report)
+        code, report = ordinary(kept + gated[:1], "aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated[:1]}", report["reason"])
+        root, directory = RECEIPTS.crate_roots(ROOT / "crates/kestrike/src")[0]
+        compiled = lane_listing("kestrike", "kestrike", root, directory, "aarch64")
+        listed = lane_ignores("kestrike", "kestrike", root, directory, "aarch64")
+        self.assertEqual(listed, ignores)
+        code, report = self.lane_judgment("kestrike", "kestrike", compiled, listed, "aarch64", inventory=declared)
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated}", report["reason"])
 
     def test_accepts_the_declared_loom_module_and_its_run(self):
         code, report = self.loom(output=loom_run())
@@ -702,6 +1119,217 @@ class SelectTests(unittest.TestCase):
         for name in REQUIRED["tests"]:
             function = name.rsplit("::", 1)[-1]
             self.assertRegex(RECEIPTS.module_file(name, "kestrike")[0], rf"\bfn {function}\(", name)
+
+    def lane_judgment(self, crate, target, names, ignored, arch, inventory=None):
+        """The judge's exit code and report, under `--arch` when `arch` names one, for a listing of `target` that
+        holds `names` beside the ignored tests `ignored`, against `inventory` when given."""
+        source = "unittests src/lib.rs" if target == crate.replace("-", "_") else f"tests/{target}.rs"
+        header = f"     Running {source} (target/debug/deps/{target}-0123abcd)"
+        return self.judged(
+            "listing", "--cfg", "ordinary", "--crate", crate, "--target", target, *(["--arch", arch] if arch else []),
+            "--list", self.file("list", listing(names + ignored, header)),
+            "--ignored", self.file("ignored", listing(ignored, header)),
+            inventory=inventory,
+        )
+
+    def test_each_lane_architecture_lists_every_required_control(self):
+        """The listing each architecture's build compiles, its required witnesses beside the tests the registry
+        ignores, is credited under `--arch`, so a module is declared unbuilt for an architecture exactly where the
+        sources keep it from that build, and that listing with one control renamed is refused for the control.
+        Where the target declares no module unbuilt for the architecture, a lane, which passes no `--arch`,
+        credits the listing too."""
+        for arch in LANE_ARCHES:
+            for crate, target, root, directory in libtest_roots():
+                required = INVENTORY["ordinary"][crate]["required"][target]
+                names = lane_listing(crate, target, root, directory, arch)
+                ignored = lane_ignores(crate, target, root, directory, arch)
+                control = next(name for name in names if name in required["tests"])
+                renamed = [f"{name}_renamed" if name == control else name for name in names]
+                with self.subTest(arch=arch, target=target):
+                    code, report = self.lane_judgment(crate, target, names, ignored, arch)
+                    self.assertEqual(code, 0, f"a listing of {arch}: {report['reason']}")
+                    code, report = self.lane_judgment(crate, target, renamed, ignored, arch)
+                    self.assertEqual((code, report["reason"]), (1, f"{target} omits required controls ['{control}']"))
+                    if arch not in required.get("unbuilt", {}):
+                        code, report = self.lane_judgment(crate, target, names, ignored, None)
+                        self.assertEqual(code, 0, f"a lane's listing on {arch}: {report['reason']}")
+
+    def test_a_cfg_on_the_way_to_a_control_keeps_it_from_the_architecture_it_excludes(self):
+        (self.dir / "scripted.rs").write_text("#[test]\nfn held() {}\n")
+        (self.dir / "inner.rs").write_text('#![cfg(not(target_arch = "x86_64"))]\n\n#[test]\nfn held() {}\n')
+        (self.dir / "twice.rs").write_text("#[test]\nfn held() {}\n")
+        root = (
+            '#[cfg(all(test, target_os = "linux", any(miri, not(target_arch = "aarch64"))))]\nmod scripted;\n'
+            "mod inner;\n"
+            '#[cfg(all(test, target_arch = "x86_64"))]\nmod twice;\n#[cfg(all(test, target_arch = "aarch64"))]\nmod twice;\n'
+            'mod ghost;\n#[path = "scripted.rs"]\nmod split;\n#[path = "inner.rs"]\nmod split;\n'
+            "#[cfg(test)]\nmod tests {\n"
+            '    #[cfg(target_arch = "aarch64")]\n    #[test]\n    fn gated() {}\n'
+            "    #[test]\n    fn free() {}\n"
+            '    #[cfg(target_arch = "aarch64")]\n    #[cfg(test)]\n    #[test]\n    fn gated_first() {}\n'
+            '    mod deeper {\n        #![cfg(target_arch = "x86_64")]\n\n        #[test]\n        fn held() {}\n    }\n'
+            '    #[cfg_attr(target_arch = "aarch64", ignore = "x")]\n    #[test]\n    fn ignored_on_one() {}\n'
+            '    #[cfg(feature = "wide")]\n    #[test]\n    fn featured() {}\n'
+            "    #[cfg_attr(test, cfg(any()))]\n    #[test]\n    fn wrapped() {}\n"
+            "    #[cfg_attr(test, allow(dead_code))]\n    #[test]\n    fn allowed() {}\n"
+            "}\n"
+        )
+        compiled = {
+            "scripted::held": (True, False), "inner::held": (False, True), "twice::held": (True, True),
+            "tests::gated": (False, True), "tests::free": (True, True), "tests::deeper::held": (True, False),
+            "tests::gated_first": (False, True), "tests::allowed": (True, True),
+        }
+        for test, expected in compiled.items():
+            with self.subTest(test=test):
+                self.assertEqual(tuple(lane_compiles(root, self.dir, test, arch) for arch in LANE_ARCHES), expected)
+        modules = {"scripted": (True, False), "inner": (False, True), "tests::deeper": (True, False), "tests": (True, True)}
+        for module, expected in modules.items():
+            with self.subTest(module=module):
+                self.assertEqual(tuple(lane_compiles(root, self.dir, module, arch, module=True) for arch in LANE_ARCHES), expected)
+        gated_root = '#![cfg(target_arch = "aarch64")]\n' + root
+        self.assertEqual([lane_compiles(gated_root, self.dir, "tests::free", arch) for arch in LANE_ARCHES], [False, True])
+        for test, error, text in (
+            ("tests::ignored_on_one", ValueError, "an attribute that is no cfg names target_arch"),
+            ("tests::featured", ValueError, "names feature, which the workspace lane's build declares no value for"),
+            ("tests::wrapped", ValueError, "an attribute that is no cfg applies one"),
+            ("tests::absent", LookupError, "tests declares no fn absent"),
+            ("absent::held", LookupError, "the crate root declares no mod absent"),
+            ("ghost::held", LookupError, "the module path 'ghost' resolves to 0 module scopes"),
+            ("split::held", LookupError, "the module path 'split' resolves to 2 module scopes"),
+        ):
+            with self.subTest(test=test), self.assertRaisesRegex(error, re.escape(text)):
+                lane_compiles(root, self.dir, test, "aarch64")
+
+    def test_a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture(self):
+        """For a required module `lane_listing` names a test the sources declare at or below it that the
+        architecture's build compiles, and no name where they hold none: a module that
+        compiles while each of its tests is excluded gives the judge nothing to credit the module by. An ignored
+        test is listed where the architecture's build compiles it. A module declared unbuilt for the architecture
+        adds no name where a `cfg` on the way to it keeps it from the build. Where the build compiles the module
+        it is listed by a test the build compiles under it, so that the judge refuses the declaration, and where
+        the reader finds no such test it raises: a test a macro declares, as `include!` does, is not read."""
+        (self.dir / "outer.rs").write_text(
+            '#[cfg(target_arch = "x86_64")]\n#[test]\nfn only_x86() {}\n\nfn helper() {}\n'
+            'mod nested {\n    #[cfg(target_arch = "aarch64")]\n    #[test]\n    fn only_aarch64() {}\n}\n'
+        )
+        (self.dir / "cases.rs").write_text("#[test]\nfn compiled() {}\n")
+        root = (
+            "mod outer;\n"
+            "#[cfg(test)]\nmod hollow {\n"
+            '    #[cfg(target_arch = "x86_64")]\n    #[test]\n    fn only_x86() {}\n'
+            "    fn helper() {}\n"
+            "}\n"
+            "#[cfg(test)]\nmod mixed {\n"
+            '    #[cfg(feature = "wide")]\n    #[test]\n    fn featured() {}\n'
+            "    #[test]\n    fn plain() {}\n"
+            "}\n"
+            "mod bare {\n    fn helper() {}\n    mod deeper {\n        fn helper() {}\n    }\n}\n"
+            '#[cfg(not(target_arch = "aarch64"))]\nmod gone {\n    #[test]\n    fn held() {}\n}\n'
+            "mod ghost;\n"
+            "mod above {\n    mod ghost;\n    mod below {\n        #[test]\n        fn held() {}\n    }\n}\n"
+            "mod spare {\n    #[cfg(any())]\n    #[test]\n    fn never() {}\n    #[cfg(any())]\n    mod never {}\n"
+            "    #[test]\n    fn compiled() {}\n}\n"
+            "mod void {\n    #[cfg(any())]\n    mod never {\n        #[test]\n        fn held() {}\n    }\n}\n"
+            'mod included {\n    include!("cases.rs");\n}\n'
+        )
+        witnesses = {
+            "hollow": ("hollow::only_x86", None), "outer": ("outer::only_x86", "outer::nested::only_aarch64"),
+            "outer::nested": (None, "outer::nested::only_aarch64"), "mixed": ("mixed::plain", "mixed::plain"),
+            "bare": (None, None), "gone": ("gone::held", None), "ghost": (None, None),
+            "above": ("above::below::held", "above::below::held"), "spare": ("spare::compiled", "spare::compiled"),
+            "void": (None, None), "included": (None, None),
+        }
+        for module, expected in witnesses.items():
+            with self.subTest(module=module):
+                self.assertEqual(tuple(lane_witness(root, self.dir, module, arch) for arch in LANE_ARCHES), expected)
+        required = {"modules": ["hollow", "mixed", "outer", "outer::nested"], "tests": ["mixed::plain"]}
+        listings = [lane_listing("kestrike", "kestrike", root, self.dir, arch, required) for arch in LANE_ARCHES]
+        self.assertEqual(listings, [["mixed::plain", "hollow::only_x86", "outer::only_x86"],
+                                    ["mixed::plain", "outer::nested::only_aarch64"]])
+        for names, module in zip(listings, ("outer::nested", "hollow")):
+            with self.assertRaises(select_tests.Refusal) as refused:
+                select_tests.check_witnesses("kestrike", set(names), required, {"kestrike": {}})
+            self.assertEqual(str(refused.exception), f"kestrike lists no runnable test of required modules ['{module}']")
+        declared = dict(required, unbuilt={"aarch64": ["gone", "spare", "above", "mixed"]})
+        self.assertEqual([lane_listing("kestrike", "kestrike", root, self.dir, arch, declared) for arch in LANE_ARCHES],
+                         [listings[0], listings[1] + ["spare::compiled", "above::below::held"]])
+        declared = dict(declared, tests=["spare::compiled", "mixed::plain"])
+        self.assertEqual(lane_listing("kestrike", "kestrike", root, self.dir, "aarch64", declared),
+                         ["spare::compiled", "mixed::plain", "outer::nested::only_aarch64", "above::below::held"])
+        for module, error, text in (
+            ("included", ValueError, "the build for aarch64 compiles the module included, declared unbuilt for it"),
+            ("void", ValueError, "the build for aarch64 compiles the module void, declared unbuilt for it"),
+            ("absent", LookupError, "the crate root declares no mod absent"),
+        ):
+            with self.subTest(unbuilt=module), self.assertRaisesRegex(error, re.escape(text)):
+                lane_listing("kestrike", "kestrike", root, self.dir, "aarch64", dict(required, unbuilt={"aarch64": [module]}))
+        ignored = ["hollow::only_x86", "mixed::plain"]
+        self.assertEqual([lane_ignores("kestrike", "kestrike", root, self.dir, arch, ignored) for arch in LANE_ARCHES],
+                         [ignored, ignored[1:]])
+
+    def test_an_inner_attribute_of_a_block_is_no_attribute_of_its_module(self):
+        """An inner attribute inside a fn body or another brace block of a module's scope is none of the module's:
+        rustc applies it to the fn. A test beside that fn compiles wherever the way to it holds. A fn of the
+        test's name inside a brace block, as a method of an `impl`, is no declaration of the test."""
+        (self.dir / "filed.rs").write_text(
+            '#![cfg(not(target_arch = "x86_64"))]\n\nfn helper() {\n    #![cfg(target_arch = "x86_64")]\n}\n\n'
+            "#[test]\nfn held() {}\n"
+        )
+        root = (
+            "mod filed;\n"
+            "#[cfg(test)]\nmod tests {\n"
+            '    fn helper() {\n        #![cfg(target_arch = "aarch64")]\n    }\n'
+            '    impl Shape {\n        fn method(&self) {\n            #![cfg(target_arch = "aarch64")]\n        }\n    }\n'
+            "    #[test]\n    fn held() {}\n"
+            '    mod inner {\n        #![cfg(target_arch = "x86_64")]\n\n        #[test]\n        fn held() {}\n    }\n'
+            "}\n"
+            "#[cfg(test)]\nmod shadowed {\n"
+            "    struct Shape;\n    impl Shape {\n        fn held(&self) {}\n    }\n"
+            '    #[cfg(target_arch = "x86_64")]\n    #[test]\n    fn held() {}\n'
+            "}\n"
+        )
+        compiled = {"tests::held": (True, True), "tests::inner::held": (True, False), "filed::held": (False, True),
+                    "shadowed::held": (True, False)}
+        for test, expected in compiled.items():
+            with self.subTest(test=test):
+                self.assertEqual(tuple(lane_compiles(root, self.dir, test, arch) for arch in LANE_ARCHES), expected)
+
+    def test_a_cfg_predicate_is_read_under_the_workspace_lanes_build(self):
+        held = {
+            "test": (True, True), "debug_assertions": (True, True), "miri": (False, False), "not(loom)": (True, True),
+            'target_os = "linux"': (True, True), 'target_os = "macos"': (False, False),
+            'target_pointer_width = "64"': (True, True), 'target_has_atomic = "64"': (True, True),
+            'target_arch = "aarch64"': (False, True), 'not(target_arch = "aarch64")': (True, False),
+            'target_has_atomic = "128"': (False, True),
+            "all()": (True, True), "any()": (False, False), 'all(test, target_arch = "x86_64")': (True, False),
+            'any(miri, target_arch = "x86_64")': (True, False), 'all(test, any(miri, not(target_arch = "aarch64")),)': (True, False),
+        }
+        for predicate, expected in held.items():
+            with self.subTest(predicate=predicate):
+                self.assertEqual(tuple(cfg_holds(predicate, arch) for arch in LANE_ARCHES), expected)
+        for predicate in ("kani", 'feature = "wide"', "all(test", "not(test, miri)", "test miri", "all(test miri)",
+                          "all(test))", "target_os = linux", "target_os =", ""):
+            with self.subTest(predicate=predicate), self.assertRaises(ValueError):
+                cfg_holds(predicate, "aarch64")
+
+    def test_the_lane_values_are_the_ones_rustc_prints_for_each_architecture(self):
+        """The values the reader holds for the key-value `cfg` options of each architecture's build are the ones
+        `rustc --print cfg` prints for that architecture's Linux target. Skipped where no rustc is installed."""
+        rustc = shutil.which("rustc")
+        if rustc is None:
+            self.skipTest("no rustc on PATH")
+        for arch in LANE_ARCHES:
+            printed = subprocess.run([rustc, "--print", "cfg", "--target", f"{arch}-unknown-linux-gnu"],
+                                     capture_output=True, text=True, check=True).stdout
+            values = {}
+            for line in printed.splitlines():
+                name, valued, value = line.partition("=")
+                if valued:
+                    values.setdefault(name, set()).add(value.strip('"'))
+            with self.subTest(arch=arch):
+                self.assertEqual(values["target_arch"], {arch})
+                self.assertEqual({name: lane_values(name, arch) for name in LANE_VALUES},
+                                 {name: values[name] for name in LANE_VALUES})
 
     def test_rejects_an_omitted_put_module_while_unrelated_tests_remain(self):
         for module in REQUIRED["modules"]:
@@ -1241,6 +1869,31 @@ class SelectTests(unittest.TestCase):
             [f"{name} is diagnostic-replay; an ignored PUT or upload test is flaky-quarantine so the nightly job repeats it"],
         )
 
+    def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
+        cell_path = "storage::device::spdk::hardware_tests::cell::"
+        measure = f"{cell_path}measure::measure"
+        cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
+        cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
+        self.assertEqual({(row["cfg"], row["target"], row["id"]) for row in cell}, required)
+
+        def held(rows):
+            cell = [row for row in rows if "::hardware_tests::cell::" in row["id"]]
+            listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
+            return required <= listed and {row["class"] for row in cell} == {"cell-privileged"}
+
+        rows = REGISTRY["rows"]
+        second = [dict(row, id=row["id"].replace("measure::measure", "exercise::stop")) for row in rows if row["id"] == measure]
+        self.assertEqual(len(second), 2)
+        self.assertTrue(held(rows))
+        self.assertTrue(held(rows + second))
+        self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("ordinary", measure)]))
+        self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("miri", measure)]))
+        moved = [dict(row, id=row["id"].replace("commands::stop", "units::stop")) for row in rows]
+        self.assertFalse(held(moved))
+        self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
+        self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
+
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
             row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")
@@ -1263,8 +1916,10 @@ class SelectTests(unittest.TestCase):
         code, report = self.with_registry(self.registry(relabel))
         self.assertEqual(code, 1, report)
         self.assertIn("states no flakiness", report["reason"])
-        code, report = self.with_registry(self.registry(lambda rows: rows[0].update(**{"class": "flaky"})))
-        self.assertEqual(code, 1, report)
+        for word in ("flaky", "cell"):
+            code, report = self.with_registry(self.registry(lambda rows, word=word: rows[0].update(**{"class": word})))
+            self.assertEqual(code, 1, report)
+            self.assertIn("not one of", report["reason"])
 
     def test_flaky_rows_without_ticket_expiry_or_recipe_are_policy_gaps(self):
         def quarantine(**fields):
@@ -1722,12 +2377,25 @@ class SelectTests(unittest.TestCase):
             "a judged scenario that no member names": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0]["scenarios"].append(
                 "restarts-wide"),
             "a hostile scenario that no member names": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"].update(
-                {"foreign-wide": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 1}}),
+                {"foreign-wide": {"profile": "hostile:store-kill", "verdicts": ["volume kept"],
+                                  "credit": "unrun [a hostile profile earns no credit]", "situations": 1}}),
             "a member scenario in neither table": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"].pop("foreign"),
             "a hostile entry without its situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].pop(
                 "situations"),
             "a hostile entry with a boolean situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
                 situations=True),
+            # A table's verdict list names one verdict or more, each as a run line prints it: lower-case words with one
+            # blank between them. A name of blanks would bind a line's verdict of blanks.
+            "a hostile entry with no verdict": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(verdicts=[]),
+            "a hostile entry with an empty verdict name": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
+                verdicts=[""]),
+            "a hostile entry with a blank verdict name": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
+                verdicts=[" "]),
+            "a hostile entry with a verdict name that ends in a blank": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"][
+                "foreign"]["verdicts"].append("fence "),
+            "a judged group with no verdict": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(verdicts=[]),
+            "a judged group with a blank verdict name": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(
+                verdicts=[" "]),
             "a judged group with a boolean situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(
                 situations=False),
             "a fleet-cycles row without members": lambda inv: [
@@ -2036,6 +2704,39 @@ class SelectTests(unittest.TestCase):
                 code, report, blocked = self.blocked("long-run", lines=others + edited)
                 self.assertEqual((code, list(blocked)), (4, ["warm-cycles"]), report)
 
+    def test_an_edited_torn_row_unit_line_blocks_only_its_row(self):
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "torn-row-units" for line in ROW_LINES[row["id"]]]
+        torn = ROW_LINES["torn-row-units"]
+        summaries, tears, closing = torn[:3], torn[3:6], torn[6]
+        verdicts = ("safety", "containment", "retention", "progress", "quiescent conservation")
+        edits = [(f"a failed {verdict} verdict of {line.split(' cycles ')[0]}", line,
+                  line.replace(f"{verdict} pass", f"{verdict} FAIL [a rule] at cycle 1"))
+                 for line in summaries for verdict in verdicts]
+        for line in tears:
+            seed = line.split(" tore ")[0]
+            cycle = line.split("before cycle ")[1].split(";")[0]
+            edits += [(f"another cycle of {seed}", line, line.replace(f"before cycle {cycle};", f"before cycle {int(cycle) + 1};")),
+                      (f"a loss of 2 units of {seed}", line, line.replace("counted 1 failed unit", "counted 2 failed unit")),
+                      (f"a loss of 0 units of {seed}", line, line.replace("counted 1 failed unit", "counted 0 failed unit")),
+                      (f"an exposed entry of {seed}", line, line.replace("exposed none", "exposed 1")),
+                      (f"another entry count of {seed}", line, line.replace("its 41 entries", "its 40 entries"))]
+        edits.append(("a seed fewer", closing, closing.replace("3 seeds", "2 seeds")))
+        for name, before, after in edits:
+            with self.subTest(edit=name):
+                self.assertNotEqual(before, after)
+                edited = [after if line == before else line for line in torn]
+                code, report, blocked = self.blocked_in_row("long-run", "torn-row-units", others, edited)
+                self.assertEqual((code, list(blocked)), (4, ["torn-row-units"]), report)
+
+    def test_the_torn_row_unit_record_alone_names_the_rows_case(self):
+        case = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11"
+        row = next(row for row in INVENTORY["qualified"]["long-run"]["rows"] if row["id"] == "torn-row-units")
+        self.assertEqual(row["tests"], [case])
+        naming = [(record["id"], record["job"], record["tests"]) for record in CATALOG["records"]
+                  if case in record["tests"] or record["id"] == "warm-cycles-expose-no-entry-of-a-torn-row-unit"]
+        self.assertEqual(naming, [("warm-cycles-expose-no-entry-of-a-torn-row-unit", "long-run", [case])])
+
     def test_an_edited_publishing_cycle_line_blocks_only_its_row(self):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         others = [line for row in rows if row["id"] != "publishing-cycles" for line in ROW_LINES[row["id"]]]
@@ -2076,7 +2777,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 331)
+        self.assertEqual(len(scheduled), 334)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -2090,13 +2791,15 @@ class SelectTests(unittest.TestCase):
             ("a skipped zone check", [line for line in scheduled if " zone loss-replay " not in line], "skipped members ['zone loss-replay root 1']"),
             ("a skipped repair check", [line for line in scheduled if " census-full " not in line],
              "skipped members ['repair-and-host census-full root 2']"),
-            ("a short zone count", [line.replace("zone: 37 checks", "zone: 36 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
+            ("a short zone count", [line.replace("zone: 39 checks", "zone: 38 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
             ("a short repair count", [line.replace("host: 90 checks", "host: 89 checks") for line in scheduled],
              f"missing witness {witnesses[2]!r}"),
             ("a skipped declared-hold control", [line for line in scheduled if " declared-three-control " not in line],
              "skipped members ['repair-and-host declared-three-control root 1']"),
+            ("a skipped roots-and-replays check", [line for line in scheduled if " roots-and-replays host-loss-replay " not in line],
+             "skipped members ['roots-and-replays host-loss-replay root 3']"),
             ("a short roots-and-replays count",
              [line.replace("roots-and-replays: 7 checks", "roots-and-replays: 6 checks") for line in scheduled],
              f"missing witness {witnesses[3]!r}"),
@@ -2104,7 +2807,7 @@ class SelectTests(unittest.TestCase):
              "skipped members ['alarms-census-full root 1']"),
             ("a skipped alarm control", [line for line in scheduled if " alarms-control-extra-row " not in line],
              "skipped members ['alarms-control-extra-row root 1']"),
-            ("a short alarm count", [line.replace("alarms: 121 sets", "alarms: 120 sets") for line in scheduled],
+            ("a short alarm count", [line.replace("alarms: 122 sets", "alarms: 121 sets") for line in scheduled],
              f"missing witness {witnesses[4]!r}"),
         ):
             with self.subTest(edit=name):
@@ -2141,6 +2844,13 @@ class SelectTests(unittest.TestCase):
 
         unrun, flip = "credit unrun [a hostile profile earns no credit]", f"credit {FLEET_FLIP}"
         self.assertEqual(FLEET_SCENARIOS_ROW["hostile"]["foreign"]["credit"], FLEET_FLIP)
+        # The verdicts the table names for the two regressed-read entries; the two restart entries hold the first four,
+        # and the foreign registrant's entry holds `settle or blocker` as well.
+        store_kill = ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"]
+        for name, verdicts in (("page-regressed", store_kill), ("record-regressed", store_kill),
+                               ("restart-lost-write", store_kill[:4]), ("restart-stale-current-read", store_kill[:4]),
+                               ("foreign", [*store_kill[:3], "settle or blocker", *store_kill[3:]])):
+            self.assertEqual(FLEET_SCENARIOS_ROW["hostile"][name]["verdicts"], verdicts)
         paused = FLEET_JUDGED["zone-paused"]["situations"]
 
         def edited(at, old, new):
@@ -2177,8 +2887,27 @@ class SelectTests(unittest.TestCase):
             ("a store-kill run short of a situation", edited(" page-regressed root 2 ", "situations 4 of 4", "situations 3 of 4"), None),
             ("a store-kill run with two credits", edited(" restart-lost-write root 3 ", unrun, f"credit pass; {unrun}"), None),
             ("a foreign run under the hostile credit", edited(" foreign root 2 ", flip, unrun), None),
-            ("a foreign run that keeps its volume", edited(" foreign root 3 ", f"volume kept {FLEET_FLIP}", "volume kept pass"), None),
+            # The member expression refuses this line, and so does the judge by itself: a credit that names a failure
+            # stands on a verdict the line fails.
+            ("a foreign run that keeps its volume", edited(" foreign root 3 ", f"volume kept {FLEET_FLIP}", "volume kept pass"),
+             f"foreign root 3 fails no verdict, not by its credit {FLEET_FLIP}"),
             ("a foreign run short of its witness", edited(" foreign root 3 ", "situations 1 of 1", "situations 0 of 1"), None),
+            # The member expression accepts each of the five hostile lines below, so the judge alone refuses it: the
+            # line names other verdicts than the row's hostile table holds for its scenario, or fails a verdict at
+            # another place than its credit names.
+            ("a hostile run with a verdict removed", edited(" page-regressed root 2 ", "volume kept pass; ", ""),
+             f"page-regressed root 2 judges {store_kill[:1] + store_kill[2:]}, the row {store_kill}"),
+            ("a hostile run with two verdicts swapped",
+             edited(" record-regressed root 3 ", "volume kept pass; retained set pass", "retained set pass; volume kept pass"),
+             f"record-regressed root 3 judges {[store_kill[0], store_kill[2], store_kill[1], *store_kill[3:]]}, the row {store_kill}"),
+            ("a hostile run with a verdict renamed", edited(" restart-lost-write root 4 ", "volume kept pass", "fake pass"),
+             f"restart-lost-write root 4 judges {[store_kill[0], 'fake', *store_kill[2:4]]}, the row {store_kill[:4]}"),
+            ("a hostile run with a word between a verdict's name and its pass",
+             edited(" restart-stale-current-read root 5 ", "volume kept pass", "volume kept fake pass"),
+             f"restart-stale-current-read root 5 judges {[store_kill[0], 'volume kept fake', *store_kill[2:4]]}, the row {store_kill[:4]}"),
+            ("a foreign run that fails its verdict at another place than its credit",
+             edited(" foreign root 6 ", f"volume kept {FLEET_FLIP}", f"volume kept {FLEET_FLIP.replace('at 1 requests', 'at 9 requests')}"),
+             f"foreign root 6 fails a verdict by {FLEET_FLIP.replace('at 1 requests', 'at 9 requests')}, not by its credit {FLEET_FLIP}"),
             ("a hostile scenario under the legal profile", edited(" page-regressed root 4 ", FLEET_HOSTILE["page-regressed"],
                                                                  "profile legal: volume kept pass; credit pass; situations 1 of 1"), None),
             ("a zone-paused run that fails the zone rule",
@@ -2333,75 +3062,113 @@ class SelectTests(unittest.TestCase):
 
     def test_each_drawn_cycle_set_row_credits_its_lines_and_refuses_each_edit_by_its_own_reason(self):
         """Each set row of the drawn cycles credits its passing lines, and each edit of a root's counts or of the
-        closing line's totals blocks that row alone with the judge's reason: a root that does not hold its drawn
-        faults or draws more faults than a run has rounds while the closing totals agree with it, totals or a run count
-        that disagree with valid root lines, a second closing line, totals that hold no drawn fault, and a line
-        outside the form, the root line's or the closing line's, or one that drops the space or colon after the
-        prefix; a line of a longer prefix is no line of the set."""
+        closing line's totals blocks that row alone with exactly the reasons listed, in the judge's order: a root that
+        does not hold its drawn faults or draws more faults than a run has rounds, before the closing line's mismatch
+        where the edit moved a sum that line totals, and totals or a run count that disagree with valid root lines,
+        beside the member or the witness the edited line matches no longer. The row is also blocked, the judge's
+        reason among its reasons, by a missing or second closing line, totals that hold no drawn fault, and a line
+        outside the form, the root line's or the closing line's, the bare prefix, or a closing line with no space
+        after its colon; a line of a longer prefix is no line of the set."""
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         sets = ("fleet-cycles-delay", "fleet-cycles-errors", "fleet-cycles-reconcilers")
         everything = [line for row in rows for line in ROW_LINES[row["id"]]]
         code, report, blocked = self.blocked("long-run", lines=everything)
         self.assertEqual((code, blocked), (0, {}), report)
+
+        def unheld(root):
+            return f"roots ['{root}'] do not hold their drawn faults"
+
+        def closed(runs, totals, lines, sums):
+            return f"the closing line names {runs} runs and totals {totals}, the root lines {lines} and {sums}"
+
+        def unwitnessed(name):
+            (witness,) = next(row["witnesses"] for row in rows if row["id"] == name)
+            return f"missing witness {witness!r}"
+
         edits = {
             "fleet-cycles-delay": (
                 ("root 1: credit pass; link delays 1; delayed rounds 40", "root 1: credit pass; link delays 1; delayed rounds 39",
-                 "roots ['1'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 160, 480], 4, [4, 159, 480])]),
                 ("root 1: credit pass; link delays 1; delayed rounds 40 messages 120", "root 1: credit pass; link delays 1; delayed rounds 40 messages 0",
-                 "roots ['1'] do not hold their drawn faults"),
-                ("root 2: credit pass; link delays 1; delayed rounds 40 messages 120", "root 2: credit pass; link delays 0; delayed rounds 0 messages 0",
-                 "the closing line names 4 runs and totals [4, 160, 480], the root lines 4 and [3, 120, 360]"),
-                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120", "root 3: credit pass; link delays 0; delayed rounds 0 messages 5",
-                 "roots ['3'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 160, 480], 4, [4, 160, 360])]),
+                # A root that drew no delay keeps the rule with no delayed round, no message and an empty list, so the
+                # sums it moved are the row's one reason; each of the three edits after it breaks one of the three.
+                ("root 2: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 2: credit pass; link delays 0; delayed rounds 0 messages 0; rounds by delay []",
+                 [closed(4, [4, 160, 480], 4, [3, 120, 360])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 0 messages 5; rounds by delay []",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 120, 365])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 1 messages 0; rounds by delay []",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 121, 360])]),
+                ("root 3: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 3: credit pass; link delays 0; delayed rounds 0 messages 0; rounds by delay [40]",
+                 [unheld(3), closed(4, [4, 160, 480], 4, [3, 120, 360])]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 2; delayed rounds 40 messages 120; rounds by delay [40, 0]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 160, 480], 4, [5, 160, 480])]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [39]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4)]),
                 ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
                  "root 4: credit pass; link delays 17; delayed rounds 680 messages 120; rounds by delay "
                  f"[{', '.join(['40'] * 17)}]",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 160, 480], 4, [20, 800, 480])]),
+                # Each list below holds another number of delays than the root draws; the one held delay of the first
+                # keeps every other member of the rule, and the second lists none.
+                ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 4: credit pass; link delays 2; delayed rounds 80 messages 120; rounds by delay [80]",
+                 [unheld(4), closed(4, [4, 160, 480], 4, [5, 200, 480])]),
+                ("root 4: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]",
+                 "root 4: credit pass; link delays 1; delayed rounds 0 messages 120; rounds by delay []",
+                 [unheld(4), closed(4, [4, 160, 480], 4, [4, 120, 480])]),
                 ("delayed rounds 160; messages sent under a delay 480", "delayed rounds 161; messages sent under a delay 480",
-                 "the closing line names 4 runs and totals [4, 161, 480], the root lines 4 and [4, 160, 480]"),
+                 [closed(4, [4, 161, 480], 4, [4, 160, 480])]),
                 ("cycles-delay: 4 runs", "cycles-delay: 5 runs",
-                 "the closing line names 5 runs and totals [4, 160, 480], the root lines 4 and [4, 160, 480]"),
+                 [unwitnessed("fleet-cycles-delay"), closed(5, [4, 160, 480], 4, [4, 160, 480])]),
             ),
             "fleet-cycles-errors": (
                 ("root 1: credit pass; error windows 1; failed commands 1", "root 1: credit pass; error windows 1; failed commands 0",
-                 "roots ['1'] do not hold their drawn faults"),
+                 [unheld(1), closed(4, [4, 4], 4, [4, 3])]),
                 ("root 4: credit pass; error windows 1; failed commands 1", "root 4: credit pass; error windows 0; failed commands 1",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 4], 4, [3, 4])]),
                 ("root 4: credit pass; error windows 1; failed commands 1", "root 4: credit pass; error windows 17; failed commands 1",
-                 "roots ['4'] do not hold their drawn faults"),
+                 [unheld(4), closed(4, [4, 4], 4, [20, 4])]),
+                # The root keeps its rule with three failed commands in its one window, so the sum of the failed
+                # commands alone moves, and the sum of the windows stays at 4.
+                ("root 1: credit pass; error windows 1; failed commands 1", "root 1: credit pass; error windows 1; failed commands 3",
+                 [closed(4, [4, 4], 4, [4, 6])]),
                 ("error windows 4; failed commands 4", "error windows 4; failed commands 5",
-                 "the closing line names 4 runs and totals [4, 5], the root lines 4 and [4, 4]"),
+                 [closed(4, [4, 5], 4, [4, 4])]),
+                ("error windows 4; failed commands 4", "error windows 5; failed commands 4",
+                 [closed(4, [5, 4], 4, [4, 4])]),
+                ("cycles-errors: 4 runs", "cycles-errors: 5 runs",
+                 [unwitnessed("fleet-cycles-errors"), closed(5, [4, 4], 4, [4, 4])]),
             ),
             "fleet-cycles-reconcilers": (
+                # The row's member pattern names four ticked reconcilers, so the edited line is no member of the row.
                 ("root 1: credit pass; reconcilers ticked 4", "root 1: credit pass; reconcilers ticked 3",
-                 "roots ['1'] do not hold their drawn faults"),
+                 ["skipped members ['root 1']", unheld(1)]),
                 ("root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 1", "root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 0",
-                 "roots ['2'] do not hold their drawn faults"),
+                 [unheld(2)]),
                 ("root 2: credit pass; reconcilers ticked 4; reconciler faults 1 reached 1", "root 2: credit pass; reconcilers ticked 4; reconciler faults 17 reached 17",
-                 "roots ['2'] do not hold their drawn faults"),
+                 [unheld(2), closed(2, [2], 2, [18])]),
                 ("reconciler faults 2, each reaching", "reconciler faults 3, each reaching",
-                 "the closing line names 2 runs and totals [3], the root lines 2 and [2]"),
+                 [closed(2, [3], 2, [2])]),
                 ("cycles-reconcilers: 2 runs", "cycles-reconcilers: 3 runs",
-                 "the closing line names 3 runs and totals [2], the root lines 2 and [2]"),
+                 [unwitnessed("fleet-cycles-reconcilers"), closed(3, [2], 2, [2])]),
             ),
         }
         for name in sets:
             lines = ROW_LINES[name]
             others = [line for row in rows if row["id"] != name for line in ROW_LINES[row["id"]]]
-            for old, new, reason in edits[name]:
+            for old, new, reasons in edits[name]:
                 with self.subTest(row=name, edit=new):
                     edited = [line.replace(old, new) for line in lines]
                     self.assertNotEqual(edited, lines)
                     code, report, blocked = self.blocked_in_row("long-run", name, others, edited)
-                    self.assertEqual(code, 4, report)
-                    self.assertEqual(list(blocked), [name], report)
-                    self.assertIn(reason, blocked[name], report)
+                    self.assertEqual((code, blocked), (4, {name: reasons}), report)
             closing = lines[-1]
             prefix = closing.split(": ")[0] + ": " + closing.split(": ")[1]
             with self.subTest(row=name, edit="a closing line outside the form"):
@@ -2470,13 +3237,15 @@ class SelectTests(unittest.TestCase):
         def unnamed(scenario, root):
             return [f"skipped members ['{scenario} root {root}']", f"unexpected members ['{scenario}']"]
 
-        def strays(stray):
-            return f"79 hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
+        def strays(stray, runs=79):
+            return f"{runs} hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
 
         def sums(counted, reached):
             return f"the situations line counts {total + counted}, the lines reached {total + reached}"
 
         stall = ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"]
+        kill = row["hostile"]["page-regressed"]["verdicts"]
+        self.assertEqual(kill, stall[:3] + stall[4:])
         one_fewer = edited(situations, "veto 16", "veto 15")
         for name, lines, reasons in (
             ("a skipped root", [line for line in scenarios if " host-loss root 7 " not in line],
@@ -2498,6 +3267,16 @@ class SelectTests(unittest.TestCase):
             ("a hostile root run twice in another's place", edited(" page-regressed root 5 ", "root 5", "root 6"),
              ["skipped members ['page-regressed root 5']", "repeated members ['page-regressed root 6']",
               strays([("page-regressed", 6)])]),
+            # Each of the two edits below renames one hostile run and leaves 80 distinct runs, the table's scenarios
+            # times the roots: the judge lists the run for its root or for its scenario, where the count refuses neither.
+            ("a hostile root past the count line's range in another's place", edited(" page-regressed root 5 ", "root 5", "root 17"),
+             ["skipped members ['page-regressed root 5']", "unexpected members ['page-regressed root 17']",
+              strays([("page-regressed", 17)], 80)]),
+            ("a hostile run of a scenario outside the row's table in another's place",
+             edited(" page-regressed root 5 ", "page-regressed", "page-renamed"),
+             ["skipped members ['page-regressed root 5']", "unexpected members ['page-renamed']",
+              f"page-renamed root 5 ends in {unrun} under hostile:store-kill, not its required outcome",
+              strays([("page-renamed", 5)], 80)]),
             ("a hostile run that passed", edited(" record-regressed root 2 ", unrun, "credit pass"),
              unnamed("record-regressed", 2)
              + ["record-regressed root 2 ends in credit pass under hostile:store-kill, not its required outcome"]),
@@ -2511,6 +3290,14 @@ class SelectTests(unittest.TestCase):
             ("a hostile run that requires fewer situations than the row's, and counted so",
              edited(" page-regressed root 5 ", "situations 4 of 4", "situations 3 of 3", one_fewer),
              ["page-regressed root 5 requires 3 situations, the row 4"]),
+            ("a hostile run that names one verdict fewer", edited(" page-regressed root 5 ", "; untouched shards pass", ""),
+             [f"page-regressed root 5 judges {kill[:4]}, the row {kill}"]),
+            ("a hostile verdict without its word", edited(" page-regressed root 5 ", "volume kept pass", "volume kept"),
+             unnamed("page-regressed", 5) + [f"page-regressed root 5 judges {[kill[0], None, *kill[2:]]}, the row {kill}"]),
+            ("a hostile run that fails a verdict beside its unrun credit",
+             edited(" page-regressed root 5 ", "volume kept pass", "volume kept FAIL [a rule] at 1"),
+             unnamed("page-regressed", 5)
+             + ["page-regressed root 5 fails a verdict by FAIL [a rule] at 1, not by its credit unrun [a hostile profile earns no credit]"]),
             ("a situations line that disagrees with its lines", edited(situations, "veto 16", "veto 17"), [sums(1, 0)]),
         ):
             with self.subTest(edit=name):
@@ -2545,9 +3332,19 @@ class SelectTests(unittest.TestCase):
             return f"the census places {covered} covered and {gap} gap of 2 sites and lists gaps {gaps}"
 
         persistence = "HostOrDevice/qualified-persistence"
+        unrequired = "HostOrDevice/decode"
+        # An interpreter that converts an integer of any length, by its release or under `PYTHONINTMAXSTRDIGITS=0`,
+        # decodes the long number below, and the judge then names the list it refuses where it otherwise names `None`.
+        try:
+            long = json.loads(f"[{'7' * 4301}]")
+        except ValueError:
+            long = None
         listed = "covered 2 gap 0 undecided 8 not-required 30; gaps []"
         for name, lines, reasons in (
             ("a skipped root", cycles[1:], ["skipped members ['root 1']", counted(8, 1, 7, 1)]),
+            # The eight passing lines stand as they were, so the line the judge cannot read is the row's one reason.
+            ("a second line for a root under another credit", [*cycles, cycles[2].replace("credit pass", "credit FAIL [a rule] at 1")],
+             ["1 cycles lines are outside the form of a passing legal run"]),
             ("a run count that disagrees with its lines", edited("fleet: cycles: 8 runs", "fleet: cycles: 7 runs"),
              [totals, counted(7, 1, 8, 1), "the composed kinds count 128 rounds, 7 runs of 16 rounds",
               "the composed kinds ['zone-loss'] count more rounds than the 7 runs draw at most"]),
@@ -2557,6 +3354,11 @@ class SelectTests(unittest.TestCase):
             ("control-plane outages past two a run, the rounds summed as before",
              [line.replace("host-restart 10", "host-restart 1") for line in edited("control-plane-outage 8", "control-plane-outage 17")],
              ["the composed kinds ['control-plane-outage'] count more rounds than the 8 runs draw at most"]),
+            # Neither count of the repeated name is past the cap of 8, so no one item of the line shows the ten rounds.
+            ("a capped kind named twice, each count within the cap and the rounds summed as before",
+             [line.replace("host-restart 10", "host-restart 8").replace("volume-loss-released 1", "volume-loss-released 1, zone-loss 5")
+              for line in edited("zone-loss 8", "zone-loss 5")],
+             [composed, "the composed kinds ['zone-loss'] count more rounds than the 8 runs draw at most"]),
             ("an untouched total that disagrees with its lines", edited("passed in 1 runs", "passed in 2 runs"), [counted(8, 2, 8, 1)]),
             ("a kind never drawn", edited("zone-loss 8", "zone-loss 0"), [composed, "the composed kinds count 120 rounds, 8 runs of 16 rounds"]),
             ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9"),
@@ -2567,6 +3369,22 @@ class SelectTests(unittest.TestCase):
             ("a census that lists one gap twice",
              edited(listed, f'covered 0 gap 2 undecided 8 not-required 30; gaps ["{persistence}", "{persistence}"]'),
              [census, placed(0, 2, [persistence] * 2)]),
+            # The counts add up in each census below, so the gap list alone is what the judge refuses.
+            ("a census that lists a gap at no required site",
+             edited(listed, f'covered 1 gap 1 undecided 8 not-required 30; gaps ["{unrequired}"]'),
+             [census, placed(1, 1, [unrequired])]),
+            ("a census that lists a gap beside a name at no required site",
+             edited(listed, f'covered 1 gap 1 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
+             [census, placed(1, 1, [persistence, unrequired])]),
+            ("a census that counts two gaps and lists one beside a name at no required site",
+             edited(listed, f'covered 0 gap 2 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
+             [census, placed(0, 2, [persistence, unrequired])]),
+            ("a census whose gap list nests deeper than the decoder recurses",
+             edited(listed, "covered 2 gap 0 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000),
+             [census, placed(2, 0, None)]),
+            ("a census whose gap list holds a number of more digits than an integer conversion takes",
+             edited(listed, f"covered 2 gap 0 undecided 8 not-required 30; gaps [{'7' * 4301}]"),
+             [census, placed(2, 0, long)]),
         ):
             with self.subTest(edit=name):
                 code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
@@ -2574,10 +3392,16 @@ class SelectTests(unittest.TestCase):
 
     def test_the_fleet_scenarios_table_refuses_each_malformed_entry(self):
         """The row's table of judged verdicts and hostile outcomes is refused when a scenario stands in two groups or
-        in both tables, a group's verdicts, scenarios or situations are malformed, or a hostile outcome names the
-        legal profile or no credit."""
+        in both tables, a group is no table or its verdicts, scenarios or situations are malformed, a table is empty
+        beside members that name the other table's scenarios alone, or a hostile outcome is no table, names the legal
+        profile or no credit, holds a profile or a credit that is no string, or lacks its verdicts or names one twice."""
         self.assertIsNone(select_tests.check_inventory(COMMITTED))
         refusal = "row fleet-scenarios needs a judged table of unique scenarios and the hostile outcomes"
+
+        def members(row, hostile):
+            """The members of `row` that name a scenario of its hostile table, or with `hostile` false of its judged one."""
+            return [member for member in row["members"] if (member.rsplit(" root ", 1)[0] in row["hostile"]) == hostile]
+
         edits = {
             "a scenario in two groups": lambda row: row["judged"][1]["scenarios"].append(row["judged"][0]["scenarios"][0]),
             "a scenario judged and hostile": lambda row: row["judged"][0]["scenarios"].append("foreign"),
@@ -2585,13 +3409,21 @@ class SelectTests(unittest.TestCase):
             "a group without scenarios": lambda row: row["judged"][0].pop("scenarios"),
             "a group with a negative situation count": lambda row: row["judged"][0].update(situations=-1),
             "a group with a situation count that is no number": lambda row: row["judged"][0].update(situations="3"),
-            "an empty judged table": lambda row: row.update(judged=[]),
-            "an empty hostile table": lambda row: row.update(hostile={}),
+            "a judged group that is no table": lambda row: row["judged"].append("stall"),
+            # The members beside an empty table name the other table's scenarios alone, so the two tables hold exactly
+            # the scenarios the members name and the empty table is all the row breaks.
+            "an empty judged table": lambda row: row.update(members=members(row, True), judged=[]),
+            "an empty hostile table": lambda row: row.update(members=members(row, False), hostile={}),
             "a hostile outcome under the legal profile": lambda row: row["hostile"]["foreign"].update(profile="legal"),
             "a hostile outcome with no credit": lambda row: row["hostile"]["foreign"].update(credit=""),
+            "a hostile outcome whose profile is no string": lambda row: row["hostile"]["foreign"].update(profile=1),
+            "a hostile outcome whose credit is no string": lambda row: row["hostile"]["foreign"].update(credit=1),
             "a hostile outcome that is no table": lambda row: row["hostile"].update(foreign="FAIL"),
             "a hostile outcome with a negative situation count": lambda row: row["hostile"]["foreign"].update(situations=-1),
             "a hostile outcome with no situation count": lambda row: row["hostile"]["foreign"].pop("situations"),
+            "a hostile outcome without its verdicts": lambda row: row["hostile"]["foreign"].pop("verdicts"),
+            "a hostile outcome with a repeated verdict": lambda row: row["hostile"]["foreign"]["verdicts"].append(
+                row["hostile"]["foreign"]["verdicts"][0]),
         }
         for name, edit in edits.items():
             with self.subTest(edit=name):
@@ -2655,6 +3487,28 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(list(blocked), ["long-run-gate"], report)
         self.assertIn("missing witness '^long-run: mixed witnesses", blocked["long-run-gate"][0])
 
+    def test_a_short_pinned_count_or_a_skipped_pinned_run_blocks_only_fleet_replay(self):
+        """The witness of `fleet-replay` fixes the count of pinned digests, and each pinned run is a member: a count one
+        short, or a run left out, blocks that row alone, by the witness or by the member's name."""
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        others = [line for row in rows if row["id"] != "fleet-replay" for line in ROW_LINES[row["id"]]]
+        pinned = ROW_LINES["fleet-replay"]
+        self.assertEqual(len(pinned), 12)
+        witness, = next(row for row in rows if row["id"] == "fleet-replay")["witnesses"]
+        code, report, blocked = self.blocked("campaigns", lines=others + pinned)
+        self.assertEqual((code, blocked), (0, {}), report)
+        for name, lines, reason in (
+            ("a short count", [line.replace("11 pinned digests", "10 pinned digests") for line in pinned], f"missing witness {witness!r}"),
+            ("a skipped wave", [line for line in pinned if " pinned wave root 2:" not in line], "skipped members ['wave root 2']"),
+            ("a skipped handoff", [line for line in pinned if " pinned planned-handoff root 2:" not in line],
+             "skipped members ['planned-handoff root 2']"),
+        ):
+            with self.subTest(edit=name):
+                self.assertEqual(len(lines), 12 if name == "a short count" else 11)
+                self.assertNotEqual(lines, pinned)
+                code, report, blocked = self.blocked("campaigns", lines=others + lines)
+                self.assertEqual((code, blocked), (4, {"fleet-replay": [reason]}), report)
+
     def test_an_unreached_or_feature_short_kernel_leaves_its_isa_row_uncredited(self):
         """A kernel that did not run, ran on a host short of one feature of its predicate, or printed its line twice
         leaves its row blocked while the scalar result checks pass and every other row credits."""
@@ -2698,6 +3552,34 @@ class SelectTests(unittest.TestCase):
         first = INVENTORY["qualified"]["campaigns"]["rows"][1]["members"][0]
         code, report, blocked = self.blocked("campaigns", lines=ROW_LINES["worker-campaigns"] + ROW_LINES["history-cohorts"][1:] + ROW_LINES["fleet-replay"])
         self.assertEqual((code, blocked), (4, {"history-cohorts": [f"skipped members ['{first}']"]}), report)
+
+    def test_a_collision_line_left_out_repeated_or_outside_its_form_blocks_only_collision_roots(self):
+        """`collision-roots` credits one line a root from 1 to 16, each ending `false positives 0 to 1`, and one closing
+        line that counts 16 roots: a root's line left out, printed twice, of a seventeenth root or with another count,
+        and a closing line left out, printed twice or counting 15 roots, each block that row alone."""
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "collision-roots" for line in ROW_LINES[row["id"]]]
+        roots = ROW_LINES["collision-roots"]
+        self.assertEqual(len(roots), 17)
+        witness, = next(row for row in rows if row["id"] == "collision-roots")["witnesses"]
+        code, report, blocked = self.blocked("long-run", lines=others + roots)
+        self.assertEqual((code, blocked), (0, {}), report)
+        for name, lines, reason in (
+            ("a skipped root", roots[:15] + roots[16:], "skipped members ['root 16']"),
+            ("a repeated root", roots + roots[3:4], "repeated members ['root 4']"),
+            ("a seventeenth root", roots + [roots[0].replace("root 1:", "root 17:")], "unexpected members ['root 17']"),
+            ("a count that rose to two", [roots[0].replace("false positives 0 to 1", "false positives 0 to 2"), *roots[1:]],
+             "skipped members ['root 1']"),
+            ("a count with no rise", [roots[0].replace("false positives 0 to 1", "false positives 1"), *roots[1:]],
+             "skipped members ['root 1']"),
+            ("no closing line", roots[:16], f"missing witness {witness!r}"),
+            ("a closing line of 15 roots", [*roots[:16], roots[16].replace("16 roots", "15 roots")], f"missing witness {witness!r}"),
+            ("a second closing line", roots + roots[16:], f"repeated witness {witness!r}"),
+        ):
+            with self.subTest(edit=name):
+                self.assertNotEqual(lines, roots)
+                code, report, blocked = self.blocked_in_row("long-run", "collision-roots", others, lines)
+                self.assertEqual((code, blocked), (4, {"collision-roots": [reason]}), report)
 
     def test_a_row_line_printed_by_another_rows_case_blocks_only_that_row(self):
         rows = INVENTORY["qualified"]["campaigns"]["rows"]

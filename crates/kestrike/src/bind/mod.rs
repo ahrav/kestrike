@@ -1,16 +1,15 @@
-//! Binding the EBS volume's NVMe controller to `vfio-pci` for the SPDK
-//! driver and the dataplane ENI for the DPDK driver, the write-combining
-//! module both need, the inventory that records them, and the owner lock
-//! they share.
+//! The module binds and releases the NVMe controller and dataplane ENI
+//! through the kernel's per-device PCI driver files while holding the state
+//! directory's owner lock.
 //!
 //! Invariants owned by this module:
 //!
-//! - Binding touches only the one controller whose serial is the configured
-//!   volume ID, whose model, PCI identity and single namespace match an EBS
-//!   volume, and whose namespace and partitions no mount, swap area, holder,
-//!   open descriptor or file registered under the device's name with an
-//!   io_uring instance open as a descriptor uses, so the root and boot
-//!   devices are never bound.
+//! - Binding touches only the one controller [`Host::resolve`] admits for
+//!   the [`DeviceRequest`]. Binding requires the controller's single
+//!   namespace and its partitions to be idle: a mount, swap area, holder,
+//!   open descriptor, or file registered under the device's name with an
+//!   io_uring instance open as a descriptor blocks binding, so the root and
+//!   boot devices stay on their drivers.
 //!   Every check runs again immediately before the controller leaves its
 //!   kernel driver.
 //! - The controller moves only through its own `driver_override` and the
@@ -92,16 +91,36 @@
 //!   A bind takes each device's [`DeviceLock`] once, before it checks the
 //!   other owners' records, and holds it through the record's publication
 //!   and the driver move, and each restore holds it too, so two binds naming
-//!   one device move it at most once. The device lock directory must have
-//!   all group and other permission bits cleared. A bind refuses a device
+//!   one device move it one at a time when all holders use the same lock
+//!   directory, satisfy the directory-protection contract of
+//!   [`DeviceLock::acquire`] and keep each lock entry bound to the same file
+//!   while any guard holds that lock, including under maintenance that runs
+//!   as the directory's owner. The device lock directory must be
+//!   owned by the owner of `/proc/thread-self`, which [`DeviceLock::acquire`]
+//!   reads as the calling thread's effective user, with all group and other
+//!   permission bits cleared. That user must differ from the kernel's
+//!   overflow user ID, and the caller must be able to read
+//!   `/proc/sys/kernel/overflowuid`. A bind refuses a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
-//!   or entries there, so a bind and a release resolve every such path
-//!   through [`Host::shown`] and refuse a covered one as unreadable. The
+//!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
+//!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
+//!   its lock entry under
+//!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
+//!   `<attribute>` and `device` through `/proc/self/fd/<n>`, where `<n>` is
+//!   the device directory's file descriptor; that path resolves `<n>` in the
+//!   thread-group leader's descriptor table, so it names the opened directory
+//!   while the calling thread shares that table and the leader is live. [`Host::in_initial_pid_namespace`]
+//!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
+//!   mount over `/proc` determines what the fixed-path reads see. It also
+//!   determines what the namespace check sees when the host's `proc` root is
+//!   `/proc`. A bind and a release resolve every other path they read under
+//!   `proc` and `sys` through `Host::shown` and refuse a covered one as
+//!   unreadable; their writes under `sys` name their paths directly. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes
@@ -128,11 +147,17 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_ring_tests;
+#[cfg(test)]
+mod entering_task_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 pub(crate) mod fixture;
+#[cfg(test)]
+mod fixture_tests;
 mod group;
 #[cfg(test)]
 mod group_hardware_tests;
@@ -142,9 +167,19 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+mod joined_threads;
+#[cfg(test)]
+mod joined_threads_tests;
+mod kind;
+#[cfg(test)]
+mod kind_guard_tests;
+#[cfg(test)]
+mod kind_tests;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
+#[cfg(test)]
+mod lock_directory_tests;
 #[cfg(test)]
 mod lock_link_tests;
 mod mappings;
@@ -184,12 +219,14 @@ mod restore_second_read_tests;
 mod restore_target_tests;
 mod rings;
 #[cfg(test)]
+mod rings_closing_tests;
+#[cfg(test)]
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
 mod tool;
 #[cfg(test)]
-mod tool_tests;
+pub(crate) mod tool_tests;
 #[cfg(test)]
 mod uptime_tests;
 mod walk;
@@ -220,19 +257,24 @@ mod wc_value_equals_tests;
 pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;
-pub(crate) use authority::{AttachAuthority, REFUSAL_PREFIX};
-pub(crate) use binder::VFIO;
+pub(crate) use authority::{
+    AttachAuthority, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, authority_directory,
+};
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
 };
+pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use host::serial_of;
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
-pub(crate) use identity::ControllerIdentity;
+pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
+pub(crate) use host::{STATUS_BYTES, serial_of};
 pub use identity::{Controller, IdentityError};
+pub(crate) use identity::{
+    ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
+};
+pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
-pub use lock::{DeviceLock, OwnerLock};
+pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};

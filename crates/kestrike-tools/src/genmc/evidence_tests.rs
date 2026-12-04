@@ -122,7 +122,8 @@ fn quoted_root() -> String {
 /// The value error a package `manifest` outside the checkout gives, with the checkout root.
 fn outside(manifest: &str) -> String {
     format!(
-        "'{manifest}' is not in the subpath of {} OR one path is relative and the other is absolute.",
+        "{} is not in the subpath of {} OR one path is relative and the other is absolute.",
+        Text::from(manifest).repr(),
         quoted_root()
     )
 }
@@ -481,8 +482,10 @@ fn the_admitted_target_table_admits_nothing_beside_it() {
 /// the resolved root, behind a link loop at the root and ahead of the argument count, the declared
 /// options and a NUL in an argument, each of which the lane's own package reaches. A root that is the
 /// manifest itself leaves no part of the checkout, and so does a manifest argument of as many parts as
-/// the manifest has under the root, or fewer. The value error writes an assigned and an unassigned code
-/// point of the manifest as they are, and a root byte outside UTF-8 as its surrogate escape. An absolute
+/// the manifest has under the root, or fewer: two links to manifests under a root of the case's own,
+/// both in its scratch directory, give the same empty checkout. The value error writes an assigned and
+/// an unassigned code point of the manifest as they are, a root byte outside UTF-8 as its surrogate
+/// escape, each path between the quotes its text calls for, and the root `/` as `'/'`. An absolute
 /// package under the root with a `..` step behind the root's components is no value error and ends in
 /// the refusal that names the manifest with that step.
 #[test]
@@ -538,6 +541,15 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
         valued(check(&link, &packaged(&linked), &through)),
         outside(&through[4])
     );
+    assert_eq!(
+        valued(check(
+            Path::new("/"),
+            &packaged("//kernels/pkg"),
+            &good.argv
+        )),
+        "'//kernels/run-join-production/Cargo.toml' is not in the subpath of '/' OR one path is \
+         relative and the other is absolute."
+    );
     let looped = evidence.join("looped");
     std::os::unix::fs::symlink(&looped, &looped).expect("the link is made");
     assert!(matches!(
@@ -592,12 +604,13 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
     );
     let unnamed = evidence.join(std::ffi::OsStr::from_bytes(b"\xff"));
     fs::create_dir(&unnamed).expect("the directory is made");
+    let prefix = Text::from(format!("{}/", evidence.display())).repr();
+    let (opened, quote) = prefix.split_at(prefix.len() - 1);
     assert_eq!(
         valued(check(&unnamed, &packaged("/kernels/pkg"), &good.argv)),
         format!(
-            "'/kernels/run-join-production/Cargo.toml' is not in the subpath of '{}/\\udcff' OR one \
-             path is relative and the other is absolute.",
-            evidence.display()
+            "'/kernels/run-join-production/Cargo.toml' is not in the subpath of {opened}\\udcff{quote} \
+             OR one path is relative and the other is absolute."
         )
     );
     let stepped = format!(
@@ -616,17 +629,19 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
         )),
         "{reason}"
     );
+    let top = evidence.join("top");
+    fs::create_dir(&top).expect("the directory is made");
     let written = parts_of(evidence).len() + 1;
     for count in [written, written + 1] {
         let parents = vec!["d"; count - 2].join("/");
-        let target = root().join(format!("{parents}/run-join-production/Cargo.toml"));
+        let target = top.join(format!("{parents}/run-join-production/Cargo.toml"));
         let short = evidence.join(format!("m{count}"));
         std::os::unix::fs::symlink(&target, &short).expect("the link is made");
         let deep = packaged(&format!("{parents}/pkg"));
         let mut linked = good.argv.clone();
         linked[4] = short.display().to_string();
         assert_eq!(
-            roots(check(&root(), &deep, &linked)),
+            roots(check(&top, &deep, &linked)),
             Roots {
                 graph: evidence.display().to_string(),
                 checkout: Vec::new()
@@ -636,8 +651,11 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
         let mut full = good.argv.clone();
         full[4] = target.display().to_string();
         assert_eq!(
-            roots(check(&root(), &deep, &full)),
-            lane_roots(evidence),
+            roots(check(&top, &deep, &full)),
+            Roots {
+                graph: evidence.display().to_string(),
+                checkout: parts_of(&top)
+            },
             "the full manifest under a depth of {count}"
         );
     }

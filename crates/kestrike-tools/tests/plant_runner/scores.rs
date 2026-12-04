@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::json::{self, Integer, Value};
 use kestrike_tools::plants::score::{bytes, exit_code, lines, result_line, score};
 use kestrike_tools::plants::{Entry, Finished, NoVerdict, Options, Outcome, Plant};
 use kestrike_tools::text::Text;
@@ -335,6 +335,108 @@ fn the_stored_score_is_written_back_byte_for_byte() {
         panic!("the stored score is an object");
     };
     assert_eq!(bytes(&read), stored);
+}
+
+fn text_of<'a>(object: &'a json::Object, name: &str) -> &'a Text {
+    match object.get(name) {
+        Some(Value::String(text)) => text,
+        other => panic!("{name} is a text, not {other:?}"),
+    }
+}
+
+fn entries(score: &json::Object) -> impl Iterator<Item = &json::Object> {
+    let Some(Value::Array(plants)) = score.get("plants") else {
+        panic!("the score lists its plants");
+    };
+    plants.iter().map(|plant| match plant {
+        Value::Object(plant) => plant,
+        other => panic!("an entry is an object, not {other:?}"),
+    })
+}
+
+/// `miscounted` names each of `sentence`, `results` and `not_live` that differs in `score` from a count
+/// of its entries: `K of N plants at commit C`, where `C` is the score's `commit`, `K` counts the
+/// `caught` entries and `N` the `caught` and the `missed`; each result with its count, in the order the
+/// results first occur; and the ids of the `not live` entries.
+fn miscounted(score: &json::Object) -> Vec<&'static str> {
+    let mut tally: Vec<(&Text, usize)> = Vec::new();
+    let mut not_live = Vec::new();
+    for plant in entries(score) {
+        let result = text_of(plant, "result");
+        match tally.iter_mut().find(|(name, _)| *name == result) {
+            Some((_, count)) => *count += 1,
+            None => tally.push((result, 1)),
+        }
+        if *result == "not live" {
+            not_live.push(Value::String(text_of(plant, "id").clone()));
+        }
+    }
+    let count = |wanted: &str| {
+        tally
+            .iter()
+            .find(|(name, _)| **name == wanted)
+            .map_or(0, |(_, count)| *count)
+    };
+    let (caught, missed) = (count("caught"), count("missed"));
+    let sentence = format!(
+        "{caught} of {} plants at commit {}",
+        caught + missed,
+        text_of(score, "commit")
+    );
+    let mut results = json::Object::new();
+    for (name, count) in tally {
+        results.insert(name.clone(), Value::Integer(Integer::from(count)));
+    }
+    let counted = [
+        ("sentence", Value::String(Text::from(sentence))),
+        ("results", Value::Object(results)),
+        ("not_live", Value::Array(not_live)),
+    ];
+    counted
+        .into_iter()
+        .filter(|(name, value)| score.get(name) != Some(value))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn the_stored_score_counts_its_entries() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants/score.json");
+    let stored = fs::read_to_string(&path).expect("the stored score reads");
+    let Value::Object(read) = json::parse_unique(&stored).expect("the stored score is JSON") else {
+        panic!("the stored score is an object");
+    };
+    assert_eq!(miscounted(&read), Vec::<&str>::new());
+    let total = entries(&read).count();
+    let mut tally = json::Object::new();
+    tally.insert("caught", Value::Integer(Integer::from(total + 1)));
+    let planted = [
+        (
+            "sentence",
+            Value::String(Text::from("0 of 0 plants at commit")),
+        ),
+        ("results", Value::Object(tally)),
+        ("not_live", Value::Array(vec![Value::Null])),
+    ];
+    for (name, value) in planted {
+        let mut copy = read.clone();
+        copy.insert(name, value);
+        assert_eq!(miscounted(&copy), [name]);
+    }
+    let mut copy = read.clone();
+    let Some(Value::Array(plants)) = copy.get_mut("plants") else {
+        panic!("the score lists its plants");
+    };
+    let Some(Value::Object(first)) = plants.first_mut() else {
+        panic!("the stored score holds an entry");
+    };
+    let flipped = if *text_of(first, "result") == "caught" {
+        "missed"
+    } else {
+        "caught"
+    };
+    first.insert("result", Value::String(Text::from(flipped)));
+    assert_eq!(miscounted(&copy)[..2], ["sentence", "results"]);
 }
 
 /// A non-finite float, a non-ASCII code point and a lone surrogate take the forms Python's

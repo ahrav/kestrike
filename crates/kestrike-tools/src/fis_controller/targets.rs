@@ -1,5 +1,5 @@
 //! [`check_targets`] checks the contract's volumes against the profile and makes at most one
-//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, and a target other than the mapped volume, in that order.
+//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, a mappings record that `mapped_volume` refuses, and a target other than the mapped volume, in that order.
 //! It then checks each described volume in the reply's order.
 
 use std::cmp::Ordering;
@@ -113,8 +113,8 @@ fn refused(reason: Text) -> Target {
 /// # Errors
 ///
 /// A clock read can report a system error and a call a signal from the [`Record`].
-/// [`Failure::Refused`] for a call limit that passes the range of the call's timeout once the phase's
-/// and the run's deadlines cut it, with no call made.
+/// [`check_targets`] propagates the errors of [`call`](super::call) for the describe: the failure
+/// of [`Seam::command`] and timeout overflow when `starts` returns `true` and the call limit exceeds 2,147,483,647 ms.
 /// [`Failure::Unreadable`] identifies a failed member lookup: an absent key, a container that is not an object, or an array of eligible types read at a position outside it.
 /// [`Failure::Unreadable`] also reports eligible types that are not iterable and latency bounds that are not two numbers.
 pub fn check_targets(

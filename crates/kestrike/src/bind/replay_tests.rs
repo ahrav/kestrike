@@ -51,8 +51,9 @@ use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at,
+    host_at, status_quiet,
 };
+use super::kind::DeviceRequest;
 use super::mappings::Mappings;
 use super::replay_control::{self, Command, ROLLED_BACK, Report};
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -195,7 +196,7 @@ fn the_supervised_binder_child_runs_its_call() {
             let metadata = FakeMetadata::new();
             binder
                 .bind(&BindRequest {
-                    volume: requested.contains(&0).then_some(VOLUME),
+                    device: requested.contains(&0).then_some(DeviceRequest::ebs(VOLUME)),
                     eni: requested.contains(&1).then_some(EniRequest {
                         id: ENI,
                         peers: &PEERS,
@@ -343,7 +344,12 @@ impl Action {
 
 impl Replay {
     fn new() -> Self {
-        let fixture = Fixture::new(4096).unlisted();
+        Self::under(&std::env::temp_dir())
+    }
+
+    /// [`new`](Self::new) with the fixture tree under `base`.
+    fn under(base: &Path) -> Self {
+        let fixture = Fixture::under(base, 4096).unlisted();
         for owner in 0..2 {
             fs::create_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
         }
@@ -374,10 +380,11 @@ impl Replay {
             return Err(format!("binder {owner} still runs its last call"));
         }
         self.spawned += 1;
-        let socket = self.fixture.root.join(format!("socket-{}", self.spawned));
+        let socket = format!("socket-{}", self.spawned);
         let journal = self.fixture.root.join(format!("journal-{}", self.spawned));
         let io = |error: io::Error| error.to_string();
-        let listener = UnixListener::bind(&socket).map_err(io)?;
+        let tree = File::open(&self.fixture.root).map_err(io)?;
+        let listener = UnixListener::bind(replay_control::address(&tree, &socket)).map_err(io)?;
         listener.set_nonblocking(true).map_err(io)?;
         let request: Vec<String> = self.requests[owner].iter().map(usize::to_string).collect();
         let child = ExactChild::spawn(
@@ -387,7 +394,7 @@ impl Replay {
                 (OWNER, &owner.to_string()),
                 (MODE, mode),
                 (REQUEST, &request.join(",")),
-                (SOCKET, socket.to_str().unwrap()),
+                (SOCKET, &socket),
                 (JOURNAL, journal.to_str().unwrap()),
             ],
         )
@@ -951,20 +958,37 @@ fn committed_traces_replay() {
     replay_all(FIXTURES);
 }
 
+/// The supervisor binds each child's socket, and each child connects to
+/// it, in a fixture tree whose path alone is longer than a socket address
+/// holds: one component of 108 bytes passes the limit wherever the
+/// temporary directory lies.
+#[test]
+fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
+    let base = crate::scratch::own_dir(&std::env::temp_dir(), "bind-replay", 0o777);
+    let long = base.join("d".repeat(108));
+    fs::create_dir(&long).unwrap();
+    let mut replay = Replay::under(&long);
+    let actions = replay.run(LOCK_GAP_PREFIX).unwrap();
+    assert!(replay.spawned > 0 && actions > 0);
+    drop(replay);
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// Quint regenerates each trace; the committed fixture must equal it, so
 /// the replay of the committed fixtures replays the model's traces.
 #[test]
 #[ignore = "generated binder traces; the quint lane runs it with Quint on PATH"]
 fn generated_traces_replay() {
-    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o777);
+    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new("python3")
-        .arg(root.join("quint/binder_check.py"))
-        .args(["--quint", "quint"])
-        .arg("--output")
-        .arg(&out)
-        .status()
-        .unwrap();
+    let status = status_quiet(
+        std::process::Command::new("python3")
+            .arg(root.join("quint/binder_check.py"))
+            .args(["--quint", "quint"])
+            .arg("--output")
+            .arg(&out),
+    )
+    .unwrap();
     assert!(status.success(), "trace generation completed");
     let generated = FIXTURES.map(|(name, committed)| {
         let generated = fs::read_to_string(out.join(format!("{name}.itf.json"))).unwrap();
@@ -1105,7 +1129,7 @@ fn two_readable_records_of_a_device_on_vfio_fail_the_census() {
     let metadata = FakeMetadata::new();
     binder
         .bind(&BindRequest {
-            volume: Some(VOLUME),
+            device: Some(DeviceRequest::ebs(VOLUME)),
             eni: Some(EniRequest {
                 id: ENI,
                 peers: &PEERS,

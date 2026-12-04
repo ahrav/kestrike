@@ -6,7 +6,7 @@
 //! the store double, of the acknowledgment inside an unknown-reply window and of the release.
 
 use super::degraded::{FAULT_ROUNDS, GET_ROUNDS, LATENCY_ROUNDS, Mark, SETTLE_ROUNDS};
-use super::degraded_tests::{judged, unrun};
+use super::degraded_tests::{failed_at, judged, unrun};
 use super::faults::{Action, Close, OWNER_RECOVERY_ROUNDS, Window};
 use super::hosts;
 use super::oracles;
@@ -30,7 +30,7 @@ fn sent_by(sent: &[((u32, Key), Sent)], actor: u32) -> Vec<(Key, Sent)> {
 }
 
 /// The checks every serving cell shares: the window healed after [`FAULT_ROUNDS`]; every cell's tenure kept
-/// serving with no duty exit; inside the window each shard served at least one GET of an object it holds every two
+/// serving with no duty exit; inside the window each shard served at least one GET of an object it holds every four
 /// GET rounds and missed each GET of a held object; every other GET of the phase was served its exact bytes within
 /// [`SETTLE_ROUNDS`] rounds and every FILL published; each shard held two INVALIDATEs on one coverage page, the one
 /// with the higher key first, and the duties acknowledged both, in the order held, each after an acknowledged commit
@@ -1445,8 +1445,10 @@ fn a_duty_acknowledgment_answers_a_hold_by_its_key_its_interval_its_shard_and_it
     assert!(!held.answers((held.shard + 1, held.tenure), &own));
 }
 
-/// The first-owner-request witness counts a read or a write of the owner in its first recovery window: owner 0's
-/// first window holding only a stopped count on one key, with no read or write, reads `Unrun`.
+/// The first-owner-request witness counts a read or a write of the owner in its first recovery window: with owner
+/// 0's first window holding only a stopped count on one key, with no read or write, the witness is unreached. Such
+/// a row holds more stopped requests than requests, so the judgment fails the report by the uncounted rule ahead
+/// of the witness.
 #[test]
 fn a_first_owner_request_is_a_read_or_a_write_and_not_a_stopped_count_alone() {
     let outage = passing(&Config::serving_outage(1));
@@ -1465,8 +1467,11 @@ fn a_first_owner_request_is_a_read_or_a_write_and_not_a_stopped_count_alone() {
         }
         after.get_mut(&keys[0]).expect("a key of owner 0").stopped += 1;
     });
-    assert_eq!(judged(&stopped_only), None);
-    assert_eq!(unrun(&stopped_only), Some(hosts::FIRST_OWNER_REQUEST));
+    assert_eq!(judged(&stopped_only), Some(oracles::UNCOUNTED));
+    let witnesses = oracles::serving_witnesses(&stopped_only);
+    assert!(witnesses.contains(&(false, hosts::FIRST_OWNER_REQUEST)));
+    let unreached = witnesses.iter().filter(|(reached, _)| !reached);
+    assert_eq!(unreached.count(), 1, "{witnesses:?}");
 }
 
 /// The release judgment reads a mark at the top of its range as a refusal: a hold whose commit count at the hold is
@@ -1511,6 +1516,92 @@ fn the_paired_holds_stand_in_the_round_the_window_fired() {
     assert_eq!(judged(&later), Some(oracles::OWNER_UNJUDGED));
 }
 
+/// A hold's mark at the heal stands in the round its window healed, where the fleet takes it. Under an outage and
+/// under unknown replies, every heal mark moved to round 0, and every heal mark moved one round past its hold's
+/// acknowledgment, each with its counts kept, fail the release rule; and the unknown-reply report so altered reads
+/// the unknown-commit witness and the re-read witness unreached.
+#[test]
+fn a_heal_mark_of_another_round_than_the_heal_fails_the_release_rule_and_reaches_no_unknown_witness()
+ {
+    for (config, unknown) in [
+        (Config::serving_outage(1), false),
+        (Config::serving_unknown(1), true),
+    ] {
+        let live = passing(&config);
+        let healed = window(&live).healed().expect("a heal");
+        let marks = (live.degraded.serving.holds.iter()).map(|hold| hold.at_heal);
+        let rounds: Vec<_> = marks.map(|heal| heal.map(|heal| heal.round)).collect();
+        assert!(!rounds.is_empty() && rounds.iter().all(|round| *round == Some(healed)));
+        let first = edited(&live, &|r| {
+            for hold in &mut r.degraded.serving.holds {
+                hold.at_heal.as_mut().expect("a heal mark").round = 0;
+            }
+        });
+        let late = edited(&live, &|r| {
+            for hold in &mut r.degraded.serving.holds {
+                let acknowledged = hold.acknowledged.expect("an acknowledgment").round;
+                hold.at_heal.as_mut().expect("a heal mark").round = acknowledged + 1;
+            }
+        });
+        for (altered, case) in [(&first, "round 0"), (&late, "past the acknowledgment")] {
+            let released = judged(altered);
+            assert_eq!(released, Some(oracles::OWNER_UNRELEASED), "{case}");
+            if unknown {
+                let witnesses = oracles::serving_witnesses(altered);
+                assert!(
+                    witnesses.contains(&(false, hosts::UNKNOWN_COMMIT)),
+                    "{case}"
+                );
+                assert!(
+                    witnesses.contains(&(false, hosts::UNKNOWN_REREAD)),
+                    "{case}"
+                );
+            }
+        }
+        if unknown {
+            let witnesses = oracles::serving_witnesses(&live);
+            assert!(witnesses.contains(&(true, hosts::UNKNOWN_COMMIT)));
+            assert!(witnesses.contains(&(true, hosts::UNKNOWN_REREAD)));
+        }
+    }
+}
+
+/// The release bound is read at the top of the round range. Under an outage and under unknown replies, with every
+/// hold acknowledged at `u64::MAX`, the last round a report can hold, the release rule passes a window healed one
+/// round before and one healed one round less than [`RELEASE_PERIODS`](super::degraded::RELEASE_PERIODS) view
+/// periods before, with no sum past that round, and fails one healed exactly those periods before.
+#[test]
+fn the_release_rule_holds_at_the_last_rounds_a_report_can_hold() {
+    let bound = super::degraded::RELEASE_PERIODS * oracles::VIEW_ROUNDS;
+    for config in [Config::serving_outage(1), Config::serving_unknown(1)] {
+        let live = passing(&config);
+        let shards = live.shards.iter().map(|cell| cell.placement.shard.get());
+        let shards: BTreeSet<u32> = shards.collect();
+        let released = |before: u64| {
+            let healed = u64::MAX - before;
+            let top = edited(&live, &|r| {
+                let Close::Healed { round, .. } = &mut r.degraded.windows[0].close else {
+                    panic!("a healed window");
+                };
+                *round = healed;
+                for hold in &mut r.degraded.serving.holds {
+                    hold.at_heal.as_mut().expect("a heal mark").round = healed;
+                    hold.acknowledged.as_mut().expect("an acknowledgment").round = u64::MAX;
+                }
+            });
+            let failed = oracles::owner_release(window(&top), &top, &shards, "the last rounds");
+            failed.and_then(|verdict| verdict.rule())
+        };
+        assert_eq!(released(1), None, "{config:?}");
+        assert_eq!(released(bound - 1), None, "{config:?}");
+        assert_eq!(
+            released(bound),
+            Some(oracles::OWNER_UNRELEASED),
+            "{config:?}"
+        );
+    }
+}
+
 /// A GET that settled in a round before it went out has no timely settlement: a served GET of an object its shard
 /// serves, settled the round before it was sent, fails the missed rule.
 #[test]
@@ -1541,15 +1632,20 @@ fn an_unknown_commit_past_the_heals_commits_reads_the_unknown_commit_witness_unr
 }
 
 /// The latency witness sums the deferrals and the charged requests with checked arithmetic, since it runs before
-/// the judgment's count ceiling: a deferral of `u32::MAX` reads the witness `Unrun`, and an owner count of
-/// `u64::MAX` reads the run's count failure, each with no overflow.
+/// the judgment's count ceiling: a deferral of `u32::MAX` beside the other owners' turns, the log's sum of deferred
+/// turns at `u32::MAX`, reads the witness `Unrun`, where a saturating sum would equal the log's; an owner count of
+/// `u64::MAX` reads the run's count failure; and so does an owner count of half that, whose sum with the other
+/// owners' requests fits and whose product with the latency's rounds does not; each with no overflow.
 #[test]
 fn the_latency_witness_refuses_sums_past_their_range() {
     let latency = passing(&Config::serving_latency(1));
+    let turns = &latency.degraded.serving.deferrals;
+    assert!(turns.len() >= 2 && turns.values().all(|turns| *turns >= 1));
     let deferred = edited(&latency, &|r| {
         let deferrals = &mut r.degraded.serving.deferrals;
         let first = *deferrals.keys().next().expect("a deferral");
         deferrals.insert(first, u32::MAX);
+        r.degraded.serving.deferred = u32::MAX;
     });
     assert_eq!(unrun(&deferred), Some(hosts::LATENCY_ACK));
     let counted = edited(&latency, &|r| {
@@ -1563,6 +1659,25 @@ fn the_latency_witness_refuses_sums_past_their_range() {
         sent.reads = u64::MAX;
     });
     assert_eq!(hosts::expected(&counted).rule(), Some(oracles::UNCOUNTED));
+    // Half the range: the sum over the owners' rows fits, and its product with the latency's rounds does not.
+    let Action::Latency(rounds) = window(&latency).action else {
+        panic!("a latency window");
+    };
+    assert!(rounds >= 3, "{rounds} rounds a request");
+    let multiplied = edited(&latency, &|r| {
+        let Close::Healed { counts, .. } = &mut r.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let mut rows = counts.iter_mut();
+        let (_, sent) = rows
+            .find(|((of, _), _)| *of == duty_actor(0))
+            .expect("an owner row");
+        sent.reads = u64::MAX / 2;
+    });
+    assert_eq!(
+        hosts::expected(&multiplied).rule(),
+        Some(oracles::UNCOUNTED)
+    );
 }
 
 /// The outage witnesses read a count row without adding its counts and sum a shard's held-page rows with checked
@@ -1617,4 +1732,141 @@ fn a_held_object_miss_in_flight_reads_the_held_object_witness_unrun() {
     });
     assert_eq!(judged(&unsettled), None);
     assert_eq!(unrun(&unsettled), Some(hosts::HELD_MISSED));
+}
+
+/// A stopped request is one of its row's reads and writes, in the requests by round as in the window's counts. Two
+/// rounds' rows of one owner's volume-record reads, one logged with a stopped request more and the other with one
+/// fewer, sum to the window's count of the key, and the second then shows a read that passed the outage: the row
+/// with more stopped requests than reads fails the unjudged rule.
+#[test]
+fn a_round_s_row_with_more_stopped_requests_than_reads_and_writes_fails_the_unjudged_rule() {
+    let outage = passing(&Config::serving_outage(1));
+    let volume = Key::Volume(outage.shards[0].placement.volume);
+    let stopped = Sent {
+        reads: 1,
+        writes: 0,
+        stopped: 1,
+    };
+    let view = (duty_actor(0), volume, stopped);
+    let rows = outage.degraded.serving.sent.iter().enumerate();
+    let rows = rows.filter(|(_, row)| (row.actor, row.key, row.sent) == view);
+    let rows: Vec<usize> = rows.map(|(at, _)| at).collect();
+    assert!(rows.len() >= 2, "{rows:?}");
+    let masked = edited(&outage, &|r: &mut Report| {
+        let sent = &mut r.degraded.serving.sent;
+        sent[rows[0]].sent.stopped += 1;
+        sent[rows[1]].sent.stopped -= 1;
+    });
+    let (rule, place) = failed_at(&masked);
+    assert_eq!(rule, oracles::OWNER_UNJUDGED);
+    let reason = "more stopped requests than reads and writes";
+    assert!(place.ends_with(reason), "{place}");
+}
+
+/// The requests a shard's own duties passed inside the window reached the store, so the shard's passed count rose
+/// by at least as many. Under latency and under unknown replies, where the duties' reach passes their requests, a
+/// store count left at its count at the firing, and one that rose by one request fewer than its duties passed,
+/// fail the unjudged rule, and one that rose by exactly those requests passes the count checks. The sum is of the
+/// shard's own duty actor on the shard's own records: a host's passed read of the shard record is no part of it,
+/// and a duty's read of another shard's record is none either, and fails the fault bound.
+#[test]
+fn a_store_count_that_rose_by_less_than_its_shard_s_duties_passed_fails_the_unjudged_rule() {
+    let latency = passing(&Config::serving_latency(1));
+    let unknown = passing(&Config::serving_unknown(1));
+    // Shard 0's store count, with its counted and its passed requests risen by `by` from the firing to the close.
+    let risen = |report: &Report, by: u64| {
+        edited(report, &|r: &mut Report| {
+            let shard = r.shards[0].placement.shard.get();
+            let mut counts = r.degraded.serving.store.iter_mut();
+            let count = counts.find(|count| count.shard == shard);
+            let count = count.expect("the shard's store count");
+            count.closed = Some((count.fired.0 + by, count.fired.1 + by));
+        })
+    };
+    for report in [&latency, &unknown] {
+        let (rounds, during) = window(report).during().expect("a closed fault span");
+        let own = sent_by(&during, duty_actor(0));
+        let own: u64 = own.iter().map(|(_, sent)| sent.passed()).sum();
+        assert!(own >= 2, "the duties' reach passes their requests: {own}");
+        for by in [0, own - 1] {
+            let short = judged(&risen(report, by));
+            assert_eq!(short, Some(oracles::OWNER_UNJUDGED), "{by} of {own}");
+        }
+        let exact = risen(report, own);
+        assert_eq!(judged(&exact), None);
+        // One more passed read of shard 0's record by a host, in the window's counts at the heal and after it.
+        let record = Key::Shard(report.shards[0].placement.shard);
+        let hosted = edited(&exact, &|r: &mut Report| {
+            let Close::Healed { counts, after, .. } = &mut r.degraded.windows[0].close else {
+                panic!("a healed window");
+            };
+            for snapshot in [Some(counts), after.as_mut()].into_iter().flatten() {
+                snapshot.entry((0, record)).or_default().reads += 1;
+            }
+        });
+        assert_eq!(judged(&hosted), None);
+        // One more passed read of another shard's record by shard 0's duties.
+        let other = Key::Shard(report.shards[1].placement.shard);
+        let foreign = added(&exact, &[(rounds.start, other, 1, 0)]);
+        assert_eq!(judged(&foreign), Some(oracles::OWNER_BOUND));
+    }
+}
+
+/// Where no charge defers a turn, an owner views its records once in each whole view period of its fault span.
+/// The outage's span of [`FAULT_ROUNDS`] rounds holds thirteen whole view periods and a part of one more, and an
+/// owner with thirteen views passes its bound. Over a span one round shorter, which holds thirteen whole periods
+/// and no part of another, thirteen views pass and twelve fail; under a latency charge, which defers turns, the
+/// twelve pass.
+#[test]
+fn a_faulted_owner_views_its_records_in_each_whole_view_period_of_a_span_of_whole_periods() {
+    let outage = passing(&Config::serving_outage(1));
+    let (rounds, during) = window(&outage).during().expect("a closed fault span");
+    let whole = FAULT_ROUNDS / oracles::VIEW_ROUNDS;
+    assert_eq!(rounds.end - rounds.start, FAULT_ROUNDS);
+    assert_eq!((whole, FAULT_ROUNDS % oracles::VIEW_ROUNDS), (13, 1));
+    // Owner 0's requests of the span with `views` views: that many stopped reads of its volume record and of its
+    // shard record.
+    let viewed = |views: u64| {
+        let mut sent = during.clone();
+        let records = sent.iter_mut().filter(|((actor, key), _)| {
+            *actor == duty_actor(0) && matches!(key, Key::Volume(_) | Key::Shard(_))
+        });
+        let mut rows = 0;
+        for (_, sent) in records {
+            assert_eq!(sent.reads, sent.stopped, "{sent:?}");
+            (sent.reads, sent.stopped, rows) = (views, views, rows + 1);
+        }
+        assert_eq!(rows, 2, "a volume-record row and a shard-record row");
+        sent
+    };
+    let over = |rounds: &std::ops::Range<u64>, views: u64, undeferred: bool| {
+        let span = (rounds.clone(), viewed(views));
+        oracles::owner_span(&outage, duty_actor(0), &span, undeferred)
+    };
+    assert_eq!(over(&rounds, whole, true), None);
+    assert!(over(&rounds, whole - 1, true).is_some());
+    let short = rounds.start..rounds.end - 1;
+    assert_eq!(over(&short, whole, true), None);
+    assert!(over(&short, whole - 1, true).is_some());
+    assert_eq!(over(&short, whole - 1, false), None);
+}
+
+/// The latency witness sums the deferred turns of the duty actors the window charges. A turn logged under an actor
+/// that is no cell's duty actor, and counted in the log's deferred turns, leaves the sum equal and reads the
+/// witness unrun; one more turn of a charged owner, counted the same, keeps it.
+#[test]
+fn a_deferred_turn_under_an_actor_the_window_does_not_charge_reads_the_latency_witness_unrun() {
+    let latency = passing(&Config::serving_latency(1));
+    assert_eq!(hosts::expected(&latency), Verdict::Pass);
+    let stray = duty_actor(latency.shards.len());
+    let turn = |actor: u32| {
+        edited(&latency, &|r: &mut Report| {
+            *r.degraded.serving.deferrals.entry(actor).or_default() += 1;
+            r.degraded.serving.deferred += 1;
+        })
+    };
+    assert!(!latency.degraded.serving.deferrals.contains_key(&stray));
+    assert_eq!(judged(&turn(stray)), None);
+    assert_eq!(unrun(&turn(stray)), Some(hosts::LATENCY_ACK));
+    assert_eq!(hosts::expected(&turn(duty_actor(0))), Verdict::Pass);
 }

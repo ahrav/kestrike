@@ -1279,6 +1279,9 @@ impl Model for Records {
                 namespace: _,
                 ancestry: _,
                 standby,
+                reach: _,
+                label: _,
+                binding: _,
             } = record;
             canon.push(generation.get());
             canon.push(volume(*active));

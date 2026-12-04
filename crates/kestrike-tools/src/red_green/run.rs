@@ -5,8 +5,9 @@
 //! before it reads its arguments; the receipt's `scripts` digests those bytes, and each leg runs a fresh
 //! copy of them. Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
 //! default action, in the invoking directory except the overlay's checkout, which starts in the base
-//! worktree; the run changes no variable of its own process. The run ignores SIGXFSZ, so a write past
-//! the soft file size limit fails with `EFBIG` and reaches the run's refusals. The handlers of SIGINT,
+//! worktree; the run preserves its process environment. The run catches SIGXFSZ with a handler that
+//! does nothing, so a write past the soft file size limit fails with `EFBIG` and reaches the run's
+//! refusals, and `execve` resets the signal to its default action in each child. The handlers of SIGINT,
 //! SIGTERM and SIGHUP record into the facts' record whatever disposition the process inherited. Until
 //! the run directory stands, a recorded signal ends the run at the next check with 128 plus its number
 //! and no output, and a Git child that runs then is killed. Once the legs end, the three signals are
@@ -23,7 +24,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -64,7 +64,8 @@ const OPTIONS: &str = "options:
                         assertion message
   --carry CARRY [CARRY ...]
                         test files from the head
-  --base BASE           default: the merge base of the head with origin/main
+  --base BASE           default: the merge base of the head with the
+                        remote-tracking ref refs/remotes/origin/main
   --head HEAD
   --watchdog WATCHDOG   seconds per attempt (default 1500)
   --artifacts ARTIFACTS
@@ -78,6 +79,9 @@ pub const SOURCES: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
 
 /// The prefix of the run's temporary directory.
 pub const TEMP_PREFIX: &str = "kestrike-red-green-";
+
+/// The remote-tracking ref whose merge base with the head is the default base.
+const MAIN: &str = "refs/remotes/origin/main";
 
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
@@ -146,8 +150,8 @@ pub(super) fn warn(line: &Text) -> io::Result<()> {
     crate::stream::emit(io::stderr().as_fd(), &escaped(line))
 }
 
-/// `announce` writes `line` escaped as one line on a duplicate of standard output, so a write error such
-/// as `EBADF` on a descriptor opened read-only reaches the caller.
+/// `announce` writes `line` escaped as one line to standard output's own descriptor, so a write error
+/// such as `EBADF` on a descriptor opened read-only reaches the caller.
 fn announce(line: &Text) -> io::Result<()> {
     crate::stream::emit(io::stdout().as_fd(), &escaped(line))
 }
@@ -170,16 +174,12 @@ impl Done {
     }
 }
 
-/// The child restores the default SIGXFSZ action before `exec`.
 fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
     let mut command = git::command(env, "git");
     command.args(args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    // SAFETY: the hook runs in the forked child before `exec` and calls only
-    // `file_size_signal_default`, whose contract states that it calls only async-signal-safe functions.
-    unsafe { command.pre_exec(process::file_size_signal_default) };
     command
 }
 
@@ -453,6 +453,72 @@ impl Checks<'_> {
         Ok(found.text().strip())
     }
 
+    /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
+    /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
+    /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
+    /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
+    /// holds one that is unreadable, malformed or a symbolic ref to an absent ref. Any other exit
+    /// rejects the run with the first read's standard error.
+    ///
+    /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
+    /// in case alone.
+    ///
+    /// The reply must be a full object ID of the length of `head`, the full ID Git printed for the
+    /// head in this repository. Git reads an ID of the other hash's length as a name, which a tag or
+    /// a branch can carry.
+    fn main_id(&self, head: &str) -> Result<Text, Halt> {
+        let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
+        let found = self.git(&read)?;
+        if found.code != 0 {
+            let probe = ["show-ref", "--verify", "--quiet", "--", MAIN].map(OsStr::new);
+            return Err(Halt::Rejected(if self.git(&probe)?.code == 1 {
+                text!("Git reads no ref ", MAIN, " in this clone; name --base")
+            } else {
+                text!("git ", words(&read), ": ", found.error())
+            }));
+        }
+        found
+            .stdout
+            .strip_suffix(b"\n")
+            .and_then(|id| std::str::from_utf8(id).ok())
+            .filter(|id| git::is_object_id(id) && id.len() == head.len())
+            .map(Text::from)
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
+    }
+
+    /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
+    /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
+    /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
+    /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
+    /// validate the ref's object ID.
+    fn main_base(&self, head: &Text) -> Result<Text, Halt> {
+        let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
+            return Err(Halt::Rejected(Text::from(
+                "git rev-parse --verify printed no object ID for the head",
+            )));
+        };
+        let main = self.main_id(id)?;
+        let found = self.git(&[OsStr::new("merge-base"), &os(&main), &os(head)])?;
+        match found.code {
+            0 => Ok(found.text().strip()),
+            1 => Err(Halt::Rejected(text!(
+                "the head ",
+                short(head),
+                " has no merge base with ",
+                MAIN,
+                "; name --base"
+            ))),
+            _ => Err(Halt::Rejected(text!(
+                "git merge-base ",
+                short(&main),
+                " ",
+                short(head),
+                ": ",
+                found.error()
+            ))),
+        }
+    }
+
     fn shared(&self, found: Vec<PathBuf>, then: &str) -> Result<(), Halt> {
         if found.is_empty() {
             return Ok(());
@@ -516,21 +582,7 @@ impl Checks<'_> {
         let head = self.commit(&options.head)?;
         let base = match &options.base {
             Some(base) => base.clone(),
-            None => {
-                let found = self.git(&[
-                    OsStr::new("merge-base"),
-                    OsStr::new("origin/main"),
-                    &os(&head),
-                ])?;
-                if found.code != 0 {
-                    return Err(Halt::Rejected(text!(
-                        "the head ",
-                        short(&head),
-                        " has no merge base with origin/main; name --base"
-                    )));
-                }
-                found.text().strip()
-            }
+            None => self.main_base(&head)?,
         };
         let base = self.commit(&base)?;
         let ancestor = self.git(&[
@@ -755,11 +807,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// no thread of its own then.
 ///
 /// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
-/// `Facts::spawn` requires the run to be the runner's only waiter. SIGXFSZ stays ignored after every
-/// return, help and argument errors included.
+/// `Facts::spawn` requires the run to be the runner's only waiter. Once installed, the SIGXFSZ handler
+/// stays for the life of the process, through help and argument errors too.
 pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
-    if let Err(error) = process::ignore_file_size_signal() {
-        return failed(&text!("SIGXFSZ cannot be ignored: ", error.to_string()));
+    if let Err(error) = crate::stream::catch_file_size_signal() {
+        return failed(&text!("SIGXFSZ cannot be caught: ", error.to_string()));
     }
     let sources = match read_sources(top) {
         Ok(sources) => sources,

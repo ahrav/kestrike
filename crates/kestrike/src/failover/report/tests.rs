@@ -27,7 +27,9 @@ fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
 }
 
-fn known(used: u64, limit: u64) -> Gauge {
+/// `used` of `limit` as a `Gauge::Known` built from its fields alone, so an expected gauge stated with it holds the
+/// stated counts whatever `Gauge::known` returns for the pair. Panics when `limit` is 0.
+pub(crate) fn known(used: u64, limit: u64) -> Gauge {
     Gauge::Known {
         used,
         limit: NonZeroU64::new(limit).unwrap(),
@@ -2059,7 +2061,15 @@ mod field_by_field {
         let flags = Some(r.u8()?)
             .filter(|flags| flags >> 3 == 0 && (serving.is_some() || *flags == 0))
             .ok_or(ReportError::Flag)?;
-        let (withdrawal, refusal) = (optional(r, WITHDRAWALS)?, optional(r, REFUSALS)?);
+        let withdrawal = optional(r, WITHDRAWALS)?;
+        let withdrawn = matches!(
+            serving,
+            Some(serving::State::Withdrawn | serving::State::Closed)
+        );
+        if withdrawal == Some(Withdrawal::Unverified) && !(withdrawn && flags & 4 == 0) {
+            return Err(ReportError::Field);
+        }
+        let refusal = optional(r, REFUSALS)?;
         let (enumeration, watermark) = (r.pick(ENUMERATIONS)?, r.pick(WATERMARKS)?);
         let (report_age_us, own_records) = (take_u64(r)?, flagged(r.u8()?, r.u32()?)?);
         let (checkpoint, checkpoint_age_us) = (r.checkpoint()?, take_u64(r)?);
@@ -2553,8 +2563,16 @@ fn mac_and_bounds() {
     let checked = LABELS.iter().chain(&[
         0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 270, 343, 351, 412, 508,
     ]);
+    // The four values every byte takes hold neither the flip bit nor the `unverified` withdrawal code, so two more
+    // edits write them: each kind then pairs the label with every serving, flag and refusal byte, and the withdrawn
+    // kind pairs it with the flip bit.
+    let unverified = WITHDRAWALS
+        .iter()
+        .position(|&label| label == Withdrawal::Unverified)
+        .expect("a listed label");
     let edits: Vec<(usize, u8)> = checked
         .flat_map(|&at| [0, 1, 2, u8::MAX].map(|value| (ENTRY + at, value)))
+        .chain([(ENTRY + 37, 4), (ENTRY + 38, unverified as u8 + 1)])
         .collect();
     for (kind, entry) in kinds.iter().enumerate() {
         let body = sealed(1, &state, &[*entry]);
@@ -2705,7 +2723,7 @@ fn report_grants_no_authority() {
                 abandoned: Some(0),
             },
             quarantine: Gauge::known(0, 3),
-            suffix_due: Some(crate::storage::checkpoint::SuffixDue::default()),
+            publication_due: Some(false),
             roll_due: Some(false),
             roll_active: Some(false),
         };
@@ -3246,8 +3264,9 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 }
 
 /// CLOSED-LABELS: a lapsed deferral's withdrawal reads `unverified` with no flip request, under the serving state
-/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request, or beside another serving state,
-/// refuses at `VolumeEntry::encode`, at the decoder and at `Writer::seal` with `Field`.
+/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request under either of those states, or
+/// beside each other serving state, an absent one included, refuses at `VolumeEntry::encode`, at the decoder and at
+/// `Writer::seal` with `Field`.
 #[test]
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
@@ -3263,16 +3282,32 @@ fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
         let bytes = entry.encode().unwrap();
         assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
     }
-    let flipped = VolumeEntry {
-        serving: Some(serving::State::Withdrawn),
+    let flipped = [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
+        serving: Some(serving),
         flip: true,
         ..unverified
-    };
-    let serving = VolumeEntry {
-        serving: Some(serving::State::Serving),
+    });
+    let elsewhere = [
+        None,
+        Some(serving::State::PreBoundary),
+        Some(serving::State::Recovering),
+        Some(serving::State::Serving),
+    ]
+    .map(|serving| VolumeEntry {
+        serving,
         ..unverified
-    };
-    for invalid in [flipped, serving] {
+    });
+    for invalid in flipped.into_iter().chain(elsewhere) {
+        // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
+        let labelled = VolumeEntry {
+            withdrawal: Some(Withdrawal::Unheld),
+            ..invalid
+        };
+        assert_eq!(
+            labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(Ok(labelled)),
+            "{labelled:?}"
+        );
         assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
         assert_eq!(
             VolumeEntry::decode(&entry_bytes(&invalid)),
@@ -4012,6 +4047,7 @@ pub(crate) fn authority(
             ActivatedEpoch::new(epoch).unwrap(),
         ),
         report_age_us: None,
+        basis: Some(crate::storage::Basis::Report),
         freshness_age_us: None,
         withdrawal,
         flip: None,
@@ -4622,5 +4658,150 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
             Ok(other_recovery),
             "{name} under store class unavailable"
         );
+    }
+}
+
+/// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase
+/// and exit label held, metadata unloadable with the load's refusal, a served count of zero, the retention account
+/// when the load's stage recorded one, and a recovery part other than the unknown-bump hold, with every other field
+/// absent or unavailable. The codec carries it, with and without an account. Each departure from the shape fails the
+/// predicate, and the held restart's diagnostic entry is none.
+#[test]
+fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let held = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    assert!(held.held_load() && !held.held_restart());
+    assert_eq!(
+        held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(held)
+    );
+    let account = Retention {
+        first_damage: None,
+        installed: 0,
+        omitted: 0,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 1,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 1,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let accounted = VolumeEntry {
+        retention: Some(account),
+        ..held
+    };
+    assert!(accounted.held_load());
+    assert_eq!(
+        accounted
+            .encode()
+            .and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(accounted)
+    );
+    let restart = crate::host::agent::tests::held_final(&wrote, run)
+        .entry
+        .expect("the held restart's entry");
+    assert!(!restart.held_load(), "the held restart's diagnostic entry");
+    let unactivated = ActivatedEpoch::new(0).unwrap();
+    let departures = [
+        (
+            "no refusal",
+            VolumeEntry {
+                load_refusal: None,
+                ..held
+            },
+        ),
+        (
+            "a served count above zero",
+            VolumeEntry {
+                served: Some(1),
+                ..held
+            },
+        ),
+        (
+            "no served count",
+            VolumeEntry {
+                served: None,
+                ..held
+            },
+        ),
+        (
+            "another metadata outcome",
+            VolumeEntry {
+                metadata: Some(Metadata::Open),
+                ..held
+            },
+        ),
+        (
+            "no metadata outcome",
+            VolumeEntry {
+                metadata: None,
+                ..held
+            },
+        ),
+        (
+            "another role",
+            VolumeEntry {
+                role: Some(RecordedRole::Standby),
+                ..held
+            },
+        ),
+        (
+            "another phase",
+            VolumeEntry {
+                phase: Some(Phase::Parked),
+                ..held
+            },
+        ),
+        (
+            "no exit label",
+            VolumeEntry {
+                ended: None,
+                ..held
+            },
+        ),
+        (
+            "no tenure",
+            VolumeEntry {
+                tenure: None,
+                ..held
+            },
+        ),
+        (
+            "a tenure no session activated",
+            VolumeEntry {
+                tenure: Some((wrote.generation, unactivated)),
+                ..held
+            },
+        ),
+        (
+            "the unknown-bump hold",
+            VolumeEntry {
+                recovery: restart.recovery,
+                ..held
+            },
+        ),
+        (
+            "a serving state",
+            VolumeEntry {
+                serving: Some(crate::failover::serving::State::Recovering),
+                ..held
+            },
+        ),
+        (
+            "a read-defect count",
+            VolumeEntry {
+                read_defects: Some(0),
+                ..held
+            },
+        ),
+    ];
+    for (name, departed) in departures {
+        assert!(!departed.held_load(), "{name}");
     }
 }

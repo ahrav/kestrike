@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 
 use crate::restart::{expect_child, started_again, unclaimed};
 
-/// The variable that tells the child it runs a row's reads.
+/// The child uses the environment variable named by `ROLE` to locate and remove the row's start token.
 const ROLE: &str = "KESTRIKE_PRE_PUSH_ROW";
 const PASSED: &str = "the row's child passed: ";
 
@@ -64,8 +64,7 @@ impl Repository {
 
     /// `made` is [`Repository::new`] with `options` added to `git init`.
     fn made(name: &str, options: &[&str]) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        super::push::directory(root, 0o755);
+        let root = crate::scratch_support::scratch_root();
         let temp = (0..1000)
             .map(|at| {
                 root.join(format!(
@@ -97,7 +96,7 @@ impl Repository {
             env.push((OsString::from(key), value));
         }
         let repository = Self { temp, top, env };
-        repository.git(&[&["init", "-q", "-b", "main"], options].concat());
+        repository.git(&[&["init", "-q", "-b", "main", "--template="], options].concat());
         repository
     }
 

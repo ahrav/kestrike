@@ -74,8 +74,8 @@ pub(crate) struct SimStore {
     pub(crate) drained: Vec<Outcome>,
     pub(crate) replied: BTreeMap<Key, usize>,
     /// For each key, the commit positions, counted from one, of the versions whose write returned an acknowledged
-    /// commit to its caller, in commit order. A commit whose reply was unknown, a held write a later request applied
-    /// and a write acknowledged with no commit hold no position.
+    /// commit to its caller, in commit order. A commit whose reply was unknown, a held write a later request applied,
+    /// a parked write [`SimStore::release`] applied and a write acknowledged with no commit hold no position.
     acknowledged: BTreeMap<Key, Vec<usize>>,
     /// The source generation of every committed shard-record write that changed the generation, in commit order:
     /// the generation of the value at the write's expected version, or of the value it replaced when that version
@@ -141,6 +141,15 @@ impl SimStore {
     /// The parked writes, in the order [`SimStore::release`] applies them.
     pub(crate) fn parked(&self) -> &VecDeque<(Key, Write)> {
         &self.parked
+    }
+
+    /// The writes of `key` the store has yet to apply: the held ones, which the next request that holds nothing
+    /// applies, and then the parked ones.
+    pub(crate) fn deferred(&self, key: &Key) -> impl Iterator<Item = &Write> {
+        let waiting = self.held.iter().chain(&self.parked);
+        waiting
+            .filter(move |(of, _)| of == key)
+            .map(|(_, write)| write)
     }
 
     /// The commit positions of `key`, counted from one, whose write returned an acknowledged commit to its caller.

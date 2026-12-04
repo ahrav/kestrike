@@ -132,6 +132,7 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "an_include_no_module_file_declares_is_refused",
             "a_crate_root_or_another_directory_declares_an_include",
             "a_production_file_a_source_named_dot_rs_includes_and_files_lacks_is_refused",
+            "a_module_file_that_is_no_rust_is_refused_once",
         ],
     ),
     (
@@ -177,6 +178,8 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_binding_of_another_operation_in_the_same_file_is_refused",
             "a_nested_site_after_a_normalized_lookalike_is_refused",
             "an_empty_scope_header_resolves_to_no_body",
+            "a_site_in_another_item_with_the_same_body_text_is_refused",
+            "a_site_directly_behind_its_scoped_body_is_refused",
         ],
     ),
     ("revision", &["a_decided_row_without_a_revision_is_refused"]),

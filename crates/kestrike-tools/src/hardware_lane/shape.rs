@@ -18,7 +18,7 @@ use crate::text::Text;
 const STRING: &str = "a string";
 
 /// The kind of `value`, with its article, as a fault's statement names it.
-fn kind(value: &Value) -> &'static str {
+pub(super) fn kind(value: &Value) -> &'static str {
     match value {
         Value::Object(_) => "an object",
         Value::Array(_) => "an array",

@@ -16,10 +16,18 @@
 //!   takeover or a restart ages out before it counts.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
+//! - ENROLLING-PAST: a shard counts in [`ZonePart::enrolling_past`] while it reads `enrolling` with its exposure
+//!   clock open and the builder has read it so, on every tick that read the shard, for strictly longer than the zone
+//!   loop's `attach_stuck_us`, which the tick's [`Clock`] carries. The time counts from the first tick of that
+//!   unbroken run, so an enrollment that starts late in a long exposure counts from its own start. A tick that reads
+//!   the shard under another standby state, or enrolling beside a named standby whose pair is enrolled (a closed
+//!   exposure clock), ends the run. The count holds shards the tick read: a tick that could not read the shard
+//!   keeps its run for the next tick that reads it.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
-//!   served shard, served and past its target), and per stale host and shard the loop time it was first observed
-//!   stale, and drops every entry the tick left out but those of a shard the tick could not read. An exception row's
-//!   age and the stale age count from those times.
+//!   served shard, served and past its target), per stale host and shard the loop time it was first observed
+//!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but
+//!   those of a shard the tick could not read. An exception row's age, the stale age and the age of an enrollment
+//!   count from those times. The builder of the next tick is their one reader.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +40,7 @@ use super::part::{
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
 use crate::failover::loss::Phase as ReceiptPhase;
-use crate::failover::records::{ATTEMPTS_MAX, EventKind, Host, ShardRecord, VolumeRecord};
+use crate::failover::records::{ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::report::{
     Hold, HostReport, MAX_LEN as MAX_REPORT, Members, Metadata, Phase, ReportError, VolumeEntry,
 };
@@ -63,6 +71,9 @@ pub struct Memory {
     /// Per stale host and shard, the lower tenure its fresh report claims serving at and the loop time the claim was
     /// first observed stale.
     stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
+    /// Per shard the last tick read `enrolling` with its exposure clock open, or could not read while it held such a
+    /// run, the loop time the builder first read it so in that unbroken run (ENROLLING-PAST).
+    enrolling: BTreeMap<Shard, u64>,
 }
 
 impl Memory {
@@ -102,11 +113,13 @@ impl Memory {
 /// The domain of a refused report's digest.
 const REFUSED_DIGEST: &[u8] = b"ebs-refused-report";
 
-/// The loop's clock on the tick: the loop time and the zone's fresh window.
+/// The loop's clock on the tick: the loop time, the zone's fresh window and the zone loop's `attach_stuck_us`, the
+/// time past which an unbroken enrollment counts in [`ZonePart::enrolling_past`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Clock {
     pub now_us: u64,
     pub fresh_us: u64,
+    pub stuck_us: u64,
 }
 
 /// One host of the zone as the builder reads it: its verdict and, when its last report advance is within the fresh
@@ -131,6 +144,8 @@ pub struct Builder<'a> {
     stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
     /// [`Builder::carry_stale`] retains stale claims in the memory and leaves the part's stale count unchanged.
     unread_stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
+    /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began.
+    enrolling: BTreeMap<Shard, u64>,
     rows: Vec<ExceptionRow>,
     attempts: Option<u64>,
     generation: Option<u64>,
@@ -162,7 +177,8 @@ fn entry_class(entry: &VolumeEntry) -> Class {
     }
 }
 
-/// The standby state of `status`, first match: `Unneeded` for a record at `E = 0` or an `Initial` shard; `Unknown`
+/// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or
+/// `Attached` reach or an `Initial` shard; `Unknown`
 /// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
 /// in phase `Unreserved` whose reservation the tick's plan admitted (`reserved`); `Unknown` for a named standby
 /// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict and the plan's
@@ -176,7 +192,9 @@ fn standby(
     reserved: bool,
     verdict: impl Fn(Host) -> HostEvidence,
 ) -> Standby {
-    if records.is_some_and(|held| held.record.attempts == 0) {
+    let takes_none =
+        |held: &ShardRecords| held.record.attempts == 0 || held.record.reach != Reach::Shared;
+    if records.is_some_and(takes_none) {
         return Standby::Unneeded;
     }
     let unjudged = records.is_some_and(|held| {
@@ -262,6 +280,7 @@ impl<'a> Builder<'a> {
             held: BTreeMap::new(),
             stale: BTreeMap::new(),
             unread_stale: BTreeMap::new(),
+            enrolling: BTreeMap::new(),
             rows: Vec::new(),
             attempts: None,
             generation: None,
@@ -342,6 +361,8 @@ impl<'a> Builder<'a> {
             count_one(&mut self.part.blockers[blocker.position()]);
         }
         let unread = matches!(status.state, ShardState::Unobserved(_));
+        let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
+        self.enrollment(status.shard, exposed, unread);
         let excepted = ExceptionRow::admits(class, standby);
         let since = self.first_observed(status.shard, class, excepted, unread);
         if unread {
@@ -389,6 +410,22 @@ impl<'a> Builder<'a> {
         self.attempts = self.attempts.max(Some(u64::from(record.attempts)));
         self.generation = self.generation.max(Some(record.generation.get()));
         self.stale(record);
+    }
+
+    /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
+    /// time its run began, or starts a run now, and counts once the run is older than the stuck bound. A shard the
+    /// tick could not read (`unread`) keeps its run for a later tick; any other reading ends the run.
+    fn enrollment(&mut self, shard: Shard, exposed: bool, unread: bool) {
+        let now_us = self.clock.now_us;
+        let run = self.memory.enrolling.get(&shard).copied();
+        let kept = run.filter(|_| exposed || unread);
+        let Some(since) = kept.or(exposed.then_some(now_us)) else {
+            return;
+        };
+        self.enrolling.insert(shard, since);
+        if exposed && now_us.saturating_sub(since) > self.clock.stuck_us {
+            count_one(&mut self.part.enrolling_past);
+        }
     }
 
     /// The loop time `shard` was first observed in `class`, recorded for the next tick when the shard takes an
@@ -542,6 +579,7 @@ impl<'a> Builder<'a> {
         self.memory.since = self.since;
         self.memory.held = self.held;
         self.memory.stale = self.stale;
+        self.memory.enrolling = self.enrolling;
         part
     }
 }

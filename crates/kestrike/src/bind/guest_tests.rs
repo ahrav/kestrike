@@ -29,8 +29,10 @@ use std::time::Duration;
 use super::binder::{
     BindError, BindRequest, Binder, VfioPosture, mappings_path, prepare_state_dir,
 };
+use super::fixture::status_quiet;
 use super::host::{Host, SysfsKernel, device_number};
 use super::identity::{ControllerIdentity, IdentityError};
+use super::kind::DeviceRequest;
 use super::wc::WcManifest;
 
 fn input(name: &str) -> String {
@@ -61,7 +63,7 @@ fn repartition(namespace: &str, table: &[u8; 512], present: bool) {
     drop(disk);
     // A guest that runs udev settles its probes of the new partitions, which
     // open them, before the case's use checks; a guest without it has none.
-    let _ = std::process::Command::new("udevadm").arg("settle").status();
+    let _ = status_quiet(std::process::Command::new("udevadm").arg("settle"));
     let entry = Path::new("/sys/class/block").join(format!("{namespace}p1"));
     for _ in 0..50 {
         if entry.exists() == present {
@@ -132,7 +134,7 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
     let wc = WcManifest::read(Path::new(&input("KESTRIKE_GUEST_WC_MANIFEST"))).unwrap();
 
     let request = BindRequest {
-        volume: Some(&volume),
+        device: Some(DeviceRequest::ebs(&volume)),
         eni: None,
         posture: VfioPosture {
             allow_no_iommu: false,
@@ -148,13 +150,13 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
     assert!(
         matches!(
             default.bind(&request),
-            Err(BindError::Identity(IdentityError::NotEbs))
+            Err(BindError::Identity(IdentityError::KindModel { .. }))
         ),
         "the EBS identity refuses the guest's controller"
     );
     report("default refused");
     let host = Host::system().expecting(controller);
-    let resolved = host.resolve(&volume).unwrap();
+    let resolved = host.resolve(&DeviceRequest::ebs(&volume)).unwrap();
     let bdf = resolved.bdf.clone();
     assert_eq!(host.driver(&bdf).as_deref(), Some("nvme"));
     let group = std::fs::read_link(host.pci(&bdf).join("iommu_group")).unwrap();

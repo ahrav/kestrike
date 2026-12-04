@@ -1,11 +1,13 @@
-//! The module flags path entries by ownership and write-permission bits, and opens a regular file once
-//! for its check and its read.
+//! The module flags path entries by ownership and write-permission bits, opens a regular file once
+//! for its check and its read, and asks the kernel whether this process may execute a path.
 //!
 //! Ownership checks use the process's real user id, called this user below. A path's lineage is the path
 //! and then each lexical parent, as Python's `pathlib` gives them: repeated slashes and `.` components drop,
 //! `..` stays, exactly two leading slashes stay `//` while three or more become `/`, and a relative path ends
 //! at `.`.
 
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder};
@@ -34,6 +36,41 @@ const MAX_LINKS: usize = 40;
 pub(crate) fn real_uid() -> u32 {
     // SAFETY: `getuid` takes no argument, touches no memory of the caller and always succeeds.
     unsafe { libc::getuid() }
+}
+
+/// `execute_access` asks the kernel whether this process may execute the file at `path` by its
+/// effective user and groups, the credentials the kernel checks at exec. `execute_access` calls
+/// `faccessat2` directly. A kernel or sandbox that blocks or lacks the syscall answers `ENOSYS` or
+/// `EPERM`, leaving the file's execute access undetermined.
+///
+/// # Errors
+///
+/// `execute_access` returns the system's error for a denied or failed probe, and an error of kind
+/// `InvalidInput` without a system code for a `path` that holds a NUL byte.
+#[cfg(target_os = "linux")]
+pub(crate) fn execute_access(path: &Path) -> io::Result<()> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    type Word = libc::c_long;
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `name`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. The arguments are long words for musl's `syscall`; the zero fifth and sixth words are
+    // unused by the kernel's `faccessat2`.
+    let answered = unsafe {
+        libc::syscall(
+            libc::SYS_faccessat2,
+            Word::from(libc::AT_FDCWD),
+            name.as_ptr() as usize as Word,
+            Word::from(libc::X_OK),
+            Word::from(libc::AT_EACCESS),
+            0 as Word,
+            0 as Word,
+        )
+    };
+    if answered == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn path_of(bytes: &[u8]) -> PathBuf {

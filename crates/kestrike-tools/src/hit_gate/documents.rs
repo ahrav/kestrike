@@ -61,6 +61,32 @@ fn read_document_with(path: &Path, form: Form, load: Load<'_>) -> Result<(Value,
 pub struct ObligationIds(Vec<Value>);
 
 impl ObligationIds {
+    /// `of` keeps the first id of each [`python::same`] equivalence class of `ids`, in the order of
+    /// `ids`.
+    ///
+    /// # Errors
+    ///
+    /// `of` returns a [`Refusal::fault`] naming the zero-based position of the first array or object
+    /// in `ids`.
+    pub fn of(ids: &[Value]) -> Result<Self, Refusal> {
+        let mut set = Self(Vec::new());
+        for (at, id) in ids.iter().enumerate() {
+            if matches!(id, Value::Array(_) | Value::Object(_)) {
+                return Err(Refusal::fault(text!(
+                    "obligation id ",
+                    at,
+                    " is of type ",
+                    type_name(id),
+                    ", which is no set member"
+                )));
+            }
+            if !set.holds(id) {
+                set.0.push(id.clone());
+            }
+        }
+        Ok(set)
+    }
+
     /// `contains` is whether `value` is a member.
     ///
     /// # Errors

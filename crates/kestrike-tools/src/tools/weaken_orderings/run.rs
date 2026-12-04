@@ -13,10 +13,12 @@ use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
-use super::runner::{Checked, Failure, Runner, Runs, json_path, os_of, replayed, text_of};
+use super::runner::{
+    Checked, Failure, Runner, Runs, Source, json_path, os_of, recorded, replaying, text_of,
+};
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::orderings::check::{CATALOG, check, row_entries};
+use crate::orderings::check::{CATALOG, Models, check_models, row_entries};
 use crate::orderings::sites::EXTERNAL;
 use crate::ownership::status;
 use crate::plants::{Gate, UNANNOUNCED};
@@ -25,7 +27,7 @@ use crate::process::{
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
-use crate::text::text;
+use crate::text::{newlines, text};
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
 /// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
@@ -532,13 +534,16 @@ struct Selection {
 ///
 /// # Errors
 ///
-/// A refusal of exit 2 for a `--row` that names no row or a planted file whose bytes a text restore
-/// cannot reproduce. `selection` requires `catalog` to be an object with a `rows` array of objects.
-/// It returns a failure on a schema mismatch or a scoped-file read error.
+/// A refusal of exit 2 for a `--row` that names no row, for scoped files whose bytes in the copy
+/// differ from the bytes `checked` holds, named in code point order, or for a planted file whose bytes
+/// a text restore cannot reproduce. `selection` requires `catalog` to be an object with a `rows` array
+/// of objects. It returns a failure on a schema mismatch, a scoped file `checked` holds no read or a
+/// failed read for, or a scoped file of the copy that cannot be read.
 fn selection(
     runner: &Runner<'_>,
     catalog: &Value,
     selected: &[Text],
+    checked: &Checked,
 ) -> Result<(Selection, Scoped), Halt> {
     let catalog = object_of(catalog)?;
     let all: Vec<Object> = match catalog.get("rows") {
@@ -586,13 +591,34 @@ fn selection(
         originals: BTreeMap::new(),
         digests: BTreeMap::new(),
     };
+    let mut inexact = BTreeSet::new();
     for name in &files {
-        let text = runner.read(&name.to_string()).map_err(Halt::failed)?;
-        scoped.originals.insert(name.clone(), text);
+        let source = recorded(checked, &name.to_string()).map_err(Halt::failed)?;
+        scoped
+            .originals
+            .insert(name.clone(), newlines(source.text.clone()));
+        scoped.digests.insert(name.clone(), source.digest.clone());
+        if !source.exact {
+            inexact.insert(name.clone());
+        }
     }
+    let mut changed = Vec::new();
     for name in &files {
-        let digest = sha256(&scoped.path(name)?).map_err(Halt::failed)?;
-        scoped.digests.insert(name.clone(), digest);
+        let held = sha256(&scoped.path(name)?).map_err(Halt::failed)?;
+        if scoped.digests.get(name) != Some(&held) {
+            changed.push(name.clone());
+        }
+    }
+    if !changed.is_empty() {
+        changed.sort();
+        return Err(Halt::stop(
+            2,
+            text!(
+                "the scoped files ",
+                texts(&changed),
+                " differ from the bytes the copy's check read"
+            ),
+        ));
     }
     let mut planted = BTreeSet::new();
     let mut baseline = BTreeSet::new();
@@ -610,13 +636,7 @@ fn selection(
             }
         }
     }
-    let mut unfaithful = Vec::new();
-    for name in &planted {
-        let bytes = fs::read(scoped.path(name)?).map_err(Halt::failed)?;
-        if scoped.originals.get(name).map(String::as_bytes) != Some(bytes.as_slice()) {
-            unfaithful.push(name.clone());
-        }
-    }
+    let unfaithful: Vec<Text> = planted.intersection(&inexact).cloned().collect();
     if !unfaithful.is_empty() {
         return Err(Halt::stop(
             2,
@@ -636,32 +656,32 @@ fn selection(
 }
 
 struct Recorded<'r> {
-    read: &'r dyn Fn(&str) -> io::Result<String>,
+    read: &'r dyn Fn(&str) -> io::Result<Source>,
     seen: std::cell::RefCell<Checked>,
 }
 
 impl Recorded<'_> {
-    /// `read` gives the result of the one backing read of `path`, made at its first request, as
-    /// [`replayed`] gives it at that request and at each later one.
+    /// `read` makes one backing read of `path`, at the first request for the path, and returns the
+    /// text or the failure [`recorded`] gives for the path at every request.
     fn read(&self, path: &str) -> io::Result<String> {
         let mut seen = self.seen.borrow_mut();
-        let result = seen
-            .entry(path.to_owned())
-            .or_insert_with(|| (self.read)(path).map_err(Failure::of));
-        replayed(result)
+        if !seen.contains_key(path) {
+            seen.insert(path.to_owned(), (self.read)(path).map_err(Failure::of));
+        }
+        recorded(&seen, path).map(|source| source.text.clone())
     }
 }
 
 fn checked_catalog(
-    read: &dyn Fn(&str) -> io::Result<String>,
+    read: &dyn Fn(&str) -> io::Result<Source>,
     copy: &Path,
-) -> Result<(Value, Checked), Halt> {
-    let recorded = Recorded {
+) -> Result<(Value, Checked, Models), Halt> {
+    let reads = Recorded {
         read,
         seen: std::cell::RefCell::new(Checked::new()),
     };
-    let (checked, code) = check(
-        &|path| recorded.read(path),
+    let (checked, code, models) = check_models(
+        &|path| reads.read(path),
         copy,
         copy,
         EXTERNAL,
@@ -680,13 +700,25 @@ fn checked_catalog(
             text!("check refuses the copy's catalog: ", str_of(&shown)),
         ));
     }
-    let seen = recorded.seen.into_inner();
-    let source = seen
-        .get(CATALOG)
-        .and_then(|result| result.clone().ok())
-        .ok_or_else(|| Halt::failed("the check read no catalog"))?;
-    let catalog = json::parse(&source).map_err(Halt::failed)?;
-    Ok((catalog, seen))
+    let seen = reads.seen.into_inner();
+    let source = match seen.get(CATALOG) {
+        Some(Ok(source)) => &source.text,
+        _ => return Err(Halt::failed("the check read no catalog")),
+    };
+    let catalog = json::parse(source).map_err(Halt::failed)?;
+    Ok((catalog, seen, models))
+}
+
+fn selected_from(
+    runner: &mut Runner<'_>,
+    checked: &(Value, Checked, Models),
+    selected: &[Text],
+) -> Result<(Selection, Scoped), Halt> {
+    let (catalog, reads, models) = checked;
+    runner.remember_models(catalog, models)?;
+    runner.launch.interrupt.check()?;
+    runner.prepare(&replaying(reads))?;
+    selection(runner, catalog, selected, reads)
 }
 
 /// `run` runs the baseline, then each selected row's plant, and returns the report and the exit code:
@@ -713,12 +745,10 @@ fn run(
     );
     let _ = err.flush();
     launch.interrupt.check()?;
-    let (catalog, checked) = checked_catalog(&|path| runner.read(path), &runner.copy)?;
-    runner.remember_models(&catalog, &checked)?;
-    drop(checked);
-    launch.interrupt.check()?;
-    runner.prepare()?;
-    let (selection, scoped) = selection(&runner, &catalog, selected)?;
+    let (selection, scoped) = {
+        let checked = checked_catalog(&|path| runner.source(path), &runner.copy)?;
+        selected_from(&mut runner, &checked, selected)?
+    };
     let lanes: BTreeSet<&str> = selection
         .baseline
         .iter()

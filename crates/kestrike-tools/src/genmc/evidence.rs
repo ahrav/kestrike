@@ -17,13 +17,18 @@ use crate::python::{equal, repr, str_of};
 
 const OPTION: &str = "--dump-error-graph=";
 
-/// The directory a case's command dumped its graph into and the checkout its manifest lies in, as the
-/// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
+/// The graph directory and the checkout that a case's recorded command names, as the command wrote
+/// them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
 /// manifest argument with as many last parts removed as the declared manifest has under the checkout
-/// root, and an empty list where the checkout root is the manifest itself; an absolute path's root, `/`
-/// or `//`, is its first part. Both are read from the text alone as pure POSIX paths, so a link, a `..`
-/// step, a `//` root or a relative spelling gives other roots than the plain path, while redundant
-/// slashes, `.` steps and a trailing slash give the same.
+/// root; an absolute path's root, `/` or `//`, is its first part. `checkout` is empty where the checkout
+/// root is the manifest itself, and where the argument has no more parts than are removed.
+///
+/// Both are read from the text alone as pure POSIX paths, and two commands have equal roots where both
+/// texts are equal. Redundant slashes, `.` steps and a trailing slash change neither text. A link, a
+/// `..` step, a `//` root or a relative spelling gives other roots where it stands in the text the type
+/// holds: the graph's directory, or the parts the manifest argument keeps. Two spellings that differ in
+/// the graph's last part alone, or in the manifest's removed parts alone, give equal roots: two links
+/// to the manifest in one directory give one `checkout`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     graph: String,
@@ -147,7 +152,9 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 /// `path` as [`resolve`] resolves it, with a NUL byte refused where the walk looks a name up: in the
 /// first component that holds one, when the walk reads that far, and in the resolved path. A component
 /// behind a link whose target leads back to that link is kept as written and looked up only as part of
-/// the resolved path, so a NUL there counts unless a later `..` cancels its component.
+/// the resolved path, so a NUL there counts unless a later `..` cancels its component. The walk's steps
+/// and its lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python
+/// 3.9, and the NUL is refused where that method's lookups raise for it.
 fn resolved(path: &Path) -> Result<PathBuf, Error> {
     let failed = |error: io::Error| {
         if error.kind() == io::ErrorKind::Other {

@@ -138,6 +138,8 @@ fn v3() -> VolumeRecord {
 
 /// The fresh window the builder tests run under.
 const FRESH_US: u64 = 1_000;
+/// The attach stuck bound the builder tests run under: an enrolling shard counts past it once its exposure exceeds it.
+const STUCK_US: u64 = 1_000;
 
 fn build(
     hosts: &[HostView],
@@ -167,6 +169,7 @@ fn build_fed(
     let clock = Clock {
         now_us,
         fresh_us: FRESH_US,
+        stuck_us: STUCK_US,
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
@@ -921,6 +924,12 @@ fn each_standby_state_counts_under_its_name() {
         records.record.attempts = attempts;
         (status, Some(records))
     };
+    let mut unread = row(
+        9,
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        Some(9),
+    );
+    unread.overdue = true;
     let shards = [
         (row(1, ShardState::Protected, None), None),
         (row(2, enrolling, Some(1)), None),
@@ -930,9 +939,10 @@ fn each_standby_state_counts_under_its_name() {
         (row(6, ShardState::Initial, None), None),
         impaired(7, 0),
         impaired(8, 1),
+        (unread, None),
     ];
     let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
-    assert_eq!(part.standby, [1, 1, 1, 2, 1]);
+    assert_eq!(part.standby, [1, 1, 1, 2, 2]);
     assert_eq!(part.blockers[Blocker::CensusFull.position()], 1);
     let standbys: Vec<(u32, Standby)> = (part.rows.iter())
         .map(|row| (row.shard.get(), row.standby))
@@ -947,6 +957,47 @@ fn each_standby_state_counts_under_its_name() {
         standbys.contains(&(8, Standby::Past)),
         "an overdue impaired shard at E = 1: {standbys:?}"
     );
+}
+
+#[test]
+fn a_single_reach_record_past_its_target_reads_unneeded_and_its_shared_twin_reads_past() {
+    use crate::failover::records::Reach;
+    let hosts = [host_view(11, HostEvidence::Live, None)];
+    let states = [
+        ShardState::VolumeImpaired,
+        ShardState::StandbyUnknown,
+        ShardState::NoCandidate,
+    ];
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let overdue = |number: u32, state: ShardState| {
+            let mut status = row(number, state, Some(9));
+            status.overdue = true;
+            let mut records = records(number, v3(), vec![]);
+            records.record.reach = reach;
+            (status, Some(records))
+        };
+        let shards = [1, 2, 3].map(|number| overdue(number, states[number as usize - 1]));
+        let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
+        let standbys: Vec<Standby> = (1..=3)
+            .map(|number| {
+                let row = part.rows.iter().find(|row| row.shard.get() == number);
+                row.expect("an overdue shard outside the served class takes a row")
+                    .standby
+            })
+            .collect();
+        let past = part.standby[at_code(STANDBYS, Standby::Past)];
+        match reach {
+            Reach::Shared => {
+                let expected = [Standby::Past, Standby::Unknown, Standby::Past];
+                assert_eq!(standbys, expected);
+                assert_eq!(past, 2);
+            }
+            Reach::Instance | Reach::Attached => {
+                assert_eq!(standbys, [Standby::Unneeded; 3], "{reach:?}");
+                assert_eq!(part.standby, [0; 5], "{reach:?}");
+            }
+        }
+    }
 }
 
 /// A served shard with no standby past its target takes an exception row that reads `served` and `past`, aged from
@@ -1073,6 +1124,7 @@ fn a_withheld_reservation_reads_by_its_exposure() {
         let clock = Clock {
             now_us: 5,
             fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
         };
         let store = (Alarm::Clear, &tally);
         let mut builder = Builder::new((Zone(1), &zone), [], &mut memory, &bounds, store, clock);
@@ -1082,6 +1134,120 @@ fn a_withheld_reservation_reads_by_its_exposure() {
     assert_eq!(standby(overdue, false), [0, 0, 0, 1, 0]);
     assert_eq!(standby(within, false), [0, 0, 1, 0, 0]);
     assert_eq!(standby(overdue, true), [0, 1, 0, 0, 0]);
+}
+
+/// ENROLLING-PAST: a shard counts in `enrolling_past` while it reads `enrolling` with its exposure clock open and
+/// has read so on every tick that read it for strictly longer than the stuck bound, through each phase past
+/// `Unreserved`, a change of host and need, and phase `Unreserved` beside an admitted reservation; it counts in the
+/// enrolling slot as before. The run counts from its own first tick: at the bound it counts nothing, and neither
+/// does the first tick of an enrollment whose exposure is already far past the bound. A tick that reads the shard
+/// `within`, `past` or `unknown`, as needing no standby, or enrolling with its exposure clock closed ends the run,
+/// so the next enrollment starts a new one; a tick that could not read the shard keeps the run and counts nothing.
+/// Of two enrolling shards, one past the bound and one whose run began later, the count holds the first alone.
+#[test]
+fn a_shard_enrolling_past_the_stuck_bound_counts_from_the_start_of_its_enrollment() {
+    let enrolling = |need: Need, phase: EnrollPhase, number: u64| ShardState::Enrolling {
+        need,
+        phase,
+        host: host(number),
+    };
+    // One tick at `now_us` over `shards`, with `reserved` for every shard: the enrolling slot and the count of
+    // shards enrolling past the bound.
+    type Fed = (ShardStatus, Option<ShardRecords>);
+    let tick = |memory: &mut Memory, now_us: u64, shards: &[Fed], reserved: bool| {
+        let rows = shards.iter().map(|(row, _)| *row).collect();
+        let (tally, zone, bounds) = (Tally::default(), zone_status(rows), wide());
+        let clock = Clock {
+            now_us,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let store = (Alarm::Clear, &tally);
+        let mut builder = Builder::new((Zone(1), &zone), [], memory, &bounds, store, clock);
+        for (row, records) in shards {
+            builder.shard(row, records.as_ref(), reserved);
+        }
+        let part = builder.finish();
+        let slot = part.standby[at_code(STANDBYS, Standby::Enrolling)];
+        (slot, part.enrolling_past)
+    };
+    let one = |memory: &mut Memory, now_us: u64, state: ShardState, exposure_us: Option<u64>| {
+        tick(memory, now_us, &[(row(1, state, exposure_us), None)], false)
+    };
+    let reserved = enrolling(Need::Standby, EnrollPhase::Reserved, 12);
+    let (start, bound, past) = (5, 5 + STUCK_US, 6 + STUCK_US);
+    // An exposure far past the bound on the enrollment's first tick counts nothing.
+    let long = Some(10 * STUCK_US);
+
+    let mut run = Memory::default();
+    assert_eq!(
+        one(&mut run, start, reserved, long),
+        (1, 0),
+        "the first tick"
+    );
+    let recorded = enrolling(Need::Standby, EnrollPhase::Recorded, 12);
+    assert_eq!(one(&mut run, bound, recorded, long), (1, 0), "at the bound");
+    let attached = enrolling(Need::Fresh, EnrollPhase::Attached, 13);
+    assert_eq!(
+        one(&mut run, past, attached, long),
+        (1, 1),
+        "past the bound"
+    );
+    let enrolled = enrolling(Need::Fresh, EnrollPhase::Enrolled, 13);
+    assert_eq!(one(&mut run, past + 1, enrolled, Some(1)), (1, 1));
+
+    let unreserved = enrolling(Need::Standby, EnrollPhase::Unreserved, 12);
+    let admitted = [(row(1, unreserved, long), None)];
+    let mut run = Memory::default();
+    assert_eq!(tick(&mut run, start, &admitted, true), (1, 0));
+    assert_eq!(tick(&mut run, past, &admitted, true), (1, 1), "admitted");
+    let mut run = Memory::default();
+    assert_eq!(tick(&mut run, start, &admitted, false), (0, 0));
+    assert_eq!(tick(&mut run, past, &admitted, false), (0, 0), "withheld");
+    assert_eq!(tick(&mut run, past + 1, &admitted, true), (1, 0));
+
+    let mut overdue = row(1, ShardState::NoCandidate, long);
+    overdue.overdue = true;
+    let mut initial = records(1, v3(), vec![]);
+    initial.record.attempts = 0;
+    let breaks: [(&str, Fed); 5] = [
+        ("within", (row(1, ShardState::NoCandidate, long), None)),
+        ("past", (overdue, None)),
+        ("unknown", (row(1, ShardState::StandbyUnknown, long), None)),
+        ("unneeded", (row(1, reserved, long), Some(initial))),
+        ("a closed exposure clock", (row(1, reserved, None), None)),
+    ];
+    for (reading, broken) in breaks {
+        let slot = u32::from(reading == "a closed exposure clock");
+        let mut run = Memory::default();
+        assert_eq!(one(&mut run, start, reserved, long), (1, 0), "{reading}");
+        let between = std::slice::from_ref(&broken);
+        assert_eq!(tick(&mut run, start + 1, between, false), (slot, 0));
+        assert_eq!(one(&mut run, past, reserved, long), (1, 0), "{reading}");
+        assert_eq!(one(&mut run, past + STUCK_US, reserved, long), (1, 0));
+        assert_eq!(one(&mut run, past + STUCK_US + 1, reserved, long), (1, 1));
+        let mut run = Memory::default();
+        assert_eq!(tick(&mut run, start, between, false), (slot, 0));
+        assert_eq!(tick(&mut run, past, between, false), (slot, 0), "{reading}");
+    }
+
+    let unread = ShardState::Unobserved(Source::Directory);
+    let mut run = Memory::default();
+    assert_eq!(one(&mut run, start, reserved, long), (1, 0));
+    assert_eq!(one(&mut run, start + 1, unread, long), (0, 0), "unread");
+    assert_eq!(one(&mut run, past, unread, long), (0, 0), "unread past it");
+    assert_eq!(one(&mut run, past + 1, reserved, long), (1, 1));
+
+    let first = (row(1, reserved, Some(1)), None);
+    let second = (row(2, attached, long), None);
+    let mut run = Memory::default();
+    let alone = std::slice::from_ref(&first);
+    assert_eq!(tick(&mut run, start, alone, false), (1, 0));
+    let both = [first, second];
+    assert_eq!(tick(&mut run, bound, &both, false), (2, 0));
+    assert_eq!(tick(&mut run, past, &both, false), (2, 1), "shard 1 alone");
+    assert_eq!(tick(&mut run, bound + STUCK_US, &both, false), (2, 1));
+    assert_eq!(tick(&mut run, past + STUCK_US, &both, false), (2, 2));
 }
 
 /// Each fed step result counts once under its label, a duplicate report and a retained volume count nothing, and
@@ -1141,6 +1307,7 @@ fn a_census_past_a_lowered_cap_seals() {
     let clock = Clock {
         now_us: 5,
         fresh_us: FRESH_US,
+        stuck_us: STUCK_US,
     };
     let part = Builder::new(
         (Zone(1), &status),
@@ -1245,6 +1412,8 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.enrollment_refused(&refusal));
         assert_eq!(counted(ENROLLMENTS, &events.enrollments), variant(&refusal));
     }
+    let single = fed(&|e| e.enrollment_refused(&StandbyRefusal::SingleReach));
+    assert_eq!(counted(ENROLLMENTS, &single.enrollments), "Tenure");
     let request = crate::failover::loss::tests::receipt().request;
     for (decision, label) in [
         (Decision::Provision(request), "Provision"),
@@ -1266,10 +1435,13 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         ReconcileError::Held,
         ReconcileError::Exhausted,
         ReconcileError::Create(CreateError::Failed),
+        ReconcileError::ForeignVolume,
     ] {
         let events = fed(&|e| e.failed(error));
         assert_eq!(counted(STEP_ERRORS, &events.errors), variant(&error));
     }
+    let single = fed(&|e| e.failed(ReconcileError::SingleReach));
+    assert_eq!(counted(STEP_ERRORS, &single.errors), "Conflict");
     for error in [CreateError::Unknown, CreateError::Failed] {
         let events = fed(&|e| e.created(&Err::<(), _>(error)));
         assert_eq!(counted(CREATES, &events.creates), variant(&error));
@@ -1441,6 +1613,7 @@ fn each_source_and_hold_sets_its_own_flag() {
         let clock = Clock {
             now_us: 5,
             fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
         };
         let store = (Alarm::Clear, &tally);
         Builder::new((Zone(1), &status), [], &mut memory, &bounds, store, clock)
@@ -1549,32 +1722,38 @@ fn the_oldest_stale_claim_stands_and_a_new_tenure_starts_a_new_dwell() {
 /// takes: an impaired volume or a retirement request, with the standby's live attach of the active volume, counts it
 /// `unknown` and not by the exposure the unjudged standby leaves open. The live twin reads `named`, and the same
 /// shard with its standby's attach ended, or live with no enrolled pair, reads by its exposure: the plan gives that
-/// shard a need whatever the standby's host and the owner read; with the pair enrolled it reads `unknown`.
+/// shard a need whatever the standby's host and the owner read, also beside an owner that holds a live attach and
+/// reads live, where the missing pair alone counts the standby lost; with the pair enrolled it reads `unknown`.
 #[test]
 fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     // The record names `named` standby: host 12 holds a live attach with an enrolled pair, host 15 a live attach
-    // with none and host 13 an ended entry. The tick feeds the owner under `owner` and host 15, or else host 12,
-    // under `verdict`.
-    let read = |state: ShardState, owner: HostEvidence, verdict: HostEvidence, named: u64| {
-        let fed = if named == 15 { 15 } else { 12 };
-        let hosts = [host_view(11, owner, None), host_view(fed, verdict, None)];
-        let open = verdict != HostEvidence::Live || named != 12;
-        let mut status = row(1, state, open.then_some(9));
-        status.overdue = open;
-        let mut records = records(1, v3(), vec![]);
-        records.record.active = records.active.volume;
-        records.record.standby = Some(host(named));
-        let part = build(
-            &hosts,
-            &[(status, Some(records))],
-            &mut Memory::default(),
-            &wide(),
-            5,
-        );
-        let at = part.standby.iter().position(|&n| n == 1).unwrap();
-        assert_eq!(part.standby.iter().sum::<u32>(), 1);
-        STANDBYS[at]
-    };
+    // with none and host 13 an ended entry. `owner` gives the owner's host, 11 with no live attach of the active
+    // volume or 12, and its verdict. The tick feeds the owner and host 15, or else host 12, under `verdict`.
+    let read =
+        |state: ShardState, owner: (u64, HostEvidence), verdict: HostEvidence, named: u64| {
+            let fed = if named == 15 { 15 } else { 12 };
+            let hosts = [
+                host_view(owner.0, owner.1, None),
+                host_view(fed, verdict, None),
+            ];
+            let open = verdict != HostEvidence::Live || named != 12;
+            let mut status = row(1, state, open.then_some(9));
+            status.overdue = open;
+            let mut records = records(1, v3(), vec![]);
+            records.record.active = records.active.volume;
+            records.record.owner = host(owner.0);
+            records.record.standby = Some(host(named));
+            let part = build(
+                &hosts,
+                &[(status, Some(records))],
+                &mut Memory::default(),
+                &wide(),
+                5,
+            );
+            let at = part.standby.iter().position(|&n| n == 1).unwrap();
+            assert_eq!(part.standby.iter().sum::<u32>(), 1);
+            STANDBYS[at]
+        };
     let active = v3();
     assert!(active.live(host(12)).is_some() && active.enrolled(host(12)).is_some());
     assert!(active.live(host(13)).is_none());
@@ -1586,24 +1765,31 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     );
     for state in [ShardState::VolumeImpaired, ShardState::RetirementRequested] {
         for verdict in [HostEvidence::Unknown, HostEvidence::Conflict] {
-            let enrolled = read(state, live, verdict, 12);
+            let enrolled = read(state, (11, live), verdict, 12);
             assert_eq!(enrolled, Standby::Unknown, "{state:?} {verdict:?}");
-            let unenrolled = read(state, live, verdict, 15);
+            let unenrolled = read(state, (11, live), verdict, 15);
             assert_eq!(unenrolled, Standby::Past, "{state:?} {verdict:?}: no pair");
+            // Host 12 owns with a live attach and reads live, so the missing pair alone counts host 15 lost.
+            let attached = read(state, (12, live), verdict, 15);
+            assert_eq!(
+                attached,
+                Standby::Past,
+                "{state:?} {verdict:?}: no pair beside an owner with a live attach"
+            );
         }
-        assert_eq!(read(state, live, live, 12), Standby::Named);
-        let ended = read(state, live, unknown, 13);
+        assert_eq!(read(state, (11, live), live, 12), Standby::Named);
+        let ended = read(state, (11, live), unknown, 13);
         assert_eq!(ended, Standby::Past, "{state:?}: an ended standby");
-        // The fixture's owner holds no live attach of the active volume, so it counts lost under either verdict.
+        // Host 11 holds no live attach of the active volume, so it counts lost under either verdict.
         for owner in [lost, live] {
-            let pairless = read(state, owner, unknown, 15);
+            let pairless = read(state, (11, owner), unknown, 15);
             assert_eq!(
                 pairless,
                 Standby::Past,
                 "{state:?} {owner:?}: no enrolled pair"
             );
         }
-        let enrolled = read(state, lost, unknown, 12);
+        let enrolled = read(state, (11, lost), unknown, 12);
         assert_eq!(enrolled, Standby::Unknown, "{state:?}: an enrolled pair");
     }
 }

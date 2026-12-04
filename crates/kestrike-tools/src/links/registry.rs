@@ -237,7 +237,11 @@ fn text_field<'a>(object: &'a Object, key: &str, label: &Text) -> Result<&'a Tex
 /// `utf8` reads `path` as strict UTF-8 with `\r\n` and `\r` as `\n`. Its error is the read's
 /// `io::Error` text or the decode's `Utf8Error` text.
 pub(super) fn utf8(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    decoded(std::fs::read(path).map_err(|error| error.to_string())?)
+}
+
+/// `decoded` reads `bytes` as [`utf8`] reads a file's bytes.
+pub(super) fn decoded(bytes: Vec<u8>) -> Result<String, String> {
     let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
     Ok(newlines(read))
 }

@@ -30,8 +30,8 @@ pub(super) struct OwnerView {
     /// only for the tenure it names: an accepted read alone that names a later tenure leaves it in place, and `body`
     /// grants it to no other tenure.
     fresh: Option<(ShardGeneration, u32, Host)>,
-    /// Set once the own volume's record reaches `VolumeState::Retired` or a later shard record names another active
-    /// volume; `retired` stays true thereafter.
+    /// `retired` becomes true when the own volume's record reaches `VolumeState::Retired` or a later shard record
+    /// names another active volume.
     retired: bool,
     /// The state of the own volume's last read record, and whether that record lists a pair of the local host.
     own_read: Option<(VolumeState, bool)>,
@@ -151,6 +151,25 @@ impl OwnerView {
         cause
     }
 
+    /// Changing `own` preserves the last accepted shard record and resets the volume-specific state.
+    pub(super) fn anchor(&mut self, own: VolumeId) {
+        if self.own == Some(own) {
+            return;
+        }
+        self.own = Some(own);
+        self.fresh = None;
+        self.retired = false;
+        self.own_read = None;
+        self.layout = None;
+        self.attaches = None;
+    }
+
+    pub(super) fn rebind(&mut self, own: VolumeId) {
+        if self.own.is_some() {
+            self.anchor(own);
+        }
+    }
+
     /// What the records give the own volume, or `None` before an observation names it. The role follows the last
     /// accepted shard record; `Standby` also needs that record to name the own volume active and the last
     /// own-volume read to list a local pair, and without an own-volume read a role other than `Owner` or
@@ -191,11 +210,15 @@ impl OwnerView {
         })
     }
 
+    /// `admitted` is whether the authority admits a read at emission. [`Validity::REPORT`] and the Report age state a
+    /// certified Report. On [`Basis::Record`](crate::storage::Basis::Record) the window holds while reads are
+    /// admitted, so [`Validity::SERVING`] and [`Validity::LIVE`] follow from `admitted` with `REPORT` clear and a
+    /// zero age.
     pub(super) fn body(
         &self,
         token: Token,
         report: AuthorityReport,
-        report_valid: bool,
+        admitted: bool,
     ) -> OwnershipBody<'_> {
         let record = (self.shard.as_ref()).filter(|record| record.shard == token.shard);
         let tenure = record.and_then(|record| {
@@ -214,11 +237,11 @@ impl OwnerView {
         }) && !self.retired
             && record.is_some_and(|r| self.own.as_ref() == Some(&r.active))
             && tenure == Some(tenure_of(token));
-        let reported = current
-            && report.report_age_us.is_some()
-            && report_valid
-            && report.withdrawal.is_none();
-        let serving = reported
+        let standing = current && admitted && report.withdrawal.is_none();
+        let reported = standing && report.report_age_us.is_some();
+        let windowed =
+            reported || (standing && report.basis == Some(crate::storage::Basis::Record));
+        let serving = windowed
             && report.state == crate::failover::serving::State::Serving
             && !report.withheld;
         let flags = if reported { Validity::REPORT } else { 0 }

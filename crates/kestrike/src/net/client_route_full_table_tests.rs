@@ -8,38 +8,13 @@
 //! a higher tenure for a held shard still raises that shard's route. The control sends the same frames to a
 //! table of capacity 3, which is not full: it gives the third shard a route and refuses nothing.
 
-use std::num::NonZeroU32;
-
-use super::client::route::{Binder, Receiver, ShardRoutes};
-use super::ownership::{
-    ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, Validity, Volume, VolumeState,
-};
-use crate::failover::identity::Exhid;
+use super::client::route::tests::{SESSION, table, tenure};
+use super::client::route::{Receiver, ShardRoutes};
+use super::ownership::{OwnershipBody, Shard, Tenure, Validity, Volume, VolumeState};
 use crate::failover::route::HighWater;
-use crate::storage::EngineBudget;
-
-/// The session whose READYs and responses the table merges.
-const SESSION: Binder = Binder::new([7; 16], 1).unwrap();
-
-fn table(capacity: u32) -> ShardRoutes {
-    ShardRoutes::new(
-        NonZeroU32::new(capacity).expect("a capacity above zero"),
-        &mut EngineBudget::new(1 << 20),
-    )
-    .expect("a table within the budget")
-}
 
 fn shard(n: u32) -> Shard {
     Shard::new(n).expect("a shard")
-}
-
-/// The tenure of generation `g` and activation `a` at the host whose identity bytes are all `x`.
-fn tenure(g: u64, a: u32, x: u8) -> Tenure {
-    Tenure {
-        generation: ShardGeneration::new(g).expect("a generation"),
-        epoch: ActivatedEpoch::new(2 * a).expect("an activated epoch"),
-        host: Exhid::new([x; 16]).expect("a host identity"),
-    }
 }
 
 /// A serving ownership reply for `shard` in which the host of `tenure` names itself as the responder.

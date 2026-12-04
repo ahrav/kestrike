@@ -2,6 +2,7 @@
 //! production files.
 
 pub mod check;
+pub mod check_guard;
 pub mod sites;
 pub mod sources;
 pub mod verdicts;

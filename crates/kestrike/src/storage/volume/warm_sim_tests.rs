@@ -20,19 +20,19 @@ use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::super::publication_tests::{payload, reserved};
 use super::super::super::publish_tests::{TRIES, budget, key};
 use super::super::super::record::Crc32c;
-use super::super::super::recovery::CaptureEntry;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::{Checkpoint, encode};
 pub(crate) use super::super::super::recovery::delta_replay::{
     PLANT as REPLAY_PLANT, Plant as ReplayPlant,
 };
 pub(crate) use super::super::super::recovery::suffix::{FLOORLESS, NO_QUEUE};
+use super::super::super::recovery::{CaptureEntry, CaptureError};
 use super::super::super::recovery::{LoadRefusal, session_at};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
-    BUFFER, DEPTH, Device, MEDIA, TICK, arena_with, bootstrap, config_for, facts, read_back,
-    receive_all, settle,
+    BUFFER, DEPTH, Device, MEDIA, TICK, arena_with, attach_under, bootstrap, config_for, facts,
+    read_back, receive_all, settle,
 };
 use super::super::super::{
     CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, ReserveError, Storage, Volume,
@@ -56,8 +56,49 @@ use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
 
 /// The predecessor's tenure: generation 3 at `E = 4`, so its session is `(3, 8)` and a takeover's `(3, 10)`.
-pub(super) fn predecessor_session() -> crate::storage::Session {
+pub(in crate::storage::volume) fn predecessor_session() -> crate::storage::Session {
     session_at(3, 3)
+}
+
+/// The suffix limits of a simulated tenure: a block seals at the next delta stage, and under the fixture's
+/// one-sample clock no record stalls.
+pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits {
+    flush_ns: 0,
+    queue_blocks: 8,
+    oldest_ns: 1 << 40,
+    uncertified: 16,
+};
+
+/// A cold tenure of the predecessor's session over fresh media whose suffix never opened.
+pub(in crate::storage::volume) fn cold<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    let store = media(MEDIA);
+    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
+    bootstrap(&mut volume, &control);
+    Device { volume, control }
+}
+
+/// [`cold`] with the tenure's suffix log open under [`SUFFIX_LIMITS`] over the blocks `[0, end)` of [`layout`]'s
+/// delta region.
+pub(in crate::storage::volume) fn tenure<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    end: u64,
+) -> Device<'s, 'a> {
+    let dev = cold(storage, buffers);
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end,
+    };
+    let open = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    dev
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
@@ -232,7 +273,8 @@ pub(crate) fn tenure_a_on(
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
-    tenure_on(shard, predecessor_session(), count, content, None).0
+    let session = crate::storage::session_on(shard, 3, 3);
+    tenure_on(shard, session, count, content, None).0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -310,13 +352,31 @@ fn tenure_on(
         session,
         capture: 9,
     };
-    let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
-        &mut possible,
-        (checkpoint, &entries),
-        &EngineBudget::unlimited(),
-    )
-    .unwrap();
+    let mut cut = super::super::super::checkpoint::Cut::new();
+    for entry in &entries {
+        cut.push(entry, &EngineBudget::unlimited()).unwrap();
+    }
+    cut.save(Vec::new());
+    let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+    let encode = super::super::checkpoint::Encode {
+        reservation,
+        cut,
+        input: 0,
+        budget: EngineBudget::unlimited(),
+        kept: Vec::new(),
+    };
+    let encoded = inline(|| {
+        dev.volume
+            .encode(encode)
+            .expect("the volume admits the encode");
+        (0..1000)
+            .find_map(|_| dev.volume.take_encoded())
+            .expect("the encode lands")
+    });
+    let mut stage = encoded
+        .expect("the encode runs")
+        .staged
+        .expect("the stage encodes");
     for unit in 0..stage.units().len() as u32 {
         dev.volume
             .stage_unit_write(&possible, &mut stage, unit)
@@ -371,7 +431,7 @@ fn tenure_on(
 }
 
 /// A suffix record.
-type SuffixRecord = super::super::super::recovery::delta::Record;
+pub(crate) type SuffixRecord = super::super::super::recovery::delta::Record;
 
 /// The suffix record of `entry`'s eviction.
 pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
@@ -419,7 +479,7 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -447,6 +507,29 @@ pub(crate) fn append_suffix(
     start: u64,
     records: &[SuffixRecord],
     certify: bool,
+) -> Appended {
+    append_suffix_as(
+        store,
+        (start, crate::storage::device::BlockWrite::Atomic),
+        records,
+        certify,
+    )
+}
+
+pub(crate) fn append_suffix_as(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certify: bool,
+) -> Appended {
+    append_suffix_to(store, (start, write), records, certify.then_some(u64::MAX))
+}
+
+pub(crate) fn append_suffix_to(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certified: Option<u64>,
 ) -> Appended {
     use super::super::super::checkpoint::{
         certify as certify_suffix, reserve_suffix, settled_floor,
@@ -489,6 +572,7 @@ pub(crate) fn append_suffix(
         uncertified: 1 << 40,
     };
     let mut log = SuffixLog::default();
+    log.seals(write);
     assert!(log.open(
         (Crc32c::detect(), shard()),
         (limits, &layout()),
@@ -505,8 +589,8 @@ pub(crate) fn append_suffix(
         appended.blocks.push((lsn, unit.to_vec()));
         log.written(lsn);
     }
-    if certify {
-        let end = (session, log.durable());
+    if let Some(blocks) = certified {
+        let end = (session, log.durable().min(start.saturating_add(blocks)));
         certify_suffix(&mut client, &mut possible, (&reserved, own), end).unwrap();
     }
     appended
@@ -535,6 +619,21 @@ pub(crate) fn suffix_block(
         lsn,
     };
     let blocks = super::super::super::recovery::delta_tests::packed_as(block, records);
+    assert_eq!(blocks.len(), 1);
+    blocks[0].to_vec()
+}
+
+pub(crate) fn sealed_suffix_block(
+    session: u64,
+    lsn: u64,
+    records: &[super::super::super::recovery::delta::Record],
+) -> Vec<u8> {
+    let block = super::super::super::recovery::delta::Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_sectored_at(block, 0, records);
     assert_eq!(blocks.len(), 1);
     blocks[0].to_vec()
 }
@@ -579,7 +678,7 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint,
         named.units,
         named.session,
@@ -654,6 +753,19 @@ pub(crate) type Manifest = (
     u64,
     crate::failover::records::Ancestry,
 );
+
+/// The checkpoint `source` names, the one a warm load from it restores.
+pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
+    source.named
+}
+
+pub(crate) fn carrying(
+    mut authority: crate::storage::ServingAuthority,
+    source: super::WarmSource,
+) -> crate::storage::ServingAuthority {
+    authority.warm = Some(Box::new(source));
+    authority
+}
 
 /// The shard record's manifest: generation, volume, checkpoint, cut and ancestry.
 pub(crate) fn manifest(store: &Shared) -> Manifest {
@@ -843,7 +955,7 @@ pub(crate) fn warm_device<'s, 'a>(
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and
 /// restores the flag's prior value when `body` returns or unwinds.
-fn inline<R>(body: impl FnOnce() -> R) -> R {
+pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -862,29 +974,41 @@ pub(crate) fn suffix_idle(storage: &Storage<TestPlatform>) -> bool {
         .is_ok_and(|capture| capture.suffix.idle())
 }
 
+/// A planted change: releases the capture pass in flight as the unrecorded removal of a member at step 1 does;
+/// `false` when the lock is refused, when no pass in flight could still publish, or when the removal leaves the pass
+/// publishable.
 pub(crate) fn release_capture(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
+    pool.capture_lock().is_ok_and(|mut capture| {
+        let publishable = capture.submission_allowed().is_ok();
+        capture.left(1, false);
+        publishable && capture.submission_allowed() == Err(CaptureError::Released)
+    })
+}
+
+/// Sets the mark the close's drain sets when it ends a mapping, so the storage refuses every later capture start
+/// `Drained`; `false` when the lock is refused.
+pub(crate) fn mark_drained(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.left(1, false))
+        .map(|mut capture| capture.drained())
         .is_ok()
 }
 
 /// A planted defect: clears the mark the close's drain set, so the storage admits the next capture start; `false`
-/// when the lock is refused.
+/// when the lock is refused or no mark stood.
 pub(crate) fn forget_drain(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.forget_drain())
-        .is_ok()
+        .is_ok_and(|mut capture| capture.forget_drain())
 }
 
 /// A planted defect: clears the mark an unrecorded fill left on the capture pass in flight, so the storage proves
-/// that pass's cut; `false` when the lock is refused.
+/// that pass's cut; `false` when the lock is refused or no pass in flight held the mark.
 pub(crate) fn forget_join(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.forget_join())
-        .is_ok()
+        .is_ok_and(|mut capture| capture.forget_join())
 }
 
 /// The keys of `entries` that serve at `Live`, with every other key missing.
@@ -1473,20 +1597,14 @@ fn cold_tenure() -> (Shared, Media, u64) {
     bootstrap(&mut volume, &control);
     let mut dev = Device { volume, control };
     let session = predecessor_session().get();
-    let limits = SuffixLimits {
-        flush_ns: 0,
-        queue_blocks: 8,
-        oldest_ns: 1 << 40,
-        uncertified: 16,
-    };
     let own = Suffix {
         session,
         start: 0,
         certified: 0,
         end: 8,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    let open = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true), "the cold tenure's suffix opens");
     fill(
         &storage,
@@ -1819,14 +1937,8 @@ fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
             certified: 0,
             end: 8,
         };
-        let limits = SuffixLimits {
-            flush_ns: 0,
-            queue_blocks: 8,
-            oldest_ns: 1 << 40,
-            uncertified: 16,
-        };
-        let opened = storage
-            .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+        let open = (SUFFIX_LIMITS, &layout());
+        let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
         assert_eq!(opened, Ok(true), "the target's suffix opens");
         control.record_attempts();
         fill(

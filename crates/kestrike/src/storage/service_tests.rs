@@ -34,7 +34,7 @@ use super::{ExtentLease, ExtentReservation, Resident};
 const PAGE: usize = 4096;
 const KEY: [u8; 32] = [0x5a; 32];
 
-fn storage(units: usize, slot_count: usize) -> Storage<TestPlatform> {
+pub(super) fn storage(units: usize, slot_count: usize) -> Storage<TestPlatform> {
     storage_bodied(units, slot_count, 200)
 }
 
@@ -64,12 +64,19 @@ pub(super) fn storage_bodied(
 }
 
 /// A one-unit reservation claimed at `slot`.
-fn reserve_at(storage: &Storage<TestPlatform>, slot: usize) -> ExtentReservation<'_, TestPlatform> {
+pub(super) fn reserve_at(
+    storage: &Storage<TestPlatform>,
+    slot: usize,
+) -> ExtentReservation<'_, TestPlatform> {
     storage.live_pool().unwrap().claim_next(slot);
     let owner = storage
         .reserve(Some(8), Some(100), &mut WorkBudget::new(1 << 10))
         .unwrap();
-    assert_eq!(owner.id().slot_index(), slot);
+    assert_eq!(
+        owner.id().slot_index(),
+        slot,
+        "premise: the claim took the slot"
+    );
     owner
 }
 
@@ -112,7 +119,7 @@ pub(super) fn state(storage: &Storage<TestPlatform>, slot: usize) -> SlotState {
 }
 
 /// `slot`'s lifetime word.
-fn slot_word(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
+pub(super) fn slot_word(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
     let live = storage.live_pool().unwrap();
     live.records()[slot].ident.load(Ordering::Relaxed)
 }

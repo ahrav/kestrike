@@ -6329,3 +6329,195 @@ fn a_replay_differs_by_its_code_or_its_output() {
         Some(("wall limit", None))
     ));
 }
+
+/// The name of the thread that calls [`Frozen::replay`] in the cases
+/// below. A thread without a name of its own carries the name of the
+/// thread that started it, so the thread that reads a replay's standard
+/// error carries this name too, and no thread of another test does.
+const REPLAYS: &str = "replays-a-run";
+
+/// The threads of this process that carry the name `name`.
+fn named(name: &str) -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .flatten()
+        .filter(|task| {
+            std::fs::read_to_string(task.path().join("comm"))
+                .is_ok_and(|comm| comm.trim_end() == name)
+        })
+        .count()
+}
+
+/// A worker script that starts a process which moves itself out of its pen
+/// into the cgroup `outside`, writes its process ID to `marker`, and then
+/// holds the worker's standard error open for `seconds`. The worker waits
+/// for the marker, prints the summary of a counting `upload` run and exits
+/// 0, so the pen holds no process and the pipe stays open.
+fn leaving(outside: &Path, marker: &Path, seconds: &str) -> String {
+    format!(
+        "#!/bin/sh\nsummary='{COUNTING}'\n\
+         sh -c 'echo $$ > {procs} && echo $$ > {marker}; exec sleep {seconds}' \
+         </dev/null >/dev/null &\n\
+         until [ -s {marker} ]; do sleep 0.01; done\n\
+         printf '%s' \"$summary\"\nexit 0\n",
+        procs = outside.join("cgroup.procs").display(),
+        marker = marker.display(),
+    )
+}
+
+/// Replays run 0 of `upload` of `frozen` on a thread named [`REPLAYS`], in
+/// a pen of `host`. Returns what the replay returned, an error as its
+/// debug text, how many threads carried the name when it returned, and
+/// whether it took more than ten seconds. A replay that takes that long
+/// has the process `marker` names ended under it, which closes the pipe
+/// that process held.
+fn replayed(
+    host: &Delegation,
+    frozen: &Frozen<'_>,
+    marker: &Path,
+) -> (Result<(), String>, usize, bool) {
+    let limits = Limits {
+        memory: frozen.plan.memory,
+        processes: frozen.plan.processes,
+    };
+    let pen = Arc::new(Pen::create(&host.root(), 0, limits).unwrap());
+    let profile = word("upload");
+    let seed = frozen.seed(&profile, 0).unwrap();
+    let end = || {
+        let holder = std::fs::read_to_string(marker).unwrap_or_default();
+        if holder.trim().parse::<u32>().is_ok() {
+            let _ = Command::new("kill").args(["-KILL", holder.trim()]).status();
+        }
+    };
+    let (ended, threads, waited) = std::thread::scope(|scope| {
+        let (done, returned) = std::sync::mpsc::channel();
+        let (pen, profile) = (&pen, &profile);
+        let replaying = std::thread::Builder::new()
+            .name(REPLAYS.into())
+            .spawn_scoped(scope, move || {
+                let ended = frozen.replay(0, pen, profile, 0, seed, &Block::default());
+                let ended = ended.map_err(|error| format!("{error:?}"));
+                let _ = done.send((ended, named(REPLAYS)));
+            })
+            .unwrap();
+        let first = returned.recv_timeout(Duration::from_secs(10));
+        let waited = first.is_err();
+        end();
+        let (ended, threads) = first.or_else(|_| returned.recv()).unwrap();
+        replaying.join().unwrap();
+        (ended, threads, waited)
+    });
+    // The reader of a replay that did not wait for it ends once the holder
+    // has, and no thread of this case outlives the case.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while named(REPLAYS) != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Arc::into_inner(pen).unwrap().remove().unwrap();
+    (ended, threads, waited)
+}
+
+/// The thread that reads a replay's standard error ends when the last
+/// writer closes the pipe. The worker here leaves a process outside the
+/// pen that holds the pipe for 0.3 s past the worker's exit, so that
+/// thread ends 0.3 s after the pen is empty. The replay returns once it
+/// has: the thread's handle would otherwise drop unjoined behind the
+/// pen's emptying, and detach a thread that may be exiting.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_replay_returns_once_the_thread_that_read_its_standard_error_has_ended() {
+    let _processes = processes();
+    let host = Delegation::new("replay-reader");
+    let case = Case::new();
+    let marker = case.root.join("left-the-pen");
+    let outside = host.root.parent().unwrap().join("controller");
+    let plan = plan(&case, 1);
+    let frozen = frozen(&plan, &leaving(&outside, &marker, "0.3"));
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    assert!(
+        ended.is_ok() && !waited,
+        "premise: the replay ends, within ten seconds: {ended:?}"
+    );
+    assert!(
+        marker.exists(),
+        "premise: a process of the worker left the pen with the standard error open"
+    );
+    assert_eq!(
+        threads, 1,
+        "the replay returned before the thread that read its standard error had ended"
+    );
+}
+
+/// A process that left the pen can hold the standard error open for as
+/// long as it lives, and the pen's kill does not reach it. The replay
+/// waits for the thread that reads the pipe no longer than its bound: it
+/// returns while the holder, which sleeps a minute here, still runs, and
+/// leaves that thread in its read.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_replay_returns_at_its_bound_while_a_process_outside_the_pen_holds_the_standard_error() {
+    let _processes = processes();
+    let host = Delegation::new("replay-holder");
+    let case = Case::new();
+    let marker = case.root.join("left-the-pen");
+    let outside = host.root.parent().unwrap().join("controller");
+    let plan = plan(&case, 1);
+    let frozen = frozen(&plan, &leaving(&outside, &marker, "60"));
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    assert!(ended.is_ok(), "premise: the replay ends: {ended:?}");
+    assert!(
+        marker.exists(),
+        "premise: a process of the worker left the pen with the standard error open"
+    );
+    assert!(
+        !waited,
+        "the replay waited for a reader whose pipe a process outside the pen holds"
+    );
+    assert_eq!(
+        threads, 2,
+        "the replay returned with the thread that reads the held pipe still in its read"
+    );
+}
+
+/// A worker that exits with the gate's code is judged by the first line
+/// of its standard error, so its replay reads that line however long the
+/// pipe stays open. The gate here fails with its line and its code and
+/// leaves a process outside the pen that holds the pipe for two seconds,
+/// twice the bound of a replay that is not judged by the line. The replay
+/// holds the sweep with the gate's line, and has joined the thread that
+/// read it.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_replay_whose_gate_failed_reads_the_gate_s_line_from_a_pipe_held_past_the_bound() {
+    let _processes = processes();
+    let host = Delegation::new("replay-gate-holder");
+    let case = Case::new();
+    let marker = case.root.join("left-the-pen");
+    let outside = host.root.parent().unwrap().join("controller");
+    let plan = plan(&case, 1);
+    let frozen = frozen(&plan, &passing(":"));
+    let gate = format!(
+        "#!/bin/sh\n[ \"$(head -c 1)\" = G ] || exit 125\n\
+         sh -c 'echo $$ > {procs} && echo $$ > {marker}; exec sleep 2' \
+         </dev/null >/dev/null &\n\
+         until [ -s {marker} ]; do sleep 0.01; done\n\
+         echo '{line}No such file or directory (os error 2)' >&2\nexit 125\n",
+        procs = outside.join("cgroup.procs").display(),
+        marker = marker.display(),
+        line = crate::exit::GATE_LINE,
+    );
+    std::fs::write(&frozen.gate, gate).unwrap();
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    assert!(
+        marker.exists() && !waited,
+        "premise: a process of the gate left the pen with the standard error open, for two seconds"
+    );
+    assert!(
+        matches!(&ended, Err(held) if held.contains("os error 2")),
+        "the replay of a gate that failed did not hold the sweep with the gate's line: {ended:?}"
+    );
+    assert_eq!(
+        threads, 1,
+        "the replay returned before the thread that read its standard error had ended"
+    );
+}

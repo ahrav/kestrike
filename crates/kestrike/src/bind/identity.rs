@@ -1,9 +1,12 @@
-//! Identity and use of the EBS volume's controller, read from the kernel's
-//! device tree while the controller is still on its kernel driver.
+//! Resolution identifies the NVMe controller of the stated device kind in
+//! the kernel's device tree while the controller's kernel driver is bound.
 //!
-//! EBS reports a volume's ID, without its hyphen, as the controller's serial:
-//! `vol-0123` is the controller whose serial reads `vol0123`, padded with
-//! spaces. Resolution reads only directory listings, attribute files and
+//! On an [`IDENTITIES`] row whose serial is the volume ID, EBS reports the
+//! volume's ID, without its hyphen, as the controller's serial: `vol-0123`
+//! identifies the controller whose serial reads `vol0123`, padded with
+//! spaces. On a row whose serial is stated, the operator names the
+//! controller by its serial and the volume ID is the cache's name for it.
+//! Resolution reads only directory listings, attribute files and
 //! symbolic links. The in-use check also reads the mount, swap and process
 //! tables and the device nodes, failing closed when one is unreadable. The
 //! check then opens the namespace's node with `O_EXCL`; this exclusive claim
@@ -17,22 +20,27 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, device_number, serial_of};
+use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
+use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
+use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
+const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -43,11 +51,98 @@ pub(crate) struct ControllerIdentity {
 }
 
 impl ControllerIdentity {
-    /// An EBS volume's controller, the only identity production accepts.
     pub(crate) const EBS: Self = Self {
         model: EBS_MODEL,
         pci: EBS_PCI,
     };
+}
+
+/// `SerialRule` identifies the source of the device serial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SerialRule {
+    /// The controller reports the volume ID's `vol` form as its serial.
+    VolumeId,
+    /// The operator states the serial.
+    Stated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IdentityRow {
+    pub(crate) kind: DeviceKind,
+    pub(crate) identity: ControllerIdentity,
+    pub(crate) serial: SerialRule,
+    pub(crate) reach: Reach,
+}
+
+/// Resolution admits exactly the controller identities listed for each
+/// device kind. The EBS identity stands in an `ebs` row and an `hdd` row
+/// with the same serial rule, so on that controller only the stated kind,
+/// and after the bind the recorded kind, tells an `hdd` volume from an
+/// `ebs` one. The `nvme` and `hdd` instance storage rows share a model and
+/// match distinct PCI devices.
+pub(crate) const IDENTITIES: [IdentityRow; 4] = [
+    IdentityRow {
+        kind: DeviceKind::Ebs,
+        identity: ControllerIdentity::EBS,
+        serial: SerialRule::VolumeId,
+        reach: Reach::Shared,
+    },
+    IdentityRow {
+        kind: DeviceKind::Nvme,
+        identity: ControllerIdentity {
+            model: INSTANCE_STORAGE_MODEL,
+            pci: (0x1d0f, 0xcd01),
+        },
+        serial: SerialRule::Stated,
+        reach: Reach::Instance,
+    },
+    IdentityRow {
+        kind: DeviceKind::Hdd,
+        identity: ControllerIdentity::EBS,
+        serial: SerialRule::VolumeId,
+        reach: Reach::Attached,
+    },
+    IdentityRow {
+        kind: DeviceKind::Hdd,
+        identity: ControllerIdentity {
+            model: INSTANCE_STORAGE_MODEL,
+            pci: (0x1d0f, 0xcd02),
+        },
+        serial: SerialRule::Stated,
+        reach: Reach::Instance,
+    },
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < IDENTITIES.len() {
+        let mut j = i + 1;
+        while j < IDENTITIES.len() {
+            let (a, b) = (&IDENTITIES[i], &IDENTITIES[j]);
+            assert!(
+                a.kind as u8 != b.kind as u8
+                    || a.identity.pci.0 != b.identity.pci.0
+                    || a.identity.pci.1 != b.identity.pci.1,
+                "two IDENTITIES rows hold one kind and PCI pair"
+            );
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
+/// hosts.
+pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    identity_row(kind, pci).map_or(Reach::Shared, |row| row.reach)
+}
+
+/// The row of [`IDENTITIES`] for `kind` and the PCI vendor and device pair `pci`, or `None` when the table holds no
+/// such row. The table holds at most one row for a kind and pair, which the constant check above asserts.
+pub(crate) fn identity_row(kind: DeviceKind, pci: (u16, u16)) -> Option<&'static IdentityRow> {
+    IDENTITIES
+        .iter()
+        .find(|row| row.kind == kind && row.identity.pci == pci)
 }
 
 /// Bytes per sector of a block device's `size` attribute.
@@ -121,19 +216,46 @@ pub struct Controller {
     pub nsid: u32,
     pub sector_size: u32,
     pub capacity: u64,
+    /// The kind of the identity row that admitted the controller.
+    pub kind: DeviceKind,
+    /// The serial resolution found the controller by.
+    pub serial: String,
+    /// The PCI vendor and device read at `bdf`.
+    pub pci: (u16, u16),
 }
 
 /// Why resolution refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityError {
-    /// The volume ID is not `vol-` or `vol` followed by hexadecimal digits.
+    /// Resolution requires `vol-` or `vol` followed by hexadecimal digits.
+    /// With a stated serial, the cache requires 1 to 17 lowercase
+    /// hexadecimal digits after the normalized `vol-` prefix.
     VolumeId,
-    /// No controller's serial is the volume ID.
+    /// The stated serial fails [`is_serial`].
+    SerialGrammar,
+    /// The lookup matches zero controllers. It uses the stated serial when
+    /// present and the volume ID's `vol` form otherwise.
     NotFound,
-    /// More than one controller reports the volume ID.
+    /// The lookup matches more than one controller.
     Duplicate,
-    /// The controller's model or PCI identity is not an EBS volume's.
-    NotEbs,
+    /// `KindModel` signals a model mismatch for `kind`. `read` is `None`
+    /// when the resolver cannot read the model.
+    KindModel {
+        kind: DeviceKind,
+        read: Option<String>,
+    },
+    /// `KindPci` signals a PCI pair mismatch for `kind`. `read` is `None`
+    /// when the resolver cannot read the pair.
+    KindPci {
+        kind: DeviceKind,
+        read: Option<(u16, u16)>,
+    },
+    /// The operator stated a serial and the matched row's serial is the
+    /// volume ID: the EBS identity, under `ebs` or `hdd`.
+    SerialStated { kind: DeviceKind },
+    /// The matched row takes a stated serial and the operator stated none:
+    /// the instance storage model, under `nvme` or `hdd`.
+    SerialMissing { kind: DeviceKind },
     /// The controller holds no namespace, or more than one.
     Namespaces(usize),
     /// An identity or geometry attribute is missing or malformed.
@@ -147,29 +269,99 @@ pub enum IdentityError {
     /// sysfs device number is unreadable, or that device number is not
     /// `major:minor`, or the pNFS block layout client is in use, built into
     /// the kernel, or its use count or the kernel's symbol table is
-    /// unreadable, so the device's use or identity is unknown.
+    /// unreadable, so the device's use or identity is unknown. Resolution
+    /// answers `Unverifiable("controllers")` when a mount covers the
+    /// controller listing, its open fails with an error other than not
+    /// found, or its read fails to yield an entry.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names; the string names the namespace.
     Substituted(String),
 }
 
+pub(crate) fn format_pci((vendor, device): (u16, u16)) -> String {
+    format!("{vendor:04x}:{device:04x}")
+}
+
+/// The pair [`format_pci`] writes as `text`; `None` for any other spelling.
+pub(crate) fn parse_pci(text: &str) -> Option<(u16, u16)> {
+    let (vendor, device) = text.split_once(':')?;
+    let hex = |part: &str| {
+        (part.len() == 4 && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| u16::from_str_radix(part, 16).ok())
+            .flatten()
+    };
+    Some((hex(vendor)?, hex(device)?))
+}
+
+/// `Display` writes the refusal code as the variant name in lowercase words
+/// joined by `-`, followed by `field=value` pairs, `unreadable` for a value
+/// resolution could not read. `Display` quotes model strings.
+impl fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VolumeId => f.write_str("volume-id"),
+            Self::SerialGrammar => f.write_str("serial-grammar"),
+            Self::NotFound => f.write_str("not-found"),
+            Self::Duplicate => f.write_str("duplicate"),
+            Self::KindModel { kind, read } => {
+                write!(f, "kind-model kind={kind} model=")?;
+                match read {
+                    Some(model) => write!(f, "{model:?}"),
+                    None => f.write_str("unreadable"),
+                }
+            }
+            Self::KindPci { kind, read } => {
+                write!(f, "kind-pci kind={kind} pci=")?;
+                match read {
+                    Some(pci) => f.write_str(&format_pci(*pci)),
+                    None => f.write_str("unreadable"),
+                }
+            }
+            Self::SerialStated { kind } => write!(f, "serial-stated kind={kind}"),
+            Self::SerialMissing { kind } => write!(f, "serial-missing kind={kind}"),
+            Self::Namespaces(count) => write!(f, "namespaces count={count}"),
+            Self::Attribute(name) => write!(f, "attribute name={name}"),
+            Self::InUse(device) => write!(f, "in-use device={device}"),
+            Self::Unverifiable(what) => write!(f, "unverifiable what={what}"),
+            Self::Substituted(namespace) => write!(f, "substituted namespace={namespace}"),
+        }
+    }
+}
+
+impl std::error::Error for IdentityError {}
+
 impl Host {
-    /// Finds the one controller whose serial is `volume`, requires the
-    /// host's expected controller identity, an EBS volume's in production,
-    /// and reads its namespace's identity and geometry.
+    /// The resolver selects the unique controller matching the stated serial
+    /// or, if omitted, the volume ID's `vol` form, checks the controller's
+    /// model, PCI pair and serial rule against a row of the stated kind in
+    /// [`identity_rows`](Self::identity_rows), and reads its namespace's
+    /// identity and geometry.
     ///
     /// # Errors
     ///
-    /// In this order: `VolumeId`, `Unverifiable("mounts")` for an
-    /// unreadable mount table, `NotFound` for an unreadable controller
-    /// listing, `Attribute("serial")` for a controller whose serial is
-    /// unreadable, `Duplicate` or `NotFound`,
-    /// `Attribute("device")`, `NotEbs`, `Attribute("namespace")`,
-    /// `Namespaces`, then `Attribute` for the namespace's geometry. An
-    /// entry a mount [covers](Self::shown) is unreadable.
-    pub fn resolve(&self, volume: &str) -> Result<Controller, IdentityError> {
-        let serial = serial_of(volume).ok_or(IdentityError::VolumeId)?;
+    /// In this order: `VolumeId`, `SerialGrammar`,
+    /// `Unverifiable("mounts")` for an unreadable mount table, `NotFound`
+    /// for a controller listing whose open finds it missing with no mount
+    /// over it, `Unverifiable("controllers")` for a listing a mount covers
+    /// or whose open fails otherwise, then the scan's refusals in the order
+    /// [`serial_match`](Self::serial_match) states them,
+    /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
+    /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
+    /// `Attribute` for the namespace's geometry. An entry a mount
+    /// covers (`Host::shown`) is unreadable.
+    pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
+        let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
+        // A stated serial identifies the controller, so resolution validates
+        // the volume ID as a cache name.
+        if device.serial.is_some() && !is_cache_volume(device.volume) {
+            return Err(IdentityError::VolumeId);
+        }
+        let serial = match device.serial {
+            Some(stated) if is_serial(stated) => stated.to_owned(),
+            Some(_) => return Err(IdentityError::SerialGrammar),
+            None => volume_serial,
+        };
         let class = self.sys.join("class/nvme");
         let mounts = self
             .mount_table()
@@ -177,31 +369,38 @@ impl Host {
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
-        let mut matched = None;
-        let controllers = (self.shown(&mounts, &class))
-            .and_then(fs::read_dir)
-            .map_err(|_| IdentityError::NotFound)?;
-        for entry in controllers {
-            let entry = entry.map_err(|_| IdentityError::NotFound)?;
-            // Every controller's serial must be readable to show the match unique.
-            let found =
-                identity(&entry.path().join("serial")).ok_or(IdentityError::Attribute("serial"))?;
-            if found == serial && matched.replace(entry.path()).is_some() {
-                return Err(IdentityError::Duplicate);
+        let controllers = match self.shown(&mounts, &class).and_then(fs::read_dir) {
+            Ok(controllers) => controllers,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(IdentityError::NotFound);
             }
-        }
-        let controller = matched.ok_or(IdentityError::NotFound)?;
+            Err(_) => return Err(IdentityError::Unverifiable("controllers")),
+        };
+        let listed = controllers.map(|entry| entry.map(|entry| entry.path()));
+        let controller = Self::serial_match(listed, &serial, identity)?;
         let function = controller.join("device");
         let bdf = (self.shown(&mounts, &function))
             .and_then(fs::canonicalize)
             .ok()
             .and_then(|path| path.file_name()?.to_str().map(str::to_owned))
             .ok_or(IdentityError::Attribute("device"))?;
-        let expected = self.controller_identity();
-        if identity(&controller.join("model")).as_deref() != Some(expected.model)
-            || self.pci_id(&bdf) != Some(expected.pci)
-        {
-            return Err(IdentityError::NotEbs);
+        let kind = device.kind;
+        let rows = self.identity_rows();
+        let model = identity(&controller.join("model"));
+        let mut modelled = (rows.iter())
+            .filter(|row| row.kind == kind && Some(row.identity.model) == model.as_deref())
+            .peekable();
+        if modelled.peek().is_none() {
+            return Err(IdentityError::KindModel { kind, read: model });
+        }
+        let pci = self.pci_id(&bdf);
+        let row = modelled
+            .find(|row| Some(row.identity.pci) == pci)
+            .ok_or(IdentityError::KindPci { kind, read: pci })?;
+        match (row.serial, device.serial) {
+            (SerialRule::VolumeId, Some(_)) => return Err(IdentityError::SerialStated { kind }),
+            (SerialRule::Stated, None) => return Err(IdentityError::SerialMissing { kind }),
+            (SerialRule::VolumeId, None) | (SerialRule::Stated, Some(_)) => {}
         }
         let name = controller
             .file_name()
@@ -241,14 +440,47 @@ impl Host {
             nsid,
             sector_size,
             capacity,
+            kind,
+            serial,
+            pci: row.identity.pci,
         })
+    }
+
+    /// The one controller of `listed`, the controller listing's entries in
+    /// the order it yields them, whose `serial` attribute `identity` reads as
+    /// `serial`, answered only after every entry was read. A caller passes
+    /// every item the listing yields, a failed read included.
+    ///
+    /// # Errors
+    ///
+    /// Entry by entry, `Unverifiable("controllers")` for an item the
+    /// listing's read fails to yield, `Attribute("serial")` for a controller
+    /// whose serial is unreadable, and `Duplicate` at the second controller
+    /// that holds the serial; `NotFound` when every entry was read and none
+    /// holds it.
+    pub(super) fn serial_match(
+        listed: impl IntoIterator<Item = io::Result<PathBuf>>,
+        serial: &str,
+        identity: impl Fn(&Path) -> Option<String>,
+    ) -> Result<PathBuf, IdentityError> {
+        let mut matched = None;
+        for entry in listed {
+            let entry = entry.map_err(|_| IdentityError::Unverifiable("controllers"))?;
+            // Every controller's serial must be readable to show the match unique.
+            let found =
+                identity(&entry.join("serial")).ok_or(IdentityError::Attribute("serial"))?;
+            if found == serial && matched.replace(entry).is_some() {
+                return Err(IdentityError::Duplicate);
+            }
+        }
+        matched.ok_or(IdentityError::NotFound)
     }
 
     /// The value the `serial` or `model` attribute file at `path` states:
     /// the file's text less the one newline the kernel prints after the
     /// fixed-width field and the trailing spaces that pad a shorter value to
     /// the field's width. Every other character is part of the value that
-    /// resolution compares with the volume's serial or the expected model,
+    /// resolution compares with the lookup serial or a row's model,
     /// leading whitespace and a tab or no-break space before the padding
     /// included. `None` for an unreadable file or bytes outside UTF-8.
     fn identity_field(path: &Path) -> Option<String> {
@@ -291,9 +523,10 @@ impl Host {
     ///
     /// `Unverifiable("mounts")` when the mount table, read first, is
     /// unreadable. Every entry under `proc` or `sys` named below is
-    /// unreadable where a mount of that table [covers](Self::shown) it,
-    /// and so are the host's last task ID and uptime, which the walk reads
-    /// (`"processes"`).
+    /// unreadable where a mount of that table covers (`Host::shown`) it,
+    /// and so are the host's last task ID and its uptime, which the walk
+    /// reads, and its count of the tasks it has entered in the process
+    /// table, which the walk and each ring reading read (`"processes"`).
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
     /// listing after the process walk holds a partition the listing before
@@ -331,22 +564,22 @@ impl Host {
     /// be read, or the kernel grants no inotify instance to watch the
     /// configfs listings with (`"configfs"`), or
     /// when a mount of another type, or any mount strictly below `sys`,
-    /// [covers](Self::shown) the Xen backend listing, the RNBD
+    /// covers (`Host::shown`) the Xen backend listing, the RNBD
     /// server's export listing or the block layout driver's use count under
     /// `sys` (`"xen-backends"`, `"rnbd"`, `"layouts"`), or a mount
-    /// [covers](Self::shown) the kernel's symbol table on a host
+    /// covers (`Host::shown`) the kernel's symbol table on a host
     /// without the module (`"layouts"`) or the kernel's release
     /// (`"processes"`), or
     /// when a mass-storage LUN's backing file path ends with ` (deleted)` or
     /// resolves to no node or to a node other than the namespace's or a
-    /// partition's, or a mount [covers](Self::shown) the legacy
+    /// partition's, or a mount covers (`Host::shown`) the legacy
     /// gadget listing or a legacy LUN's `file` (`"gadgets"`), when a mount
     /// covers the block device listing or a loop device's backing file
     /// path ends with ` (deleted)` or
     /// resolves to no node or to one that cannot back a loop device, or the
     /// host's uevent counter is unreadable, moves across every pass over
     /// the loop devices or differs between the two readings of them and no
-    /// device is in use, or a mount [covers](Self::shown) the
+    /// device is in use, or a mount covers (`Host::shown`) the
     /// backing file entry of a loop device that reports an absent backing
     /// file (`"loops"`), or when a file
     /// backstore's path or an enabled NVMe target namespace's device path
@@ -493,10 +726,11 @@ impl Host {
             let (passed_through, passthrough_watch) =
                 self.passed_through(namespace, &mounts, &changes)?;
             // The ring pass judges a count without slot lines by the
-            // kernel's release, and the walk judges the processes it may
-            // have missed by the host's last task ID and uptime, so one of
-            // them under a mount is no evidence.
-            let walked = ["sys/kernel/osrelease", "loadavg", "uptime"];
+            // kernel's release, the walk judges the tasks it may have missed
+            // by the host's last task ID and its uptime, and both judge them
+            // by the host's count of the tasks it has entered in the process
+            // table, so one of them under a mount is no evidence.
+            let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
             {
@@ -927,9 +1161,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
-    /// an
-    /// entry was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when an entry was reported in every pass, or as
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
@@ -953,8 +1187,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a listing is unreadable or
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a listing is unreadable or
     /// cannot be watched, or a file backstore's `udev_path` or `info` exists
     /// and is unreadable.
     fn target_backing_pass(
@@ -1064,9 +1298,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read, when
-    /// a
-    /// change was reported in every pass, or as
+    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when a change was reported in every pass, or as
     /// [`gadget_lun_pass`](Self::gadget_lun_pass) refuses.
     fn gadget_lun_files<'a>(
         &self,
@@ -1090,8 +1324,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, when another mount of
+    /// `Unverifiable("gadgets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, when another mount of
     /// `mounts` [covers](Self::shown) `class/udc`, a controller's
     /// device, a gadget device under it or a legacy LUN's `file`, which
     /// then shows the covering mount's entries or text in place of the
@@ -1203,9 +1437,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
-    /// a
-    /// change was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when a change was reported in every pass, or as
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
@@ -1229,8 +1463,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a subsystem or namespace
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a subsystem or namespace
     /// listing that exists is unreadable or cannot be watched, an existing
     /// namespace cannot be watched or its `enable` or an enabled namespace's
     /// `device_path` is unreadable, or an enabled namespace's `device_path`
@@ -1292,7 +1526,7 @@ impl Host {
         mounts.lines().any(|line| {
             let directory = line.split(' ').nth(1).and_then(unescaped);
             directory.is_some_and(|at| {
-                let at = self.under_root(Path::new(&*at));
+                let at = self.under_root(&at);
                 let process = at
                     .strip_prefix(&self.proc)
                     .ok()
@@ -1313,13 +1547,12 @@ impl Host {
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
     /// as `\040`, `\011`, `\012` or `\134`. `None` when an uncovered
-    /// `configfs` mount's directory is a malformed escape or lies outside
-    /// UTF-8.
+    /// `configfs` mount's directory field contains a malformed escape.
     fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
         let mut dirs = vec![self.sys.join("kernel/config")];
         for (_, at, covered) in configfs_mounts(mounts) {
             if !covered {
-                dirs.push(self.under_root(Path::new(&*unescaped(at)?)));
+                dirs.push(self.under_root(&unescaped(at)?));
             }
         }
         Some(dirs)
@@ -1363,8 +1596,7 @@ impl Host {
                 .skip(from)
                 .filter_map(|line| line.split(' ').nth(1).and_then(unescaped))
                 .any(|later| {
-                    let later = Path::new(&*later);
-                    let later = later.strip_prefix("/").unwrap_or(later);
+                    let later = later.strip_prefix("/").unwrap_or(&later);
                     later.starts_with(inside) && later != inside
                 })
         };
@@ -1376,8 +1608,7 @@ impl Host {
                 .filter(|&(_, _, covered)| !covered)
                 .any(|(line, at, _)| {
                     unescaped(at).is_some_and(|at| {
-                        let at = Path::new(&*at);
-                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(at))
+                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(&at))
                     })
                 });
         if shown && !hidden {
@@ -1420,8 +1651,13 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        Self::read(&self.proc.join("self/mounts"))
-            .ok_or_else(|| io::Error::other("the mount table is unreadable"))
+        let table = Self::regular(&self.proc.join("self/mounts"))
+            .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
+            .map_err(|_| io::Error::other("the mount table is unreadable"))?;
+        let table = table.ok_or_else(|| {
+            io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
+        })?;
+        Ok(Self::escaped(table).trim().to_owned())
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -1541,8 +1777,7 @@ impl Host {
             let Some(at) = unescaped(at) else {
                 continue;
             };
-            let at = Path::new(&*at);
-            if let Ok(below) = at.strip_prefix("/").unwrap_or(at).strip_prefix(named)
+            if let Ok(below) = at.strip_prefix("/").unwrap_or(&at).strip_prefix(named)
                 && (inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below)))
             {
@@ -1631,8 +1866,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a subsystem listing that exists,
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a subsystem listing that exists,
     /// an existing `enable` or an enabled passthrough's `device_path` is
     /// unreadable, or an existing `passthru` directory cannot be watched,
     /// or when an enabled passthrough's path is neither the
@@ -1871,10 +2106,11 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("heartbeats")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, when the reports of
-    /// `changes` cannot be read, when a change was reported in every pass,
-    /// or as
+    /// `Unverifiable("heartbeats")` when a `configfs` mount's directory field
+    /// contains a malformed escape, when the reports of
+    /// `changes` cannot be read, when the kernel does not tell whether a
+    /// directory a pass found absent is absent now, when a change was
+    /// reported in every pass, or as
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,
@@ -2183,12 +2419,11 @@ fn walk_names(
     Some(true)
 }
 
-/// A mount table path with its `\ooo` octal escapes, which stand for a space,
-/// tab, newline or backslash, replaced by the bytes they name. `None` for a
-/// malformed escape or a path outside UTF-8.
-fn unescaped(path: &str) -> Option<Cow<'_, str>> {
+/// `unescaped` decodes each mount-table `\ooo` escape to one byte in the
+/// returned path. `unescaped` returns `None` for a malformed escape.
+pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
     if !path.contains('\\') {
-        return Some(Cow::Borrowed(path));
+        return Some(Cow::Borrowed(Path::new(path)));
     }
     let mut bytes = Vec::with_capacity(path.len());
     let mut rest = path.as_bytes();
@@ -2205,5 +2440,5 @@ fn unescaped(path: &str) -> Option<Cow<'_, str>> {
             rest = tail;
         }
     }
-    String::from_utf8(bytes).ok().map(Cow::Owned)
+    Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
 }

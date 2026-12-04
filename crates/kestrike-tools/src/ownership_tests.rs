@@ -1,10 +1,120 @@
 use std::fs;
 use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use super::execute_access;
 use super::{Opened, open_regular_with, opened};
 use crate::paths::tests::Scratch;
+
+/// The kernel grants no process, user 0 included, execution of a regular file with no execute bit.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_execute_probe_gives_the_kernel_s_answer_for_a_file_a_plain_file_and_no_file() {
+    let scratch = Scratch::new("execute-access");
+    let file = |name: &str, mode: u32| {
+        let path = scratch.0.join(name);
+        fs::write(&path, "#!/bin/sh\n").expect("the file is written");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        path
+    };
+    let code = |path: &std::path::Path| execute_access(path).map_err(|error| error.raw_os_error());
+    let granted = code(&file("runs", 0o755));
+    assert_eq!(
+        granted,
+        Ok(()),
+        "this case needs a host that answers the access probe for a file it may execute"
+    );
+    assert_eq!(code(&file("plain", 0o644)), Err(Some(libc::EACCES)));
+    assert_eq!(code(&scratch.0.join("absent")), Err(Some(libc::ENOENT)));
+    let held = execute_access(&scratch.0.join("a\0b")).expect_err("a NUL byte names no file");
+    assert_eq!(
+        (held.kind(), held.raw_os_error()),
+        (std::io::ErrorKind::InvalidInput, None)
+    );
+}
+
+#[cfg(target_os = "linux")]
+const ROLE: &str = "KESTRIKE_PROBE_ROLE";
+#[cfg(target_os = "linux")]
+const STARTED: &str = "KESTRIKE_PROBE_STARTED";
+
+/// The child process isolates changes to the working directory from the parent test.
+#[cfg(target_os = "linux")]
+#[test]
+fn role_of_the_relative_probe() {
+    if crate::restart::started_again(STARTED).is_none() {
+        return;
+    }
+    let top = std::env::var_os(ROLE).expect("the role is given a directory");
+    let top = std::path::PathBuf::from(top);
+    std::env::set_current_dir(&top).expect("the role enters the directory");
+    let probed = execute_access(std::path::Path::new("runs")).map_err(|error| error.raw_os_error());
+    fs::write(top.join("result"), format!("{probed:?}")).expect("the result is written");
+}
+
+#[cfg(target_os = "linux")]
+fn executable(top: &std::path::Path) {
+    let runs = top.join("runs");
+    fs::write(&runs, "#!/bin/sh\n").expect("the file is written");
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_execute_probe_reads_a_relative_name_from_the_working_directory() {
+    for (held, expected) in [(true, "Ok(())"), (false, "Err(Some(2))")] {
+        let scratch = Scratch::new("execute-relative");
+        if held {
+            executable(&scratch.0);
+        }
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "--exact",
+                "ownership::tests::role_of_the_relative_probe",
+                "--test-threads=1",
+            ])
+            .env(ROLE, &scratch.0);
+        let start = crate::restart::Start::of(&mut command, STARTED);
+        let output = command.output().expect("the role starts");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        start.expect_taken();
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+            expected,
+            "the directory holds `runs`: {held}; this case needs a host that answers the access probe"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_probe_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_relative_probe",
+        STARTED,
+        &[ROLE],
+        &executable,
+        "the role enters the directory",
+    );
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "the_execute_probe_reads_a_relative_name_from_the_working_directory",
+        STARTED,
+        &[ROLE],
+        2,
+    );
+}
 
 #[test]
 fn the_descriptor_decides_what_an_open_entry_is() {

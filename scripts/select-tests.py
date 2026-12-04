@@ -3,7 +3,7 @@
 
 Usage:
   select-tests.py listing --cfg loom --module NAME --list FILE --ignored FILE
-  select-tests.py listing --cfg ordinary [--crate NAME]... [--target NAME]...
+  select-tests.py listing --cfg ordinary [--arch ARCH] [--crate NAME]... [--target NAME]...
       --list FILE --ignored FILE
   select-tests.py listing --cfg miri|miri-sweep --list FILE --ignored FILE
   select-tests.py listing --cfg qualified --module LANE --list FILE --ignored FILE
@@ -43,7 +43,22 @@ enforces. The target's `witnesses` report names the
 controls and counts each module's runnable tests under `runnable_modules`
 and, once a run is judged, its executed tests under `executed_modules`.
 Witnesses bind the targets a command selects; `--target` names the targets
-to judge and the lanes pass none.
+to judge and the lanes pass none. A target's witnesses may name under
+`unbuilt`, per architecture of `ISA_ARCHES`, the modules whose tests a build
+for that architecture does not compile. `--arch ARCH` judges a listing built
+for ARCH: it refuses a listed test of those modules, requires no control
+under them and no runnable test of a required module at or below them, and
+expects no ignored test of the registry under them. Without `--arch` every
+witness and every ignore is required, which is how the lanes and the
+receipts judge. A declaration under which no cited test of a record of the
+target's catalog job is a runnable control of the architecture, each being
+under such modules or ignored by the registry, is an inventory mismatch
+that names the record, since no control would hold the record there.
+Every other witness compiles on both architectures: for each libtest target
+that declares witnesses, `scripts/test-select-tests.py` reads the `cfg`
+attributes on the way to each control, each ignored test and a test of each
+required module, and has this judge credit, under `--arch`, the listing each
+architecture's build compiles.
 
 Every ignored test in the listing needs one row in the committed
 `test-registry.json` beside this script for its cfg, target and ID, with one
@@ -182,6 +197,7 @@ CLASSES = {
     "flaky-quarantine",
     "diagnostic-replay",
     "hardware-privileged",
+    "cell-privileged",
     "guest-privileged",
     "compatibility-exclusion",
     "brittle-bound",
@@ -354,11 +370,13 @@ def check_required(scope, declared, anchors=True):
         if (
             target not in declared["targets"]
             or not isinstance(witnesses, dict)
-            or not {"modules", "tests"} <= set(witnesses) <= {"modules", "tests", "catalog"}
+            or not {"modules", "tests"} <= set(witnesses) <= {"modules", "tests", "catalog", "unbuilt"}
             or not names_list(witnesses["modules"])
             or not witnesses["modules"]
             or not names_list(witnesses["tests"])
             or not isinstance(witnesses.get("catalog", ""), str)
+            or not isinstance(witnesses.get("unbuilt", {}), dict)
+            or not all(arch in ISA_ARCHES and names_list(names) and names for arch, names in witnesses.get("unbuilt", {}).items())
         ):
             return f"{scope} needs nonempty unique required modules and tests lists for a declared target, not {target}"
         if anchors and not (witnesses["tests"] or witnesses.get("catalog")):
@@ -613,9 +631,15 @@ def declare(inventory, registry, catalog):
     return declared
 
 
+def unbuilt(witnesses, arch):
+    """The name prefixes of the modules a target's `witnesses` declare `unbuilt` for `arch`: none for no `arch`."""
+    return tuple(module + "::" for module in witnesses.get("unbuilt", {}).get(arch, []))
+
+
 def derive_witnesses(scope, required, ignored, catalog):
-    """Refuse a required control `scope` ignores, and extend each target that names a catalog job with that
-    job's cited tests the other targets omit and the registry does not ignore."""
+    """Refuse a required control `scope` ignores and an `unbuilt` declaration under which no cited test of a
+    record of the target's catalog job is a runnable control of the architecture, and extend each target that
+    names a catalog job with that job's cited tests the other targets omit and the registry does not ignore."""
     for target, witnesses in required.items():
         ignored_controls = set(witnesses["tests"]) & set(ignored.get(target, []))
         if ignored_controls:
@@ -632,9 +656,23 @@ def derive_witnesses(scope, required, ignored, catalog):
         repeated = sorted(set(witnesses["tests"]) & set(named))
         if repeated:
             raise Refusal(INVENTORY_MISMATCH, f"{scope} repeats catalog {job} tests in {target}: {repeated}")
-        excluded = {name for other, w in required.items() if other != target for name in w["tests"]}
-        excluded |= set(ignored.get(target, []))
-        witnesses["tests"] += [name for name in named if name not in excluded]
+        others = {name: w for other, w in required.items() if other != target for name in w["tests"]}
+        for arch in sorted({arch for w in required.values() for arch in w.get("unbuilt", {})}):
+            # A cited test holds its record on `arch` where a listing of `arch` must hold it as runnable: a test
+            # this target does not ignore, outside the modules that the target requiring it declares unbuilt there.
+            held = {
+                test for test in named
+                if test not in ignored.get(target, [])
+                and not test.startswith(unbuilt(others.get(test, witnesses), arch))
+            }
+            bare = sorted(
+                str(record.get("id")) for record in catalog.get("records", [])
+                if isinstance(record, dict) and record.get("job") == job and cited_tests(record)
+                and not held & set(cited_tests(record))
+            )
+            if bare:
+                raise Refusal(INVENTORY_MISMATCH, f"{scope} declares unbuilt for {arch} every runnable test of the catalog {job} records {bare} in {target}")
+        witnesses["tests"] += [name for name in named if name not in others and name not in ignored.get(target, [])]
 
 
 def load_inventory(path):
@@ -742,7 +780,24 @@ def check_witnesses(target, runnable, required, report):
     report[target]["witnesses"] = {"runnable_modules": modules, "controls": sorted(required["tests"])}
 
 
-def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None):
+def built(target, names, required, ignored, arch, report):
+    """What a build of `target` for `arch` compiles of its witnesses `required` and its declared ignores
+    `ignored`: `required` without the modules at or below the modules it declares `unbuilt` for `arch` and
+    without the controls under them, and `ignored` without the tests under them, after refusing a listing
+    `names` that holds a test of those modules."""
+    modules = unbuilt(required, arch)
+    listed = sorted(name for name in names if name.startswith(modules))
+    if listed:
+        raise Refusal(INVENTORY_MISMATCH, f"{target} lists tests of modules unbuilt for {arch} {listed}", report)
+    witnesses = dict(
+        required,
+        modules=[module for module in required["modules"] if not (module + "::").startswith(modules)],
+        tests=[name for name in required["tests"] if not name.startswith(modules)],
+    )
+    return witnesses, [name for name in ignored if not name.startswith(modules)]
+
+
+def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None, arch=None):
     """Judge the listings of `crates`' targets, or of `targets` among them, against the crates' required
     witnesses and ignores, or against the `required` witnesses and `ignored` tests of `entry` when given."""
     declared_targets, declared_ignored, required = set(), {}, {}
@@ -773,15 +828,18 @@ def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None):
     if stray:
         raise Refusal(INVENTORY_MISMATCH, f"the --ignored listing names targets absent from --list {stray}", report)
     check_ignored_capture(listing, ignored, report)
+    witnesses = {}
     for target, names in listing.items():
         expected = declared_ignored.get(target, [])
+        if target in required:
+            witnesses[target], expected = built(target, names, required[target], expected, arch, report)
         report[target] = {"listed": len(names), "runnable": len(names) - len(expected), "declared_ignored": len(expected)}
         check_ignores(target, names, ignored[target], expected, report)
         identities[target] = (set(names) - set(expected), set(expected))
     if sum(counts["runnable"] for counts in report.values()) == 0:
         raise Refusal(ZERO_SELECTION, "the --list listing holds no runnable tests", report)
-    for target in sorted(set(report) & set(required)):
-        check_witnesses(target, identities[target][0], required[target], report)
+    for target in sorted(witnesses):
+        check_witnesses(target, identities[target][0], witnesses[target], report)
     return report, identities
 
 
@@ -855,6 +913,9 @@ def judge_selection(inventory, lane, crate, target, selection, among_ignored, li
 FLEET_SCENARIO_LINE = "fleet: scenario "
 FLEET_SCENARIO = re.compile(r"^fleet: scenario ([a-z0-9-]+) root ([0-9]{1,9}) profile (\S+): (.*); credit ([^;]*); "
                             r"situations ([0-9]{1,9}) of ([0-9]{1,9}); identity [0-9a-f]{16}$")
+# A verdict of a hostile run line: its name, then its word, a pass, an unrun with its reason or a failure with its rule
+# and place.
+FLEET_VERDICT = re.compile(r"([a-z ]+) (pass|unrun \[.*|FAIL \[.*)")
 FLEET_SCENARIO_COUNT = "fleet: scenarios: "
 FLEET_SCENARIO_TOTALS = re.compile(r"^fleet: scenarios: ([0-9]{1,9}) legal runs passed and ([0-9]{1,9}) hostile runs ended in their required "
                                    r"outcome on roots ([0-9]{1,9}) to ([0-9]{1,9}), ")
@@ -870,6 +931,9 @@ FLEET_CYCLE_TOTALS = re.compile(r"^fleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,
                                 r"untouched shards passed in ([0-9]{1,9}) runs; ")
 # The zones of the drawn cycles' layout (`Config::large`); a test of the fleet module reads it here.
 FLEET_CYCLE_ZONES = 2
+# The reconcilers a zone of the drawn cycles on two reconcilers a zone (`cycles::reconciled_config`); the same test
+# reads it here.
+FLEET_CYCLE_RECONCILERS = 2
 # The most rounds of a kind one run of the drawn cycles draws: one zone loss, one volume loss and one control-plane
 # outage a zone.
 FLEET_CYCLE_MOST = {"zone-loss": 1, "volume-loss-released": 1, "control-plane-outage": FLEET_CYCLE_ZONES}
@@ -898,29 +962,37 @@ def count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def verdict_names(value):
+    """Whether `value` lists one verdict name or more, none twice, each as a run line prints it: lower-case words with
+    one blank between them. A name of blanks, or one that ends in a blank, would bind a verdict no run judges."""
+    return names_list(value) and bool(value) and all(re.fullmatch(r"[a-z]+(?: [a-z]+)*", name) for name in value)
+
+
 def check_fleet_table(row):
     """Return why the fleet-scenarios row's tables of judged verdicts and hostile outcomes break their schema or name
     other scenarios than the row's members, or None."""
     groups, hostile = row.get("judged"), row.get("hostile")
     good = isinstance(groups, list) and groups and all(
-        isinstance(group, dict) and names_list(group.get("verdicts")) and names_list(group.get("scenarios"))
+        isinstance(group, dict) and verdict_names(group.get("verdicts")) and names_list(group.get("scenarios"))
         and count(group.get("situations")) for group in groups)
     names = [name for group in groups for name in group["scenarios"]] if good else []
     good = good and len(names) == len(set(names)) and isinstance(hostile, dict) and hostile and not set(hostile) & set(names)
     good = good and set(names) | set(hostile) == {member.rsplit(" root ", 1)[0] for member in row["members"]}
     good = good and all(isinstance(outcome, dict) and isinstance(outcome.get("profile"), str) and outcome["profile"] != "legal"
                         and isinstance(outcome.get("credit"), str) and outcome["credit"]
-                        and count(outcome.get("situations")) for outcome in hostile.values())
-    return None if good else (f"row {row['id']} needs a judged table of unique scenarios and the hostile outcomes and situation counts "
-                              "of other scenarios, the two holding exactly the scenarios its members name")
+                        and verdict_names(outcome.get("verdicts")) and count(outcome.get("situations")) for outcome in hostile.values())
+    return None if good else (f"row {row['id']} needs a judged table of unique scenarios and the hostile outcomes, verdicts and "
+                              "situation counts of other scenarios, the two holding exactly the scenarios its members name")
 
 
 def judge_fleet_scenarios(row, lines):
     """The reasons the fleet catalog's run lines disagree with the row's table or with their closing totals: each legal
     run judges its scenario's verdicts, in their order, and reaches every situation it requires; each hostile run of
-    each listed scenario, once a root, ends under its profile in exactly its credit and reaches its count of
-    situations; every scenario line has the run line's form; the count line counts the legal and hostile lines, the
-    situations line sums the situations the lines reached, and each of the two stands once."""
+    each listed scenario, once a root, ends under its profile in exactly its credit, reaches its count of situations
+    and names its scenario's verdicts, in their order, each with its word, and the first verdict it fails reads its
+    credit, which names a failure only where the line fails a verdict; every scenario line has the run line's form;
+    the count line counts the legal and hostile lines, the situations line sums the situations the lines reached, and
+    each of the two stands once."""
     judged = {name: (group["verdicts"], group["situations"]) for group in row["judged"] for name in group["scenarios"]}
     reasons, runs, hostile, reached = [], Counter(), Counter(), 0
     for found in filter(None, map(FLEET_SCENARIO.match, lines)):
@@ -942,6 +1014,19 @@ def judge_fleet_scenarios(row, lines):
                 reasons.append(f"{run} ends in credit {credit} under {profile}, not its required outcome")
             elif required != want["situations"]:
                 reasons.append(f"{run} requires {required} situations, the row {want['situations']}")
+            else:
+                found = [FLEET_VERDICT.fullmatch(verdict) for verdict in verdicts.split("; ")]
+                names = [verdict and verdict.group(1) for verdict in found]
+                words = [verdict.group(2) for verdict in found if verdict]
+                # A hostile entry's credit is the first verdict its run fails or, with none failed, the hostile unrun:
+                # the first failure a credited line names carries the credit's words, and a credit that names a
+                # failure stands on a verdict the line fails.
+                failed = next((word for word in words if word.startswith("FAIL ")), None)
+                if names != want["verdicts"]:
+                    reasons.append(f"{run} judges {names}, the row {want['verdicts']}")
+                elif failed != (credit if credit.startswith("FAIL ") else None):
+                    fails = f"a verdict by {failed}" if failed else "no verdict"
+                    reasons.append(f"{run} fails {fails}, not by its credit {credit}")
         if hit != required:
             reasons.append(f"{run} reached {hit} of {required} situations")
     unread = sum(1 for line in lines if line.startswith(FLEET_SCENARIO_LINE) and not FLEET_SCENARIO.match(line))
@@ -988,8 +1073,12 @@ def judge_fleet_cycles(row, lines):
         counted = counts_of(composed, FLEET_CYCLE_COMPOSED) if composed else None
         if composed and (counted is None or sum(counted) != runs * rounds):
             reasons.append(f"the composed kinds count {counted and sum(counted)} rounds, {runs} runs of {rounds} rounds")
-        named = dict(item.rsplit(" ", 1) for item in composed[len(FLEET_CYCLE_COMPOSED):].split(", ")) if composed and counted else {}
-        over = [kind for kind, most in FLEET_CYCLE_MOST.items() if int(named.get(kind, 0)) > most * runs]
+        # A kind the line names in more than one item counts the rounds of all of them.
+        named = Counter()
+        for item in composed[len(FLEET_CYCLE_COMPOSED):].split(", ") if composed and counted else ():
+            kind, drawn = item.rsplit(" ", 1)
+            named[kind] += int(drawn)
+        over = [kind for kind, most in FLEET_CYCLE_MOST.items() if named[kind] > most * runs]
         if over:
             reasons.append(f"the composed kinds {over} count more rounds than the {runs} runs draw at most")
     census = FLEET_CYCLE_CENSUS.match(closing_line(lines, FLEET_CYCLE_CENSUS_LINE, reasons) or "")
@@ -1044,7 +1133,8 @@ FLEET_CYCLE_SETS = {
         "prefix": "fleet: cycles-reconcilers",
         "root": re.compile(rf"^fleet: cycles-reconcilers root {FLEET_COUNT}: credit pass; reconcilers ticked {FLEET_COUNT}; reconciler faults {FLEET_COUNT} reached {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
         "closing": re.compile(rf"^fleet: cycles-reconcilers: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds on two reconcilers a zone passed and replayed; reconciler faults {FLEET_COUNT}, each reaching its named reconciler$"),
-        "keeps": lambda ticked, faults, reached: ticked == 4 and reached == faults,
+        # Every reconciler of the layout ticked, and each drawn fault reached its named reconciler.
+        "keeps": lambda ticked, faults, reached: ticked == FLEET_CYCLE_RECONCILERS * FLEET_CYCLE_ZONES and reached == faults,
         "drawn": 1,
         "summed": (1,),
         "nonzero": (0,),
@@ -1413,7 +1503,7 @@ def judge(args):
         report, identities = judge_miri(inventory, listing, ignored, inventory[selection]["tests"])
     else:
         crates = args.crate or sorted(inventory["ordinary"])
-        report, identities = judge_ordinary(inventory, crates, args.target, listing, ignored)
+        report, identities = judge_ordinary(inventory, crates, args.target, listing, ignored, arch=args.arch)
     if args.command == "run" and args.cfg == "miri-sweep":
         return judge_sweep(read(args.output), inventory["miri_sweep"]["seeds"], report, identities, args.exit)
     if args.command == "run":
@@ -1462,6 +1552,7 @@ def verdict(argv=None):
     parser.add_argument("--module")
     parser.add_argument("--crate", action="append")
     parser.add_argument("--target", action="append")
+    parser.add_argument("--arch", choices=ISA_ARCHES)
     parser.add_argument("--list", required=True)
     parser.add_argument("--ignored", required=True)
     parser.add_argument("--output")

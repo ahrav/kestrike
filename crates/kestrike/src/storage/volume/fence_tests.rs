@@ -50,7 +50,7 @@ fn sole_registrant_checks_count_type_records_and_holder_in_order() {
         key: foreign().key,
         ..own()
     };
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
         (exclusive, None, vec![row(true, own())], Ok(())),
         (
             exclusive,
@@ -109,6 +109,12 @@ fn sole_registrant_checks_count_type_records_and_holder_in_order() {
         (
             exclusive,
             None,
+            vec![row(false, foreign()), row(true, own())],
+            Err(ForeignRegistrant),
+        ),
+        (
+            exclusive,
+            None,
             vec![row(true, rekeyed)],
             Err(ForeignHolder),
         ),
@@ -130,11 +136,27 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
     use super::super::super::device::ReportError;
     use super::{GateStep, judge};
     let bounds = super::super::ServingAuthority::fixture().bounds;
-    let cases: [(bool, Option<ReportError>, GateRefusal); 9] = [
+    let cases: [(bool, Option<ReportError>, GateRefusal); 12] = [
         (
             true,
             Some(ReportError::ReservationType(1)),
             GateRefusal::ReservationType,
+        ),
+        (
+            true,
+            Some(ReportError::ReservationType(6)),
+            GateRefusal::ReservationType,
+        ),
+        // Exclusive Access (2), which the parser never refuses, and a reserved value (7) are no observation.
+        (
+            true,
+            Some(ReportError::ReservationType(2)),
+            GateRefusal::ReportUnreadable,
+        ),
+        (
+            true,
+            Some(ReportError::ReservationType(7)),
+            GateRefusal::ReportUnreadable,
         ),
         (
             true,
@@ -182,4 +204,23 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
             "{succeeded} {refusal:?}"
         );
     }
+}
+
+#[test]
+fn fenced_single_reach_is_declared_no_wider_than_the_crate() {
+    let tokens = crate::oracle::guard_tests::tokens(include_str!("fence.rs"));
+    let declarations = tokens
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| *pair == ["fn", "single_reach"])
+        .map(|(at, _)| at)
+        .collect::<Vec<_>>();
+    let [at] = declarations[..] else {
+        panic!("fence.rs declares Fenced::single_reach once: {declarations:?}");
+    };
+    assert_eq!(
+        tokens[at - 4..at],
+        ["pub", "(", "crate", ")"],
+        "Fenced::single_reach is callable inside the crate alone"
+    );
 }

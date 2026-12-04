@@ -436,3 +436,28 @@ fn a_held_and_released_receipt_with_a_bad_volume_field_refuses_the_flags_first()
         "the phase byte is checked against the volume field, which follows the released flag"
     );
 }
+
+/// A record of `Instance` or `Attached` reach retains for every health of its active volume at any count of other
+/// impaired or lost volumes, while the `Shared` record provisions on its own loss.
+#[test]
+fn a_single_reach_record_retains_for_every_evidence() {
+    use crate::failover::records::Reach;
+    for reach in [Reach::Instance, Reach::Attached] {
+        let held = ShardRecord {
+            spare: None,
+            reach,
+            ..record()
+        };
+        for health in [Health::Available, Health::Impaired, Health::Lost] {
+            for others in [0, 1, 4] {
+                let decided = decide(&held, (held.active, health), others);
+                assert_eq!(decided, Decision::Retain, "{reach:?} {health:?} {others}");
+            }
+        }
+    }
+    let shared = record();
+    assert_eq!(
+        decide(&shared, lost(&shared), 0),
+        Decision::Provision(next_of(&shared))
+    );
+}

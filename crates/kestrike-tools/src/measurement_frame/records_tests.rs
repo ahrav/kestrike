@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::hit_gate::READ_LIMIT;
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::records_support::{
     Edit, build, committed, object as object_mut, recorded_result,
@@ -697,9 +698,10 @@ fn put(directory: &Path, name: &str, how: &str) {
         "directory" => fs::create_dir(path).expect("the directory is made"),
         "fifo" => fifo(path),
         "text" => fs::write(path, b"{\n").expect("the file is written"),
-        "large" => fs::File::create_new(path)
-            .and_then(|file| file.set_len(READ_LIMIT + 1))
-            .expect("the sparse file is made"),
+        "large" => sparse(
+            &fs::File::create_new(path).expect("the sparse file is made"),
+            READ_LIMIT + 1,
+        ),
         other => panic!("a state, not {other}"),
     }
 }
@@ -955,6 +957,38 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
     }
 }
 
+/// A path that spells the root directory as `é` lies inside the repository, and the same path with
+/// the bytes of `é` written as surrogate escapes names the same file and lies outside it. A link
+/// cited under the escaped spelling lies inside it where the link's absolute target spells the root
+/// as `é`, since the target's text replaces the cited one. Each answer is the measurement script's
+/// for the same path under Python 3.9.25.
+#[test]
+fn repository_path_places_a_root_spelled_as_escapes_outside_the_repository() {
+    let scratch = Scratch::new("records-spelled");
+    let root = scratch.0.join("é");
+    fs::create_dir(&root).expect("the root is made");
+    fs::write(root.join("a.rs"), "a").expect("the file is written");
+    let dir = Text::from_os(scratch.0.as_os_str());
+    let escaped = Text::from_code_points([0xdcc3, 0xdca9]).expect("two surrogates");
+    assert_eq!(escaped.to_os().as_deref(), Some(std::ffi::OsStr::new("é")));
+    symlink(root.join("a.rs"), root.join("alias")).expect("the link is made");
+    let alias = text!(&dir, "/", &escaped, "/alias");
+    assert_eq!(repository_path(&root, &alias), Ok(root.join("a.rs")));
+    for (folder, inside) in [(Text::from("é"), true), (escaped, false)] {
+        for path in [
+            text!(&dir, "/", &folder, "/a.rs"),
+            text!("../", &folder, "/a.rs"),
+        ] {
+            let expected = if inside {
+                Ok(root.join("a.rs"))
+            } else {
+                Err(text!("path ", &path, " is outside the repository"))
+            };
+            assert_eq!(repository_path(&root, &path), expected, "{path:?}");
+        }
+    }
+}
+
 #[test]
 fn repository_path_follows_links_nested_to_the_depth_and_refuses_one_more() {
     let scratch = Scratch::new("records-depth");
@@ -972,15 +1006,21 @@ fn repository_path_follows_links_nested_to_the_depth_and_refuses_one_more() {
         }
         Text::from(format!("{name}0").as_str())
     };
-    let deep = chain("deep", crate::paths::DEPTH);
+    let depth = crate::paths::DEPTH;
+    let deep = chain("deep", depth);
     assert_eq!(repository_path(&root, &deep), Ok(root.join("a.rs")));
-    let past = chain("past", crate::paths::DEPTH + 1);
+    let past = chain("past", depth + 1);
     let problem = repository_path(&root, &past).expect_err("a problem");
-    let expected = format!(
-        "path past0 does not resolve: links nest more than {} deep at ",
-        crate::paths::DEPTH
+    let last = root.join(format!("past{depth}"));
+    assert_eq!(
+        problem,
+        text!(
+            "path past0 does not resolve: links nest more than ",
+            depth,
+            " deep at ",
+            last
+        )
     );
-    assert!(problem.to_string().starts_with(&expected), "{problem}");
 }
 
 #[test]
@@ -992,9 +1032,10 @@ fn evidence_problem_gives_the_recorded_bytes_or_problem_of_each_reference() {
     fs::create_dir(evidence.join("dir")).expect("the directory is made");
     fifo(&evidence.join("pipe"));
     fs::write(evidence.join("it's"), b"evidence\n").expect("the file is written");
-    fs::File::create_new(evidence.join("large"))
-        .and_then(|file| file.set_len(READ_LIMIT + 1))
-        .expect("the sparse file is made");
+    sparse(
+        &fs::File::create_new(evidence.join("large")).expect("the sparse file is made"),
+        READ_LIMIT + 1,
+    );
     let what = Text::from("the evidence");
     let mut outcomes = [false; 2];
     let mut unencoded = 0;

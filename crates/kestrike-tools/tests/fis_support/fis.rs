@@ -75,6 +75,9 @@ pub(crate) struct Plan {
     pub(crate) stop_lost: bool,
     /// A stop is accepted and answers this reply.
     pub(crate) stop_raw: Option<Value>,
+    /// The reply to each stop by count: `Fis::stop` returns an entry before it accepts the stop or
+    /// reads `stop_refused`, `stop_lost` or `stop_raw`, so a scripted reply leaves the experiment's
+    /// state as it stood and `stopping_seconds` starts at the first stop the fake accepts.
     pub(crate) stop_replies: Vec<Option<Value>>,
     /// After the fake accepts a stop, the first `unended_behind_stop` readings follow the ordinary
     /// response rules.
@@ -183,11 +186,12 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
-    /// The lane of the episode `e1` under `profile`, logging to `observer`, reading the marks
-    /// `started` and `ended`.
+    /// The owner and `plan.foreign_role` observers log `episode` under `profile`; the lane reads
+    /// the marks `started` and `ended`.
     pub(crate) fn new(
         plan: LanePlan,
         observer: PathBuf,
+        episode: &str,
         profile: &str,
         started: PathBuf,
         ended: PathBuf,
@@ -195,7 +199,7 @@ impl Lane {
         let log = |role: &str| {
             Observer::new(
                 observer.as_os_str(),
-                "e1".as_ref(),
+                episode.as_ref(),
                 Text::from(profile),
                 Text::from(role),
                 Duration::from_secs(1),
@@ -782,6 +786,10 @@ impl Seam for Stage<'_> {
         Seam::start(&mut *self.plane, launch)
     }
 
+    fn close_log(&mut self, log: std::fs::File) -> io::Result<()> {
+        self.plane.close_log(log)
+    }
+
     fn judge(
         &mut self,
         record: &mut Record<'_>,
@@ -862,6 +870,7 @@ impl Scene {
         let lane = Lane::new(
             lane,
             self.path("observer"),
+            &self.episode,
             &self.lane_profile(),
             self.mark("started"),
             self.mark("ended"),

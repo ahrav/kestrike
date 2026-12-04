@@ -777,9 +777,18 @@ fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_na
 }
 
 pub(super) fn part_tick(cell: &mut Cell) -> Tick {
+    publishing_tick(cell, None)
+}
+
+pub(super) fn publishing_tick(
+    cell: &mut Cell,
+    publisher: Option<(Host, &[crate::failover::report::VolumeEntry])>,
+) -> Tick {
     for number in 1..=cell.fixture.hosts {
         if !cell.silent.contains(&number) {
-            cell.fixture.publish(number, &[]);
+            let entries = publisher.filter(|(host, _)| host.get() == number);
+            cell.fixture
+                .publish(number, entries.map_or(&[], |(_, entries)| entries));
         }
     }
     let directory = Ok(cell.fixture.directory());
@@ -869,7 +878,7 @@ fn requested(cell: &Cell, named: Host) -> bool {
 }
 
 /// One tick in which `tight`, a host of `cell.silent`, reports its recovery gauge at its limit.
-fn tight_tick(cell: &mut Cell, tight: Host) -> (Survey, Vec<Outcome>) {
+pub(super) fn tight_tick(cell: &mut Cell, tight: Host) -> (Survey, Vec<Outcome>) {
     let roomy = cell.fixture.headroom;
     cell.fixture.headroom.recovery = Gauge::known(2, 2);
     cell.fixture.publish(tight.get(), &[]);

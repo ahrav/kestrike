@@ -2,7 +2,9 @@
 //! `python3` first on `PATH`, and a push that starts the built binary as `pre-push-checks origin url` with
 //! one ref line per pair of commits on standard input.
 //!
-//! The stand-in, a POSIX `sh` program, reads its arguments as `python3 [-I] SCRIPT ARGUMENT...`. A script
+//! The stand-in, a POSIX `sh` program, reads its arguments as `python3 [-I] SCRIPT ARGUMENT...`. Started as
+//! `python3 -I -B -c ...`, the form the links check starts its child in, it runs `bin/links-child` in its
+//! place. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
 //! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
 //! `STUB_LOG` names, `NAME` being the script's file name, appends the same line to `STUB_LOG.isolated`
@@ -18,15 +20,30 @@
 //! ignores SIGINT, SIGTERM, SIGHUP and SIGQUIT and then hangs as `# hang` does; one that holds
 //! `# release` hangs, then exits 0 once `STUB_LOG.release` stands or 60 seconds pass; one that holds
 //! `# locked` makes the directory `locked` in its working directory, holding the empty file `kept`, with
-//! mode 0500.
+//! mode 0500. A script that holds `# argv` also appends the count of its arguments and each argument on
+//! a line of its own to `STUB_LOG.argv`.
 //!
 //! A stand-in `cargo`, first on `PATH` beside it, appends `cargo ARGUMENT...` to the file `STUB_LOG`
 //! names, the value of `CARGO_TARGET_DIR` to `STUB_LOG.target`, the values of `CARGO_BUILD_BUILD_DIR`
 //! and `CARGO_CACHE_RUSTC_INFO` with the state of its working directory's `Cargo.lock` (`absent`,
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
-//! `STUB_LOG.args`, and its physical working directory to `STUB_LOG.cwd`, and exits with the value of
-//! `STUB_CARGO`, or 0.
+//! `STUB_LOG.args`, its physical working directory to `STUB_LOG.cwd`, and its process id to
+//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. With `STUB_LEAVE_AT` set to a
+//! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
+//! `STUB_LEAVE`.
+//!
+//! A second directory of the fixture follows the stand-ins' directory on `PATH`. Its `python3` appends its
+//! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
+//! [`Fixture::drop`] panics if it finds an entry at that name.
+//!
+//! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
+//! [`hunks`] returns the worktree and staged text of both files.
+//! [`split_hunks`] sets up those [`Hunks`] in a repository, adds an untracked file, and sets
+//! two index flags. [`index_and_worktree`] returns a [`State`], each part's name mapped to its bytes:
+//! `HEAD`, the index and its flags, the staged and the unstaged diff, the status, the stashes, the
+//! refs, and through [`entries`] each entry beneath the worktree root. [`changed`] returns the names of the parts
+//! that differ between two states.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -44,6 +61,22 @@ pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
 /// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
 pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
+
+/// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
+/// with one anchor in `crates/cited.rs`.
+pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}]}"#;
+
+/// The answers that pass [`LINKS_REGISTRY`] over a model `Next == A` and a cited file `fn a() {}`: the
+/// load, the model's definitions, the identifiers of its one disjunct and of its body, its cases, and the
+/// cited file's two texts.
+#[cfg(target_os = "linux")]
+pub const LINKS_ANSWERS: &str = concat!(
+    "{\"n\": 0, \"ok\": null}\n",
+    "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",
+    "{\"n\": 2, \"ok\": [[\"A\"], [\"A\"]]}\n",
+    "{\"n\": 3, \"ok\": [[\"A\"]]}\n",
+    "{\"n\": 4, \"ok\": {\"code\": \"fn a() {}\\n\", \"masked\": \"fn a() {}\\n\"}}\n",
+);
 
 /// The longest wait for a file a stand-in writes and for a stopped process group to end.
 pub const LIMIT: Duration = Duration::from_secs(10);
@@ -72,7 +105,35 @@ pub const HOLDS_LOCK: &str = r#"holds_lock() {
 
 const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 
-const PYTHON: &str = r#"isolated=no
+/// The `python3` of the fixture's second `PATH` directory, which a search reaches where the first holds
+/// no `python3` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
+const GUARD: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG.unguarded\"\nexit 126\n";
+
+/// The child the links check starts as `python3 -I -B -c <question> <root> <answers>`, a `bash` script in
+/// posix mode since the answers' descriptor can have two digits. It logs `links child`, moves the answers'
+/// descriptor to its descriptor 1, writes its own record of `/proc` to `STUB_LOG.links-stat` and then its
+/// process id to `STUB_LOG.links`, and answers the load and each request with the next line of
+/// `STUB_LOG.answers`. When `STUB_LINKS_HOLD` is nonempty, the child replaces itself with `sleep 60`
+/// before the load's answer.
+const LINKS_CHILD: &str = r#"#!/bin/bash --posix
+printf 'links child\n' >> "$STUB_LOG"
+for a; do :; done
+eval "exec 1>&$a $a>&-" || exit 107
+/bin/cat "/proc/$$/stat" > "$STUB_LOG.links-stat" || exit 101
+printf '%s\n' "$$" > "$STUB_LOG.links.tmp" && /bin/mv "$STUB_LOG.links.tmp" "$STUB_LOG.links" || exit 101
+if [ -n "${STUB_LINKS_HOLD-}" ]; then exec /bin/sleep 60; fi
+exec 3< "$STUB_LOG.answers" || exit 102
+IFS= read -r answer <&3 || exit 103
+printf '%s\n' "$answer"
+while IFS= read -r request; do
+    IFS= read -r answer <&3 || exit 105
+    printf '%s\n' "$answer"
+done
+exit 0
+"#;
+
+const PYTHON: &str = r#"if [ "${1-}" = -I ] && [ "${2-}" = -B ] && [ "${3-}" = -c ]; then exec /bin/bash --posix "${0%/*}/links-child" "$@"; fi
+isolated=no
 if [ "$1" = -I ]; then isolated=yes; shift; fi
 script=$1
 shift
@@ -87,6 +148,7 @@ line=$name
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 if [ "$isolated" = yes ]; then printf '%s\n' "$line" >> "$STUB_LOG.isolated"; fi
+if grep -qx '# argv' "$script"; then printf '%s\n' "$#" "$@" >> "$STUB_LOG.argv"; fi
 child() {
   sh -c 'printf "%s\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 600' sh "$1" > /dev/null 2>&1 < /dev/null &
 }
@@ -138,6 +200,8 @@ printf '%s %s %s\n' "${CARGO_BUILD_BUILD_DIR-unset}" "${CARGO_CACHE_RUSTC_INFO-u
 printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
 holds_lock >> "$STUB_LOG.lock"
+printf '%s\n' "$$" >> "$STUB_LOG.leaders"
+if [ -n "${STUB_LEAVE_AT-}" ] && [ "$(wc -l < "$STUB_LOG.leaders")" -ne "$STUB_LEAVE_AT" ]; then STUB_LEAVE=; fi
 if [ -n "${STUB_RELOCK-}" ]; then printf '# relocked\n' >> Cargo.lock && cat Cargo.lock > "$STUB_LOG.relocked"; fi
 for leave in ${STUB_LEAVE-}; do
   case "$leave" in
@@ -221,33 +285,7 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
     }
 }
 
-/// Opening `path` in the writer child keeps the writable descriptor out of the children of other test
-/// threads. `execve` fails with `ETXTBSY` while a child holds `path` open for writing.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the program's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the program's text reaches the writer");
-    let written = writer
-        .wait_with_output()
-        .expect("the program's writer is reaped");
-    assert!(
-        written.status.success(),
-        "the program is written: {}: {}",
-        written.status,
-        String::from_utf8_lossy(&written.stderr)
-    );
-}
+pub use crate::restart::executable;
 
 /// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
 /// directory `directory` made.
@@ -268,28 +306,39 @@ pub fn directory(path: &Path, mode: u32) {
     }
 }
 
+/// `probe` is [`probe_to`] with an empty remote name. With that name and an empty list of ref lines the
+/// tool judges the scratch directory, reads standard input and exits before its first Git command, so
+/// the run is the same in a checkout and in a directory outside a repository.
+pub fn probe(root: &Path) -> Run {
+    probe_to(root, "")
+}
+
+/// `probe_to` starts the built tool for a push to `remote` with an empty list of ref lines and returns
+/// the tool's run. The tool's working directory, its `TMPDIR` and its whole `PATH` are one new, empty
+/// directory below `root`. If the tool starts `git`, the lookup searches that directory alone and fails.
+pub fn probe_to(root: &Path, remote: &str) -> Run {
+    let probe = fresh(root, "scratch-root-");
+    let mut tool = Command::new(BINARY);
+    tool.arg(&probe)
+        .args(["pre-push-checks", remote, "url"])
+        .env("TMPDIR", &probe)
+        .env("PATH", &probe)
+        .current_dir(&probe);
+    let ran = finished(spawn_with_input(&mut tool, ""));
+    fs::remove_dir_all(&probe).expect("the probe's directory is removed");
+    ran
+}
+
 /// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
 /// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
 /// with a message that includes the matching line.
 pub fn scratch_root() -> &'static Path {
     static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let root = crate::scratch_support::scratch_root();
     CHECKED.get_or_init(|| {
-        directory(root, 0o755);
-        let probe = fresh(root, "scratch-root-");
-        let ran = Command::new(BINARY)
-            .arg(&probe)
-            .args(["pre-push-checks", "origin", "url"])
-            .env("TMPDIR", &probe)
-            .current_dir(&probe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .expect("the tool starts");
-        fs::remove_dir_all(&probe).expect("the probe's directory is removed");
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        let refusal = stderr
+        let ran = probe(root);
+        let refusal = ran
+            .stderr
             .lines()
             .find(|line| line.starts_with("pre-push: the scratch directory "));
         if let Some(refusal) = refusal {
@@ -345,12 +394,24 @@ pub struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let unsent = fs::read_to_string(self.logged(".unsent")).ok();
+        let unguarded = match fs::symlink_metadata(self.logged(".unguarded")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Ok(status) if status.is_file() => Some(
+                String::from_utf8_lossy(&fs::read(self.logged(".unguarded")).unwrap_or_default())
+                    .into_owned(),
+            ),
+            Ok(_) => Some("the record is no regular file".to_owned()),
+            Err(error) => Some(format!("the record cannot be read: {error}")),
+        };
         let removed = fs::remove_dir_all(&self.temp);
         if std::thread::panicking() {
             return;
         }
         if let Some(unsent) = unsent {
             panic!("a stand-in waited for a signal the case did not send: {unsent}");
+        }
+        if let Some(unguarded) = unguarded {
+            panic!("python3 started with no stand-in first on PATH: {unguarded}");
         }
         if let Err(error) = removed {
             panic!("{}: {error}", self.temp.display());
@@ -371,19 +432,26 @@ impl Fixture {
     pub fn with(extra: &[(&str, &str)]) -> Self {
         subreaper();
         let temp = fresh(scratch_root(), "pre-push-tool-");
+        assert!(
+            !temp.as_os_str().as_bytes().contains(&b':'),
+            "{} holds a colon, so its directories are no single PATH entries",
+            temp.display()
+        );
         own_group(&temp);
         let (repo, tmp, bin) = (temp.join("repo"), temp.join("tmp"), temp.join("bin"));
-        let top = temp.join("top");
-        for dir in [&repo, &tmp, &bin, &top] {
+        let (top, guard) = (temp.join("top"), temp.join("guard"));
+        for dir in [&repo, &tmp, &bin, &top, &guard] {
             DirBuilder::new()
                 .mode(0o700)
                 .create(dir)
                 .expect("the directory is made");
         }
+        executable(&guard.join("python3"), GUARD);
         executable(
             &bin.join("python3"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{PYTHON}"),
         );
+        executable(&bin.join("links-child"), LINKS_CHILD);
         executable(
             &bin.join("cargo"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{CARGO}"),
@@ -398,16 +466,26 @@ impl Fixture {
             )
             .filter(|(key, _)| {
                 let key = key.to_string_lossy();
-                !key.starts_with("GIT_") && !key.starts_with("GITHUB_")
+                !key.starts_with("GIT_") && !key.starts_with("GITHUB_") && !key.starts_with("STUB_")
             })
             .collect();
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = extra
+            .iter()
+            .rev()
+            .find(|(key, _)| *key == "PATH")
+            .map_or_else(
+                || std::env::var_os("PATH").unwrap_or_default(),
+                |(_, value)| OsString::from(value),
+            );
         let mut searched = bin.clone().into_os_string();
-        searched.push(":");
-        searched.push(path);
+        for dir in [guard.into_os_string(), path] {
+            searched.push(":");
+            searched.push(dir);
+        }
         env.retain(|(key, _)| key != "PATH" && key != "TMPDIR");
         for (key, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
             ("XDG_CONFIG_HOME", temp.join("config").into_os_string()),
@@ -433,7 +511,7 @@ impl Fixture {
             base: String::new(),
             umask: 0o022,
         };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        fixture.git(&["init", "-q", "-b", "main", "--template="]);
         fixture.base = fixture.commit(&[
             ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),
@@ -528,9 +606,14 @@ impl Fixture {
         for suffix in [
             "",
             ".isolated",
+            ".argv",
             ".child",
             ".leader",
+            ".leaders",
             ".lingering",
+            ".links",
+            ".links-stat",
+            ".links.tmp",
             ".git",
             ".env",
             ".where",
@@ -568,22 +651,26 @@ impl Fixture {
     }
 
     /// `targets` lists the target directories the stand-in `cargo` was given, one for each of its runs.
+    #[cfg(target_os = "linux")]
     pub fn targets(&self) -> Vec<String> {
         self.lines(".target")
     }
 
     /// `builds` lists the build directory, the rustc cache setting and the lock's state the stand-in
     /// `cargo` logged, one line for each of its runs.
+    #[cfg(target_os = "linux")]
     pub fn builds(&self) -> Vec<String> {
         self.lines(".build")
     }
 
     /// `cargo_args` lists the stand-in `cargo`'s argument counts and arguments, a line each.
+    #[cfg(target_os = "linux")]
     pub fn cargo_args(&self) -> Vec<String> {
         self.lines(".args")
     }
 
     /// `cargo_dirs` lists the physical working directories of the stand-in `cargo`'s runs.
+    #[cfg(target_os = "linux")]
     pub fn cargo_dirs(&self) -> Vec<String> {
         self.lines(".cwd")
     }
@@ -685,29 +772,63 @@ impl Fixture {
     /// `wrap_git_around` puts a `git` first on `PATH` that runs the shell text `before` with Git's
     /// arguments as `$@`, then Git's own program with the arguments.
     pub fn wrap_git_around(&self, before: &str) {
-        let git = which("git");
+        self.wrap_around(&which("git"), before);
+    }
+
+    /// `wrap_around` is [`Fixture::wrap_git_around`] with `program` in the place of Git's own program.
+    fn wrap_around(&self, program: &Path, before: &str) {
+        self.delegate(program);
         executable(
             &self.bin.join("git"),
-            &format!("#!/bin/sh\n{before}\nexec \"{}\" \"$@\"\n", git.display()),
+            &format!("#!/bin/sh\n{before}\nexec {DELEGATE} \"$@\"\n"),
         );
     }
 
     /// The wrapper adds `--lock` when Git's first two arguments are `worktree add`, runs Git's own
     /// program, then executes the command generated by [`signal_tool`] for that add even if Git fails.
     pub fn wrap_git(&self) {
-        let git = which("git");
+        self.wrap(&which("git"));
+    }
+
+    /// `wrap` is [`Fixture::wrap_git`] with `program` in the place of Git's own program.
+    fn wrap(&self, program: &Path) {
+        self.delegate(program);
         executable(
             &self.bin.join("git"),
             &format!(
                 "#!/bin/sh\nadd=no\n\
                  if [ \"$1\" = worktree ] && [ \"$2\" = add ]; then add=yes; shift 2; set -- worktree add --lock \"$@\"; fi\n\
-                 \"{}\" \"$@\"\nstatus=$?\nif [ \"$add\" = yes ]; then {}; fi\nexit \"$status\"\n",
-                git.display(),
+                 {DELEGATE} \"$@\"\nstatus=$?\nif [ \"$add\" = yes ]; then {}; fi\nexit \"$status\"\n",
                 signal_tool()
             ),
         );
     }
+
+    /// `delegate` makes `delegate/git` in the fixture's directory a link to `program` by its
+    /// absolute path, replacing any existing link.
+    fn delegate(&self, program: &Path) {
+        let directory = self.temp.join("delegate");
+        match DirBuilder::new().mode(0o700).create(&directory) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                panic!("{}: {error}", directory.display())
+            }
+            _ => {}
+        }
+        let link = directory.join("git");
+        match fs::remove_file(&link) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                panic!("{}: {error}", link.display())
+            }
+            _ => {}
+        }
+        let program = std::path::absolute(program).expect("the program's path is made absolute");
+        std::os::unix::fs::symlink(program, &link).expect("the link is made");
+    }
 }
+
+/// Wrappers in the fixture's `bin` invoke the symlink that [`Fixture::delegate`] creates. The symlink
+/// preserves the program's path bytes.
+const DELEGATE: &str = r#""${0%/*}/../delegate/git""#;
 
 /// `top` is the checkout the executable was built from, two levels above the package.
 pub fn top() -> &'static Path {
@@ -726,6 +847,12 @@ impl Tool {
     /// `id` is the tool's process id.
     pub fn id(&self) -> u32 {
         self.0.as_ref().expect("the tool is held").id()
+    }
+
+    /// `pinned` is a pidfd of the tool, which this value holds unreaped.
+    #[cfg(target_os = "linux")]
+    pub fn pinned(&self) -> crate::process_support::Pinned {
+        crate::process_support::Pinned::child(self.0.as_ref().expect("the tool is held"))
     }
 }
 
@@ -823,13 +950,77 @@ pub fn finished(mut tool: Tool) -> Run {
     }
 }
 
-/// `which` finds `program` on this process's `PATH`.
+/// `which` panics if `PATH` is unset or `scratch_support::executable_on` finds no executable for
+/// `program`.
 pub fn which(program: &str) -> PathBuf {
     let path = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("{program} stands on PATH"))
+    crate::scratch_support::executable_on(program, &path)
+}
+
+#[test]
+fn a_search_passes_a_file_this_process_may_not_execute() {
+    use crate::scratch_support::executable_on;
+
+    let scratch = fresh(scratch_root(), "pre-push-along-");
+    let (plain, runs) = (scratch.join("plain"), scratch.join("runs"));
+    for dir in [&plain, &runs] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .expect("the directory is made");
+        executable(&dir.join("tool"), "#!/bin/sh\n");
+    }
+    let path = std::env::join_paths([&plain, &runs]).expect("the directories join");
+    assert_eq!(executable_on("tool", &path), plain.join("tool"));
+    fs::set_permissions(plain.join("tool"), fs::Permissions::from_mode(0o644))
+        .expect("the mode is set");
+    assert_eq!(executable_on("tool", &path), runs.join("tool"));
+    fs::set_permissions(runs.join("tool"), fs::Permissions::from_mode(0o644))
+        .expect("the mode is set");
+    let none = std::panic::catch_unwind(|| executable_on("tool", &path));
+    assert!(none.is_err(), "{none:?}");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+#[test]
+fn each_git_wrapper_starts_the_program_its_link_names_with_its_arguments() {
+    use std::ffi::OsStr;
+
+    let fx = Fixture::new();
+    let name: &[u8] = if cfg!(target_os = "linux") {
+        b"a b\"c'd$HOME`e`\\f\xff"
+    } else {
+        b"a b\"c'd$HOME`e`\\f"
+    };
+    let odd = fx.temp.join(OsStr::from_bytes(name));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&odd)
+        .expect("the directory is made");
+    let program = odd.join("tool");
+    executable(
+        &program,
+        "#!/bin/sh\nprintf '<%s>' \"$@\" > \"$STUB_LOG.delegate\"\nexit 7\n",
+    );
+    for around in [true, false] {
+        if around {
+            fx.wrap_around(&program, r#"printf 'before\n' > "$STUB_LOG.before""#);
+        } else {
+            fx.wrap(&program);
+        }
+        let output = fx
+            .command("git")
+            .args(["status", "a b", ""])
+            .stdin(Stdio::null())
+            .output()
+            .expect("the wrapper starts");
+        assert_eq!(output.status.code(), Some(7), "{around}: {output:?}");
+        assert_eq!(fx.lines(".delegate"), ["<status><a b><>"], "{around}");
+        assert_eq!(fx.lines(".before").len(), usize::from(around), "{around}");
+        for suffix in [".delegate", ".before"] {
+            let _ = fs::remove_file(fx.logged(suffix));
+        }
+    }
 }
 
 /// `waited` polls `ready` until it holds or [`LIMIT`] passes, and returns whether it held.
@@ -860,8 +1051,8 @@ pub fn process_id(path: &Path) -> libc::pid_t {
 }
 
 /// `subreaper` marks the test process a subreaper. When the test process is the nearest living subreaper
-/// ancestor, it adopts a check's child that outlives its leader, and [`group_alive`] can reap it.
-fn subreaper() {
+/// ancestor, it adopts a check's child that outlives its leader, and [`group_alive`] reads and reaps it.
+pub fn subreaper() {
     static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     SET.get_or_init(|| {
         #[cfg(target_os = "linux")]
@@ -882,28 +1073,74 @@ pub fn alive(pid: libc::pid_t) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// `group_ended` waits up to [`LIMIT`] for the group `group` to end and returns whether it did; a group
-/// still alive then gets SIGKILL while [`group_alive`] has just read it alive, so a failing case leaves no
-/// check running.
+/// `group_ended` returns `true` when [`group_alive`] returns `false` for the group `group`. It returns
+/// `false` when a poll finds the group alive and the elapsed-time check behind it reaches [`LIMIT`]. After
+/// that timeout, the group's processes continue to the end of their stand-in-bounded waits.
+///
+/// A caller passes the number once the tool that led the group's row is reaped. On Linux,
+/// `group_alive` returns `false` if the group contains no child of the test process, so `group_ended`
+/// can return `true` while the tool's children are still running. The threads of the test
+/// executable share the children of this process. Where the group's last process was reaped before the
+/// call and the kernel has given the number to a group that holds a child of this process, `group_ended`
+/// polls that replacement group and reaps its ended children.
 pub fn group_ended(group: libc::pid_t) -> bool {
-    let ended = waited(|| !group_alive(group));
-    if !ended && group_alive(group) {
-        // SAFETY: `killpg` takes two integers and touches no memory of the caller.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-    }
-    ended
+    waited(|| !group_alive(group))
 }
 
-/// `group_alive` holds while a process of the group `group` remains. It first reaps each member that ended
-/// and is this process's child: on Linux [`Fixture::with`] makes the test process a subreaper, so a check's
-/// orphaned child waits for this process's reap once it ends.
+/// `group_alive` reaps each waitable child of this process in the group `group` and returns `true` when
+/// `waitpid` then returns 0: children of this process remain in the group and none is waitable.
+/// [`Fixture::with`] makes the test process a subreaper, so a process of a check's group whose parent
+/// ended becomes a child of this process if the test process is its nearest living subreaper ancestor.
+/// `group_alive` takes the group's state from `waitpid` alone: a number that names no child of this
+/// process reads as a group that ended, whatever other process the kernel gave it to.
+#[cfg(target_os = "linux")]
 pub fn group_alive(group: libc::pid_t) -> bool {
+    assert!(group > 1, "{group} names no process group of a check");
+    loop {
+        // SAFETY: `waitpid` with a null status pointer and `WNOHANG` reaps an ended child of the group, if
+        // any, and touches no memory of the caller.
+        let reaped = unsafe { libc::waitpid(-group, std::ptr::null_mut(), libc::WNOHANG) };
+        if reaped == 0 {
+            return true;
+        }
+        if reaped < 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(libc::ECHILD),
+                "the wait for the group {group}: {error}"
+            );
+            return false;
+        }
+    }
+}
+
+/// `group_alive` reaps each waitable child of this process in the group `group`, then probes the group
+/// with `killpg(group, 0)` and returns whether the probe found a process. The probe is by the group's
+/// number, so it finds another group once the kernel has given the number away.
+#[cfg(not(target_os = "linux"))]
+pub fn group_alive(group: libc::pid_t) -> bool {
+    assert!(group > 1, "{group} names no process group of a check");
     // SAFETY: `waitpid` with a null status pointer and `WNOHANG` reaps an ended child of the group, if any,
     // and touches no memory of the caller; `killpg` with signal 0 sends nothing.
     unsafe {
         while libc::waitpid(-group, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
         libc::killpg(group, 0) == 0
     }
+}
+
+/// `overflow_id` is the id that `bytes`, the content of one of the kernel's overflow id files, hold,
+/// read as the tool reads it: at most 16 bytes, decimal digits with no leading zero before one line
+/// feed, below `u32::MAX`.
+pub fn overflow_id(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| bytes.len() <= 16)
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter(|digits| *digits == "0" || !digits.starts_with('0'))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|id| *id != u32::MAX)
 }
 
 /// `signal` sends `signal` to `pid`.
@@ -1011,6 +1248,9 @@ pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
     state
 }
 
+/// `entries` adds each entry below `top` to `state` as the part `LABEL/RELATIVE`, leaving out the
+/// top-level `.git`. A part's value is the entry's mode in octal and a space, followed by a regular
+/// file's bytes or a link's target. `entries` panics if a relative path is not valid UTF-8.
 pub fn entries(top: &Path, label: &str, state: &mut State) {
     let mut dirs = vec![top.to_path_buf()];
     while let Some(dir) = dirs.pop() {

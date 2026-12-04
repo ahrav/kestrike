@@ -94,6 +94,21 @@ if sys.argv[1] == 'fleet':
 sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
 "#;
 
+const FAKE_FIS: &str = r#"set -eu
+artifacts= previous=
+for argument; do
+  if [ "$previous" = --artifacts ]; then artifacts=$argument; fi
+  previous=$argument
+done
+root=${artifacts%/*}
+grep -q '"phase":"intent"' "$root/intent"
+grep -q '"phase":"started"' "$root/started"
+[ ! -e "$root/finished" ]
+printf '%s' "${KESTRIKE_HARDWARE_PLATFORM-}" > "$root/platform"
+printf '%s\0' "$@" > "$root/argv"
+exit "${FAKE_EXIT:-0}"
+"#;
+
 /// Held shared by the cases of a test that only starts child processes,
 /// and exclusively by the cases of a test that opens a store in this
 /// process. A child holds a copy of every descriptor of this process from
@@ -126,6 +141,7 @@ struct Case {
     root: PathBuf,
     state: PathBuf,
     lane: PathBuf,
+    fis: PathBuf,
     manifest: PathBuf,
     _thread: PhantomData<MutexGuard<'static, ()>>,
 }
@@ -170,6 +186,8 @@ impl Case {
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let lane = root.join("fake controller.py");
         fs::write(&lane, FAKE).unwrap();
+        let fis = root.join("fake fis controller.sh");
+        fs::write(&fis, FAKE_FIS).unwrap();
         let manifest = root.join("hardware.json");
         let machine = std::env::consts::ARCH;
         fs::write(&manifest, json!({"platforms": {"local": {"supported": true, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": "runs"}, "roles": {"owner": {}}}}}).to_string()).unwrap();
@@ -177,6 +195,7 @@ impl Case {
             root,
             state,
             lane,
+            fis,
             manifest,
             _thread: PhantomData,
         }

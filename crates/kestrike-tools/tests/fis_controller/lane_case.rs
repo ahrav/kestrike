@@ -19,7 +19,7 @@ use kestrike_tools::fis_controller::{Case, Failure, LaneCase, LaneStart, Launch}
 use kestrike_tools::hardware_host::{Reservation, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Record};
 
-use crate::fis_support::starts::{Gives, unlaunchable};
+use crate::fis_support::starts::{Gives, added, bases, unlaunchable};
 use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
 use crate::fis_support::{Scratch, absent};
 
@@ -139,13 +139,15 @@ fn begin(
         .enumerate()
         .map(|(at, name)| (OsString::from(name), OsString::from(format!("value {at}"))))
         .collect();
+    let base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let launch = Launch {
         words: &words,
+        base: &base,
         environment: &environment,
         log: &file,
         reservation,
     };
-    let case = LaneStart::new(std::env::vars_os().collect()).start(&launch);
+    let case = LaneStart.start(&launch);
     drop(file);
     (case, state, log)
 }
@@ -287,9 +289,7 @@ fn the_real_case_keeps_the_case_contract() {
     );
 }
 
-/// Starts `words` under `base` with `added` and the reservation or without, the log in `scratch`; a
-/// start that fails because another thread's forked child still holds the program open for writing
-/// is made again.
+/// `start_under` uses the reservation when supplied and writes the log in `scratch`.
 fn start_under(
     base: Environ,
     words: &[OsString],
@@ -305,22 +305,12 @@ fn start_under(
         .expect("the log opens");
     let launch = Launch {
         words,
+        base: &base,
         environment: added,
         log: &file,
         reservation,
     };
-    let begun = Instant::now();
-    loop {
-        match LaneStart::new(base.clone()).start(&launch) {
-            Err(error)
-                if error.raw_os_error() == Some(libc::ETXTBSY)
-                    && begun.elapsed() < Duration::from_secs(20) =>
-            {
-                thread::sleep(Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    LaneStart.start(&launch)
 }
 
 /// Starts `words` under the test process's environment, as [`start_under`] does.
@@ -367,8 +357,8 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
         } else {
             body.to_owned()
         };
-        let program = scratch.file("program", text.as_bytes());
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("it runs");
+        let program = scratch.path().join("program");
+        crate::restart::executable(&program, &text);
         let first = if bare {
             OsString::from("program")
         } else {
@@ -668,8 +658,39 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
     }
 }
 
-/// Each launch of the table the fake start's case shares gives the real start the same result: the
-/// refused ones start nothing, and the control runs its program.
+fn real_start_gives(
+    label: &str,
+    base: Vec<(OsString, OsString)>,
+    words: &[OsString],
+    added: &[(OsString, OsString)],
+    scratch: &Scratch,
+    marker: &std::path::Path,
+) -> Gives {
+    let mut held = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    held.extend(base);
+    match start_under(held, words, added, None, scratch, "log") {
+        Ok(mut case) => {
+            let delivered = Delivered::new();
+            let code = case
+                .wait(
+                    &mut Record::new(&delivered),
+                    crate::fis_support::process::LIMIT,
+                )
+                .expect("the wait reads");
+            assert_eq!(code, Some(0), "{label}");
+            assert!(marker.exists(), "{label}: the program ran");
+            Gives::Starts
+        }
+        Err(error) => {
+            assert!(absent(marker), "{label}: nothing ran");
+            match error.raw_os_error() {
+                Some(errno) => Gives::Errno(errno),
+                None => Gives::Kind(error.kind()),
+            }
+        }
+    }
+}
+
 #[test]
 fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
     for (label, words, environment, gives) in unlaunchable(&[
@@ -685,31 +706,27 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
         } else if words.len() == 4 {
             words.insert(3, marker.as_os_str().to_os_string());
         }
-        let case = start_under(
-            vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
-            &words,
-            &environment,
-            None,
-            &scratch,
-            "log",
-        );
-        let got = match case {
-            Ok(mut case) => {
-                let delivered = Delivered::new();
-                let code = case
-                    .wait(&mut Record::new(&delivered), Duration::from_secs(20))
-                    .expect("the wait reads");
-                assert_eq!(code, Some(0), "{label}");
-                assert!(marker.exists(), "{label}: the program ran");
-                Gives::Starts
-            }
-            Err(error) => {
-                assert!(absent(&marker), "{label}: nothing ran");
-                match error.raw_os_error() {
-                    Some(errno) => Gives::Errno(errno),
-                    None => Gives::Kind(error.kind()),
-                }
-            }
+        let got = real_start_gives(label, Vec::new(), &words, &environment, &scratch, &marker);
+        assert_eq!(got, gives, "{label}");
+    }
+}
+
+#[test]
+fn the_real_start_refuses_the_bases_the_fake_start_refuses() {
+    for (label, base, starts) in bases() {
+        let scratch = Scratch::new("lane-bases");
+        let marker = scratch.path().join("ran");
+        let words = [
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from("/usr/bin/touch \"$0\""),
+            marker.as_os_str().to_os_string(),
+        ];
+        let got = real_start_gives(label, base, &words, &added(), &scratch, &marker);
+        let gives = if starts {
+            Gives::Starts
+        } else {
+            Gives::Kind(std::io::ErrorKind::InvalidInput)
         };
         assert_eq!(got, gives, "{label}");
     }
@@ -808,16 +825,24 @@ fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
     }
 }
 
-/// A start's debug text names how many variables it holds and none of their values.
 #[test]
 fn a_start_s_debug_text_holds_no_value_of_its_environment() {
-    let start = LaneStart::new(vec![(
+    let base = vec![(
         OsString::from("AWS_SECRET_ACCESS_KEY"),
         OsString::from("sentinel-value-4711"),
-    )]);
+    )];
+    let log = fs::File::open("/dev/null").expect("the log opens");
+    let start = Launch {
+        words: &[],
+        base: &base,
+        environment: &base,
+        log: &log,
+        reservation: None,
+    };
     let text = format!("{start:?}");
     assert!(!text.contains("sentinel-value-4711"), "{text}");
-    assert!(text.contains("variables: 1"), "{text}");
+    assert!(text.contains("base_variables: 1"), "{text}");
+    assert!(text.contains(" variables: 1"), "{text}");
 }
 
 /// An invocation's debug text names how many variables its environment holds and none of their

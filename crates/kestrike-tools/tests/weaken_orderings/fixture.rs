@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::genmc::read_source;
+use kestrike_tools::genmc::read_decoded;
 use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::orderings::check::CATALOG;
 use kestrike_tools::orderings::sources::loom_site;
@@ -59,7 +59,7 @@ pub fn depart_tests() -> Vec<String> {
 
 pub fn run_site() -> (String, usize) {
     let top = top();
-    let read = |path: &str| read_source(&top, path);
+    let read = |path: &str| read_decoded(&top, path);
     loom_site(&run_tests()[0], RUN_FAILURE, &top, &read)
         .expect("the model source stands in the checkout")
         .expect("the failure has one site")

@@ -470,6 +470,7 @@ fn a_successor_observation_at_any_step_ends_flip_requests() {
     let causes = [
         Cause::RecordedHolder,
         Cause::Unheld,
+        Cause::Unverified,
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Status(Deposing::Conflict),
         Cause::Status(Deposing::PreemptAborted),
@@ -544,6 +545,39 @@ fn a_successor_observation_at_any_step_ends_flip_requests() {
         "and still latches the successor observation"
     );
     assert!(!after.flip_open(), "a closed machine requests no flip");
+}
+
+/// A closed machine keeps its withdrawal as it is: one that a lapsed deferral withdrew with `Cause::Unverified` and
+/// that then closed takes no retirement trigger, so it keeps the cause and requests no flip.
+#[test]
+fn a_closed_machine_keeps_an_unverified_withdrawal_whatever_trigger_follows() {
+    let session = crate::storage::next_session();
+    let (_, machines) = rows(&session);
+    for (row, start) in machines[..4].iter().enumerate() {
+        let mut closed = start.clone();
+        closed.step(Event::Withdraw(Cause::Unverified));
+        assert_eq!(
+            closed.step(Event::Close),
+            Outcome::Moved {
+                to: State::Closed,
+                effect: Effect::None,
+            },
+            "row {row}"
+        );
+        for trigger in crate::failover::superseded_flip_tests::triggers() {
+            let mut machine = closed.clone();
+            assert_eq!(
+                machine.step(Event::Withdraw(trigger)),
+                Outcome::Stayed(Reason::Closed),
+                "row {row}: {trigger:?}"
+            );
+            assert_eq!(
+                (machine.cause(), machine.flip_request()),
+                (Some(Cause::Unverified), None),
+                "row {row}: {trigger:?}"
+            );
+        }
+    }
 }
 
 /// TransferRetainsVolume: a planned exit withdraws every state before the withdrawal with no flip request, and no

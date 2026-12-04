@@ -20,7 +20,7 @@ mod plane;
 mod refusals;
 mod restore;
 mod restoring;
-mod script;
+pub(crate) mod script;
 mod sealed;
 mod sealing;
 mod signals;
@@ -334,6 +334,20 @@ impl Case {
 
     pub(crate) fn stderr(&self) -> String {
         self.stderr.text()
+    }
+
+    /// The lengths of standard output and standard error, which [`Case::since`] takes.
+    pub(crate) fn lengths(&self) -> (usize, usize) {
+        (self.stdout().len(), self.stderr().len())
+    }
+
+    /// `at` must contain valid UTF-8 byte offsets in stdout and stderr, respectively; otherwise
+    /// `since` panics.
+    pub(crate) fn since(&self, at: (usize, usize)) -> (String, String) {
+        (
+            self.stdout()[at.0..].to_owned(),
+            self.stderr()[at.1..].to_owned(),
+        )
     }
 
     pub(crate) fn ops(&self) -> Vec<String> {

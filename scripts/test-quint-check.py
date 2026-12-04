@@ -44,12 +44,18 @@ over settle-run-rowless-settle by name, which no trace records, and fails where 
 The standbys slicer tests check that a definition keeps its dependencies, that
 a name defined twice, a mutation that changes no item of its case's instance, a
 mutation that a later mutation needs and a line outside every item's body,
-a line after an item's closing brace included, refuse, that a case that names its step enters the model by that step and not
+a line after an item's closing brace and a closing brace of an item that holds
+no open brace included, refuse, that a line that closes a brace its item does not hold open and an item that
+ends with a brace open refuse, a brace inside a string or a comment counting as none, that a case that names its
+step enters the model by that step and not
 the free scheduler, and that the tenure typecheck reads the whole model.
 
 The tenure slicer tests check that a definition keeps its dependencies when a
-type shares its name, and that a line outside every item's body refuses, a
-line after an item's closing brace included.
+type shares its name, that a name two types or two items of the value namespace
+define refuses, and that a line outside every item's body refuses, a
+line after an item's closing brace and a closing brace of an item that holds
+no open brace included, and that a line that closes a brace its item does not hold open and an item that ends
+with a brace open refuse, a brace inside a string or a comment counting as none.
 """
 
 import dataclasses
@@ -483,9 +489,11 @@ class Dispatch(unittest.TestCase):
         session = check.Case("connect-replay", command="replay")
         self.assertEqual(check.judge(session, replay, 0)["traces"], check.REPLAY_TRACES)
         self.assertEqual(check.judge(CASES["simulation"], simulation(), 0)["traces"], int(check.SAMPLES))
-        for command, log in (("replay", replay), ("simulate", simulation())):
-            case = check.Case("stray", command=command, invariant="safety", family="tenure")
-            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "has no"):
+        # The tenure family declares a replay and no simulation; the prefix family declares neither.
+        for command, log, family in (("replay", replay, "prefix"), ("simulate", simulation(), "prefix"),
+                                     ("simulate", simulation(), "tenure")):
+            case = check.Case("stray", command=command, invariant="safety", family=family)
+            with self.subTest(command=command, family=family), self.assertRaisesRegex(ValueError, "has no"):
                 check.judge(case, log, 0)
 
     def test_a_mutation_target_absent_or_repeated_refuses(self):
@@ -1404,8 +1412,10 @@ with open(sys.argv[sys.argv.index("--out-itf") + 1], "w") as out:
 class StandbysSlicerChecks(unittest.TestCase):
     """The standbys slicer keeps a definition's dependencies, refuses a name defined twice, whatever the kinds, a
     mutation that changes no item of the case's instance, a mutation that a later mutation needs and a line outside
-    every item's body, a line after an item's closing brace included; a case that names its step enters by that step alone; and the tenure typecheck reads the whole
-    model."""
+    every item's body, a line after an item's closing brace and a closing brace of an item that holds no open brace
+    included, a line that closes a brace its item does not hold open and an item that ends with a brace open, a brace
+    inside a string or a comment counting as none; a case that names its step enters by that step alone; and the
+    tenure typecheck reads the whole model."""
 
     @staticmethod
     def model(*lines):
@@ -1489,6 +1499,56 @@ class StandbysSlicerChecks(unittest.TestCase):
         text = self.model("  const N: int", "  pure def a(): int = 1", "    + 1", "  pure def b(): int = 2")
         self.assertIn("  pure def a(): int = 1\n    + 1\n", check.standbys_checks.prune(text, {"a"}, "stray"))
 
+    def test_a_closing_brace_refuses_unless_its_item_holds_an_open_brace(self):
+        for name, lines in (("unbraced item", ("  pure def a(): int = 1", "  }")),
+                            ("braces that close on the opening line", ("  action a = all { true }", "  }")),
+                            ("brace that closes on a body line", ("  action a = all {", "    true }", "  }")),
+                            ("closed body that holds a second open brace",
+                             ("  pure def a(): int = {", "    {", "  }", "  }"))):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), \
+                        self.assertRaisesRegex(ValueError, r"stray: .*outside every item's body: '  }'"):
+                    check.standbys_checks.prune(text, {keep}, "stray")
+        for name, lines, line in (("body line of an unbraced item", ("  pure def a(): int = 1", "    }"), "    }"),
+                                  ("closing line that closes two braces", ("  action a = all {", "  }}"), "  }}"),
+                                  ("body line that closes a brace and opens one",
+                                   ("  pure def a(): int = 1", "    } {", "  }"), "    } {"),
+                                  ("opening line", ("  pure def a(): int = 1 }",), "  pure def a(): int = 1 }")):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, "stray: .*closes a brace its item does not hold open: " + re.escape(repr(line))):
+                    check.standbys_checks.prune(text, {keep}, "stray")
+        for name, lines, item in (("item that the next item follows",
+                                   ("  pure def a(): int = {", "    {", "  }", "  pure def d(): int = 3"), "a"),
+                                  ("item that a doc comment follows",
+                                   ("  pure def a(): int = {", "    1", "  /// A note.", "  }"), "a"),
+                                  ("item that an unbraced item and a closing brace follow",
+                                   ("  pure def c(): int = {", "    1", "  pure def a(): int = 2", "  }"), "c"),
+                                  ("last item", ("  pure def a(): int = {", "    1"), "a")):
+            text = self.model("  const N: int", "  pure def b(): int = 2", *lines)
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, f"stray: .*holds an item that ends with a brace open: '{item}'"):
+                    check.standbys_checks.prune(text, {keep}, "stray")
+        for name, lines in (("brace on the opening line", ("  action a = all {true,", "    true,", "  }")),
+                            ("closing brace in a string", ("  pure def a(): str = {", '    "}"', "  }")),
+                            ("opening brace in a string", ("  pure def a(): str = {", '    "{"', "  }")),
+                            ("closing brace in a comment", ("  pure def a(): int = {", "    // }", "    1", "  }")),
+                            ("opening brace in a comment", ("  pure def a(): int = {", "    // {", "    1", "  }")),
+                            ("brace in a two-line string", ("  pure def a(): str = {", '    "a', '    }"', "  }")),
+                            ("braces in a comment over two lines",
+                             ("  pure def a(): int = {", "    /* }", "    } */", "    1", "  }")),
+                            ("brace after a string that holds a comment's opening",
+                             ('  pure def a(): str = if (N > 0) "//" else {', '    "/*"', "  }")),
+                            ("brace in a string after a comment that holds a quote",
+                             ("  pure def a(): str = {", '    // A " mark and {.', '    "}"', "  }"))):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            with self.subTest(name=name):
+                self.assertIn("".join(f"{line}\n" for line in lines), check.standbys_checks.prune(text, {"a"}, "stray"))
+                self.assertNotIn(lines[1], check.standbys_checks.prune(text, {"b"}, "stray"))
+
     def test_a_case_that_names_its_step_enters_by_that_step_alone(self):
         case = check.Case("stray", command="tlc", invariant="safety", family="standbys", step="tenureStep", extra="")
         names = check.standbys_checks.entries(case)
@@ -1504,8 +1564,11 @@ class StandbysSlicerChecks(unittest.TestCase):
 
 
 class TenureSlicerChecks(unittest.TestCase):
-    """The tenure slicer keeps a definition's dependencies whatever other kind shares its name, and refuses a line
-    outside every item's body."""
+    """The tenure slicer keeps a definition's dependencies when a type shares its name, refuses a name that two types
+    or two items of the value namespace define, and refuses a line outside every item's body, a line after an item's
+    closing brace and a closing brace of an item that holds no open brace included, a line that closes a brace its
+    item does not hold open and an item that ends with a brace open, a brace inside a string or a comment counting as
+    none."""
 
     @staticmethod
     def model(*lines):
@@ -1518,6 +1581,13 @@ class TenureSlicerChecks(unittest.TestCase):
         self.assertIn("  pure def helper(): int = 1\n", kept)
         self.assertIn("  type x = int\n", kept)
         self.assertNotIn("unused", kept)
+
+    def test_a_name_defined_twice_in_one_namespace_refuses(self):
+        for name, lines in (("constant and value", ("  const x: int", "  val x = 1")),
+                            ("variable and definition", ("  var x: int", "  pure def x(): int = 1")),
+                            ("two types", ("  type x = int", "  type x = str"))):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, r"stray: .*defines \['x'\] more than once"):
+                check.tenure_checks.prune(self.model(*lines, "  val safety = true"), {"safety"}, "stray")
 
     def test_a_line_outside_every_items_body_refuses(self):
         for name, lines in (("unindented", ("x = 1",)), ("one space", (" x = 1",)),
@@ -1541,6 +1611,56 @@ class TenureSlicerChecks(unittest.TestCase):
         text = self.model("  const N: int", "  pure def a(): int = 1", "    + 1", "  pure def b(): int = 2")
         self.assertIn("  pure def a(): int = 1\n    + 1\n", check.tenure_checks.prune(text, {"a"}, "stray"))
 
+    def test_a_closing_brace_refuses_unless_its_item_holds_an_open_brace(self):
+        for name, lines in (("unbraced item", ("  pure def a(): int = 1", "  }")),
+                            ("braces that close on the opening line", ("  action a = all { true }", "  }")),
+                            ("brace that closes on a body line", ("  action a = all {", "    true }", "  }")),
+                            ("closed body that holds a second open brace",
+                             ("  pure def a(): int = {", "    {", "  }", "  }"))):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), \
+                        self.assertRaisesRegex(ValueError, r"stray: .*outside every item's body: '  }'"):
+                    check.tenure_checks.prune(text, {keep}, "stray")
+        for name, lines, line in (("body line of an unbraced item", ("  pure def a(): int = 1", "    }"), "    }"),
+                                  ("closing line that closes two braces", ("  action a = all {", "  }}"), "  }}"),
+                                  ("body line that closes a brace and opens one",
+                                   ("  pure def a(): int = 1", "    } {", "  }"), "    } {"),
+                                  ("opening line", ("  pure def a(): int = 1 }",), "  pure def a(): int = 1 }")):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, "stray: .*closes a brace its item does not hold open: " + re.escape(repr(line))):
+                    check.tenure_checks.prune(text, {keep}, "stray")
+        for name, lines, item in (("item that the next item follows",
+                                   ("  pure def a(): int = {", "    {", "  }", "  pure def d(): int = 3"), "a"),
+                                  ("item that a doc comment follows",
+                                   ("  pure def a(): int = {", "    1", "  /// A note.", "  }"), "a"),
+                                  ("item that an unbraced item and a closing brace follow",
+                                   ("  pure def c(): int = {", "    1", "  pure def a(): int = 2", "  }"), "c"),
+                                  ("last item", ("  pure def a(): int = {", "    1"), "a")):
+            text = self.model("  const N: int", "  pure def b(): int = 2", *lines)
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, f"stray: .*holds an item that ends with a brace open: '{item}'"):
+                    check.tenure_checks.prune(text, {keep}, "stray")
+        for name, lines in (("brace on the opening line", ("  action a = all {true,", "    true,", "  }")),
+                            ("closing brace in a string", ("  pure def a(): str = {", '    "}"', "  }")),
+                            ("opening brace in a string", ("  pure def a(): str = {", '    "{"', "  }")),
+                            ("closing brace in a comment", ("  pure def a(): int = {", "    // }", "    1", "  }")),
+                            ("opening brace in a comment", ("  pure def a(): int = {", "    // {", "    1", "  }")),
+                            ("brace in a two-line string", ("  pure def a(): str = {", '    "a', '    }"', "  }")),
+                            ("braces in a comment over two lines",
+                             ("  pure def a(): int = {", "    /* }", "    } */", "    1", "  }")),
+                            ("brace after a string that holds a comment's opening",
+                             ('  pure def a(): str = if (N > 0) "//" else {', '    "/*"', "  }")),
+                            ("brace in a string after a comment that holds a quote",
+                             ("  pure def a(): str = {", '    // A " mark and {.', '    "}"', "  }"))):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            with self.subTest(name=name):
+                self.assertIn("".join(f"{line}\n" for line in lines), check.tenure_checks.prune(text, {"a"}, "stray"))
+                self.assertNotIn(lines[1], check.tenure_checks.prune(text, {"b"}, "stray"))
+
     def test_a_mutation_that_changes_no_item_of_the_instance_refuses(self):
         mutant = CASES["tenure-mutant-reclaim-poll-never-retires"]
         source = ROOT / "quint"
@@ -1562,12 +1682,120 @@ class TenureSlicerChecks(unittest.TestCase):
         hosts, four = check.tenure_checks.hosts(4)
         self.assertEqual(root.mutations, [])
         poll = CASES["tenure-mutant-reclaim-poll-never-retires"].mutations[0]
+        once = ("free' = Set(\"v3\", \"v4\"), nextId' = 1", "free' = Set(\"v3\", \"v5\"), nextId' = 1")
+        twice = ("free' = Set(\"v3\", \"v4\")", "free' = Set(\"v3\", \"v6\")")
+        model = (ROOT / "quint/tenure.qnt").read_text()
+        self.assertEqual((model.count(once[0]), model.count(twice[0])), (1, 2))
         for name, mutations, at in (("a change put back", [(hosts, four), (four, hosts)], 1),
                                     ("a change of the changed text", [(hosts, four), ('"h4")', '"h4", "h5")')], 1),
-                                    ("after an independent change", [poll, (hosts, four), (four, hosts)], 2)):
+                                    ("after an independent change", [poll, (hosts, four), (four, hosts)], 2),
+                                    ("a change that makes the next target unique", [once, twice], 1)):
             with self.subTest(name=name), \
                     self.assertRaisesRegex(ValueError, f"mutation {at} cannot be left out: a later mutation needs it"):
                 check.inputs(dataclasses.replace(root, mutations=mutations), ROOT / "quint")
+
+
+def tenure_fixtures():
+    spec = importlib.util.spec_from_file_location("tenure_fixtures", ROOT / "quint/tenure_fixtures.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TenureGenerator(unittest.TestCase):
+    def stub(self, directory, text):
+        quint = Path(directory) / "bin" / "quint"
+        quint.parent.mkdir()
+        quint.write_text(text)
+        quint.chmod(0o755)
+        return quint
+
+    def test_every_declared_trace_is_written_with_its_root_recipe_seed_and_steps(self):
+        module = tenure_fixtures()
+        with tempfile.TemporaryDirectory() as temporary:
+            quint = self.stub(temporary, QUINT_NAMED)
+            traces = Path(temporary) / "traces"
+            module.generate(str(quint), traces)
+            written = {path.name.removesuffix(".itf.json"): path for path in traces.glob("*.itf.json")}
+            declared = module.fixtures()
+            self.assertEqual(set(written), set(declared))
+            self.assertEqual({path.name for path in (ROOT / module.FIXTURES).glob("*.itf.json")},
+                             {f"{name}.itf.json" for name in declared})
+            for name, path in written.items():
+                recorded = json.loads(path.read_text())["#meta"]["tenure"]
+                self.assertEqual(recorded, {"model_sha256": recorded["model_sha256"], **declared[name][1]})
+                self.assertEqual(recorded["steps"], len(recorded["recipe"]))
+                self.assertIn(recorded["root"], module.ROOTS)
+
+    def test_each_trace_starts_at_its_root_and_steps_its_recipe(self):
+        module = tenure_fixtures()
+        ran = {}
+
+        def quint(argv, cwd, **_):
+            case = (Path(cwd) / "case.qnt").read_text()
+            ran[Path(cwd).name] = (argv[argv.index("--init") + 1], argv[argv.index("--step") + 1],
+                                   re.search(r"action caseInit = (\w+)", case)[1])
+            out = Path(argv[argv.index("--out-itf") + 1])
+            states = [{"n": out.parent.name}] * (int(argv[argv.index("--max-steps") + 1]) + 1)
+            out.write_text(json.dumps({"#meta": {"format": "ITF"}, "states": states}))
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(module.subprocess, "run", quint):
+            module.generate(sys.executable, Path(temporary) / "traces")
+        self.assertEqual(ran, {name: ("caseInit", "recipe", module.ROOTS[root])
+                               for name, (root, _) in module.RECIPES.items()})
+
+    def test_a_recipe_that_names_an_action_the_replay_maps_to_no_call_is_refused_before_its_run(self):
+        module = tenure_fixtures()
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.dict(module.RECIPES, {"polled": ("serving", ["reportPoll"])}, clear=True):
+            ran = Path(temporary) / "ran"
+            quint = self.stub(temporary, f"#!/bin/sh\ntouch {ran}\n")
+            with self.assertRaisesRegex(ValueError, r"polled: the recipe names \['reportPoll'\]"):
+                module.generate(str(quint), Path(temporary) / "traces")
+            self.assertFalse(ran.exists())
+
+    def test_the_recipes_name_every_action_the_generator_admits(self):
+        module = tenure_fixtures()
+        named = {re.match(r"\w+", action)[0] for _, recipe in module.RECIPES.values() for action in recipe}
+        self.assertEqual(named, set(module.ACTIONS))
+
+    def test_traces_with_equal_states_and_a_trace_that_stops_short_are_refused(self):
+        module = tenure_fixtures()
+        short = QUINT_NAMED.replace('states=$one', 'states=$one; steps=$((steps - 1))')
+        for text, refusal in ((QUINT_RUN, "its states equal those of"),
+                              (short, "the trace stopped before its final action")):
+            with self.subTest(refusal=refusal), tempfile.TemporaryDirectory() as temporary:
+                quint = self.stub(temporary, text)
+                with self.assertRaisesRegex(ValueError, refusal):
+                    module.generate(str(quint), Path(temporary) / "traces")
+
+    def test_an_output_directory_that_holds_an_entry_is_refused_before_any_run(self):
+        module = tenure_fixtures()
+        with tempfile.TemporaryDirectory() as temporary:
+            ran = Path(temporary) / "ran"
+            quint = self.stub(temporary, f"#!/bin/sh\ntouch {ran}\n")
+            traces = Path(temporary) / "traces"
+            traces.mkdir()
+            sentinel = traces / "takeover_reaches_fb.itf.json"
+            sentinel.write_bytes(b"sentinel")
+            with self.assertRaisesRegex(ValueError, "the output directory holds entries"):
+                module.generate(str(quint), traces)
+            self.assertEqual(sentinel.read_bytes(), b"sentinel")
+            self.assertFalse(ran.exists())
+
+    def test_a_model_copy_that_differs_from_the_recorded_digest_is_refused(self):
+        module = tenure_fixtures()
+        inputs = module.tenure_check.inputs
+
+        def edited(case, source):
+            texts = inputs(case, source)
+            return {**texts, "tenure.qnt": texts["tenure.qnt"] + "\n"}
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(module.tenure_check, "inputs", edited):
+            quint = self.stub(temporary, QUINT_NAMED)
+            with self.assertRaisesRegex(ValueError, "the model copy differs"):
+                module.generate(str(quint), Path(temporary) / "traces")
 
 
 if __name__ == "__main__":

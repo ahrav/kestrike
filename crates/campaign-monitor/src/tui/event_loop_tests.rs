@@ -1,5 +1,12 @@
-//! Run-loop tests: signal delivery under a full queue, batch bounds, the
-//! frame schedule for input against snapshots, and paste sanitizing.
+//! Run-loop tests: signal delivery under a full queue, the end of the
+//! thread that delivers a signal, batch bounds, the frame schedule for
+//! input against snapshots, paste sanitizing, and the ends of the threads
+//! that free replaced snapshots.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::ThreadId;
 
 use super::*;
 
@@ -12,10 +19,11 @@ fn a_signal_with_a_full_queue_returns_at_once_and_is_delivered_later() {
     tx.try_send(Msg::Terminate(0)).unwrap();
     let (done_tx, done_rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut seen = false;
-        let first = on_signal(&tx, &mut seen, 15);
-        let second = on_signal(&tx, &mut seen, 15);
+        let mut signal = FirstSignal::default();
+        let first = signal.on_signal(&tx, 15);
+        let second = signal.on_signal(&tx, 15);
         done_tx.send((first, second)).unwrap();
+        signal.join();
     });
     let (first, second) = done_rx
         .recv_timeout(Duration::from_secs(2))
@@ -29,6 +37,73 @@ fn a_signal_with_a_full_queue_returns_at_once_and_is_delivered_later() {
             Ok(Msg::Terminate(15))
         ),
         "the first signal is delivered once the queue has space"
+    );
+}
+
+/// The thread that delivers a first signal stays in its send while the
+/// queue is full. The listener's end, when its signals close, returns
+/// once that thread has ended, so it does not return while the queue is
+/// still full: the thread's handle would otherwise drop unjoined, and
+/// detach a thread that may be exiting.
+#[test]
+fn the_listener_s_end_returns_once_the_thread_that_delivers_its_first_signal_has_ended() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.try_send(Msg::Terminate(0)).unwrap();
+    let (signal, signals) = mpsc::channel();
+    let (done, listened) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = done.send(FirstSignal::default().listen(signals, &tx));
+    });
+    signal.send(15).unwrap();
+    drop(signal);
+    let early = listened.recv_timeout(Duration::from_millis(300));
+    let queued = rx.recv();
+    let delivered = rx.recv_timeout(Duration::from_secs(2));
+    let ended = early.or_else(|_| listened.recv_timeout(Duration::from_secs(5)));
+    assert!(
+        matches!(queued, Ok(Msg::Terminate(0))) && matches!(delivered, Ok(Msg::Terminate(15))),
+        "premise: a thread delivers the first signal once the full queue has space"
+    );
+    assert_eq!(
+        ended,
+        Ok(None),
+        "premise: the listener ends when its signals close"
+    );
+    assert!(
+        early.is_err(),
+        "the listener ended before the thread that delivers its first signal had ended"
+    );
+}
+
+/// A second signal exits at once, since the loop that would free the
+/// queue may never run again: the listener returns the exit's code while
+/// the thread that delivers the first signal is still in its send.
+#[test]
+fn a_second_signal_ends_the_listener_while_the_first_still_waits_for_the_queue() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.try_send(Msg::Terminate(0)).unwrap();
+    let (done, listened) = mpsc::channel();
+    thread::spawn(move || {
+        let mut first = FirstSignal::default();
+        let _ = done.send(first.listen([15, 2], &tx));
+        first.join();
+    });
+    let early = listened.recv_timeout(Duration::from_secs(2));
+    let queued = rx.recv();
+    let delivered = rx.recv_timeout(Duration::from_secs(2));
+    let code = early.or_else(|_| listened.recv_timeout(Duration::from_secs(5)));
+    assert!(
+        matches!(queued, Ok(Msg::Terminate(0))) && matches!(delivered, Ok(Msg::Terminate(15))),
+        "premise: a thread delivers the first signal once the full queue has space"
+    );
+    assert_eq!(
+        code,
+        Ok(Some(128 + 2)),
+        "premise: the second signal ends the listener with its exit code"
+    );
+    assert!(
+        early.is_ok(),
+        "the listener waited for the delivery thread before a second signal's exit"
     );
 }
 
@@ -75,10 +150,10 @@ fn input_draws_at_once_and_snapshots_wait_for_the_frame_budget() {
 #[test]
 fn the_first_signal_is_queued_and_a_second_exits() {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
-    let mut seen = false;
-    assert_eq!(on_signal(&tx, &mut seen, 15), None);
+    let mut first = FirstSignal::default();
+    assert_eq!(first.on_signal(&tx, 15), None);
     assert!(matches!(rx.try_recv(), Ok(Msg::Terminate(15))));
-    assert_eq!(on_signal(&tx, &mut seen, 2), Some(130));
+    assert_eq!(first.on_signal(&tx, 2), Some(130));
 }
 
 #[test]
@@ -92,4 +167,133 @@ fn a_paste_drops_whole_escape_sequences_and_joins_lines() {
     assert_eq!(sanitize_paste("a\x1b_Ga=T,f=100;AAAA\x1b\\b"), "ab");
     assert_eq!(sanitize_paste("a\x1bXsos\x1b\\b\x1b^pm\x1b\\c"), "abc");
     assert_eq!(sanitize_paste("one\ttwo\nthree\x07"), "one two three");
+}
+
+/// How long a freeing thread's thread-local destructor holds the thread
+/// past its closure. A loop that did not wait for the thread's end reads
+/// the count of ends well inside this span.
+const HELD: Duration = Duration::from_millis(100);
+
+/// How long a case waits for a value to drop on a freeing thread.
+const DROPS: Duration = Duration::from_secs(5);
+
+/// Counts its thread's end into a case's count, [`HELD`] after the
+/// thread's closure returned.
+struct Ending(Arc<AtomicUsize>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        thread::sleep(HELD);
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    /// The destructor of a thread-local runs between a thread's closure
+    /// and its end, where a join returns.
+    static ENDING: RefCell<Option<Ending>> = const { RefCell::new(None) };
+}
+
+/// A value a case frees. Its drop puts an [`Ending`] on the thread that
+/// drops it and reports that thread with the ends counted so far.
+struct Replaced {
+    ended: Arc<AtomicUsize>,
+    dropped: mpsc::Sender<(ThreadId, usize)>,
+}
+
+impl Drop for Replaced {
+    fn drop(&mut self) {
+        ENDING.with(|ending| *ending.borrow_mut() = Some(Ending(Arc::clone(&self.ended))));
+        let report = (thread::current().id(), self.ended.load(Ordering::SeqCst));
+        let _ = self.dropped.send(report);
+    }
+}
+
+/// The second of two frees starts its thread once the first free's
+/// thread has ended, so the second value drops with one end counted. The
+/// first thread's handle would otherwise drop unjoined, and detach a
+/// thread that may be exiting.
+#[test]
+fn a_free_starts_its_thread_once_the_thread_of_the_free_before_it_has_ended() {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let (dropped, drops) = mpsc::channel();
+    let replaced = || Replaced {
+        ended: Arc::clone(&ended),
+        dropped: dropped.clone(),
+    };
+    let mut freeing = Freeing::default();
+    freeing.free(replaced());
+    freeing.free(replaced());
+    let first = drops.recv_timeout(DROPS).expect("the first value drops");
+    let second = drops.recv_timeout(DROPS).expect("the second value drops");
+    let here = thread::current().id();
+    assert!(
+        first.0 != here && second.0 != here && first.0 != second.0,
+        "premise: each free drops its value on a thread of its own"
+    );
+    assert_eq!(
+        (first.1, second.1),
+        (0, 1),
+        "the second free started its thread before the first free's thread had ended"
+    );
+}
+
+/// The loop's [`Freeing`] goes out of scope when the loop ends, and that
+/// end returns once the thread of the last free has ended: the thread's
+/// handle would otherwise drop unjoined there, and detach a thread that
+/// may be exiting.
+#[test]
+fn the_loop_s_end_returns_once_the_thread_of_its_last_free_has_ended() {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let (dropped, drops) = mpsc::channel();
+    {
+        let mut freeing = Freeing::default();
+        freeing.free(Replaced {
+            ended: Arc::clone(&ended),
+            dropped,
+        });
+    }
+    let ended = ended.load(Ordering::SeqCst);
+    let (thread, _) = drops.recv_timeout(DROPS).expect("the value drops");
+    assert!(
+        thread != thread::current().id(),
+        "premise: the free drops its value on a thread of its own"
+    );
+    assert_eq!(
+        ended, 1,
+        "the loop's end returned before the thread of its last free had ended"
+    );
+}
+
+/// A snapshot's drop can take tens of milliseconds, which input does not
+/// wait for: a free returns while the thread it started still drops the
+/// value. The value here drops only when the test lets it, or ten seconds
+/// on.
+#[test]
+fn a_free_returns_while_its_thread_still_drops_the_value() {
+    struct Slow {
+        release: Receiver<()>,
+        dropped: mpsc::Sender<()>,
+    }
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            let _ = self.release.recv_timeout(Duration::from_secs(10));
+            let _ = self.dropped.send(());
+        }
+    }
+    let (release, held) = mpsc::channel();
+    let (dropped, drops) = mpsc::channel();
+    let mut freeing = Freeing::default();
+    freeing.free(Slow {
+        release: held,
+        dropped,
+    });
+    let waited = drops.try_recv().is_ok();
+    let _ = release.send(());
+    let dropped = waited || drops.recv_timeout(DROPS).is_ok();
+    assert!(
+        dropped,
+        "premise: the value drops on the free's thread once released"
+    );
+    assert!(!waited, "the free waited for the thread it started");
 }

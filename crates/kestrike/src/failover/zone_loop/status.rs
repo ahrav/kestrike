@@ -26,20 +26,37 @@
 //!   phase `Unreserved` whose reservation the plan withholds for a refused fresh need (FRESH-FIRST in `plan`)
 //!   carries `CensusFull`, ahead of the host-side blocker. So does one whose entry the tick releases and whose start
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
-//!   start credit. When a hold or warm-up withholds an `Enrolling` shard's step, the plan's holds report it. When
-//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` counting the reservations the
-//!   tick admitted before it or at `attach_starts_per_window` in the start window, the shard reads `Enrolling` with
-//!   no blocker for that limit, and no status field names the limit: [`ZoneStatus::inflight`] counts the units in
-//!   flight before the plan.
+//!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
+//!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
+//!   `Enrolling` shard's step, the plan's holds report it. When
+//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` or at
+//!   `attach_starts_per_window`, the shard reads `Enrolling` with no blocker for that limit, and no status field
+//!   names the limit. [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
+//!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
+//!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
+//!   holds a unit and whose host's attach the tick ends passes the limit and adds none. The start window stops a
+//!   start whose new attach it does not hold yet: it counts the starts the loop holds inside the window and, ahead
+//!   of the start, each new attach of a charged fresh need or an admitted reservation that it did not hold. The
+//!   attach record of a shard in phase `Reserved` waits at `enroll_inflight_max` on another count: the units in
+//!   flight before the plan, less the unit of each shard the survey read whose slot host holds no live attach of
+//!   the active volume, and one for each attach record the plan took ahead of it, fresh need first, then by shard.
+//!   While a deploy phase is open ([`ZoneStatus::gate`] reads `Some`), the plan also leaves out the start, the
+//!   designation and the release of a shard that an unreleased transfer of the phase holds (TRANSFER-HOLD in
+//!   `plan`), and the survey drops the designation of a host that the deploy gate counts in flight, or that another
+//!   owner's unreleased transfer targets, for a shard whose owner host the gate counts in flight and the survey does
+//!   not read lost (`deploy::withhold`). Either way the shard keeps the state and blocker `Zone::assess` gave it,
+//!   and no member of [`Holds`] reports the step.
 //!   An `Enrolling` shard in `EnrollPhase::Reserved` whose census slot host `Zone::opens` refuses carries
 //!   `NoEligibleHost`, after `ControlPlaneUnavailable`, that host's `DeviceFailureHold` and the `refused` blocker
 //!   `Zone::choose` returns for a displacing slot host.
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
-//!   shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live attach
-//!   of the active volume, and closes it when it reads the shard with one. A survey that reads the shard `Initial`
-//!   removes its clock and opens none; a shard at `E = 0` that an
-//!   earlier rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other shard
+//!   `Shared` shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live
+//!   attach of the active volume, and closes it when it reads the shard with one. A survey that assesses a record of
+//!   `Instance` or `Attached` reach closes the shard's clock in every state `Zone::assess` gives the shard
+//!   (`Zone::protected` in `plan`). A survey that reads the shard `Initial` removes its clock; a `Shared` shard at
+//!   `E = 0` that an earlier
+//!   rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other `Shared` shard
 //!   does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open clock keeps counting and
 //!   can cross the target. Strictly past `standby_target_us` the shard reads overdue. Each admission of a directory,
 //!   by a survey or by a call of [`ZoneLoop::observe`](crate::failover::zone_loop::ZoneLoop::observe) alone, drops
@@ -77,8 +94,8 @@ pub enum EnrollPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
-    /// The shard record names a standby whose host reads live and has a live attach of the active volume with its
-    /// pair enrolled for that attach.
+    /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
+    /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0`.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -94,14 +111,14 @@ pub enum ShardState {
     /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
     ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
     ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
-    ///   that has not failed is the one candidate, so its bound names the cause on the tick the release pass drops
-    ///   that slot. Each host classified as `Closed`
+    ///   that has not failed is the one candidate, so its bound names the cause. Each host classified as `Closed`
     ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
     ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
-    /// The named standby's host reads unknown or in conflict.
+    /// The shard has no need, and the host of its named standby, which holds a live attach of the active volume with
+    /// its pair enrolled, reads unknown or in conflict.
     StandbyUnknown,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
@@ -182,6 +199,8 @@ pub enum Blocker {
     Placement,
     /// Every candidate holds `standbys_per_host_max` census entries, counting for an entry that adds to the host's
     /// entries and displaced designations those designations and the tick's unread shards, or `host_roles_max` roles.
+    /// A designation is displaced while the shard's census entry names another host and the named standby holds a
+    /// live attach of the active volume.
     PerHostCap,
     /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
     /// tick's verdicts and a retired host's instance and report evidence, span fewer than
@@ -287,16 +306,18 @@ pub struct Holds {
     /// Warm-up ends when the settle time since startup has elapsed and the loop has had, from each source, one
     /// call that read it whole: the reports, the instance listing, the volume listing, and for the store a call it
     /// answered every read of (`Observation::answered`), where a shard's record, a lookup or a receipt reread that
-    /// does not decode counts as answered and a census that does not decode does not.
+    /// does not decode, and an absent record of a shard's active, spare or later-generation replacement volume,
+    /// count as answered and a census that does not decode does not.
     pub warm_up: bool,
-    /// The lost or unknown hosts the directory has not retired, draining hosts included, outnumber the hosts of its
-    /// largest placement partition (`Directory::largest_partition`, which leaves retired hosts out), and the lost or
-    /// unknown active hosts exceed the configured fraction `host_hold` of the active hosts.
+    /// The lost or unknown hosts of the directory's zone that the directory has not retired, draining hosts included,
+    /// outnumber the hosts of that zone's largest placement partition (`Directory::largest_partition`, which leaves
+    /// retired hosts out), and the zone's lost or unknown active hosts exceed the configured fraction `host_hold` of
+    /// its active hosts.
     pub zone_host: bool,
     pub operator: bool,
 }
 
-/// `VerdictCounts` counts every host of the zone's directory by its verdict for the tick, retired hosts as lost. The
+/// `VerdictCounts` counts every host of the directory's zone by its verdict for the tick, retired hosts as lost. The
 /// totals merge the two cohorts [`Holds::zone_host`] reads: its partition test counts the lost or unknown hosts the
 /// directory has not retired, and its fraction counts the lost or unknown active hosts against the active hosts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

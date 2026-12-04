@@ -72,8 +72,8 @@ mod start;
 mod within;
 
 pub use clock::{Clocks, System};
-pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody};
-pub use launch::{RevisionError, git_revision, mappings_facts};
+pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
+pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
 pub use reservation::{Reservation, reserve_host};

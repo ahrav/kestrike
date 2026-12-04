@@ -23,6 +23,7 @@ CONSTANTS
     Cover,        \* the payload range each fragment's bytes land in
     Window,       \* fragments the owner grants beyond its cumulative base
     Chunks,       \* the published record's read commands, in payload order
+    Ahead,        \* read commands a read holds beyond its current one
     Conflicts,    \* the network may deliver a duplicate with different bytes
     Successor,    \* an invalidation may revoke the fill and admit a successor
     Loss,         \* the owner may lose its volume after an accepted submit
@@ -294,9 +295,10 @@ RAdmit ==
     /\ Get /\ r.phase = "idle" /\ store.s # 0 /\ stop = "running"
     /\ r' = [r EXCEPT !.phase = "reading", !.ver = store.s] /\ ReadStep
 
-\* The current command and one read-ahead command are outstanding at most.
+\* A read issues while fewer than `1 + Ahead` commands are issued and not
+\* handed off, so a command whose terminal arrived counts until its handoff.
 RIssue ==
-    /\ r.phase = "reading" /\ r.issued < Chunks /\ Cardinality(r.cmds) < 2 /\ stop = "running"
+    /\ r.phase = "reading" /\ r.issued < Chunks /\ r.issued - r.chunks < 1 + Ahead /\ stop = "running"
     /\ r' = [r EXCEPT !.issued = @ + 1, !.cmds = @ \cup {r.issued + 1}] /\ ReadStep
 
 RTerminal ==
@@ -395,12 +397,15 @@ HeaderLast == ws[1][0] # "none" => \A w \in Ranges \ {0} : ws[1][w] # "none"
 \* terminals.
 OneDone == r.dones <= 1 /\ (r.phase = "done" => r.dones = 1 /\ r.chunks = r.at_done)
 ChunksVerified == \A x \in 1..r.chunks : x \in r.done
+\* A read holds its current command and at most `Ahead` commands beyond it,
+\* each from its issue to its handoff, so as many are outstanding at most.
+ReadHeld == r.issued - r.chunks <= 1 + Ahead /\ Cardinality(r.cmds) <= 1 + Ahead
 
 Safety ==
     /\ PublishedComplete /\ PublishedNeedsResult /\ PublishedClientBytes
     /\ FailedMeansUnpublished /\ SupplyAfterReady
     /\ SourceCustody /\ NoDataAfterEnd /\ WriteCustody /\ SuccessorIsolated /\ HeaderLast
-    /\ OneDone /\ ChunksVerified
+    /\ OneDone /\ ChunksVerified /\ ReadHeld
 
 \* Close releases the upload, so a closed client's outcome is final.
 ClosedIsFinal == [][c.closed => c.outcome' = c.outcome]_vars

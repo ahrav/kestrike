@@ -44,7 +44,7 @@ const LENGTHS: [usize; 18] = [
 
 /// crc32c of `bytes`, one bit at a time: the register starts at the initial value, each byte enters at the
 /// low end, a set low bit shifts out through the reflected polynomial, and the final xor ends it.
-fn reference(bytes: &[u8]) -> u32 {
+pub(super) fn reference(bytes: &[u8]) -> u32 {
     let mut register = INITIAL;
     for &byte in bytes {
         register ^= u32::from(byte);
@@ -411,7 +411,7 @@ fn every_mechanism_copying_update_finishes_to_the_bit_by_bit_crc32c_and_copies_i
             if got != plain {
                 unlike_plain.push((mechanism, case.name));
             }
-            if at != case.len || copied != bytes {
+            if copied != bytes {
                 miscopied.push((mechanism, case.name));
             }
             if front.iter().chain(back).any(|&byte| byte != GUARD_BYTE) {

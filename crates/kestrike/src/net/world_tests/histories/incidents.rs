@@ -1134,6 +1134,23 @@ pub(super) fn supply_below(world: &mut Mixed<'_, '_, '_>, object: &[u8], end: u3
     mark(world, "upload DATA supplied")
 }
 
+pub(super) const ENDED_PUBLISHED: &str = "the upload ended published";
+
+/// Collects the decided upload's outcome and lets the upload go, so the
+/// uploading client is idle. The publication is a premise of the steps that
+/// follow: any other outcome ends the run unsuccessful under its witness.
+pub(super) fn ended_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let _ = world.scene.clients[0].abandon(id);
+    let _ = world.scene.clients[0].retire(id);
+    premised(
+        world,
+        outcome == Some(UploadOutcome::Published),
+        ENDED_PUBLISHED,
+    )
+}
+
 fn lost_middle() -> Rule {
     let lost = Selector::All(vec![
         Selector::Kind(Kind::PutData),
@@ -1185,10 +1202,17 @@ fn fragment_dropped(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
 pub(crate) const LOST_SOURCE_RELEASED: &str =
     "a lost fragment's source was released before its receipt";
 
+/// The premise of the custody judgment on a lost fragment: a turn saw its
+/// source held.
+const LOST_SOURCE_SEEN: &str = "the lost fragment's source was seen held";
+
 /// A lost fragment retains its source bytes for resends until the cumulative
 /// receipt covers it. The witness needs an observed hold: a turn before the
 /// receipt that saw the source held, or a source still held after it. A first
-/// turn after the release observes no hold and advances unmarked.
+/// turn after the release observes no hold and cannot tell a source freed
+/// behind its receipt from one freed ahead of it, so the premise is unformed:
+/// the step notes that and advances unmarked, and `lost_source_seen` ends
+/// the run under the premise's name behind the history's other judgments.
 fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = long_b();
     let at = FRAGMENT_LEN as usize;
@@ -1196,6 +1220,7 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let held = source_kept(&world.scene.clients[0], lost);
     if receipt_base(world) >= 2 {
         if !held && !world.history.lost_held {
+            world.history.lost_unseen = true;
             return 1;
         }
         return mark(world, "the lost fragment's source stayed held");
@@ -1205,6 +1230,19 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
     world.history.lost_held = true;
     STAY
+}
+
+/// Ends a run in which no turn saw the lost fragment's source held
+/// unsuccessful under that premise. The step stands behind the history's
+/// other judgments, so a violation of one of them is recorded first. A run
+/// with an observed hold, and a history whose script replaces `lost-held`,
+/// passes it as a removed step.
+fn lost_source_seen(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if world.history.lost_unseen {
+        world.first.record(Failure::Unsuccessful(LOST_SOURCE_SEEN));
+        return 0;
+    }
+    1
 }
 
 fn mark_hole(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -1454,7 +1492,7 @@ const I3_PUT_HOLE: [Step; 16] = [
     step("later", past_retention, later_outcome),
     step("qualified-get", uploader_idle, fresh_get),
     step("qualified-read", fresh_decided, actual_exact),
-    step("pad", always, removed_step),
+    step("lost-seen", always, lost_source_seen),
     JUDGE,
 ];
 
@@ -2757,12 +2795,8 @@ fn judge_pressured_outcome(
             "a pressured request outlived its one deadline",
         );
     }
-    if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
-        return fail(
-            world,
-            Obligation::Resources,
-            "a GET past the share ended without a typed pressure outcome",
-        );
+    if pressured_outcome_untyped(world, outcome) {
+        return 0;
     }
     let _ = world.scene.clients[1].retire(id);
     world.history.ids.truncate(2);
@@ -2770,6 +2804,23 @@ fn judge_pressured_outcome(
         world,
         "the GET past the share ended typed within its deadline",
     )
+}
+
+/// Fails a GET past the share whose `outcome` is other than the refusal typed
+/// `Status::RequestPressure`. Whether it failed.
+pub(super) fn pressured_outcome_untyped(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<Outcome>,
+) -> bool {
+    if outcome == Some(Outcome::Pressure(Status::RequestPressure)) {
+        return false;
+    }
+    fail(
+        world,
+        Obligation::Resources,
+        "a GET past the share ended without a typed pressure outcome",
+    );
+    true
 }
 
 const I4_GET_SHARE: [Step; 13] = [
@@ -5083,6 +5134,16 @@ const I9_DELIVERED_WITNESSES: &[&str] = &[
 
 const I9: &[Obligation] = &[Obligation::Resources];
 
+/// The upload holds a grant above zero: the owner answered its PREPARE with
+/// READY.
+fn put_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_receipt(id))
+        .is_some_and(|(_, _, grant)| grant > 0)
+}
+
 /// I10: the owner's turn after a turn that unwound in the device submit of
 /// an upload's write returns with every ready upload's held count equal to
 /// its lane ring's entries, the upload ends `Unknown` with nothing published,
@@ -5104,16 +5165,6 @@ const I9: &[Obligation] = &[Obligation::Resources];
 /// has a control in `INCIDENTS` that replaces one step with a planted
 /// defect.
 ///
-/// `i10_granted` holds once the upload has its grant: the owner answered the
-/// PREPARE with READY.
-fn i10_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world
-        .history
-        .put
-        .and_then(|id| world.scene.clients[0].put_receipt(id))
-        .is_some_and(|(_, _, grant)| grant > 0)
-}
-
 /// One owner turn at `now` with the world's poll bookkeeping, and the
 /// payload of its unwind, if any.
 fn i10_turn(world: &mut Mixed<'_, '_, '_>, now: u64) -> std::thread::Result<()> {
@@ -5455,7 +5506,7 @@ fn i10_close_proven_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 const I10_UNWOUND: [Step; 6] = [
     step("put-begin", i9_refresh_ended, put_begin),
     step("put-prepare", active_put, put_prepare),
-    step("take-unwound", i10_granted, i10_take_unwound),
+    step("take-unwound", put_granted, i10_take_unwound),
     step("put-result", put_decided, i10_unpublished),
     step("close", always, i10_close),
     JUDGE,
@@ -5465,7 +5516,7 @@ const I10_SUBMITTED: [Step; 6] = replaced(
     replaced(
         I10_UNWOUND,
         "take-unwound",
-        step("take-submitted", i10_granted, i10_take_submitted),
+        step("take-submitted", put_granted, i10_take_submitted),
     ),
     "put-result",
     step("put-result", put_decided, put_published),
@@ -5474,19 +5525,19 @@ const I10_SUBMITTED: [Step; 6] = replaced(
 const I10_UNDECLARED: [Step; 6] = replaced(
     I10_SUBMITTED,
     "take-submitted",
-    step("take-undeclared-unwind", i10_granted, i10_take_undeclared),
+    step("take-undeclared-unwind", put_granted, i10_take_undeclared),
 );
 
 const I10_NEXT_UNWOUND: [Step; 6] = replaced(
     I10_UNWOUND,
     "take-unwound",
-    step("take-next-unwound", i10_granted, i10_take_next_unwound),
+    step("take-next-unwound", put_granted, i10_take_next_unwound),
 );
 
 const I10_LANES_DIFFER: [Step; 6] = replaced(
     I10_UNWOUND,
     "take-unwound",
-    step("take-lanes-differ", i10_granted, i10_take_lanes_differ),
+    step("take-lanes-differ", put_granted, i10_take_lanes_differ),
 );
 
 const I10_NO_EFFECT: [Step; 6] = replaced(
@@ -6060,7 +6111,9 @@ const I13: &[Obligation] = &[Obligation::History];
 /// attempt's RESULT. Both histories upload one object under key 1 with no
 /// GET beside it. A link rule holds the first PUT PREPARE toward the owner
 /// for [`I33_SLOW_TURNS`] link turns, so a step reads the PREPARE's header
-/// from the link. The upload is then supplied, and a step reads its outcome
+/// from the link. The delayed PREPARE is answered only after the link's
+/// turns pass, so the supply waits on `put_granted`. The upload is then
+/// supplied, and a step reads its outcome
 /// without retiring it. Once no frame is in flight in either direction, a
 /// step injects one authenticated PUT PREPARE toward the owner, with the
 /// session, request id, key and serial of the upload's own PREPARE and a
@@ -6080,7 +6133,10 @@ const I13: &[Obligation] = &[Obligation::History];
 /// PREPARE, unchanged but for its sequence, and the owner answers it with
 /// the RESULT again: a PUT RESULT under the PREPARE's request id, key and
 /// serial that names the PREPARE's manifest. A PUT RESULT that differs from
-/// the PREPARE in one of them is another answer. A premise that does not
+/// the PREPARE in one of them is another answer. Once that answer reached
+/// the client and no frame is in flight, the history's last step is
+/// `put_published`: the upload still reads `Published` and is retired.
+/// A premise that does not
 /// form ends the run unsuccessful
 /// under its name: the step read a PUT PREPARE of key 1 from the link, the
 /// upload's outcome read `Published`, and the answer's header was read from
@@ -6174,17 +6230,6 @@ fn i33_learn(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I33_LEARNED)
 }
 
-/// The client holds the owner's READY: a grant above zero, so the supply is
-/// taken at once. The delayed PREPARE is answered only after the link's
-/// turns pass, so the supply waits on this guard.
-fn i33_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world
-        .history
-        .put
-        .and_then(|id| world.scene.clients[CLIENT].put_receipt(id))
-        .is_some_and(|(_, _, grant)| grant > 0)
-}
-
 /// Reads the decided upload's outcome and leaves the upload unretired. The
 /// rule is about a retry of an accepted attempt, so an outcome other than
 /// `Published` forms no premise.
@@ -6259,10 +6304,6 @@ fn i33_longer(prepare: super::super::super::frame::Header) -> super::super::supe
     }
 }
 
-fn i33_same(prepare: super::super::super::frame::Header) -> super::super::super::frame::Header {
-    prepare
-}
-
 /// The changed retry: the upload's PREPARE again, naming another body
 /// length.
 fn i33_inject_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -6272,7 +6313,7 @@ fn i33_inject_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// The unchanged retry: the upload's PREPARE again, as the client sent it.
 fn i33_inject_unchanged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    i33_resend(world, i33_same, now);
+    i33_resend(world, std::convert::identity, now);
     mark(world, I33_UNCHANGED)
 }
 
@@ -6353,16 +6394,11 @@ fn i33_replayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I33_AGAIN)
 }
 
-/// Once the answer reached the client, the upload still reads `Published`
-/// and is retired.
-fn i33_retire(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    put_published(world, now)
-}
-
 /// The changed retry's check over every frame the link carried toward the
 /// client since the injection, the answer and any frame behind it: a
 /// RESULT, READY or ACK among them replays the accepted attempt and is the
-/// rule. With none, the upload is retired as [`i33_retire`] retires it.
+/// rule. With none, the step ends as [`put_published`]: the upload still
+/// reads `Published` and is retired.
 fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let replayed = i33_carried(world)
         .iter()
@@ -6374,7 +6410,7 @@ fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
             "a changed retry replayed the attempt",
         );
     }
-    i33_retire(world, now)
+    put_published(world, now)
 }
 
 const I33_CHANGED_RETRY: [Step; 10] = [
@@ -6382,7 +6418,7 @@ const I33_CHANGED_RETRY: [Step; 10] = [
     step("put-begin", active_put, put_begin),
     step("put-prepare", always, put_prepare),
     step("learn", i33_prepare_sent, i33_learn),
-    step("put-supply", i33_granted, put_supply),
+    step("put-supply", put_granted, put_supply),
     step("first-reading", put_decided, i33_read_published),
     step("changed-prepare", i33_quiet, i33_inject_changed),
     step("answered", i33_answered, i33_refused),
@@ -6395,11 +6431,11 @@ const I33_UNCHANGED_RETRY: [Step; 10] = [
     step("put-begin", active_put, put_begin),
     step("put-prepare", always, put_prepare),
     step("learn", i33_prepare_sent, i33_learn),
-    step("put-supply", i33_granted, put_supply),
+    step("put-supply", put_granted, put_supply),
     step("first-reading", put_decided, i33_read_published),
     step("unchanged-prepare", i33_quiet, i33_inject_unchanged),
     step("answered", i33_answered, i33_replayed),
-    step("put-result", i33_quiet, i33_retire),
+    step("put-result", i33_quiet, put_published),
     JUDGE,
 ];
 
@@ -6513,6 +6549,343 @@ pub(crate) const RETRIED_PREPARES: [History; 4] = [
         &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ, I33_AGAIN],
     ),
 ];
+
+/// I32: the owner's PUT ACKs name no grant and no receipt base beyond the
+/// fragment count of the upload's manifest. Both histories upload one
+/// object under key 1 with no metadata over a link whose chain only taps
+/// it, so the link records every frame it carries. Once the client holds
+/// the owner's cumulative receipt of every fragment, and before any step
+/// waits for the upload's result, a step compares the receipt the client
+/// holds and the base and grant of every PUT ACK the tap recorded with the
+/// object's fragment count; a base or a grant above the count is the rule.
+/// The count is computed here from the object's length and a fragment
+/// length written out, not through `FragmentGeometry::fragments`, which the
+/// owner, the client and the frame grammar share. The upload then
+/// publishes, and a GET of key 1 reads the object back exactly.
+/// `i32-put-whole-fragments-within-their-count` uploads 32,768 bytes,
+/// exactly four fragments: a length that is a whole number of fragments is
+/// the case in which `length / 8192 + 1` and the ceiling differ, and four
+/// fragments are as many as the owner's PUT window, so READY's grant stays
+/// within the count either way.
+/// `i32-put-short-last-fragment-within-its-count` uploads one byte less,
+/// whose count is four under either way of counting. A premise that fails
+/// to form ends the history unsuccessful under its witness: the receipt of
+/// every fragment, which an upload decided without it leaves unformed, a
+/// PUT ACK on the tap, and the publication.
+/// The comparison has four clauses: the base and the grant of the
+/// client's receipt, and the base and the grant of each ACK on the tap.
+/// Each has a control that runs the first history's steps and fails
+/// through it alone: the control compares its one field with one fragment
+/// fewer than the object holds and the other three with the object's
+/// count. The receipt of every fragment and the ACK that carried it hold
+/// the count in both fields, so the lowered field lies beyond its bound.
+///
+/// Property: the `net::frame` module documentation, "PUT READY carries the
+/// manifest and the initial cumulative grant, at most the count" and "PUT
+/// ACK carries the manifest, the cumulative receipt base, a receipt mask
+/// naming only fragments below the grant, and the cumulative grant, from
+/// the base to the count", and the check of an attempt's owner rows in
+/// `oracle::attempts`, which raises the rule text over every history's
+/// recorded rows; the oracle's test
+/// `an_ack_and_a_fragment_stay_within_the_attempt_manifest` of
+/// `oracle::history_tests::remote_put` holds the oracle to it. The text is
+/// in `narrate/rules.rs`, and the obligation record
+/// `incident-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists it for the four controls.
+const I32_TAPPED: &str = "the link tapped with no rule";
+const I32_RECEIPT: &str = "the client held the receipt of every fragment";
+const I32_CARRIED: &str = "the tap recorded a PUT ACK";
+const I32_WITHIN: &str = "every receipt and ACK stayed within the count";
+
+/// Bytes of one fragment, written out so the count below does not go
+/// through the cache's geometry code.
+const I32_FRAGMENT_BYTES: usize = 8192;
+const _: () = assert!(I32_FRAGMENT_BYTES == FRAGMENT_LEN as usize);
+
+/// The first history's object: exactly four fragments.
+const I32_WHOLE_LEN: usize = 32_768;
+/// The second history's object: one byte shorter, four fragments with a
+/// short last one.
+const I32_SHORT_LEN: usize = I32_WHOLE_LEN - 1;
+
+/// Fragments of an object of `len` bytes: the ceiling of `len / 8192`.
+const fn i32_count(len: usize) -> u32 {
+    let whole = len / I32_FRAGMENT_BYTES;
+    let rest = len % I32_FRAGMENT_BYTES;
+    (whole + if rest == 0 { 0 } else { 1 }) as u32
+}
+
+const _: () = assert!(I32_WHOLE_LEN.is_multiple_of(I32_FRAGMENT_BYTES));
+const _: () = assert!(i32_count(I32_WHOLE_LEN) == 4 && i32_count(I32_SHORT_LEN) == 4);
+
+/// Sets a chain with no rule and one tap, so the link records what it
+/// carries and changes nothing.
+fn i32_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let chain = Chain::new(Vec::new(), &[0], &MANIFEST).expect("a bounded chain");
+    world.scene.nets[0].borrow_mut().set_rules(chain);
+    mark(world, I32_TAPPED)
+}
+
+/// Starts the upload of `object` under key 1 and records it as the one
+/// object a later read may return.
+fn i32_begin_with(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.allowed = vec![object.clone()];
+    put_begin_with(world, CacheVersion(0), object, LABEL_B, now)
+}
+
+fn i32_begin_whole(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i32_begin_with(world, payload(I32_WHOLE_LEN, 5), now)
+}
+
+fn i32_begin_short(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i32_begin_with(world, payload(I32_SHORT_LEN, 5), now)
+}
+
+/// The object the begin step recorded.
+fn i32_uploaded<'w>(world: &'w Mixed<'_, '_, '_>) -> &'w [u8] {
+    world.history.allowed.first().expect("an upload begun")
+}
+
+fn i32_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let body = i32_uploaded(world).len();
+    prepare_len(world, body)
+}
+
+/// Supplies every fragment, resuming at the first the client refused.
+fn i32_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let object = i32_uploaded(world).to_vec();
+    supply_below(world, &object, i32_count(object.len()))
+}
+
+/// The client holds the owner's cumulative receipt of every fragment of the
+/// object.
+fn i32_every_fragment_acked(world: &Mixed<'_, '_, '_>) -> bool {
+    let fragments = i32_count(i32_uploaded(world).len());
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_receipt(id))
+        .is_some_and(|(_, base, _)| base >= fragments)
+}
+
+/// The receipt of every fragment arrived, or the upload is decided, after
+/// which no receipt follows: the wait for the receipt ends either way.
+fn i32_acked_or_decided(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i32_every_fragment_acked(world) || put_decided(world, now)
+}
+
+/// The receipt base and the grant of each PUT ACK the tap recorded.
+fn i32_acks(world: &Mixed<'_, '_, '_>) -> Vec<(Option<u32>, Option<u32>)> {
+    world.scene.nets[0]
+        .borrow()
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.kind == Some(Kind::PutAck))
+        .map(|capture| (capture.index, capture.grant))
+        .collect()
+}
+
+/// The bound each field of the comparison is judged against. The passing
+/// histories hold all four at the object's fragment count, and each
+/// control lowers one.
+#[derive(Clone, Copy)]
+struct I32Bounds {
+    receipt_base: u32,
+    receipt_grant: u32,
+    ack_base: u32,
+    ack_grant: u32,
+}
+
+/// The object's fragment count as the bound of every field.
+fn i32_bounds(world: &Mixed<'_, '_, '_>) -> I32Bounds {
+    let count = i32_count(i32_uploaded(world).len());
+    I32Bounds {
+        receipt_base: count,
+        receipt_grant: count,
+        ack_base: count,
+        ack_grant: count,
+    }
+}
+
+/// Forms the premise that the client holds the receipt of every fragment,
+/// then checks the base and the grant of that receipt and of every PUT ACK
+/// the tap recorded, each against its bound in `bounds`. An upload decided
+/// without that receipt ends the run unsuccessful under the premise. The
+/// premise comes first because the rule's kill counts only with the
+/// receipt witnessed.
+fn i32_judge_within(world: &mut Mixed<'_, '_, '_>, bounds: I32Bounds) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let acked = i32_every_fragment_acked(world);
+    if premised(world, acked, I32_RECEIPT) == 0 {
+        return 0;
+    }
+    let held = world.scene.clients[0].put_receipt(id);
+    let carried = i32_acks(world);
+    let receipt_beyond = held
+        .is_some_and(|(_, base, grant)| base > bounds.receipt_base || grant > bounds.receipt_grant);
+    let ack_beyond = carried.iter().any(|&(base, grant)| {
+        base.is_some_and(|base| base > bounds.ack_base)
+            || grant.is_some_and(|grant| grant > bounds.ack_grant)
+    });
+    if receipt_beyond || ack_beyond {
+        return fail(
+            world,
+            Obligation::History,
+            "an owner row beyond the attempt's manifest",
+        );
+    }
+    if !carried.is_empty() {
+        mark(world, I32_CARRIED);
+    }
+    mark(world, I32_WITHIN)
+}
+
+/// The judgment against the object's fragment count.
+fn i32_receipt_within(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(world, bounds)
+}
+
+/// A control: the base of the client's receipt is judged against one
+/// fragment fewer than the object holds.
+fn i32_receipt_base_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            receipt_base: bounds.receipt_base - 1,
+            ..bounds
+        },
+    )
+}
+
+/// A control: the grant of the client's receipt is judged against one
+/// fragment fewer than the object holds.
+fn i32_receipt_grant_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            receipt_grant: bounds.receipt_grant - 1,
+            ..bounds
+        },
+    )
+}
+
+/// A control: the base of each PUT ACK on the tap is judged against one
+/// fragment fewer than the object holds.
+fn i32_ack_base_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            ack_base: bounds.ack_base - 1,
+            ..bounds
+        },
+    )
+}
+
+/// A control: the grant of each PUT ACK on the tap is judged against one
+/// fragment fewer than the object holds.
+fn i32_ack_grant_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            ack_grant: bounds.ack_grant - 1,
+            ..bounds
+        },
+    )
+}
+
+/// The GET of key 1 reads the uploaded object exactly.
+fn i32_read_back(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let object = i32_uploaded(world).to_vec();
+    fresh_exact_of(world, &object)
+}
+
+const I32_WHOLE: [Step; 9] = [
+    step("set-chain", always, i32_tap_only),
+    step("put-begin", active_put, i32_begin_whole),
+    step("put-prepare", always, i32_prepare),
+    step("put-supply", always, i32_supply),
+    step("receipt", i32_acked_or_decided, i32_receipt_within),
+    step("put-result", put_decided, ended_published),
+    step("key-get", uploader_idle, fresh_get),
+    step("key-read", fresh_decided, i32_read_back),
+    JUDGE,
+];
+
+const I32_SHORT: [Step; 9] = replaced(
+    I32_WHOLE,
+    "put-begin",
+    step("put-begin", active_put, i32_begin_short),
+);
+
+/// The script of a control of the comparison: the first history's steps,
+/// with the receipt step under `name` running `run`.
+const fn i32_judged(name: &'static str, run: fn(&mut Mixed<'_, '_, '_>, u64) -> u64) -> [Step; 9] {
+    replaced(I32_WHOLE, "receipt", step(name, i32_acked_or_decided, run))
+}
+
+const I32_SMALLER_RECEIPT_BASE: [Step; 9] = i32_judged(
+    "receipt-base-judged-by-a-smaller-count",
+    i32_receipt_base_one_fewer,
+);
+const I32_SMALLER_RECEIPT_GRANT: [Step; 9] = i32_judged(
+    "receipt-grant-judged-by-a-smaller-count",
+    i32_receipt_grant_one_fewer,
+);
+const I32_SMALLER_ACK_BASE: [Step; 9] =
+    i32_judged("ack-base-judged-by-a-smaller-count", i32_ack_base_one_fewer);
+const I32_SMALLER_ACK_GRANT: [Step; 9] = i32_judged(
+    "ack-grant-judged-by-a-smaller-count",
+    i32_ack_grant_one_fewer,
+);
+
+const I32_WITNESSES: &[&str] = &[
+    I32_TAPPED,
+    "upload begun",
+    "upload prepared",
+    "upload DATA supplied",
+    I32_RECEIPT,
+    I32_CARRIED,
+    I32_WITHIN,
+    ENDED_PUBLISHED,
+    "qualified exact read",
+];
+
+/// The marks a kill of the rule needs: the tap set and the receipt of every
+/// fragment.
+const I32_PREMISE: &[&str] = &[I32_TAPPED, I32_RECEIPT];
+
+const I32_OBLIGATIONS: &[Obligation] = &[Obligation::History];
+
+/// A control of the comparison: `script` over the whole-fragment object,
+/// declared to fail through the rule under the family's premise.
+const fn i32_control(name: &'static str, script: &'static [Step]) -> History {
+    control(
+        sourcing(
+            uploading(
+                history(
+                    name,
+                    script,
+                    I32_WITNESSES,
+                    I32_OBLIGATIONS,
+                    Expect::Violation(
+                        Obligation::History,
+                        "an owner row beyond the attempt's manifest",
+                    ),
+                ),
+                1,
+            ),
+            I32_WHOLE_LEN as u32,
+        ),
+        I32_PREMISE,
+    )
+}
 
 /// The read of the ready uploads' lanes that a control replaces.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6670,7 +7043,7 @@ fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 const I10_READING_UNWOUND: [Step; 6] = [
     step("put-begin", i9_refresh_ended, put_begin),
     step("put-prepare", active_put, put_prepare),
-    step("take-unwound", i10_granted, i10_take_reading_unwound),
+    step("take-unwound", put_granted, i10_take_reading_unwound),
     step("put-result", put_decided, i10_collect_unpublished),
     step("close", always, i10_close_as_premise),
     JUDGE,
@@ -6680,7 +7053,7 @@ const I10_READING_SUBMITTED: [Step; 6] = replaced(
     replaced(
         I10_READING_UNWOUND,
         "take-unwound",
-        step("take-submitted", i10_granted, i10_take_reading_submitted),
+        step("take-submitted", put_granted, i10_take_reading_submitted),
     ),
     "put-result",
     step("put-result", put_decided, i10_collect_published),
@@ -6691,7 +7064,7 @@ const I10_READING_DIFFERS_BETWEEN: [Step; 6] = replaced(
     "take-unwound",
     step(
         "take-read-between-differs",
-        i10_granted,
+        put_granted,
         i10_take_reading_differs_between,
     ),
 );
@@ -6701,7 +7074,7 @@ const I10_READING_DIFFERS_AFTER: [Step; 6] = replaced(
     "take-unwound",
     step(
         "take-read-after-differs",
-        i10_granted,
+        put_granted,
         i10_take_reading_differs_after,
     ),
 );
@@ -7246,7 +7619,8 @@ const I11: &[Obligation] = &[Obligation::Progress];
 /// readings with the session left as it is. A premise that does not form
 /// ends the run unsuccessful under its name. `i14-known-result-changed` is a
 /// control: the first history's steps, with the second reading judged as
-/// `Failed(TimedOut)`.
+/// `Failed(TimedOut)`. `i14-known-result-dropped` is a second control: the
+/// same steps, with the second reading judged as absent.
 const I14_FIRST_PUBLISHED: &str = "the first reading was Published";
 const I14_OPENED: &str = "a fresh session opened";
 const I14_REPLACED: &str = "the session was replaced";
@@ -8303,8 +8677,10 @@ fn i17_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I17_TAP_ARMED)
 }
 
-/// Begins the upload of the long object. The upload never publishes, so a
-/// reader sees the predecessor; the history's deadline is the instant the
+/// Begins the upload of the long object and admits the predecessor alone to
+/// a read: the history never supplies the last fragment, so the owner
+/// cannot publish the object. The retirement replaces the set for an upload
+/// that retires `Published`. The history's deadline is the instant the
 /// owner's retention of the request ends.
 fn i17_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let begun = long_begin(world, now);
@@ -8407,21 +8783,34 @@ fn i17_validated(world: &Mixed<'_, '_, '_>) -> Option<u64> {
     (!overflow).then_some(ours as u64)
 }
 
-/// Notes the owner's validation count at the moment the client's result is
-/// known, and sets the wait for the delayed DATA: every frame the link took
-/// before now has arrived once the delay and the slack have passed. An
-/// outcome of `Unknown` is no known result and leaves the premise unformed.
-/// With `delayed`, the noted count must be zero: the link still holds every
-/// DATA frame, so each reaches the owner after the result.
+/// Collects the client's outcome, if it has one, and judges it as the
+/// upload's result.
 fn i17_note_result(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
     let id = world.history.put.expect("a PUT");
     let outcome = world.collect_put(id);
+    i17_judge_result(world, outcome, now, delayed)
+}
+
+/// Notes `outcome` as the upload's known result, with the owner's
+/// validation count at this moment, and sets the wait for the delayed DATA:
+/// every frame the link took before now has arrived once the delay and the
+/// slack have passed. An outcome of `Unknown` is no known result and leaves
+/// the premise unformed. With `delayed`, the noted count must be zero: the
+/// link still holds every DATA frame, so each reaches the owner after the
+/// result.
+fn i17_judge_result(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<UploadOutcome>,
+    now: u64,
+    delayed: bool,
+) -> u64 {
     let Some(count) = i17_validated(world).filter(|_| i17_known(outcome)) else {
         return premised(world, false, I17_RESULT_KNOWN);
     };
     if delayed && premised(world, count == 0, I17_NONE_BEFORE) == 0 {
         return 0;
     }
+    world.history.noted = outcome;
     i17_await_data(world, count, now);
     mark(world, I17_RESULT_KNOWN)
 }
@@ -8444,7 +8833,7 @@ fn i17_await_data(world: &mut Mixed<'_, '_, '_>, count: u64, now: u64) {
 
 /// Notes the owner's validation count while the upload is undecided and the
 /// link holds a delayed DATA frame of each supplied fragment, and sets the
-/// wait `i17_note_result` sets.
+/// wait `i17_judge_result` sets.
 fn i17_note_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
     let (each, all_delayed, _) = i17_data_taken(world);
@@ -8480,19 +8869,37 @@ fn i17_judge_activity(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I17_QUIET)
 }
 
-/// Retires the request. Its outcome is still the known result the history
-/// noted. A request that stays live, since the device still holds a slot of
-/// it, leaves the retirement's premise unformed.
+/// Retires the request and judges the outcome it held.
 fn i17_retire(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
     let outcome = world.scene.clients[0].put_outcome(id);
     let retired = world.scene.clients[0].retire(id);
-    if !i17_known(outcome) {
+    i17_judge_retired(world, outcome, retired)
+}
+
+/// Judges `outcome`, the upload's outcome at its retirement. It is still
+/// the known result the history noted: any other outcome, or none, fails
+/// History. The result step notes only a known result, so an outcome that
+/// is no longer known differs from it. An upload that retires `Published`
+/// admits the uploaded object alone to the read that follows. The unrelated
+/// GET's read comes before the retirement in each I17 script, so it is
+/// judged against the predecessor. A request that stays live, since the
+/// device still holds a slot of it, leaves the retirement's premise
+/// unformed.
+fn i17_judge_retired(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<UploadOutcome>,
+    retired: bool,
+) -> u64 {
+    if outcome != world.history.noted {
         return fail(
             world,
             Obligation::History,
             "a known upload outcome regressed",
         );
+    }
+    if outcome == Some(UploadOutcome::Published) {
+        world.history.allowed = vec![long_b()];
     }
     premised(world, retired, I17_RETIRED)
 }
@@ -8503,12 +8910,13 @@ fn i17_retire(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// three-fragment object, supplies its first two fragments and keeps the
 /// last back. Once the link took a PUT DATA frame of each supplied fragment
 /// toward the owner, the client cancels the upload. When the client's
-/// outcome becomes `Failed` or `Published`, the history notes how many
-/// fragments of the key's fills the owner had validated, waits longer than
-/// the link's delay, and reads the count again: a count that rose fails
-/// History with the oracle's rule for attempt activity after a known
-/// result. The history then retires the request and reads the key back:
-/// the predecessor, since the upload did not publish.
+/// outcome becomes `Failed` or `Published`, the history notes that outcome
+/// and how many fragments of the key's fills the owner had validated, waits
+/// longer than the link's delay, and reads the count again: a count that
+/// rose fails History with the oracle's rule for attempt activity after a
+/// known result. The history then retires the request, whose outcome must
+/// still be the noted one, and reads the key back: the predecessor after a
+/// noted `Failed`, the uploaded object after a noted `Published`.
 ///
 /// `i17-put-cancelled-data-late` delays every PUT DATA frame toward the
 /// owner, so both fragments are still in the link when the client cancels
@@ -8696,6 +9104,13 @@ pub(crate) const INCIDENTS: [History; 117] = [
         ),
         &["the final DATA drop armed"],
     ),
+    // `lost-held` credits the custody witness from a turn that sees the lost
+    // fragment's source held, and the pass declared here is the ending of a
+    // run with such a turn. Under a root that gives the step its first turn
+    // after the receipt covered the fragment and the client freed the
+    // source, as 193, 274, 344 and 464 do, the run ends unsuccessful under
+    // the premise `LOST_SOURCE_SEEN`, which `lost-seen` records behind the
+    // history's other judgments.
     uploading(
         history(
             "i3-put-hole",
@@ -10523,6 +10938,61 @@ pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 7] = [
     ),
 ];
 
+/// The histories that judge the owner's PUT ACKs against the fragment count
+/// of the upload's manifest, and the four controls of that judgment, one
+/// for each field it compares. They stand apart from `INCIDENTS`, as
+/// `PROVEN_STOP_CLOSES` does.
+pub(crate) const ACKS_WITHIN_THE_MANIFEST: [History; 6] = [
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "i32-put-whole-fragments-within-their-count",
+                    &I32_WHOLE,
+                    I32_WITNESSES,
+                    I32_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            I32_WHOLE_LEN as u32,
+        ),
+        I32_PREMISE,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "i32-put-short-last-fragment-within-its-count",
+                    &I32_SHORT,
+                    I32_WITNESSES,
+                    I32_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            I32_SHORT_LEN as u32,
+        ),
+        I32_PREMISE,
+    ),
+    i32_control(
+        "i32-put-receipt-base-judged-by-a-smaller-count",
+        &I32_SMALLER_RECEIPT_BASE,
+    ),
+    i32_control(
+        "i32-put-receipt-grant-judged-by-a-smaller-count",
+        &I32_SMALLER_RECEIPT_GRANT,
+    ),
+    i32_control(
+        "i32-put-ack-base-judged-by-a-smaller-count",
+        &I32_SMALLER_ACK_BASE,
+    ),
+    i32_control(
+        "i32-put-ack-grant-judged-by-a-smaller-count",
+        &I32_SMALLER_ACK_GRANT,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use crate::oracle::Obligation;
@@ -10534,8 +11004,9 @@ mod tests {
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
     use super::{
-        ACKS_AFTER_A_LATER_ONE, CONSUMED_FRAGMENTS_RESENT, DEADLINE_HELD_SOURCES, INCIDENTS,
-        PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
+        ACKS_AFTER_A_LATER_ONE, ACKS_WITHIN_THE_MANIFEST, CONSUMED_FRAGMENTS_RESENT,
+        DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, RETRIED_PREPARES,
+        SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
     };
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
@@ -11037,44 +11508,6 @@ mod tests {
         }
     }
 
-    /// Each control of the I33 histories declares the rule's violation
-    /// with its premise and ends in it, and the family holds no other
-    /// history that expects a failure.
-    #[test]
-    fn every_retried_prepare_control_fails_through_its_named_check() {
-        let rule = "a changed retry replayed the attempt";
-        let killed = [
-            "i33-put-unchanged-judged-changed",
-            "i33-put-unchanged-retired-as-changed",
-        ];
-        for name in killed {
-            let declared = super::RETRIED_PREPARES
-                .iter()
-                .find(|h| h.name == name)
-                .expect(name);
-            assert_eq!(
-                declared.expect,
-                Expect::Violation(Obligation::History, rule),
-                "{name}"
-            );
-            assert!(!declared.premise.is_empty(), "{name} declares its premise");
-            let (outcome, violation, _) = ran(name);
-            assert_eq!(
-                (outcome, violation),
-                (
-                    Outcome::Violation,
-                    Some(failure_code(&Failure::Violation(Obligation::History, rule)))
-                ),
-                "{name}"
-            );
-        }
-        let controls = super::RETRIED_PREPARES
-            .iter()
-            .filter(|h| h.expect != Expect::Pass)
-            .count();
-        assert_eq!(controls, killed.len());
-    }
-
     /// A PUT PREPARE that names another manifest than its published upload
     /// is refused and no frame behind the refusal replays the attempt, under
     /// each sampled root; the upload's own PREPARE draws its RESULT again.
@@ -11330,12 +11763,79 @@ mod tests {
         assert_eq!(hole_at(8_865_281_517_519_135_030), (Outcome::Pass, None));
     }
 
+    /// The listed `i3-put-hole`, declared with the ending of a run in which no
+    /// turn saw the lost fragment's source held: unsuccessful under the
+    /// premise of the custody judgment.
+    fn unseen_hole() -> super::History {
+        let listed = INCIDENTS
+            .iter()
+            .find(|history| history.name == "i3-put-hole")
+            .expect("a listed history");
+        super::History {
+            expect: Expect::Unsuccessful(super::LOST_SOURCE_SEEN),
+            ..*listed
+        }
+    }
+
+    /// Under this root the first `lost-held` turn follows the release of the
+    /// lost fragment's source. The run ends unsuccessful under the premise
+    /// that a turn saw the source held, with an empty violation record, and
+    /// replays to an equal digest.
     #[test]
     fn a_lost_fragment_never_seen_held_leaves_its_custody_unwitnessed() {
-        assert_eq!(
-            hole_at(2_079_899_249_879_653_367),
-            (Outcome::Unsuccessful, None)
-        );
+        use super::super::tests::ends_as_declared_at;
+        ends_as_declared_at(&unseen_hole(), 2_079_899_249_879_653_367);
+    }
+
+    /// Under roots 193, 274, 344 and 464, the four of roots 1 to 500 with
+    /// this ending, the upload's receipt covers the lost fragment and the
+    /// client then frees its source before `lost-held` has its first turn, so
+    /// that turn finds the source free. Three of the four are pinned. Each run
+    /// ends unsuccessful under the premise that a turn saw the source held,
+    /// with an empty violation record, and replays to an equal digest. A step
+    /// that credited the witness unseen would pass these runs, one that judged
+    /// the unseen source as released early would end them in a violation, and
+    /// one that left them to end under the custody witness or another text
+    /// would record that text.
+    #[test]
+    fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
+        use super::super::tests::ends_as_declared_at;
+        let unseen = unseen_hole();
+        for root in [193, 274, 464] {
+            ends_as_declared_at(&unseen, root);
+        }
+    }
+
+    /// `i3-put-hole` with its qualified read judged against a version the
+    /// upload's outcome does not allow.
+    const I3_HOLE_READ_OTHER: [super::Step; 16] = super::replaced(
+        super::I3_PUT_HOLE,
+        "qualified-read",
+        super::step(
+            "qualified-read-other",
+            super::fresh_decided,
+            super::exact_against_other,
+        ),
+    );
+
+    /// The premise that a turn saw the lost fragment's source held is
+    /// recorded behind the history's other judgments. Under a root whose
+    /// first `lost-held` turn follows the release, a qualified read judged
+    /// against another version ends the run in that judgment's violation; a
+    /// premise recorded at `lost-held` would end it unsuccessful before the
+    /// read ran.
+    #[test]
+    fn a_later_judgment_s_violation_is_recorded_ahead_of_the_unseen_hold() {
+        for root in [193, 2_079_899_249_879_653_367] {
+            assert_eq!(
+                ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
+                Some(Failure::Violation(
+                    Obligation::Bytes,
+                    "a GET disagreed with the upload's judged outcome",
+                )),
+                "{root}"
+            );
+        }
     }
 
     /// A cancelled upload's supplied fragments reach the owner and are
@@ -11412,6 +11912,108 @@ mod tests {
         );
     }
 
+    /// I17's result step judging `Published` in place of the client's own
+    /// outcome, `Failed(Cancelled)`: the owner's answer to the PUT CANCEL.
+    fn i17_result_noted_published(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        super::i17_judge_result(world, Some(super::UploadOutcome::Published), now, false)
+    }
+
+    /// I17's result step judging `Failed` under a status the owner did not
+    /// answer the PUT CANCEL with.
+    fn i17_result_noted_another_status(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let failed = super::UploadOutcome::Failed(super::Status::DeviceError);
+        super::i17_judge_result(world, Some(failed), now, false)
+    }
+
+    const I17_NOTED_PUBLISHED: [super::Step; 13] = super::replaced(
+        super::I17_PUT_PROMPT,
+        "result",
+        super::step(
+            "result",
+            super::i17_result_known_or_late,
+            i17_result_noted_published,
+        ),
+    );
+
+    const I17_NOTED_ANOTHER_STATUS: [super::Step; 13] = super::replaced(
+        super::I17_PUT_PROMPT,
+        "result",
+        super::step(
+            "result",
+            super::i17_result_known_or_late,
+            i17_result_noted_another_status,
+        ),
+    );
+
+    /// History `i17-put-cancelled-data-prompt` run with `script` under each
+    /// sampled root ends in the regressed-outcome violation.
+    fn ends_regressed_at_each_root(script: &'static [super::Step]) {
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            assert_eq!(
+                ended_under_at("i17-put-cancelled-data-prompt", script, root).1,
+                Some(Failure::Violation(
+                    Obligation::History,
+                    "a known upload outcome regressed",
+                )),
+                "{root}"
+            );
+        }
+    }
+
+    /// The retirement compares the client's outcome with the result the
+    /// history noted: a noted `Published` beside the client's own
+    /// `Failed(Cancelled)` ends the run in the regressed-outcome violation.
+    #[test]
+    fn a_noted_publication_the_client_does_not_hold_at_retirement_fails_as_regressed() {
+        ends_regressed_at_each_root(&I17_NOTED_PUBLISHED);
+    }
+
+    /// The retirement compares the whole outcome, its status included: a
+    /// noted `Failed(DeviceError)` beside the client's own
+    /// `Failed(Cancelled)` ends the run in the regressed-outcome violation.
+    #[test]
+    fn a_noted_failure_under_another_status_at_retirement_fails_as_regressed() {
+        ends_regressed_at_each_root(&I17_NOTED_ANOTHER_STATUS);
+    }
+
+    /// I17's retirement judging `Published` in place of the client's own
+    /// outcome.
+    fn i17_retired_as_published(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let id = world.history.put.expect("a PUT");
+        let retired = world.scene.clients[0].retire(id);
+        super::i17_judge_retired(world, Some(super::UploadOutcome::Published), retired)
+    }
+
+    const I17_PUBLISHED_THROUGHOUT: [super::Step; 13] = super::replaced(
+        I17_NOTED_PUBLISHED,
+        "retire",
+        super::step("retire", super::always, i17_retired_as_published),
+    );
+
+    /// An upload that retires `Published` admits the uploaded object alone
+    /// to the read that follows, under each sampled root: with `Published`
+    /// judged at the result and at the retirement, the read of the
+    /// predecessor, which the owner still serves since the upload never
+    /// published, ends the run in the Bytes violation.
+    #[test]
+    fn an_upload_retired_as_published_admits_only_the_uploaded_object_to_the_read() {
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            assert_eq!(
+                ended_under_at(
+                    "i17-put-cancelled-data-prompt",
+                    &I17_PUBLISHED_THROUGHOUT,
+                    root
+                )
+                .1,
+                Some(Failure::Violation(
+                    Obligation::Bytes,
+                    "a GET disagreed with the upload's judged outcome",
+                )),
+                "{root}"
+            );
+        }
+    }
+
     #[test]
     fn a_healed_share_admits_a_get_on_the_reused_wire_slot() {
         let results: Vec<_> = [
@@ -11455,6 +12057,8 @@ mod tests {
             .chain(DEADLINE_HELD_SOURCES.iter())
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
             .chain(SWEEPS_BELOW_A_DEADLINE.iter())
+            .chain(ACKS_WITHIN_THE_MANIFEST.iter())
+            .chain(RETRIED_PREPARES.iter())
     }
 
     /// The passing histories of those arrays.
@@ -11547,6 +12151,99 @@ mod tests {
         }
     }
 
+    /// The mark of the comparison with the fragment count activates History
+    /// by itself, so the histories' declaration does not rest on the exact
+    /// read that follows the comparison.
+    #[test]
+    fn the_ack_comparison_s_mark_activates_history_by_itself() {
+        assert!(super::super::activated(&[super::I32_WITHIN]).contains(&Obligation::History));
+    }
+
+    /// Both histories of the PUT ACKs within the manifest's count pass and
+    /// replay equal under three pinned roots. A run that a limit stops
+    /// before its script ends is no pass here.
+    #[test]
+    fn the_put_acks_stay_within_the_manifest_s_count_at_pinned_roots() {
+        for name in [
+            "i32-put-whole-fragments-within-their-count",
+            "i32-put-short-last-fragment-within-its-count",
+        ] {
+            for root in [1, 250, 500] {
+                passes_at(name, root);
+            }
+        }
+    }
+
+    /// The client supplies every fragment before a turn runs, so it holds
+    /// the whole object at once: each history's source bound is its own
+    /// object's length.
+    #[test]
+    fn each_ack_history_s_source_bound_is_its_object_s_length() {
+        for (name, len) in [
+            (
+                "i32-put-whole-fragments-within-their-count",
+                super::I32_WHOLE_LEN,
+            ),
+            (
+                "i32-put-short-last-fragment-within-its-count",
+                super::I32_SHORT_LEN,
+            ),
+        ] {
+            let history = ACKS_WITHIN_THE_MANIFEST
+                .iter()
+                .find(|h| h.name == name)
+                .expect(name);
+            assert_eq!(history.source_bytes as usize, len, "{name}");
+        }
+    }
+
+    fn cancel_unsupplied(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let id = world.history.put.expect("a PUT");
+        world.scene.clients[0].cancel(id);
+        1
+    }
+
+    /// An upload cancelled before any DATA is decided with no receipt of
+    /// its fragments, so the premise `I32_RECEIPT` stays unformed and the
+    /// run reports `Failure::Unsuccessful(I32_RECEIPT)`; it does not wait
+    /// for the receipt until a limit stops it.
+    #[test]
+    fn an_upload_decided_without_its_receipt_ends_unsuccessful_under_the_premise() {
+        const CANCELLED: [super::Step; 9] = super::replaced(
+            super::I32_WHOLE,
+            "put-supply",
+            super::step("put-cancel", super::always, cancel_unsupplied),
+        );
+        assert_eq!(
+            ended_under("i32-put-whole-fragments-within-their-count", &CANCELLED),
+            (End::Done, Some(Failure::Unsuccessful(super::I32_RECEIPT)))
+        );
+    }
+
+    /// The incident family's obligation record lists the rule of each
+    /// control of `ACKS_WITHIN_THE_MANIFEST` under the family's control
+    /// test, so the record names what those controls distinguish.
+    #[test]
+    fn the_family_record_lists_the_rule_of_each_ack_control() {
+        let listed = record_controls(
+            &OBLIGATIONS,
+            "incident-histories-hold-their-witnesses-and-replay",
+        );
+        let test = concat!(
+            "net::world_tests::histories::incidents::tests::",
+            "every_incident_control_fails_through_its_named_check"
+        );
+        let mut controls = 0;
+        for control in &ACKS_WITHIN_THE_MANIFEST {
+            let Expect::Violation(_, rule) = control.expect else {
+                continue;
+            };
+            controls += 1;
+            assert!(listed.contains(&(test, rule)), "{}: {rule}", control.name);
+        }
+        assert_eq!(controls, 4);
+    }
+
     /// Each control of an array that stands apart from `INCIDENTS` ends in
     /// its violation and replays equal under three pinned roots.
     #[test]
@@ -11555,7 +12252,8 @@ mod tests {
             .iter()
             .chain(DEADLINE_HELD_SOURCES.iter())
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
-            .chain(SWEEPS_BELOW_A_DEADLINE.iter());
+            .chain(SWEEPS_BELOW_A_DEADLINE.iter())
+            .chain(ACKS_WITHIN_THE_MANIFEST.iter());
         let mut controls = 0;
         for control in apart {
             let Expect::Violation(obligation, rule) = control.expect else {
@@ -11566,7 +12264,7 @@ mod tests {
                 violates_at(control.name, root, &Failure::Violation(obligation, rule));
             }
         }
-        assert_eq!(controls, 6);
+        assert_eq!(controls, 10);
     }
 
     #[test]
@@ -11933,6 +12631,36 @@ mod tests {
                 History,
                 "a visibility end by expiry before the deadline",
             ),
+            (
+                "i32-put-receipt-base-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i32-put-receipt-grant-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i32-put-ack-base-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i32-put-ack-grant-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i33-put-unchanged-judged-changed",
+                History,
+                "a changed retry replayed the attempt",
+            ),
+            (
+                "i33-put-unchanged-retired-as-changed",
+                History,
+                "a changed retry replayed the attempt",
+            ),
         ];
         for (name, obligation, rule) in killed {
             let declared = incidents().find(|i| i.name == name).expect(name);
@@ -12026,7 +12754,17 @@ mod tests {
     );
 
     fn ended_under(name: &str, script: &'static [super::Step]) -> (End, Option<Failure>) {
-        let (profile, mut plan, goal) = super::super::named(name, 3).expect(name);
+        ended_under_at(name, script, 3)
+    }
+
+    /// The end and the first failure of history `name` run under `root` with
+    /// `script` in place of its own.
+    fn ended_under_at(
+        name: &str,
+        script: &'static [super::Step],
+        root: u64,
+    ) -> (End, Option<Failure>) {
+        let (profile, mut plan, goal) = super::super::named(name, root).expect(name);
         plan.script = script;
         let chooser = profile.recorder(&super::super::super::sites_for(&plan));
         let (ran, first, _) = super::super::super::mixed_run(

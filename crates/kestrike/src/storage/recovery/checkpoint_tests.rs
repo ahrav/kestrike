@@ -198,18 +198,39 @@ impl Fed {
     }
 
     pub(crate) fn under(units: usize, limits: super::LoadLimits, destinations: usize) -> Self {
-        Self::reading(units, limits, destinations, SESSION)
+        Self::reading(units, limits, destinations, (SESSION, 5))
     }
 
     /// A decode of capture 5 over four destinations for a reader of session `reader`.
     pub(crate) fn read_by(units: usize, reader: u64) -> Self {
-        Self::reading(units, limits(), 4, reader)
+        Self::reading(units, limits(), 4, (reader, 5))
     }
 
-    fn reading(units: usize, limits: super::LoadLimits, destinations: usize, reader: u64) -> Self {
+    pub(crate) fn of_sectored(units: usize, capture: u32) -> Self {
+        let write = crate::storage::device::BlockWrite::Sealed;
+        Self::reading_under(write, units, limits(), 4, (SESSION, capture))
+    }
+
+    fn reading(
+        units: usize,
+        limits: super::LoadLimits,
+        destinations: usize,
+        reader: (u64, u32),
+    ) -> Self {
+        let write = crate::storage::device::BlockWrite::Atomic;
+        Self::reading_under(write, units, limits, destinations, reader)
+    }
+
+    fn reading_under(
+        write: crate::storage::device::BlockWrite,
+        units: usize,
+        limits: super::LoadLimits,
+        destinations: usize,
+        (reader, capture): (u64, u32),
+    ) -> Self {
         let decode = SlotDecode::new(
-            Crc32c::detect(),
-            checkpoint(5),
+            (Crc32c::detect(), write),
+            checkpoint(capture),
             units as u32,
             reader,
             limits,
@@ -243,7 +264,7 @@ impl Fed {
             end: count,
         }];
         let mut decode = SlotDecode::new(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             checkpoint(5),
             units as u32,
             SESSION,
@@ -940,13 +961,13 @@ pub(crate) fn guard_bound(units: usize, limits: &super::LoadLimits, destinations
 /// A full slot whose rows all route to one destination, over 9 and over 69 destinations, and a slot of one entry per
 /// destination over 69, hold their guards' buffers within the charge [`guard_bound`] states for them: the bitmaps,
 /// key words and sort scratch every guard hands its runner after its seal, which the guards can hold at once, fit
-/// it, while the one guard's key words grow to twice its entries and each guard of one entry holds a vector's least
-/// capacity.
+/// it, while the one guard's key words, which the last of the full slot's 1025 data units doubles, stand just under
+/// twice its entries and each guard of one entry holds a vector's least capacity.
 #[test]
 fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() {
     for (count, destinations, spread) in [
-        (41 * 2000, 9, false),
-        (41 * 2000, 69, false),
+        (41 * 1025, 9, false),
+        (41 * 1025, 69, false),
         (69, 69, true),
     ] {
         let limits = super::LoadLimits {
@@ -976,7 +997,7 @@ fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() 
             .collect();
         let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
         let mut decode = SlotDecode::new(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             checkpoint(5),
             units.len() as u32,
             SESSION,
@@ -1071,7 +1092,7 @@ fn guard_bytes_is_the_allocation_of_a_destination_guard() {
         };
         for (units, shards) in [(1, 1), (2, 4), (65, 16), (1000, 4)] {
             let decode = SlotDecode::new(
-                Crc32c::detect(),
+                (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
                 checkpoint(5),
                 units,
                 SESSION,
@@ -1252,7 +1273,7 @@ fn an_empty_slot_decode_holds_within_the_charge_of_no_window() {
         let charge = SlotDecode::bytes(1, &limits(), shards, (0, 0)).unwrap();
         let live = crate::instrument::live_bytes();
         let mut decode = SlotDecode::new(
-            Crc32c::detect(),
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             checkpoint(5),
             1,
             SESSION,
@@ -1914,7 +1935,7 @@ fn a_suffix_read_keeps_no_spare_capacity_of_its_buffer() {
         end: 1,
     }];
     let mut decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint(5),
         2,
         SESSION,
@@ -2362,7 +2383,7 @@ fn a_decode_of_an_ancestry_past_u64_lsns_is_refused() {
     };
     let ancestry: Vec<_> = (0..1 << 14).map(long).collect();
     let decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint(5),
         2,
         SESSION,
@@ -2372,7 +2393,7 @@ fn a_decode_of_an_ancestry_past_u64_lsns_is_refused() {
     );
     assert!(decode.is_none());
     let one = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint(5),
         2,
         SESSION,
@@ -2707,7 +2728,10 @@ pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
 /// Asserts that `units` report the content damage of unit [`DAMAGED`] alone and load warm exactly the entries of the
 /// intact unit: a routed row of the damaged unit would add its entry or refuse the load for the slot it shares.
 fn assert_adds_no_row(units: &[Box<[u8; UNIT_LEN]>], case: &str) {
-    let slot = decode(units, 0..units.len()).finish();
+    adds_no_row(decode(units, 0..units.len()).finish(), case);
+}
+
+fn adds_no_row(slot: SlotLoad, case: &str) {
     let load = slot.load();
     let unit = DAMAGED as u32;
     let Some(damage) = slot.damage else {
@@ -2794,6 +2818,24 @@ fn a_unit_with_a_nonzero_byte_after_its_rows_adds_no_row() {
     assert_adds_no_row(&units, "the high bit of the last byte of the payload");
 }
 
+#[test]
+fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
+    let window = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::new(units.len(), 4);
+        fed.land_window(0, units);
+        fed.finish()
+    };
+    let intact = whole(window(&resealed(|_| ())));
+    let cold = super::GuardedLoad::Cold {
+        entries: canonical(two_full_units()),
+        refusal: super::LoadRefusal::Slot,
+    };
+    assert_eq!(intact, cold, "both intact units in one window");
+    let units = resealed(|payload| payload[8 + (ROWS - 1) * ROW_LEN + 74] = 1);
+    assert_adds_no_row(&units, "each unit in a window of its own");
+    adds_no_row(window(&units), "both units in one window");
+}
+
 /// Members with every field varied and one to five extents, then one member of `large` extents.
 fn varied(seed: u64, count: usize, large: usize) -> Vec<CaptureEntry> {
     let mut random = crate::storage::seeded::SplitMix64::new(seed);
@@ -2852,7 +2894,7 @@ fn a_packed_cut_encodes_to_the_units_of_its_entries() {
             assert_eq!(cut.counted(), Counted::of(&entries));
             for slot_units in [u32::MAX, units(rows) as u32, units(rows / 2) as u32, 1, 0] {
                 let packed = encode_counted(
-                    crc,
+                    (crc, crate::storage::device::BlockWrite::Atomic),
                     checkpoint(5),
                     (&cut, cut.counted()),
                     slot_units,
@@ -2885,7 +2927,7 @@ fn a_cut_with_an_unencodable_member_refuses_as_its_entries_do() {
             assert_eq!(cut.counted(), Counted::of(&entries));
             assert_eq!(
                 encode_counted(
-                    crc,
+                    (crc, crate::storage::device::BlockWrite::Atomic),
                     checkpoint(5),
                     (&cut, cut.counted()),
                     u32::MAX,
@@ -2931,7 +2973,7 @@ fn a_cut_reserves_a_chunk_only_under_its_budget() {
     let crc = Crc32c::detect();
     assert!(
         encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(5),
             (&cut, cut.counted()),
             u32::MAX,
@@ -2957,7 +2999,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     let empty: &[CaptureEntry] = &[];
     assert!(
         encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(5),
             (&cut, cut.counted()),
             u32::MAX,
@@ -2973,7 +3015,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     assert_eq!((cut.len(), cut.bytes()), (second.len(), held));
     assert!(
         encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(6),
             (&cut, cut.counted()),
             u32::MAX,
@@ -2985,7 +3027,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     assert!(trimmed < held, "the second walk filled fewer chunks");
     assert!(
         encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(6),
             (&cut, cut.counted()),
             u32::MAX,
@@ -3004,7 +3046,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     assert!(cut.bytes() >= trimmed + 20_000 * size_of::<u64>());
     assert!(
         encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(7),
             (&cut, cut.counted()),
             u32::MAX,
@@ -3043,7 +3085,7 @@ fn passes_over_kept_buffers() -> Result<(), String> {
     let mut kept = Vec::new();
     let cut = cut_of(&first, 2_000);
     let encoded = encode_counted(
-        crc,
+        (crc, crate::storage::device::BlockWrite::Atomic),
         checkpoint(5),
         (&cut, cut.counted()),
         u32::MAX,
@@ -3071,7 +3113,7 @@ fn passes_over_kept_buffers() -> Result<(), String> {
         }
         let cut = cut_of(&entries, entries.len() / 2);
         let fresh = encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(capture),
             (&cut, cut.counted()),
             slot_units,
@@ -3080,7 +3122,7 @@ fn passes_over_kept_buffers() -> Result<(), String> {
         .map_err(|refusal| format!("capture {capture} refused fresh: {refusal:?}"))?;
         let before: Vec<*const u8> = kept.iter().map(|unit| unit.as_ptr()).collect();
         let reused = encode_counted(
-            crc,
+            (crc, crate::storage::device::BlockWrite::Atomic),
             checkpoint(capture),
             (&cut, cut.counted()),
             slot_units,

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-quorum-loss-controls-and-third-attach-premises",
+  "kind": "contract-change",
+  "changed": "The invariants of three fleet records of verification/obligations.json gain one clause each, and no clause is removed. fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses: the quorum loss's records on root 1, judged under a catalog without quorum-unreachable, fail by the rule text the fired alarm rows differ from the scenario's expected set with that row missing and no row extra; the record's controls gain the fast test that asserts it. fleet-alarm-sets-match-on-root-1-of-every-scenario: the report of the quorum loss under plant LostProbersCounted (99) counts the plant as planted, and its credit reads witness quorum-unreachable missing with no fleet check or outcome failing ahead of that witness. fleet-evidence-binds-each-volume-record-read-to-a-committed-version: oracles::third_attach names no host for a shard record that names its owner as its standby, where it named the first of the two live attaches outside the record's roles, and the record states each premise the function reads with the test that asserts them.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-evidence-binds-each-volume-record-read-to-a-committed-version",
+    "reason": "Its invariant states the one judgment that changes: the third attach of a seeded volume exists only beside the live attaches of the owner and of a standby other than the owner, so a record that names one host in both roles has none. No run reaches that record, since ShardRecord::decode refuses it and a report's histories hold decoded records; a record built or edited in place can hold it. The clauses of the two alarm records state assertions the quorum-loss tests now make on runs whose judgments are unchanged: the removed-row control on the fast tier, and the planted flag and the credit of the scheduled LostProbersCounted control."
+  }
+}

@@ -776,6 +776,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .collect()
     }
 
+    #[inline]
+    pub(crate) fn pools(&self) -> &'a Pools {
+        self.pools
+    }
+
     pub fn report(&self) -> TableReport {
         TableReport {
             depth: self.records.len() as u16,
@@ -880,6 +885,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     pub fn reservation_limits(&self) -> Option<super::reservation::ReservationLimits> {
         self.disk.reservation_limits()
+    }
+
+    pub fn single_reach(&self) -> Option<super::reach::SingleReach<'_>> {
+        custody::admits_submit(self.admission)
+            .then(|| self.disk.single_reach())
+            .flatten()
     }
 
     /// The bytes of a successful, certified Report whose identity check passed, held until buffer reuse. A stale token or a failed, identity-refused, timed-out or quiesced Report returns `None`. Parse before the next reservation submission.

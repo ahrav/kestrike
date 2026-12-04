@@ -14,6 +14,9 @@ mod watermark;
 #[cfg(test)]
 mod watermark_tests;
 
+pub(crate) use client::Naming;
+#[cfg(test)]
+pub(crate) use client::plant;
 pub use client::{
     Alarm, Bumped, Client, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied, Tally,
     Tracked, Transferred,

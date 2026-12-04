@@ -356,13 +356,21 @@ by [the class table](#classify-every-result).
 ### Score the planted defects
 
 `verification/plants/` holds one directory a planted defect: `plant.patch`,
-a diff against the head that restores a fixed defect, and `plant.json`, which
+a diff against the head that restores a fixed defect or removes or narrows
+one condition the head holds, and `plant.json`, which
 names the fix, its regression test (`proof`), the profiles the run sweeps for
 it, which the rule below selects (`expected`), and the cause of a miss
-(`miss_cause`). No crate compiles a plant. The runner refuses a plant whose
+(`miss_cause`). A plant of a removed or narrowed condition says in `restores`
+that it restores no fixed defect, takes the next free `row`, names in `fix`
+the pull request that added the plant and the commit that pull request's
+branch was cut from, and takes a test of the condition as its `proof`. The
+score counts both kinds in `n`. No crate compiles a plant. The runner refuses
+a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
-from a checkout of the head, with that head's `campaign` on `PATH` and a
-`Cargo.lock` built there:
+from a checkout of the head, with that head's `campaign` on `PATH` and the
+checkout's `Cargo.lock` as the head tracks it, unchanged: the runner writes
+that file into each worktree that holds none and refuses a worktree whose own
+`Cargo.lock` differs from it:
 
 ```sh
 bash scripts/tool.sh plant-runner
@@ -432,7 +440,8 @@ Start a plant's scratch traces from the cluster profiles for a plant under
 a planted line, as a scratch trace at that line shows, and no other, with one
 exception. Leave out a profile with no passing run on the unpatched head at
 the default counts, such as `cluster-long`, when other expected profiles
-remain, and give the reason in the evidence sentence. The runner does not
+remain, and give the reason in the evidence sentence. An `expected` entry is
+a traced profile, a scripted history's among them. The runner does not
 sweep the head: a `no_pass` in the planted sweep blocks a miss, and a plant
 that lets such a profile pass could still miss. Give a plant that sweeps miss
 a `miss_cause` with one sentence of evidence and one of these causes:
@@ -453,6 +462,25 @@ also fails on the unpatched head, the plant's record lists it under
 verdict. A suspect whose profile, run and seed also have a `replay differs`
 line in the root gives no catch, since its seed does not determine its run;
 it leaves the plant with no verdict unless another suspect's seed catches.
+A confirmed `panic` in a test source catches no plant, whether its seed
+passes on the unpatched head or not. The runner reads a test source from the
+path in the panic's key alone: the text behind `panic: ` up to its first
+`:`, split at `/`, is a test source where a directory is `tests` or ends
+`_tests`, or where the file is `tests.rs` or ends `_tests.rs`, a directory
+above the checkout included. Where such a panic's seed
+passes on the head, the plant has no verdict unless a `violation` or a panic
+whose key names no test source catches; a key that holds no path, such as
+`panic: an unknown location` or `other`, names no test source. With no
+differing or possibly unlisted replay, failing seed or unchecked seed of any
+confirmed suspect,
+whatever its place in the list, the reason names the first such panic in
+`suspects.jsonl`. A panic inside an
+inline test module of a production file stands at a production path and
+catches, as does one in a file compiled for tests alone when no directory or
+file in the path its key records is a test name, such as
+`panic: crates/kestrike/src/storage/owner_fixture.rs:482:10`, and a
+check of a history, an oracle or the harness that fires as a
+panic in a test-named source catches nothing.
 The sweep lists the first eight suspects of a key and counts the rest. When
 a profile's status counts more suspects than the list holds under a `replay
 differs` key or under `other`, gives no count by key, or gives one that does
@@ -481,21 +509,40 @@ pass. A new scenario takes a catalog entry in `catalog::catalog`, a root-1
 test on the fast tier and its members in the `fleet-scenarios` row of
 `scripts/test-inventory.json`, with the verdicts it judges and the count of
 situations it requires in the row's `judged` table, or, for a hostile
-entry, its profile, its credit and the count of situations it requires in
-the row's `hostile` table beside its alternative of the member expression;
+entry, its profile, the verdicts it judges, its credit and the count of
+situations it requires in the row's `hostile` table beside its alternative
+of the member expression;
 the catalog is kept by hand, so a
-scenario with no entry runs in no scheduled member. The lane's judges
-(`judge_fleet_scenarios`, `judge_fleet_cycles` and, for the rows that
-`FLEET_CYCLE_SETS` names, `judge_fleet_cycle_set` in
-`scripts/select-tests.py`) credit a member line only when it names those
-verdicts in their order with every required situation reached, a hostile
-line only when its credit and its count of required situations equal the
-table's, and a closing line only when it stands once and its totals agree
-with the run lines. A scenario line or a cycles root line outside the form
+scenario with no entry runs in no scheduled member. The entry also changes
+the row's `witnesses`: the run counts of the count line, the name of each new
+situation in the situations line, and the count of the digest line, which
+the self-test's `fleet_scenario_lines` in `scripts/test-select-tests.py`
+states too. A new situation takes its name in `FLEET_SITUATIONS` of that
+script, and a hostile entry takes its name in the exclusion list of the
+member expression's legal alternative. The lane's judges are
+in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
+`fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
+`judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
+`judge_fleet_scenarios` credits a member line only when it names the
+verdicts the `judged` table holds for its scenario, in their order, with
+every required situation reached, and a hostile line only when its credit
+and its count of required situations equal the `hostile` table's, it names
+the verdicts that table holds for its scenario, in their order, each with
+its word, and the first verdict it fails reads its credit; a credit that
+names a failure needs such a verdict on the line.
+`judge_fleet_cycles` reads no table: the `fleet-cycles` row's member
+expression holds a root line's verdicts in their order with every
+situation reached, and the judge credits such a line only in the form of a
+passing legal run. Each of these two judges credits a closing line only
+when it stands once and its totals agree with the run lines. A
+scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of
 the situations line and of the drawn kinds are each at least 1 and are
-judged by their sums.
+judged by their sums. The root lines of the rows that `FLEET_CYCLE_SETS`
+names hold `credit pass` and their row's counts, with no verdict and no
+count of situations; the next paragraph states the rule of
+`judge_fleet_cycle_set` with those rows.
 
 The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them
@@ -511,7 +558,8 @@ the zone loop's own tests judge the gone mark under the floor of 120 s. The
 `long-run` lane's `fleet-scenarios` row runs every catalog entry on roots 1
 to 16, replays each run from its identity and tape to an equal report,
 counts the runs that reached each situation the scenarios require, and has
-two fresh worker processes print the root-1 digest of every entry. Every run
+two fresh worker processes print the root-1 digest of every entry and of the
+drawn cycles of `Config::large` (`catalog::cycles_digest`). Every run
 is a member of that row: its member expression accepts a legal entry's line
 with credit `pass` and a hostile entry's line with its required outcome, so
 a new hostile entry, or an entry frozen as a finding with its required
@@ -545,7 +593,9 @@ reconciler crash (`cycles::reconciled_config`) on two reconcilers a zone
 on roots 1 and 2, each run credited with every reconciler ticking and each
 drawn reconciler fault's window naming the drawn reconciler alone while its
 zone's other reconciler ticks inside it, an outage stopping a request of
-the named one and none of its peer's; the row's witness reads store
+the named one and none of its peer's, and a latency charging the named one
+and not its peer in the rounds from the window's firing through its heal;
+the row's witness reads store
 windows, and a crash opens none. A set row's judge
 (`judge_fleet_cycle_set`) blocks the row when a line of its prefix is
 neither a root line in the form nor its one closing line, when a root

@@ -426,16 +426,13 @@ impl ReportMemory {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
-        Self::advance(seen, &report, admission, now_us);
-        let current = seen.current.and_then(|slot| seen.boots[slot]);
-        if current
-            .is_some_and(|kept| (kept.boot, kept.sequence) == (report.writer.boot, report.sequence))
-        {
+        if Self::advance(seen, &report, admission, now_us) {
             seen.latest = Some(Arc::new(report));
         }
     }
 
-    /// The last report recorded for `host` at its current boot's highest sequence.
+    /// The report of `host` that took its baseline or stamped its last advance, so the held report and the stamp
+    /// [`ReportMemory::silence`] reads come from one accepted report.
     pub(crate) fn latest(&self, host: Host) -> Option<&Arc<HostReport>> {
         self.hosts.get(&host)?.latest.as_ref()
     }
@@ -458,11 +455,20 @@ impl ReportMemory {
         now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))
     }
 
-    fn advance(seen: &mut Seen, report: &HostReport, admission: BootAdmission, now_us: u64) {
+    /// Records `report` in the slot of its boot and returns whether it took the host's baseline or stamped an
+    /// advance. It returns `false` for a slot at or above [`BOOTS`] and for a sequence at or below the one the slot
+    /// holds for the boot, each of which leaves the memory as it was, and for a report that marks its boot as risen
+    /// (`Boot::rose`) and restarts the answered window.
+    fn advance(
+        seen: &mut Seen,
+        report: &HostReport,
+        admission: BootAdmission,
+        now_us: u64,
+    ) -> bool {
         let (boot, sequence) = (report.writer.boot, report.sequence);
         let (BootAdmission::New { slot } | BootAdmission::Kept { slot }) = admission;
         let Some(held) = seen.boots.get_mut(slot) else {
-            return;
+            return false;
         };
         let arrived = Boot {
             boot,
@@ -473,7 +479,7 @@ impl ReportMemory {
         if let Some(kept) = recorded
             && sequence <= kept.sequence
         {
-            return;
+            return false;
         }
         *held = Some(arrived);
         for (other, kept) in seen.boots.iter_mut().enumerate() {
@@ -484,7 +490,7 @@ impl ReportMemory {
         let Some(current) = seen.current else {
             seen.current = Some(slot);
             seen.baseline_us = now_us;
-            return;
+            return true;
         };
         let promoted = match (admission, recorded) {
             (BootAdmission::New { .. }, _) => true,
@@ -505,6 +511,7 @@ impl ReportMemory {
             });
             seen.unanswered_us = Some(now_us);
         }
+        promoted
     }
 
     pub fn silence(&self, host: Host, now_us: u64) -> Silence {
@@ -681,7 +688,7 @@ pub struct VolumeJudgement {
     /// The tick's listing is complete and every volume in `named` outside the shard's own has a health value.
     /// `ZoneLoop::observe` also requires the tick to read the census, every shard's records and the record of every
     /// listed volume it looks up, and to find a shard record for every census slot of a directory shard, on a call
-    /// that makes the lookups: one where a read shard's active volume has an error run on the tick or a read shard
+    /// that makes the lookups: one where a read shard's active volume has an error run on the tick or a read `Shared` shard
     /// holds a later-generation receipt. A call that makes no lookup judges every shard incomplete. A looked-up
     /// volume the store holds no record of leaves a judgement incomplete while a receipt reads `Issued`, until that
     /// receipt leaves `Issued`: for every shard of the zone but the issuer of a later-generation receipt, whose own
@@ -822,6 +829,10 @@ impl VolumeMemory {
     pub fn health(&self, volume: VolumeId, tick: u64) -> Option<Health> {
         let &entry = self.current(tick)?.get(&volume)?;
         self.health_of(entry)
+    }
+
+    pub fn listed(&self, volume: VolumeId, tick: u64) -> bool {
+        (self.current(tick)).is_some_and(|listed| listed.contains_key(&volume))
     }
 
     fn health_of(&self, (condition, errors): (VolumeCondition, u32)) -> Option<Health> {

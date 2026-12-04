@@ -59,7 +59,7 @@
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - REPORT-PER-PERIOD: the agent seals a schema-3 report through its [`Writer`] at the first turn and at each turn
 //!   once the writer's period has passed, with one entry per fresh status that carries a report entry naming its
-//!   own volume, shard and tenure, and one entry per latched held restart (HELD-RESTART-LATCH), so a host whose
+//!   own volume, shard and tenure, and one entry per latched final held status (HELD-RESTART-LATCH), so a host whose
 //!   processes send no such entry seals an empty report. The
 //!   entries of the last sync's roles come first and a report holds [`MAX_ENTRIES`], so the entry of a role the
 //!   sync no longer lists takes a place only when every listed role's entry has one. A heartbeat holds one entry per
@@ -69,7 +69,8 @@
 //!   shard. A waiting process's `Standby` status carries no tenure, and the agent seals its entry when the status
 //!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
 //!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
-//!   `Standby` status gives no heartbeat entry. The producer-missing gauge counts the owned roles of the last
+//!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
+//!   producer-missing gauge counts the owned roles of the last
 //!   accepted sync with no sealed entry of a phase other than `Standby`, and reads unavailable before the first
 //!   accepted sync. A seal the writer refuses reports its [`SealError`] in
 //!   [`Outputs::seal_refused`], and the next turn tries again. [`Outputs::deliver`] hands the sealed bytes to a [`ReportSink`]
@@ -77,13 +78,17 @@
 //! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
-//!   owned role in the producer-missing gauge, since its process has ended. The latch clears on a later status of
+//!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
+//!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
+//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
 //!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone. A final status that arrives
-//!   while the last sync is such a sync sets no latch, so that sync and the final status leave no latch in either
-//!   order. A final status that arrives after a lagging sync of a record older than its target latches, also where
+//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone, and a
+//!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
+//!   a turn with an accepted sync is that turn's: a final status handed over with the first sync that lists its
+//!   record latches in that turn. A final status that arrives while the last sync is such a sync sets no latch, so
+//!   that sync and the final status leave no latch in either order. A final status that arrives after a lagging sync of a record older than its target latches, also where
 //!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
 //!   a latched volume's status for as long as the latch stands.
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
@@ -449,16 +454,19 @@ impl Agent {
     /// `turn` receives `now` and all other inputs as values and returns every heartbeat and message in its outputs.
     /// `now` is microseconds on the host's suspend-aware elapsed clock (`CLOCK_BOOTTIME`), the clock its owner
     /// processes read, and never decreases across turns.
-    /// A due tick runs before the turn's heartbeats are admitted, as the detector's caller contract asks.
+    /// A due tick runs before the turn's heartbeats are admitted, as the detector's caller contract asks. The turn
+    /// applies `inputs.sync` ahead of `inputs.statuses` (SYNC-BEFORE-STATUS); a sync the detector refuses changes no
+    /// state, and the statuses are then judged against the sync the agent kept.
     pub fn turn(&mut self, now: u64, inputs: Inputs<'_>) -> Outputs {
         let mut out = Outputs::default();
-        self.receive(inputs.statuses, now);
-        self.turned_at = now;
+        // SYNC-BEFORE-STATUS: the latch rule judges each of the turn's statuses against the turn's own sync.
         if let Some(sync) = inputs.sync
             && let Err(refusal) = self.sync(sync, now)
         {
             out.refused.push(refusal);
         }
+        self.receive(inputs.statuses, now);
+        self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
         let asked: Vec<(Host, [u8; 16], ProbeRequest)> = (inputs.probes.iter())
@@ -679,14 +687,15 @@ impl Agent {
             })
             .take(MAX_ENTRIES)
             .collect();
-        // A waiting process's entry and a held restart's diagnostic entry, whose process has ended, produce no owned
-        // role's entry.
+        // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
+        // produce no owned role's entry.
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
+                        && !entry.held_load()
                 })
             }))
         });
@@ -709,10 +718,11 @@ impl Agent {
     }
 
     /// A parked `status` with `tenure == None` can accept an entry with `Some` tenure when volume and shard match.
-    /// A `Held` status with no tenure accepts an entry with a tenure only as a held restart's diagnostic entry: the
-    /// status carries the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that
-    /// target, and the entry has the shape [`VolumeEntry::held_restart`] names. All other statuses require matching tenure as
-    /// well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
+    /// A `Held` status with no tenure accepts an entry with a tenure only as a final held entry: the status carries
+    /// the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that target, and the entry
+    /// has the shape [`VolumeEntry::held_restart`] names, a held restart's diagnostic entry, or the shape
+    /// [`VolumeEntry::held_load`] names, the entry of a bring-up held on a refused warm load. All other statuses
+    /// require matching tenure as well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
     /// `Standby` or `Unrecorded`, so a waiting process's entry never reads as an owner's.
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = status.entry?;
@@ -723,7 +733,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && entry.held_restart()
+                    && (entry.held_restart() || entry.held_load())
             }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
@@ -740,8 +750,8 @@ impl Agent {
     }
 
     /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
-    /// restart held after a bump whose reply is unknown: phase `Held` with no tenure, the exit label `held` and the
-    /// diagnostic entry [`Agent::own_entry`] accepts.
+    /// restart held after a bump whose reply is unknown or for a bring-up held on a refused warm load: phase `Held`
+    /// with no tenure, the exit label `held` and an entry with a tenure that [`Agent::own_entry`] accepts.
     fn final_held(status: &Status) -> bool {
         status.phase == Phase::Held
             && status.tenure.is_none()
@@ -753,8 +763,7 @@ impl Agent {
     /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
     /// included, clears the volume's latch. A final held status that no record of the last sync supports
     /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
-    /// sync every final held status the agent takes latches. `receive` calls this before it replaces the volume's
-    /// kept status.
+    /// sync every final held status the agent takes latches.
     fn latch(&mut self, status: &Status) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
@@ -817,9 +826,10 @@ impl Agent {
                 None => self.newest.push((status.volume, status.incarnation)),
             }
             self.latch(status);
-            // A status without a tenure counts no tenure's progress, so it leaves the baseline and the totals to the
-            // last tenure's status: a replay of that status then reads as the same sample.
-            let tenured = status.tenure.is_some();
+            // A status without a tenure and a `Standby` status count no tenure's progress, so each leaves the
+            // baseline and the totals to the last tenure's status: a replay of that status then reads as the same
+            // sample.
+            let tenured = status.tenure.is_some() && status.phase != Phase::Standby;
             let (io, completions) = same.map_or((0, 0), |last| (last.io, last.completions));
             if tenured {
                 self.progress.0 = (self.progress.0).saturating_add(status.io - io);
@@ -977,7 +987,8 @@ impl Agent {
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
-    /// a parked or closing one, is older than [`RESTART_GRACE_US`].
+    /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
+    /// set another.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1004,6 +1015,14 @@ impl Agent {
         self.grace_us
     }
 
+    /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
+    /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
+    /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
+    /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
+    /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
+    /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
+    /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
+    /// while it is still fresh.
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;

@@ -64,6 +64,8 @@ pub mod serving;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod serving_kani;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod single_reach;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod standbys;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod symbolic_kani;
@@ -97,6 +99,8 @@ mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_no_observation_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod poll_own_ended_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
@@ -113,9 +117,13 @@ mod search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_boundary_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_record_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod sim;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tenure_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -154,6 +162,8 @@ mod detect_tests;
 mod flip_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod nominate_pure_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reach_readers_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod report_gauge_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

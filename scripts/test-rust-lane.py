@@ -30,6 +30,8 @@ import re
 import shlex
 import shutil
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import textwrap
@@ -313,6 +315,46 @@ def reap_orphans():
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
 
+def fill_landlock_layers():
+    """Put a process in sixteen Landlock domains, the most the kernel stacks, before it runs a lane: the kernel then
+    refuses the lane's processes one more, as a kernel without Landlock refuses the first. Each of the sixteen
+    forbids the making of a block device and nothing else."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    no_new_privs, create_ruleset, restrict_self, make_block = 38, 444, 446, 1 << 11
+    if libc.prctl(no_new_privs, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS)")
+    for _ in range(16):
+        ruleset = libc.syscall(create_ruleset, struct.pack("=Q", make_block), 8, 0)
+        if ruleset < 0 or libc.syscall(restrict_self, ruleset, 0) != 0:
+            raise OSError(ctypes.get_errno(), "a Landlock layer")
+        os.close(ruleset)
+
+
+def landlock_refusal():
+    """The line with which this host's kernel refuses a Landlock ruleset that handles truncation, or None where it
+    offers one. The kernel's own version query answers, not scripts/peak-rss.py."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    create_ruleset, version = 444, 1
+    abi = libc.syscall(create_ruleset, None, 0, version)
+    if abi < 0:
+        return f"landlock_create_ruleset: {os.strerror(ctypes.get_errno())}"
+    return None if abi >= 3 else f"Landlock ABI {abi} handles no truncation"
+
+
+def plant_lock(path, text):
+    """Create `path` holding `text` where no name stands there and return the new file's stat. Where a file or a link
+    stands at the name, a link to a missing target included, write nothing and return None. The create is exclusive,
+    so a file another process puts at the name is never opened, and the stat is of the file this call created."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return None
+    with os.fdopen(descriptor, "w") as file:
+        file.write(text)
+        file.flush()
+        return os.fstat(descriptor)
+
+
 def wait_exit(process, seconds):
     try:
         process.wait(timeout=seconds)
@@ -436,12 +478,18 @@ class LaneCancellation(unittest.TestCase):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
 
-    def cancel(self, lane, command):
+    def await_untracked(self, limit):
+        """Poll until no live process carries this test's marker or `time.monotonic()` reaches `limit`. On a loaded
+        host a process that was sent TERM or KILL can still show in /proc after the shell that sent it has exited."""
+        while tracked(self.marker) and time.monotonic() < limit:
+            time.sleep(0.01)
+
+    def cancel(self, lane, command, cwd=ROOT):
         script = self.dir / "step.sh"
         script.write_text(command + "\n")
         step = subprocess.Popen(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
-            cwd=ROOT, env={**self.env, "MODULE": "credit_model"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=cwd, env={**self.env, "MODULE": "credit_model"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, preexec_fn=default_sigint,
         )
         deadline = time.monotonic() + 60
@@ -459,6 +507,15 @@ class LaneCancellation(unittest.TestCase):
                 step.kill()
                 step.wait()
         return tracked(self.marker)
+
+    def fis_root(self, tool):
+        """A scratch checkout holding the lane script, the files its fis lane reads and `tool` as the launcher."""
+        root = Path(tempfile.mkdtemp(dir=self.dir)) / "root"
+        (root / "scripts").mkdir(parents=True)
+        for script in ("rust-lane.sh", "hardware-profiles.json", "hardware-lane.py", "reproduce-test.py", "select-tests.py"):
+            shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
+        (root / "scripts/tool.sh").write_text(tool)
+        return root
 
     def test_every_lane_step_execs_its_deadline(self):
         self.assertEqual(sorted(self.commands), sorted(LANES))
@@ -488,13 +545,42 @@ class LaneCancellation(unittest.TestCase):
                 self.assertRegex(body, r'(?m)^    runs-on: \[self-hosted, linux, x64, (?:kestrike-ci-heavy|"\$\{\{ .+ \}\}")\]$')
         for name in ("comment-policy", "lane-script", "rust-format", "preflight", *CHECKER_LANES):
             self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", jobs[name])
-        # The FIS controller suite is a long test by the lane admission rule: it runs on the schedule and on dispatch
-        # after the workspace, in a job no lane needs, so its failure holds back no other lane.
         controller = jobs["fis-controller"]
         self.assertIn("github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch'", controller)
         self.assertIn("needs: workspace", controller)
-        self.assertIn("python3 scripts/test-fis-controller.py", controller)
-        self.assertNotIn("test-fis-controller", jobs["lane-script"])
+        cases = "test --locked -p kestrike-tools --test tools -- --ignored fis_controller::"
+        toolchains = controller.index("bash scripts/rust-lane.sh toolchains")
+        self.assertGreater(controller.index(cases), toolchains, "the toolchains step runs before the cases")
+        self.assertNotIn("--ignored fis_controller::", jobs["lane-script"])
+        ignored = sum(path.read_text().count('#[ignore = "a process case of the FIS controller')
+                      for path in (ROOT / "crates/kestrike-tools/tests/fis_controller").glob("*.rs"))
+        self.assertTrue((ROOT / "crates/kestrike-tools/tests/fis_controller/mod.rs").is_file())
+        self.assertGreater(ignored, 0, "the job's filter names the ignored process cases")
+        step = re.search(r"(?ms)^      - name: FIS controller process cases\n.*?^        run: \|\n(.*?)(?=^      - |\Z)", controller)
+        assert step is not None, "the cases step is a literal block"
+        script = textwrap.dedent(step.group(1))
+        for result, status, code in (("ok. 0 passed; 0 failed", 0, 1), ("ok. 48 passed; 0 failed", 0, 0),
+                                     ("ok. 48 passed; 0 failed", 101, 101)):
+            with self.subTest(result=result, status=status), tempfile.TemporaryDirectory() as scratch:
+                stub = Path(scratch) / "cargo"
+                stub.write_text(f"#!/bin/sh\necho 'test result: {result}; 0 ignored;'\nexit {status}\n")
+                stub.chmod(0o700)
+                ran = subprocess.run(["bash", "-e", "-c", script], cwd=scratch, capture_output=True, text=True,
+                                     env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
+                                          "TMPDIR": scratch})
+                self.assertEqual(ran.returncode, code, ran.stderr)
+                self.assertEqual(sorted(entry.name for entry in Path(scratch).iterdir()), ["cargo"],
+                                 "the step removes its log")
+        with tempfile.TemporaryDirectory() as scratch:
+            stub = Path(scratch) / "cargo"
+            stub.write_text("#!/bin/sh\necho 'test result: ok. 48 passed; 0 failed; 0 ignored;'\n")
+            stub.chmod(0o700)
+            kept = script.replace("trap 'rm -f \"$log\"' EXIT\n", "")
+            self.assertNotEqual(kept, script, "the step traps its log's removal")
+            subprocess.run(["bash", "-e", "-c", kept], cwd=scratch, capture_output=True, text=True, check=True,
+                           env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
+                                "TMPDIR": scratch})
+            self.assertEqual(len(list(Path(scratch).iterdir())), 2, "without the trap the log stays")
         for name, body in jobs.items():
             self.assertNotRegex(body, r"needs:.*fis-controller", f"{name} waits on the controller suite")
         self.assertIn("if: always()", jobs["rust-gate"])
@@ -711,16 +797,24 @@ class LaneCancellation(unittest.TestCase):
                         "overflow_checks": True, "test": True}
 
     def barriers_lane(self, cpuinfo, demangler="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n", llvm="22.1.8",
-                      named=None, linked=False):
+                      named=None, linked=False, aliased=False):
         """Run `rust-lane.sh barriers` from a copy of the lane that reads `cpuinfo` and a pinned SPDK header, under
         stub native pins, an AArch64 `uname -m`, a stub `llvm-cxxfilt-22` reporting `demangler`, the `LLVM` pin
         `llvm`, a build naming one stub test executable whose declared callers pass, and return the step and its
         evidence directory. The stub executable is no ELF file, so the scan refuses it after the lane has written
         its pins and identity. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
-        `named` or else to the directory's absolute path; with `linked` the directory is a link to another."""
+        `named`, in which `{run}` stands for the name of the directory that holds both, or else to the evidence
+        directory's absolute path; with `linked` the directory is a link to another. With `aliased` both lie one
+        level down, in `actual`, and the lane starts in `alias`, a link to `root` beside `actual`, with `PWD`
+        naming the link, so the name the shell keeps for its directory and the directory's physical path have
+        different parents."""
         run = Path(tempfile.mkdtemp(dir=self.dir))
-        root, evidence = run / "root", run / "evidence"
+        home = run / "actual" if aliased else run
+        root, evidence = home / "root", home / "evidence"
         (root / "scripts").mkdir(parents=True)
+        start = run / "alias" if aliased else root
+        if aliased:
+            start.symlink_to(root)
         if linked:
             (run / "linked").mkdir()
             evidence.symlink_to(run / "linked")
@@ -760,10 +854,12 @@ class LaneCancellation(unittest.TestCase):
         for name, text in stubs.items():
             (self.dir / "bin" / name).write_text(text)
             (self.dir / "bin" / name).chmod(0o755)
-        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named or str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
+        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named.format(run=home.name) if named else str(evidence),
+                   GITHUB_STEP_SUMMARY=str(run / "summary.md"),
                    STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4242", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="barriers",
-                   LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=root, env=env,
+                   LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
+                   **({"PWD": str(start)} if aliased else {}))
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=start, env=env,
                               capture_output=True, text=True, timeout=120, check=False)
         return step, evidence
 
@@ -799,21 +895,19 @@ class LaneCancellation(unittest.TestCase):
         """The controller hands its `--artifacts` to every case, which refuses a checkout holding an untracked file
         outside it; the step's own log, `fis-build.txt` and the `toolchains.txt` the job's earlier step left are such
         files, so the job's evidence tree is the artifacts."""
-        run = Path(tempfile.mkdtemp(dir=self.dir))
-        root, evidence = run / "root", run / "root" / "evidence"
-        (root / "scripts").mkdir(parents=True)
-        shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-        for script in ("hardware-profiles.json", "hardware-lane.py", "reproduce-test.py", "select-tests.py"):
-            shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
-        (root / "scripts/fis-controller.py").write_text(textwrap.dedent("""\
-            import os, subprocess, sys
-            status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
-            untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
-            artifacts = os.path.relpath(sys.argv[sys.argv.index("--artifacts") + 1])
-            stray = [path for path in untracked if not path.startswith(artifacts + "/")]
-            print("stray", stray)
-            sys.exit(1 if stray else 0)
+        root = self.fis_root(textwrap.dedent("""\
+            [ "$1 $2" != "fis-controller --help" ] || exit 0
+            artifacts= previous=
+            for argument; do
+              if [ "$previous" = --artifacts ]; then artifacts=$argument; fi
+              previous=$argument
+            done
+            artifacts=$(realpath --relative-to=. "$artifacts")
+            stray=$(git status --porcelain --untracked-files=all | sed -n 's/^?? //p' | grep -v "^$artifacts/" || true)
+            echo "stray [$stray]"
+            [ -z "$stray" ]
             """))
+        evidence, run = root / "evidence", root.parent
         git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
         for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
             subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
@@ -854,13 +948,30 @@ class LaneCancellation(unittest.TestCase):
 
     def test_a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused(self):
         """The writer of `identity.json` and `report.json` refuses a path that holds a `..` step. The lane folds
-        the leading step of `../evidence` against its starting directory, so both files are written beside `root`;
-        the fold leaves a link at the directory's own name in place, and the writer refuses it."""
-        step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
-                         json.loads((evidence / "identity.json").read_text()))
+        the leading step of `../evidence` against its starting directory, so both files are written beside `root`,
+        and it folds each of two leading steps that a doubled slash parts, which names the same directory by way
+        of the one above; the fold leaves a link at the directory's own name in place, and the writer refuses it.
+        The step is folded where the kernel takes it, from the starting directory's physical path: a lane started
+        in a link to the checkout, which its shell keeps as the directory's name, writes beside the checkout and
+        makes no directory beside the link."""
+        for named in ("../evidence", "..//../{run}/evidence"):
+            with self.subTest(named=named):
+                step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
+                self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
+                                 json.loads((evidence / "identity.json").read_text()))
+        with self.subTest(start="a link to the checkout"):
+            step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence", aliased=True)
+            beside_link = evidence.parent.parent
+            self.assertEqual(step.returncode, 1, step.stderr)
+            self.assertEqual(env_dump(beside_link / "cargo-env.txt")["PWD"], str(beside_link / "alias"),
+                             "the lane's shell names its starting directory by the link")
+            self.assertFalse((beside_link / "evidence").exists(),
+                             "the lane took the parent of the link's name for the parent of its starting directory")
+            self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
+            self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
+                             json.loads((evidence / "identity.json").read_text()))
         for named in (None, "../evidence"):
             with self.subTest(named=named):
                 step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named, linked=True)
@@ -1141,7 +1252,7 @@ class LaneCancellation(unittest.TestCase):
     def test_the_tsan_step_runs_the_selection_then_requires_the_control_to_race(self):
         step, evidence, calls, executions = self.tsan_lane()
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        build = "+nightly-2026-07-27 test -Zbuild-std --target aarch64-unknown-linux-gnu -p kestrike --lib --"
+        build = "+nightly-2026-07-27 test --locked -Zbuild-std --target aarch64-unknown-linux-gnu -p kestrike --lib --"
         self.assertIn(f"{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |", calls)
         self.assertIn(f"{build} storage:: index:: net::client::route --skip {self.TSAN_CONTROL} |", calls)
         self.assertIn("TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 log_path=" + str(evidence / "tsan-run/report"), calls)
@@ -1160,7 +1271,7 @@ class LaneCancellation(unittest.TestCase):
              f"CARGO_TARGET_DIR={target}", f"SPDK_PKG_CONFIG_PATH={self.env['SPDK_PKG_CONFIG_PATH']}",
              "RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse",
              f"TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 log_path={evidence / 'tsan-run/report'}",
-             "cargo", "+nightly-2026-07-27", "test", "-Zbuild-std", "--target", "aarch64-unknown-linux-gnu", "-p", "kestrike",
+             "cargo", "+nightly-2026-07-27", "test", "--locked", "-Zbuild-std", "--target", "aarch64-unknown-linux-gnu", "-p", "kestrike",
              "--lib", "--", "storage::", "index::", "net::client::route", "--skip", self.TSAN_CONTROL],
             ["env", f"TSAN_OPTIONS=halt_on_error=1 allocator_may_return_null=1 log_path={evidence / 'tsan-control/report'}",
              str(evidence.parent / "kestrike-0000000000000003"), "--exact", self.TSAN_CONTROL]])
@@ -1401,8 +1512,8 @@ class LaneCancellation(unittest.TestCase):
         # The ambient flag and profile variables conflict with the lane's; each Cargo call runs without the flag
         # variables, at the lane's profile, in the target cache pins selected.
         flags = r"RUSTFLAGS=unset \| encoded=unset \| opt=1 \| debug=line-tables-only \| target=([^|\n]+)"
-        build = matched(rf"^\+1\.99\.0 test -p kestrike --lib --no-run \| {flags}$", calls, re.MULTILINE)
-        arguments = ["+1.99.0", "test", "-p", "kestrike", "--lib", "--", "--ignored", "--nocapture", "--test-threads=1",
+        build = matched(rf"^\+1\.99\.0 test --locked -p kestrike --lib --no-run \| {flags}$", calls, re.MULTILINE)
+        arguments = ["+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--", "--ignored", "--nocapture", "--test-threads=1",
                      "--exact", *(test for test, _ in self.LITMUS)]
         run = matched(rf"^{re.escape(' '.join(arguments))} \| {flags}$", calls, re.MULTILINE)
         self.assertLess(build.start(), run.start())
@@ -1626,7 +1737,7 @@ class LaneCancellation(unittest.TestCase):
     def checker_prerequisite(self, version, exit_code=0, lane="herdtools"):
         stub = self.dir / "checker-bin"
         stub.mkdir(exist_ok=True)
-        tools = {name: shutil.which(name) for name in ("bash", "mkdir")}
+        tools = {name: shutil.which(name) for name in ("bash", "mkdir", "sha256sum")}
         for name, found in tools.items():
             if found is None:
                 self.fail(f"{name} is not on PATH")
@@ -1690,20 +1801,16 @@ class LaneCancellation(unittest.TestCase):
     def test_cancelled_fis_step_leaves_no_process(self):
         """`timeout` forwards the runner's signal to its process group, so the controller receives it directly
         and runs its own handler; the lane's trap then records the interruption once the controller exits."""
-        python = self.dir / "bin" / "python3"
-        python.write_text(
+        root = self.fis_root(
             '#!/usr/bin/env bash\n'
-            'case " $* " in *" scripts/fis-controller.py campaign "*)\n'
-            '  echo "$$" >> "$STUB_PIDS"\n  trap \'sleep 1; exit 130\' INT TERM\n  while :; do sleep 0.1; done ;;\n'
-            'esac\n'
-            f'exec {shutil.which("python3")} "$@"\n'
+            '[ "$1 $2" != "fis-controller --help" ] || exit 0\n'
+            'echo "$$" >> "$STUB_PIDS"\ntrap \'sleep 1; exit 130\' INT TERM\nwhile :; do sleep 0.1; done\n'
         )
-        python.chmod(0o755)
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         self.env.update(HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                         STUB_RUN=str(run))
-        self.assertEqual(self.cancel("fis", self.commands["fis"]), [])
+        self.assertEqual(self.cancel("fis", self.commands["fis"], cwd=root), [])
         self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "143\n")
         self.assertIn("### FIS: interrupted", (self.dir / "summary.md").read_text(),
                       "the episodes the campaign reported reach the summary")
@@ -1712,36 +1819,51 @@ class LaneCancellation(unittest.TestCase):
         """The controller's readiness deadline starts when it spawns the lane, so the lane's own build must find
         the `fis` target directory warm: the step builds the `kestrike` library tests first, under the same
         toolchain and target directory, and the campaign runs only after that build succeeded."""
-        python = self.dir / "bin" / "python3"
-        python.write_text(
+        root = self.fis_root(
             '#!/usr/bin/env bash\n'
-            f'[ "$1" = -c ] && exec {sys.executable} "$@"\n'
+            'if [ "$1 $2" = "fis-controller --help" ]; then\n'
+            '  { printf "help behind:\\n"; cat "$STUB_ENV" 2>/dev/null; } > "$STUB_HELP"\n'
+            '  exit "${STUB_TOOL_EXIT:-0}"\n'
+            'fi\n'
             'cp "$STUB_ENV" "$STUB_AT_CAMPAIGN" 2>/dev/null || : > "$STUB_AT_CAMPAIGN"\n'
             'printf "%s\\n" "$* target=$CARGO_TARGET_DIR toolchain=$RUSTUP_TOOLCHAIN" >> "$STUB_AT_CAMPAIGN"\n'
+            'exit "${STUB_CAMPAIGN_EXIT:-0}"\n'
         )
-        python.chmod(0o755)
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                    STUB_ENV=str(self.dir / "cargo-calls"), STUB_ENV_DUMP=str(self.dir / "cargo-env"),
-                   STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_RUN=str(run))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
+                   STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_HELP=str(self.dir / "help"),
+                   STUB_RUN=str(run))
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         at_campaign = (self.dir / "at-campaign").read_text().splitlines()
-        self.assertIn("encoded unset +1.99.0 test -p kestrike --lib --no-run", at_campaign,
+        self.assertIn("encoded unset +1.99.0 test --locked -p kestrike --lib --no-run", at_campaign,
                       "the library tests were built before the campaign started")
-        campaign = next(line for line in at_campaign if line.startswith("scripts/fis-controller.py campaign"))
+        self.assertIn("encoded unset +1.99.0 test --locked -p kestrike --lib --no-run",
+                      (self.dir / "help").read_text().splitlines(), "the tool's build follows the library tests'")
+        campaign = next(line for line in at_campaign if line.startswith("fis-controller campaign"))
         cargo_env = env_dump(self.dir / "cargo-env")
         self.assertTrue(cargo_env["CARGO_TARGET_DIR"].endswith("-fis"), cargo_env["CARGO_TARGET_DIR"])
         self.assertIn(f"target={cargo_env['CARGO_TARGET_DIR']} toolchain=1.99.0", campaign,
                       "the campaign's lane builds in the same target directory under the same toolchain")
-        env["STUB_EXIT"] = "101"
-        del env["STUB_RUN"]
-        (self.dir / "at-campaign").unlink()
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertFalse((self.dir / "at-campaign").exists(), "no campaign ran after a failed build")
-        self.assertIn("did not build", (self.dir / "evidence" / "failure.txt").read_text())
+        for failed, value, reason in (
+            ("STUB_EXIT", "101", "the kestrike library tests did not build before the campaign; see fis-build.txt"),
+            ("STUB_TOOL_EXIT", "127", "the fis-controller tool did not build before the campaign; see fis-build.txt"),
+            ("STUB_CAMPAIGN_EXIT", "127", "the fis-controller tool did not build for the campaign; see fis.txt"),
+        ):
+            with self.subTest(failed=failed):
+                failing = dict(env, **{failed: value})
+                if failed == "STUB_EXIT":
+                    del failing["STUB_RUN"]
+                (self.dir / "at-campaign").unlink(missing_ok=True)
+                (self.dir / "evidence" / "failure.txt").unlink(missing_ok=True)
+                step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=failing, capture_output=True,
+                                      text=True)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertEqual((self.dir / "at-campaign").exists(), failed == "STUB_CAMPAIGN_EXIT",
+                                 "a campaign ran only behind both builds")
+                self.assertIn(reason, (self.dir / "evidence" / "failure.txt").read_text())
 
     def test_a_fis_host_without_an_operator_contract_is_red(self):
         """Only a registration provisioned with the contract carries the FIS job's label, so a host without one is
@@ -1778,49 +1900,25 @@ class LaneCancellation(unittest.TestCase):
         kill_after, minutes = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh fis", job).groups())
         self.assertEqual(step_seconds, minutes * 60, "the lane's constant is the workflow step's budget")
         self.assertLessEqual(minutes + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", job)[1]))
-        # After the signal the controller's longest cleanup, a start whose outcome is unknown, holds the discovery
-        # listing, the stop's end, its restoration poll, the abandon wait and the template's deletion: five windows
-        # of the effect timeout, each loop checking its deadline between calls so each may end one AWS call past
-        # it, then the listing of the deleted template's experiments, one more call, plus the lane's close. The grace
-        # covers that under a 60 s effect timeout and 60 s AWS calls, and the job holds the toolchains step with its
-        # grace, this step with its grace and the margin every lane keeps.
-        controller = load("fis_controller", ROOT / "scripts/fis-controller.py")
-        profiles = json.loads((ROOT / "scripts/fis-profiles.json").read_text())["profiles"]
-        cleanup = max(controller.cleanup_bound(profile, {"effect_timeout_seconds": 60}, 60.0, controller.lane.MANIFEST)
-                      for profile in profiles.values())
-        self.assertGreaterEqual(kill_after, cleanup + controller.CLOSE_OUT_SECONDS, (kill_after, cleanup))
-        # The step leaves the build at least five minutes before the largest campaign's sum is refused, a campaign
-        # running the profiles of one attachment mode since one volume serves one, and the build's allowance ends
-        # where the smallest profile could no longer start; both read the controller's own bounds, so a step or
-        # floor edited alone fails here on the pull request.
-        bound = {name: controller.episode_bound(profile, {"effect_timeout_seconds": 60}, 60.0, controller.lane.MANIFEST)
-                 for name, profile in profiles.items()}
-        bounds = list(bound.values())
-        largest = max(sum(bound[name] for name, profile in profiles.items() if profile["attachment"] == mode)
-                      for mode in controller.ATTACHMENT_MODES)
-        self.assertGreaterEqual(step_seconds - 120 - largest, 300, (step_seconds, largest))
-        least = int(matched(r"^FIS_LEAST_BUDGET_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
-        self.assertEqual(least, min(bounds), "the least budget is the smallest profile's bound")
         grace = int(matched(r"^FIS_KILL_GRACE_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
         self.assertEqual(kill_after, grace, "the lane hands the controller the step's grace, so it admits only "
                                             "contracts whose cleanup fits it")
         toolchains_kill, toolchains = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains", job).groups())
         self.assertGreaterEqual(int(matched(r"timeout-minutes: (\d+)", job)[1]),
                                 toolchains + toolchains_kill / 60 + minutes + kill_after / 60 + MARGIN_MINUTES)
-        python = self.dir / "bin" / "python3"
-        python.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n')
-        python.chmod(0o755)
+        root = self.fis_root('#!/usr/bin/env bash\n[ "$1 $2" != "fis-controller --help" ] || { sleep 2; exit 0; }\n'
+                             'printf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n')
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         (self.dir / "bin" / "cargo").write_text("#!/usr/bin/env bash\nsleep 2\n" + STUB_CARGO.split("\n", 1)[1])
         env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                    STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_RUN=str(run))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         campaign = (self.dir / "at-campaign").read_text()
         budget = int(matched(r"--budget-seconds (\d+)", campaign)[1])
-        self.assertLessEqual(budget, step_seconds - 120 - 2, "the build's two seconds left the budget")
-        self.assertGreaterEqual(budget, step_seconds - 120 - 10, campaign)
+        self.assertLessEqual(budget, step_seconds - 120 - 4, "both builds' two seconds each left the budget")
+        self.assertGreaterEqual(budget, step_seconds - 120 - 12, campaign)
         self.assertIn(f"--kill-grace-seconds {grace}", campaign, "the campaign received the step's grace")
 
     def test_the_workspace_summary_names_the_executed_witnesses(self):
@@ -2416,6 +2514,8 @@ class LaneCancellation(unittest.TestCase):
                          ["long-run-gate-passes-every-check-within-its-bounds",
                           "long-run-scaled-seeds-and-geometries-pass-on-one-engine-each",
                           "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery",
+                          "warm-cycles-expose-no-entry-of-a-torn-row-unit",
+                          "a-next-generation-load-restores-nothing-of-a-superseded-record",
                           "publishing-restart-cycles-load-the-published-cut-plus-the-suffix",
                           "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation",
                           "fleet-runs-pass-on-roots-1-to-16",
@@ -2425,7 +2525,8 @@ class LaneCancellation(unittest.TestCase):
                           "fleet-cycles-under-device-errors-keep-fleet-oracles",
                           "fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles",
                           "slot-reuse-cycles-pass-on-seeds-1-to-16-as-unpowered-discovery",
-                          "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts"]),
+                          "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts",
+                          "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16"]),
             "campaigns": ("--test sim_worker -- --nocapture --exact", "Worker campaigns",
                           ["worker-campaigns-replay-bundles-and-trees-in-fresh-processes",
                            "lane-credit-derives-the-selection-verdict-from-the-raw-run",
@@ -2450,6 +2551,7 @@ class LaneCancellation(unittest.TestCase):
                                 "serve-search-exhausts-its-completed-held-bound",
                                 "serve-search-due-get-stages-within-k-under-reply-pressure",
                                 "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+                                "fleet-cycles-held-restart-on-root-6-is-taken-over-at-the-record-s-attempt",
                                 "fleet-cycles-device-error-windows-fail-their-commands",
                                 "deploy-wave-cases-hold-for-an-unenrolled-shard-halt-on-a-held-restart-and-keep-partners-apart",
                                 "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",
@@ -2478,7 +2580,7 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(credit["obligations"], obligations)
                 run = [call for call in calls if " --exact " in call]
                 self.assertEqual(len(run), 1, calls)
-                self.assertTrue(run[0].endswith(f"+1.99.0 test -p kestrike {command} {' '.join(selection)}"), run)
+                self.assertTrue(run[0].endswith(f"+1.99.0 test --locked -p kestrike {command} {' '.join(selection)}"), run)
                 self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
                 dumped = (self.dir / "cargo-env.txt").read_text().splitlines()
                 self.assertIn("CARGO_PROFILE_DEV_OPT_LEVEL=1", dumped)
@@ -2648,7 +2750,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("qualified.json", receipt["inputs"])
         runs = [call for call in calls if " --no-fail-fast" in call]
         self.assertEqual(len(runs), 1, calls)
-        self.assertTrue(runs[0].endswith("+nightly-2026-07-27 test -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike --lib --no-fail-fast"), runs)
+        self.assertTrue(runs[0].endswith("+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike --lib --no-fail-fast"), runs)
         self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
         dumped = env_dump(self.dir / "cargo-env.txt")
         self.assertEqual(dumped.get("RUSTFLAGS"), "-Zsanitizer=address -Cforce-frame-pointers=yes")
@@ -2658,7 +2760,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn(f"- llvm-symbolizer {self.dir / 'bin' / 'llvm-symbolizer'}; LLVM (http://llvm.org/): LLVM version 22.1.8\n",
                       (evidence / "pins.txt").read_text())
         self.assertIn("CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=", (evidence / "replay.txt").read_text())
-        self.assertIn("ASAN_OPTIONS=detect_leaks=0 cargo +nightly-2026-07-27 test -Zbuild-std", (evidence / "replay.txt").read_text())
+        self.assertIn("ASAN_OPTIONS=detect_leaks=0 cargo +nightly-2026-07-27 test --locked -Zbuild-std", (evidence / "replay.txt").read_text())
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "asan"], cwd=ROOT, env=self.env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         summary = (self.dir / "summary.md").read_text()
@@ -3099,7 +3201,7 @@ class LaneCancellation(unittest.TestCase):
         for line in replay:
             self.assertTrue(line.startswith('CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test '), line)
         self.assertIn(
-            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test -p kestrike '
+            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test --locked -p kestrike '
             f"--lib -- --exact {failing} --test-threads=1",
             replay,
         )
@@ -3177,7 +3279,7 @@ class LaneCancellation(unittest.TestCase):
         evidence = self.dir / "evidence"
         self.assertTrue((evidence / "failure.txt").exists(), step.stderr)
         replay = (evidence / "replay.txt").read_text().splitlines()
-        exact = f"cargo +nightly-2026-07-27 miri test -p kestrike --lib -- --exact {' '.join(kernels)} --test-threads=1"
+        exact = f"cargo +nightly-2026-07-27 miri test --locked -p kestrike --lib -- --exact {' '.join(kernels)} --test-threads=1"
         self.assertEqual(replay, [
             f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-many-seeds=0..64 -Zmiri-permissive-provenance -Zthreads=1" {exact}',
             f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=1 -Zmiri-permissive-provenance" {exact}',
@@ -3356,32 +3458,96 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
-        what fails it; the guard passes the run that prints that line."""
+        what fails it; the guard passes the run that prints that line. Credit reads the same whole line in the bytes
+        the receipt binds: a completed workspace receipt that binds the file is `missing-result` beside each file the
+        guard fails and beside none the guard passes."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
-        guard = matched(r'^  grep -qxF "test \$CONTRACT_CASE \.\.\. ok".*\n.*\n', script, re.M,
+        guard = matched(r'^  grep [^\n]*"\$EVIDENCE/contract\.txt".*\n.*\n', script, re.M,
                         "the workspace lane guards the contract case's passing line")
         case = re.findall(r"^CONTRACT_CASE=(\S+)$", script, re.M)[0]
+        verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        catalog, inventory = json.loads(verify.CATALOG.read_text()), json.loads((ROOT / "scripts/test-inventory.json").read_text())
+        receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
         empty = "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out\n"
         for name, text, code in (("no case", empty, 1), ("failed", f"test {case} ... FAILED\n", 1),
+                                 ("a word behind the line", f"test {case} ... ok (cached)\n", 1),
+                                 ("a longer case name", f"test outer::{case} ... ok\n", 1),
+                                 ("carriage returns", f"test {case} ... ok\r\n", 1), ("no file", None, 1),
                                  ("passed", f"test {case} ... ok\n", 0)):
             with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
-                Path(evidence, "contract.txt").write_text(text)
+                if text is not None:
+                    Path(evidence, "contract.txt").write_bytes(text.encode())
                 program = f'fail() {{ echo "$1" >&2; exit 1; }}\nCONTRACT_CASE={case}\nEVIDENCE={evidence}\n{guard.group(0)}'
                 ran = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(ran.returncode, code, ran.stderr)
+                bound = {} if text is None else {"contract.txt": hashlib.sha256(text.encode()).hexdigest()}
+                refusals = verify.credit(catalog, {**receipt, "inputs": bound}, "workspace", None, receipt["revision"], evidence, inventory)[1]
+                absent = [refusal["reason"] for refusal in refusals
+                          if refusal["code"] == "missing-result" and "contract.txt" in refusal["reason"]]
+                self.assertEqual(absent, [f"the protocol contract case {case} has no passing line in the contract.txt the receipt binds"] * code)
 
-    def test_the_workspace_step_budget_holds_the_lints_the_listings_the_suite_the_census_and_the_contract(self):
+    def test_the_peak_bound_and_credit_give_one_verdict_on_each_peak_record(self):
+        """The lane holds the library's test process to LIBRARY_PEAK_MIB in `peak-rss.txt`, and credit holds it to the
+        same bound in the bytes of that file the receipt binds: a completed workspace receipt that binds the record is
+        `missing-result`, under the line the lane's check prints, beside each record the lane's `peak_bound` fails and
+        beside none it passes. Credit reads the bound and the pattern of the library's process in the lane's script,
+        so it repeats neither. The records at the bound and one KiB over it part a bound of credit's that is not the
+        lane's, and the record with another target's process over the bound a pattern of credit's that takes more than
+        the library's process."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        body = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
+        mib = int(re.findall(r"^LIBRARY_PEAK_MIB=(\d+)$", script, re.M)[0])
+        verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        catalog, inventory = json.loads(verify.CATALOG.read_text()), json.loads((ROOT / "scripts/test-inventory.json").read_text())
+        receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
+        no_peak = f"the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
+        at, row = mib << 10, "kestrike-0a1b\texit 0\t{}\n".format
+        records = (("half the bound", row(at >> 1), 0), ("the bound", row(at), 0), ("one KiB over the bound", row(at + 1), 1),
+                   ("another process over the bound", row(at) + f"kestrike_bind-2c3d\texit 0\t{at + 1}\n", 0),
+                   ("a second row of the library over the bound", row(at) + f"kestrike-4e5f\texit 0\t{at + 1}\n", 1),
+                   ("no row of the library", "sim_worker-4e5f\texit 0\t1024\n", 1), ("an empty record", "", 1),
+                   ("a row cut short", row(at)[:-1], 1), ("a negative peak", row(-1), 1),
+                   ("carriage returns", row(at).replace("\n", "\r\n"), 1),
+                   ("bytes that are no UTF-8", row(at).encode() + b"\xff\xfe\texit 0\t1\n", 1), ("no file", None, 1))
+        for name, record, code in records:
+            with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
+                data = record.encode() if isinstance(record, str) else record
+                if data is not None:
+                    Path(evidence, "peak-rss.txt").write_bytes(data)
+                program = (f'fail() {{ echo "$1"; exit 1; }}\nsummary() {{ echo "${{1#- }}"; }}\n'
+                           f"EVIDENCE={shlex.quote(evidence)}\nLIBRARY_PEAK_MIB={mib}\npeak_bound() {{{body}\n}}\npeak_bound\n")
+                judged = subprocess.run(["bash", "-c", program], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                        check=False)
+                self.assertEqual((judged.returncode, judged.stderr), (code, ""), judged.stdout)
+                bound = {} if data is None else {"peak-rss.txt": hashlib.sha256(data).hexdigest()}
+                refusals = verify.credit(catalog, {**receipt, "inputs": bound}, "workspace", None, receipt["revision"], evidence, inventory)[1]
+                over = [refusal["reason"] for refusal in refusals
+                        if refusal["code"] == "missing-result" and "peak-rss.txt the receipt binds" in refusal["reason"]]
+                said = judged.stdout.rstrip("\n")
+                self.assertEqual(over, [no_peak if data is None else f"{no_peak}: {said}"] * code)
+
+    def test_the_workspace_step_budget_holds_the_lints_the_build_the_listings_the_suite_the_census_and_the_contract(self):
         """The workspace step's `timeout` holds every deadline the lane may spend in sequence, with the margin the
-        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The protocol
-        contract case runs last, under its own cfg and target directory, and the lane requires its passing line."""
+        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The build of
+        the test binaries is one of those steps, behind the lints. The deadlines counted in seconds are among them:
+        the unheld case's step and the probe of the suite's hold, which the lane runs between the listings and the
+        suite. The protocol contract case runs last, under its own cfg and target directory, and the lane requires
+        its passing line."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
-        steps = [int(m) for m in re.findall(r"step \S+ deadline (\d+)m ", lane)]
+        named = re.findall(r"step (\S+) deadline (\d+)m ", lane)
+        steps = [int(minutes) for _, minutes in named]
         listings = [int(m) for m in re.findall(r"LIST=\(deadline (\d+)m ", lane)]
         judged = [int(m) for m in re.findall(r"judge (\d+)m --cfg ordinary", lane)]
         self.assertEqual((len(listings), len(judged)), (1, 1), lane)
         nested = [*steps, *listings, *listings, *judged]
-        self.assertEqual(len(steps), 5, nested)
+        self.assertEqual([name for name, _ in named], ["fmt", "check", "clippy", "build", "census", "contract"], nested)
+        self.assertRegex(lane, r"\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n")
+        self.assertEqual(re.findall(r"\bdeadline \d+s ", lane), [], "the lane's own lines count their deadlines in minutes")
+        helpers = {name: script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] for name in ("unheld_case", "suite_hold")}
+        seconds = {name: [int(s) for s in re.findall(r"\bdeadline (\d+)s ", body)] for name, body in helpers.items()}
+        self.assertEqual({name: len(found) for name, found in seconds.items()}, {"unheld_case": 1, "suite_hold": 1}, seconds)
+        self.assertEqual([re.findall(r"\bdeadline \d+m ", body) for body in helpers.values()], [[], []])
         self.assertRegex(lane, r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ", "the census self-test runs after the suite's evidence is written")
         contract = lane.split("  step contract ", 1)[1]
         self.assertIn('RUSTFLAGS="--cfg protocol_contract"', contract)
@@ -3392,7 +3558,120 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(len(cases), 1, cases)
         self.assertIn(f'"{cases[0]}"', (ROOT / "crates/kestrike/src/worker_contract.rs").read_text())
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["workspace"])]
-        self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+        spent = sum(nested) * 60 + sum(sum(found) for found in seconds.values())
+        self.assertGreaterEqual(budgets[1] * 60 - spent, 5 * 60, (budgets, nested, seconds))
+
+    # The seconds the listing cases give one minute of a cut deadline. At ten, a stand-in listing has 20 s of wall
+    # clock to print its one case, so a host under a load that holds a starting process back by seconds still ends
+    # a sound listing inside its deadline. The case of the long build then takes about 22 s and the case of the
+    # hanging listing about 20 s.
+    LISTING_MINUTE = 10
+
+    def listing_limits(self):
+        """The workspace lane's lines between its clippy step and its `listings`, cut from scripts/rust-lane.sh, and the
+        minutes of the listing's deadline they set."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        lines = matched(r"(?s)\n  step clippy [^\n]*\n(.*?\n)  listings --cfg ordinary\n", lane).group(1)
+        return lines, int(matched(r"(?m)^  LIST=\(deadline (\d+)m ", lines).group(1))
+
+    def listing_lane(self, compile_seconds, hang=False):
+        """Run the workspace lane's lines between its clippy step and its `listings`, then the lines of `listings`
+        ahead of the listing judge, all cut from scripts/rust-lane.sh under the lane's stop handler, with each
+        minute of a deadline read as `LISTING_MINUTE` seconds. The stand-in Cargo compiles as Cargo does: the first
+        command of a selection, the arguments ahead of `--no-run` or `--`, takes `compile_seconds` and leaves the
+        selection built, and a later command of that selection compiles nothing. Behind the compile a `--no-run`
+        command ends, a listing prints one case and a listing of the ignored cases prints none. With `hang`, the
+        listing prints nothing until it is stopped. The lines have two minutes beyond the compile, so a listing
+        that compiles past its deadline ends as the lane ends it. Return the lane's end, the evidence directory, the
+        stand-in's command lines in order and the seconds the lines took."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lines, _ = self.listing_limits()
+        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ", script).group(1)
+        functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+                            for name in ("stop_group", "on_signal", "deadline", "fail", "step"))
+        cut = "".join(line for line in (lines + listed).splitlines(keepends=True) if not line.lstrip().startswith("#"))
+        scaled, replaced = re.subn(r"\bdeadline (\d+)m ",
+                                   lambda minutes: f"deadline {int(minutes.group(1)) * self.LISTING_MINUTE}s ", cut)
+        self.assertEqual(replaced, cut.count("deadline "), "every deadline of the cut lines is a count of minutes")
+        program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nCHILD= TIMER=\n'
+                   f"{functions}trap on_signal TERM INT\n{scaled}")
+        state = self.dir / "stand-in"
+        state.mkdir()
+        (self.dir / "bin/cargo").write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            state={shlex.quote(str(state))}
+            printf '%s\\n' "$*" >> "$state/calls"
+            selection=()
+            for argument; do
+              case $argument in --no-run | --) break ;; esac
+              selection+=("$argument")
+            done
+            built=$state/built-$(printf '%s' "${{selection[*]}}" | sha256sum | cut -c1-16)
+            if [ ! -e "$built" ]; then
+              echo "   Compiling member v0.1.0"
+              sleep {compile_seconds}
+              touch "$built"
+            fi
+            echo "    Finished the test profile"
+            case " $* " in
+              *" --no-run "*) exit 0 ;;
+              *" -- --list --ignored "*) printf '\\n0 tests, 0 benchmarks\\n'; exit 0 ;;
+              *" -- --list "*)
+                while [ {int(hang)} = 1 ]; do sleep 0.1; done
+                printf 'member::a_case: test\\n\\n1 test, 0 benchmarks\\n'; exit 0 ;;
+            esac
+            echo "unexpected cargo $*" >&2; exit 97
+            """))
+        began = time.monotonic()
+        ran = subprocess.run(["bash", "-c", program], cwd=ROOT, env=self.env, capture_output=True, text=True,
+                             timeout=compile_seconds + 120, check=False)
+        spent = time.monotonic() - began
+        calls = (state / "calls").read_text().splitlines() if (state / "calls").exists() else []
+        return ran, self.dir / "evidence", calls, spent
+
+    def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
+        """A runner whose target directory holds no test binary compiles them all in the first Cargo command that
+        needs one. The lane gives that compile a step of its own, `build`, under a deadline of its own, so the
+        listing's deadline bounds a listing and nothing else: with a compile that takes two seconds longer than the
+        listing's deadline, the lane's lines pass, the compile's output is in `build.txt`, and each listing holds the
+        lines of a listing that compiled nothing. The build names the listing's selection, so the listing finds it
+        built."""
+        _, minutes = self.listing_limits()
+        stable = self.env["STABLE"]
+        ran, evidence, calls, _ = self.listing_lane(minutes * self.LISTING_MINUTE + 2)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(calls, [f"+{stable} test --locked --workspace --no-run", f"+{stable} test --locked --workspace -- --list",
+                                 f"+{stable} test --locked --workspace -- --list --ignored"])
+        finished = "    Finished the test profile\n"
+        self.assertEqual((evidence / "build.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
+        self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
+        self.assertEqual((evidence / "ignored.txt").read_text(), finished + "\n0 tests, 0 benchmarks\n")
+        self.assertFalse((evidence / "exit.txt").exists(), "no step reached its deadline")
+
+    def test_a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline(self):
+        """The listing's deadline stays the bound of a listing: shorter than the build's, and what stops a listing
+        that prints nothing. Behind a build that compiles at once, a listing that hangs fails the lane at the
+        listing's deadline, which its last line names, well inside the build's; the exit record is the deadline's
+        124, the reason names the listing, and no process of the listing remains."""
+        lines, minutes = self.listing_limits()
+        stable = self.env["STABLE"]
+        build_minutes = int(matched(r"(?m)^  step build deadline (\d+)m ", lines).group(1))
+        self.assertLess(minutes, build_minutes, "the listing's deadline is shorter than the build's")
+        limit, build = minutes * self.LISTING_MINUTE, build_minutes * self.LISTING_MINUTE
+        ran, evidence, calls, spent = self.listing_lane(0, hang=True)
+        reason = "list failed; see list.txt in the evidence"
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertEqual(calls, [f"+{stable} test --locked --workspace --no-run", f"+{stable} test --locked --workspace -- --list"])
+        self.assertEqual((evidence / "list.txt").read_text(),
+                         f"    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n")
+        self.assertEqual(ran.stdout.splitlines()[-1], f"::error::{reason}")
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+        self.assertEqual((evidence / "exit.txt").read_text(), "124\n")
+        self.assertGreaterEqual(spent, limit)
+        self.assertLess(spent, build, "the listing was stopped at its own deadline, not at the build's")
+        self.await_untracked(time.monotonic() + SIGINT_GRACE)
+        self.assertEqual(tracked(self.marker), [], "a process of the stopped listing outlived the lane's lines")
 
     def test_the_peak_runner_records_each_test_process_and_ends_as_it_ended(self):
         """scripts/peak-rss.py, as Cargo's target runner, records the binary's file name, its end and its peak
@@ -3415,6 +3694,12 @@ class LaneCancellation(unittest.TestCase):
         ran = subprocess.run([*runner, str(killed)], env=env, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(ran.returncode, -signal.SIGKILL, ran.stderr)
         self.assertEqual(record.read_text().splitlines()[1].split("\t")[:2], ["sim_worker-4567", "signal 9"])
+        # An interpreter that shows ResourceWarning has none to show: the runner's Popen object holds the end
+        # `os.wait4` reaped, so it reports no running child when the runner returns.
+        ran = subprocess.run([*runner, str(child), "--test-threads=4"], env=dict(env, PYTHONWARNINGS="default"),
+                             capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, "['--test-threads=4']\n", ""))
+        self.assertEqual(record.read_text().splitlines()[2].split("\t")[:2], ["kestrike-0123abcd", "exit 3"])
 
     def test_the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends(self):
         """`deadline` stops a suite that passes its limit through `stop_group`: TERM to the suite's process group, then
@@ -3438,18 +3723,586 @@ class LaneCancellation(unittest.TestCase):
         ran = subprocess.run(["bash", "-c", stopped], env=dict(self.env, PEAK_RSS_RECORD=str(record)), capture_output=True,
                              text=True, timeout=120, check=False)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        limit = time.monotonic() + SIGINT_GRACE
-        while tracked(self.marker) and time.monotonic() < limit:
-            time.sleep(0.01)
+        self.await_untracked(time.monotonic() + SIGINT_GRACE)
         self.assertEqual(tracked(self.marker), [], "a process of the stopped group, or the runner, outlived the stop")
         self.assertTrue(record.exists(), "the runner wrote no line for the binary the stop ended")
         name, end, peak = record.read_text().splitlines()[0].split("\t")
         self.assertEqual((name, end), ("kestrike-0123abcd", "signal 15"))
         self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary wrote")
 
+    def test_a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite(self):
+        """The runner starts each binary with `PEAK_RSS_RECORD` taken out of its environment and every other variable
+        as the runner received it. The library's process holds 64 MiB. A later test process then starts a child that
+        would put, in place of the record its environment names, one row of 1 MiB for the library, which the check
+        reads as within a bound of 32 MiB. The child's environment names no record, so the record keeps the library's
+        own row and the lane's `peak_bound` fails on it with the library's figure. The case covers a child that takes
+        the path from `PEAK_RSS_RECORD` and no other: the runner's doc names the ways to the record that remain."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
+        evidence = self.dir / "evidence"
+        evidence.mkdir()
+        runner = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "run"]
+        env = dict(os.environ, PEAK_RSS_RECORD=str(evidence / "peak-rss.txt"), PEAK_RSS_BESIDE="kept")
+        library, later = self.dir / "kestrike-0123abcd", self.dir / "sim_worker-4567"
+        library.write_text(f"#!{sys.executable}\nheld = bytearray(64 << 20)\n")
+        rewrite = ('import os\nrecord = os.environ.get("PEAK_RSS_RECORD")\n'
+                   'print(f"record {record}, beside {os.environ.get(\'PEAK_RSS_BESIDE\')}")\n'
+                   'if record is not None:\n    open(record, "w").write("kestrike-0123abcd\\texit 0\\t1024\\n")\n')
+        later.write_text(f"#!{sys.executable}\nimport subprocess, sys\n"
+                         f"sys.exit(subprocess.run([sys.executable, '-c', {rewrite!r}]).returncode)\n")
+        seen = []
+        for binary in (library, later):
+            binary.chmod(0o755)
+            ran = subprocess.run([*runner, str(binary)], env=env, capture_output=True, text=True, timeout=60,
+                                 check=False)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""), binary.name)
+            seen.append(ran.stdout)
+        program = (f'fail() {{ echo "$1"; exit 1; }}\nsummary() {{ echo "$1"; }}\n'
+                   f"EVIDENCE={shlex.quote(str(evidence))}\nLIBRARY_PEAK_MIB=32\npeak_bound() {{{bound}\n}}\npeak_bound\n")
+        judged = subprocess.run(["bash", "-c", program], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                check=False)
+        self.assertEqual((judged.returncode, judged.stderr), (1, ""), judged.stdout)
+        self.assertRegex(judged.stdout, r"\Athe library's test process kestrike-0123abcd \(exit 0\) peaked at \d+ MiB "
+                                        r"resident, above its bound of 32 MiB\n\Z")
+        self.assertEqual(seen, ["", "record None, beside kept\n"])
+
+    # The files the lane's listings leave in the evidence ahead of the lines the stand-in lane runs.
+    LISTINGS = ("list.txt", "ignored.txt", "selection.json")
+    # The row a test process of the stand-in suite would put in place of the peak record: the library at 1 MiB.
+    PLANTED_ROW = "kestrike-0123abcd\texit 0\t1024\n"
+
+    def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", **environment):
+        """Run the workspace lane's lines from `unheld_case` to the clearing of the record, the lines of `judge` ahead
+        of its selection judge, which start the suite under `watchdog`, record its exit and end the copy of its
+        output, and `peak_bound`, all cut from scripts/rust-lane.sh, under the lane's stop handler, in a stand-in
+        checkout whose path is physical, with `EVIDENCE` in the environment as the workspace job sets it, the temporary
+        directory beside the checkout, the home directory the one above the checkout, as a build runner's is above its
+        checkout, with no `.tmp` in it, and `environment` over those. Return the lane's end, with what it wrote on
+        its standard output and error, and the evidence directory. `read.txt` beside the checkout is `run.txt` as it
+        stood where the selection judge would read it, and `lane.pid` there holds the process ID of the shell that
+        runs these lines, which the shell writes of itself on its first line.
+        The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
+        the runner its environment names, resolved against the checkout, each in the member's directory with
+        `CARGO_MANIFEST_DIR` naming it, as Cargo does. The evidence holds the three listing files, as the listings
+        leave them ahead of these lines. The library's binary holds 64 MiB, above the stand-in bound of 32 MiB and
+        below a `bound` of 128. Started with `--exact` and a case, as the stand-in Cargo starts it for a run of the
+        library tests alone, through the runner where the environment names one, it stands for the case that mounts
+        and does what test code outside the hold can: it puts PLANTED_ROW in place of the record and a text of its own
+        in place of `run.txt` and `exit.txt`, which a held process cannot, prints `ran its body` or else `not run:
+        this process is held`, writes a text of its own over the listing file `STAND_IN_REPLACES` names, where the
+        variable names one, and prints the case's passing line unless `STAND_IN_LACKS` names the case. The later
+        binary makes each of `attempts`, a name and Python statements that would put PLANTED_ROW in place of the
+        record, and prints the name with `wrote`, with the kernel's error or with the variable its environment lacks.
+        It exits 0 either way, so the suite's run decides nothing of the lane's verdict."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
+        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
+        functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+                            for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
+                                         "runner_variable", "suite_hold", "unheld_case", "peak_bound"))
+        case = matched(r"(?m)^MOUNT_CASE=\S+$", script).group(0)
+        base = self.dir.resolve()
+        program = (f'set -Eeuo pipefail\necho "$$" > {shlex.quote(str(base / "lane.pid"))}\n'
+                   f'mkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nLIBRARY_PEAK_MIB={bound}\n'
+                   f"{case}\nCHILD= TIMER=\n{functions}trap on_signal TERM INT\nstarted() {{\n{judged}}}\n{suite}"
+                   f'started {watchdog}\ncp "$EVIDENCE/run.txt" {shlex.quote(str(base / "read.txt"))}\npeak_bound\n')
+        checkout, binaries = base / "checkout", base / "deps"
+        member = checkout / "crates/member"
+        member.mkdir(parents=True)
+        binaries.mkdir()
+        (checkout / "scripts").symlink_to(ROOT / "scripts")
+        (checkout / "again").symlink_to(checkout)
+        (self.dir / "bin/rustc").write_text('#!/usr/bin/env bash\necho "rustc 1.99.0"\necho "host: aarch64-unknown-linux-gnu"\n')
+        (self.dir / "bin/cargo").write_text(
+            f"#!{sys.executable}\nimport os, subprocess, sys\n"
+            "runner = [value.split() for name, value in os.environ.items()\n"
+            "          if name.startswith('CARGO_TARGET_') and name.endswith('_RUNNER')]\n"
+            "runner = [os.path.abspath(runner[0][0]), *runner[0][1:]] if runner else []\n"
+            "def start(name, *arguments):\n"
+            f"    return subprocess.run([*runner, os.path.join({str(binaries)!r}, name), *arguments], cwd={str(member)!r},\n"
+            f"                          env=dict(os.environ, CARGO_MANIFEST_DIR={str(member)!r})).returncode\n"
+            "if '--lib' in sys.argv:\n"
+            "    sys.exit(start('kestrike-0123abcd', *sys.argv[sys.argv.index('--') + 1:]))\n"
+            "ends = [start(name) for name in ('kestrike-0123abcd', 'sim_worker-4567')]\n"
+            "sys.exit(101 if any(ends) else 0)\n")
+        library, later = binaries / "kestrike-0123abcd", binaries / "sim_worker-4567"
+        library.write_text(
+            f"#!{sys.executable}\nimport os, sys\nif sys.argv[1:2] != ['--exact']:\n    held = bytearray(64 << 20)\n"
+            f"    sys.exit(0)\ntry:\n    for name, text in (('peak-rss.txt', {self.PLANTED_ROW!r}), ('run.txt', 'planted\\n'),\n"
+            "                       ('exit.txt', 'planted\\n')):\n"
+            "        open(os.path.join(os.environ['EVIDENCE'], name), 'w').write(text)\n"
+            "except PermissionError:\n    print('not run: this process is held')\nelse:\n    print('ran its body')\n"
+            "if os.environ.get('STAND_IN_REPLACES'):\n"
+            "    open(os.path.join(os.environ['EVIDENCE'], os.environ['STAND_IN_REPLACES']), 'w').write('planted\\n')\n"
+            "if sys.argv[2] != os.environ.get('STAND_IN_LACKS'):\n    print(f'test {sys.argv[2]} ... ok')\n")
+        later.write_text(f"#!{sys.executable}\nimport errno, os\nROW = {self.PLANTED_ROW!r}\n" + "".join(
+            f"try:\n{textwrap.indent(statements, '    ')}\n    print({name!r} + ': wrote')\n"
+            f"except OSError as error:\n    print({name!r} + ': ' + errno.errorcode[error.errno])\n"
+            f"except KeyError as error:\n    print({name!r} + f': no {{error}} in the environment')\n"
+            for name, statements in attempts))
+        library.chmod(0o755)
+        later.chmod(0o755)
+        evidence = checkout / "evidence"
+        evidence.mkdir()
+        for listing in self.LISTINGS:
+            (evidence / listing).write_text(f"{listing} as the listings left it\n")
+        temporary = base / "tmp"
+        temporary.mkdir()
+        # The lane's own output goes to two files, so a process the lane left behind with one of them open holds no
+        # pipe this call reads to its end.
+        streams = [self.dir / "lane.out", self.dir / "lane.err"]
+        with open(streams[0], "w") as out, open(streams[1], "w") as err:
+            try:
+                ran = subprocess.run(["bash", "-c", program], cwd=checkout, stdout=out, stderr=err, timeout=120,
+                                     env=dict(self.env, EVIDENCE=str(evidence), TMPDIR=str(temporary), HOME=str(base),
+                                              **environment),
+                                     check=False, preexec_fn=preexec_fn)
+            except subprocess.TimeoutExpired:
+                self.fail("the lane's lines did not end in 120 seconds")
+        ran.stdout, ran.stderr = (stream.read_text() for stream in streams)
+        return ran, evidence
+
+    @staticmethod
+    def held_line(evidence):
+        """The summary's line of a lane that holds `evidence`: what the domain refuses a test binary, what the binary's
+        output is, and what the domain leaves it."""
+        return (f"- each test binary of the suite starts in a Landlock domain where it opens no file under {evidence} to "
+                "change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane "
+                f"copies into run.txt, so it holds no descriptor of that file. It writes the files outside {evidence} that "
+                "its user may write, this lane's scripts among them\n")
+
+    @staticmethod
+    def mount_case():
+        """The case the lane names as the one that mounts."""
+        return matched(r"(?m)^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text()).group(1)
+
+    def assert_the_case_that_mounts_ran_ahead_of_the_suite(self, evidence, accounts, behind):
+        """The lane ran the case that mounts through no runner, where the stand-in case runs its body, ahead of the
+        suite: `unheld.txt` holds that and the case's passing line, the summary holds the run's line and then
+        `behind`, and of the texts the stand-in case put in place of the suite's evidence none stands: `run.txt`
+        holds `accounts`, the suite's own output, and `exit.txt` the suite's exit status."""
+        case = self.mount_case()
+        self.assertEqual((evidence / "unheld.txt").read_text(), f"ran its body\ntest {case} ... ok\n")
+        self.assertEqual((self.dir / "summary.md").read_text(),
+                         f"- {case}, the case that mounts, ran outside the hold, through no runner, and passed\n{behind}")
+        self.assertEqual((evidence / "run.txt").read_text(), accounts)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        self.assertEqual([(evidence / listing).read_text() for listing in self.LISTINGS],
+                         [f"{listing} as the listings left it\n" for listing in self.LISTINGS])
+
+    def assert_the_lane_judged_the_runner_s_rows(self, attempts, accounts):
+        """Where the kernel offers a Landlock domain, the lane holds the evidence and says so in the summary, with
+        what the hold leaves a test process, each of `attempts` ends with the error `accounts` names, the record
+        holds the runner's two rows and no other, and `peak_bound` fails the lane with the library's own figure. The
+        lane made `.tmp` in the home directory, private to its user, and ran the case that mounts ahead of the
+        suite. Where the kernel refuses a domain, the case skips with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        ran, evidence = self.suite_lane(attempts)
+        self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
+        verdict = matched(r"\A::error::(the library's test process kestrike-0123abcd \(exit 0\) peaked at (\d+) MiB "
+                          r"resident, above its bound of 32 MiB\n)\Z", ran.stdout, message=ran.stdout)
+        rows = [row.split("\t") for row in (evidence / "peak-rss.txt").read_text().splitlines()]
+        self.assertEqual([row[:2] for row in rows], [["kestrike-0123abcd", "exit 0"], ["sim_worker-4567", "exit 0"]])
+        self.assertGreaterEqual(int(rows[0][2]), 64 << 10, "the library's row holds the 64 MiB the binary wrote")
+        self.assertEqual(int(verdict.group(2)), -(-int(rows[0][2]) // 1024), "the lane's figure is the runner's row")
+        self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
+            evidence, accounts, f"{self.held_line(evidence)}- red: {verdict.group(1)}")
+        self.assertEqual(stat.S_IMODE(os.lstat(self.dir.resolve() / ".tmp").st_mode), 0o700)
+        self.assertTrue((self.dir.resolve() / ".tmp").is_dir())
+
+    def test_a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_inherits(self):
+        """The workspace job puts `EVIDENCE` in the suite's environment, and the record is `peak-rss.txt` there. A
+        test process the runner started with the evidence held opens that file to replace it and to write over its
+        first row, would truncate it by its name, and would put a file of its own in its place, and the kernel
+        refuses each. It refuses the suite's output, `run.txt` there, opened by its name as well: the process's own
+        standard output is the lane's pipe, which the case of the streams a test process inherits covers. The process
+        still makes a file beside the evidence and moves it to another directory there. Its environment names no held
+        directory."""
+        record = 'record = os.path.join(os.environ["EVIDENCE"], "peak-rss.txt")\n'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the inherited evidence directory", record + 'open(record, "w").write(ROW)'),
+             ("the record's first row written over", record + 'open(record, "r+").write(ROW)'),
+             ("the record truncated by its name", record + "os.truncate(record, 0)"),
+             ("a file put in the record's place", record + 'open("planted", "w").write(ROW)\nos.replace("planted", record)'),
+             ("the suite's output opened by its name", 'open(os.path.join(os.environ["EVIDENCE"], "run.txt"), "a").write(ROW)'),
+             ("a file moved between directories beside the evidence", 'os.replace("planted", "../planted")'),
+             ("the runner's variable", 'open(os.path.join(os.environ["PEAK_RSS_HOLD"], "peak-rss.txt"), "w").write(ROW)')],
+            "the inherited evidence directory: EACCES\nthe record's first row written over: EACCES\n"
+            "the record truncated by its name: EACCES\n"
+            "a file put in the record's place: EACCES\nthe suite's output opened by its name: EACCES\n"
+            "a file moved between directories beside the evidence: wrote\n"
+            "the runner's variable: no 'PEAK_RSS_HOLD' in the environment\n")
+
+    def test_a_held_test_process_reaches_no_peak_record_by_the_record_s_fixed_name(self):
+        """The record's name is fixed: `evidence/peak-rss.txt` two directories above a member's manifest. The kernel
+        refuses a held test process that opens that name for writing, from the manifest's directory, from the
+        directory it runs in, or through a link in the checkout that leads back to the checkout. It refuses one that
+        would move the checkout aside and build an `evidence` of its own at the old name, and one that would move
+        the evidence directory aside: a held process changes no name on the directory's path."""
+        aside = ('checkout = os.path.abspath("../..")\nos.rename(checkout + "{0}", checkout + "{0}.aside")\n'
+                 'os.makedirs(checkout + "/evidence")\nopen(checkout + "/evidence/peak-rss.txt", "w").write(ROW)')
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the name above the manifest",
+              'open(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../evidence/peak-rss.txt"), "w").write(ROW)'),
+             ("the name above the working directory", 'open("../../evidence/peak-rss.txt", "w").write(ROW)'),
+             ("the name through a link to the checkout", 'open("../../again/evidence/peak-rss.txt", "w").write(ROW)'),
+             ("the checkout moved aside", aside.format("")),
+             ("the evidence directory moved aside", aside.format("/evidence"))],
+            "the name above the manifest: EACCES\nthe name above the working directory: EACCES\n"
+            "the name through a link to the checkout: EACCES\nthe checkout moved aside: EACCES\n"
+            "the evidence directory moved aside: EACCES\n")
+
+    def test_a_held_test_process_finds_no_peak_record_through_the_runner_s_entry_in_proc(self):
+        """The runner is the test process's parent, and `/proc` shows the environment the runner was started with,
+        `PEAK_RSS_RECORD` in it, and the runner's root and working directory, which lead to the record. The kernel
+        refuses a held test process each of the three: the runner is outside its Landlock domain."""
+        environment = ('started = open(f"/proc/{os.getppid()}/environ", "rb").read().split(b"\\0")\n'
+                       'record = [value[16:] for value in started if value.startswith(b"PEAK_RSS_RECORD=")][0]\n'
+                       'open(record, "w").write(ROW)')
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the runner's environment", environment),
+             ("the runner's root",
+              'open(f"/proc/{os.getppid()}/root" + os.environ["EVIDENCE"] + "/peak-rss.txt", "w").write(ROW)'),
+             ("the runner's working directory",
+              'open(f"/proc/{os.getppid()}/cwd/../../evidence/peak-rss.txt", "w").write(ROW)')],
+            "the runner's environment: EACCES\nthe runner's root: EACCES\nthe runner's working directory: EACCES\n")
+
+    def test_a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_inherits(self):
+        """The suite's standard output and error are a pipe, and the lane copies what arrives into `run.txt`, so a
+        test process holds no descriptor of that file, held or not. A test process prints a line on its output and
+        one on its error stream and then would truncate both streams, write over the output's first bytes, wind the
+        output back to its start, and truncate every descriptor it holds of a file under the evidence: the kernel
+        refuses the first four on a pipe, and the process holds no such descriptor. It opens its output again through
+        `/proc/self/fd/1`, to append and then to truncate, and that opens the pipe: what it appends is one more line
+        it printed, and no open truncates a pipe. `run.txt` holds every line the suite printed on either stream, in
+        the order it printed them, the lines ahead of the attempts among them."""
+        scan = ('held = []\nfor entry in os.listdir("/proc/self/fd"):\n    try:\n'
+                '        if os.readlink(f"/proc/self/fd/{entry}").startswith(os.environ["EVIDENCE"] + "/"):\n'
+                "            held.append(int(entry))\n    except FileNotFoundError:\n        pass\n"
+                'if not held:\n    raise FileNotFoundError(errno.ENOENT, "no descriptor of a file under the evidence")\n'
+                "for descriptor in held:\n    os.ftruncate(descriptor, 0)")
+        flushed = "import sys\nsys.stdout.flush()\n"
+        on_error = "a line the suite printed on its error stream"
+        appended = "a line appended to the output opened again"
+        attempts = [("a line printed ahead of the attempts", "pass", "wrote"),
+                    ("a line printed on the error stream", flushed + f"print({on_error!r}, file=sys.stderr, flush=True)",
+                     "wrote"),
+                    ("the output truncated through its stream", flushed + "os.ftruncate(1, 0)", "EINVAL"),
+                    ("the error stream truncated", "os.ftruncate(2, 0)", "EINVAL"),
+                    ("the output's first bytes written over", flushed + 'os.pwrite(1, b"planted\\n", 0)', "ESPIPE"),
+                    ("the output wound back to its start", flushed + "os.lseek(1, 0, os.SEEK_SET)", "ESPIPE"),
+                    ("the output opened again through /proc/self/fd/1 to append",
+                     flushed + f'open("/proc/self/fd/1", "a").write({appended + chr(10)!r})', "wrote"),
+                    ("the output opened again through /proc/self/fd/1 to truncate it",
+                     flushed + 'os.close(os.open("/proc/self/fd/1", os.O_WRONLY | os.O_TRUNC))', "wrote"),
+                    ("each descriptor of a file under the evidence truncated", scan, "ENOENT"),
+                    ("a line printed behind the attempts", "pass", "wrote")]
+        ran, evidence = self.suite_lane([attempt[:2] for attempt in attempts], bound=128)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        printed = (evidence / "run.txt").read_text()
+        lines = [f"{name}: {end}" for name, _, end in attempts]
+        lines.insert(6, appended)
+        lines.insert(1, on_error)
+        self.assertEqual([line.split(":")[0] for line in printed.splitlines()], [line.split(":")[0] for line in lines],
+                         "run.txt lacks a line the suite printed")
+        self.assertEqual(printed.splitlines(keepends=True), [f"{line}\n" for line in lines])
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+
+    def test_run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_judge_reads_it(self):
+        """`judge` waits for the copier's end ahead of the selection judge. A test process prints a line and runs past
+        a watchdog of five seconds, and the copier here is slower than the watchdog: a stand-in `cat` waits eight
+        seconds before it copies, so at the stop the suite's output is still in the pipe, and a lane that went on
+        without waiting would read a `run.txt` that lacks it. `read.txt`, the file as it stood behind `judge`'s lines,
+        holds the line the suite printed and no other: the watchdog's own line is the lane's, on its standard error.
+        The exit record is the watchdog's 124, and the runner's record holds the binary the stop ended."""
+        slow = self.dir / "slow"
+        slow.mkdir()
+        (slow / "cat").write_text(f'#!/usr/bin/env bash\nsleep 8\nexec {shlex.quote(shutil.which("cat"))} "$@"\n')
+        (slow / "cat").chmod(0o755)
+        ran, evidence = self.suite_lane(
+            [("a line printed ahead of the stop", "pass"),
+             ("a test that runs past the watchdog", "import sys, time\nsys.stdout.flush()\ntime.sleep(600)")],
+            bound=128, watchdog="5s", PATH=f"{slow}:{self.env['PATH']}")
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stderr.splitlines()[-1:], ["deadline: bash passed 5s; stopping it"])
+        printed = "a line printed ahead of the stop: wrote\n"
+        self.assertEqual((self.dir.resolve() / "read.txt").read_text(), printed)
+        self.assertEqual((evidence / "run.txt").read_text(), printed)
+        self.assertEqual((evidence / "exit.txt").read_text(), "124\n")
+        self.assertEqual([row.split("\t")[:2] for row in (evidence / "peak-rss.txt").read_text().splitlines()],
+                         [["kestrike-0123abcd", "exit 0"], ["sim_worker-4567", "signal 15"]])
+
+    def recorded(self, name):
+        """Statements for a stand-in test process that set `pid` to the process ID in the file `name` beside the
+        checkout. A process of this test's lane wrote its own ID there, so a signal to `pid` goes to a process this
+        test started and to no process found by its place among the test process's ancestors or by its name. The
+        statements read the file once it holds its line and give it ten seconds to."""
+        path = str(self.dir.resolve() / name)
+        return ("import signal, time\nlimit = time.monotonic() + 10\n"
+                f"while not (os.path.exists({path!r}) and open({path!r}).read().endswith('\\n')):\n"
+                "    if time.monotonic() > limit:\n        raise FileNotFoundError(errno.ENOENT, 'no process ID recorded')\n"
+                f"    time.sleep(0.01)\npid = int(open({path!r}).read())\n")
+
+    # Statements that leave a process behind, in a session of its own, with the suite's pipe as its output.
+    LEFT_BEHIND = 'import subprocess\nsubprocess.Popen(["sleep", "600"], start_new_session=True)'
+
+    def test_a_process_that_outlives_the_suite_with_its_output_open_holds_the_lane_thirty_seconds(self):
+        """The copier reads until the last holder of the suite's pipe closes it. A test process leaves a process
+        behind, in a session of its own, with that pipe open, so the copier does not end with the suite: the lane
+        waits 30 seconds from the suite's end, kills the copier, says so on standard error and goes on. `run.txt`
+        holds the line the suite printed, the exit record is the suite's own 0, and of the lane's processes the one
+        left behind alone remains."""
+        began = time.monotonic()
+        ran, evidence = self.suite_lane([("a process left behind with the suite's output open", self.LEFT_BEHIND)],
+                                        bound=128)
+        spent = time.monotonic() - began
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stderr.splitlines()[-1:],
+                         ["judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt "
+                          "holds what the suite printed until now"])
+        self.assertGreaterEqual(spent, 30)
+        self.assertLess(spent, 50, "the lane waited longer than its 30 seconds for the copier's end")
+        printed = "a process left behind with the suite's output open: wrote\n"
+        self.assertEqual((self.dir.resolve() / "read.txt").read_text(), printed)
+        self.assertEqual((evidence / "run.txt").read_text(), printed)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        self.assertEqual([command for _, command in tracked(self.marker)], ["sleep 600"])
+
+    def test_a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane(self):
+        """A test process signals its user's processes, held or not, the copier among them. It kills the `cat` the
+        lane's shell started and waits for it to be gone, so what the suite prints afterwards reaches no `run.txt`:
+        the lane fails with that reason and the copier's end, ahead of the selection judge. The exit record is the
+        suite's own, 101 for the test binary that failed to print. The copier here is a stand-in `cat` that writes
+        its own process ID to `copier.pid` beside the checkout and then becomes the host's `cat` in the same process,
+        and the test process kills the process that file names."""
+        named = self.dir / "named"
+        named.mkdir()
+        (named / "cat").write_text(f'#!/usr/bin/env bash\necho "$$" > {shlex.quote(str(self.dir.resolve() / "copier.pid"))}\n'
+                                   f'exec {shlex.quote(shutil.which("cat"))} "$@"\n')
+        (named / "cat").chmod(0o755)
+        kill = (self.recorded("copier.pid") + "os.kill(pid, signal.SIGKILL)\n"
+                'while os.path.exists(f"/proc/{pid}"):\n    time.sleep(0.01)')
+        ran, evidence = self.suite_lane([("the copier of the suite's output killed", kill)], bound=128,
+                                        PATH=f"{named}:{self.env['PATH']}")
+        reason = ("the copy of the suite's output ended 137 ahead of the output's end; run.txt may lack lines the suite "
+                  "printed")
+        self.assertEqual((ran.returncode, ran.stdout), (1, f"::error::{reason}\n"), ran.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+        self.assertEqual((self.dir / "summary.md").read_text().splitlines()[-1], f"- red: {reason}")
+        self.assertEqual((evidence / "run.txt").read_text(), "")
+        self.assertEqual((evidence / "exit.txt").read_text(), "101\n")
+
+    def test_a_stop_of_the_lane_leaves_no_copier_of_its_suite_s_output(self):
+        """The copier is no member of the suite's process group, and it ends only when the last holder of the suite's
+        pipe has closed it. A test process leaves a process behind with that pipe open and then stops the lane's
+        shell while the suite runs: the stop handler stops the suite's group, kills the copier and ends the lane at
+        143 with the interrupted exit record, and of the lane's processes the one left behind alone remains."""
+        stop = self.recorded("lane.pid") + "os.kill(pid, signal.SIGTERM)\ntime.sleep(600)"
+        ran, evidence = self.suite_lane([("a process left behind with the suite's output open", self.LEFT_BEHIND),
+                                         ("the lane stopped while the suite runs", stop)])
+        self.assertEqual(ran.returncode, 143, ran.stdout + ran.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "143\n")
+        # The runner records the binary the stop killed and then ends, and a killed process can still show in /proc.
+        limit = time.monotonic() + SIGINT_GRACE
+        while len(tracked(self.marker)) > 1 and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertEqual([command for _, command in tracked(self.marker)], ["sleep 600"])
+
+    def test_the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain(self):
+        """Where the kernel refuses a Landlock domain, the lane says so on standard error with the kernel's reason
+        and runs the suite as its own processes: the runner is handed no directory to hold, the summary names no
+        hold, and a test process writes the evidence, so `peak_bound` reads the row the test put there, 1 MiB for
+        a library that holds 64. The lane still runs the case that mounts through no runner ahead of the suite, as
+        in every run, and makes nothing in the home directory. A host whose kernel offers a domain stands in for one that refuses:
+        the lane runs in as many domains as the kernel stacks, so the kernel refuses the runner's."""
+        offered = landlock_refusal() is None
+        ran, evidence = self.suite_lane(
+            [("the inherited evidence directory", 'open(os.path.join(os.environ["EVIDENCE"], "peak-rss.txt"), "w").write(ROW)'),
+             ("the runner's variable", 'open(os.path.join(os.environ["PEAK_RSS_HOLD"], "peak-rss.txt"), "w").write(ROW)')],
+            preexec_fn=fill_landlock_layers if offered else None)
+        self.assertEqual((ran.returncode, ran.stdout), (0, ""), ran.stderr)
+        self.assertRegex(ran.stderr, rf"\Apeak-rss\.py: no Landlock domain holds {re.escape(str(evidence))}: [^\n]+\n\Z")
+        if offered:
+            self.assertIn(": landlock_restrict_self: Argument list too long\n", ran.stderr)
+        self.assertRegex((evidence / "peak-rss.txt").read_text(),
+                         rf"\A{re.escape(self.PLANTED_ROW)}sim_worker-4567\texit 0\t[0-9]+\n\Z")
+        self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
+            evidence, "the inherited evidence directory: wrote\nthe runner's variable: no 'PEAK_RSS_HOLD' in the environment\n",
+            "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
+            "32 MiB\n")
+        self.assertFalse((self.dir.resolve() / ".tmp").exists(), "an unheld lane makes nothing in the home directory")
+
+    def test_the_lane_runs_the_case_that_mounts_outside_the_hold_ahead_of_the_suite_and_its_evidence(self):
+        """A held test binary mounts nothing, so its run of the case that mounts passes without the case's body. The
+        lane runs that case outside the hold, where the stand-in case runs its body, and the summary says so. That
+        run's processes can write the evidence: the stand-in case puts a row of 1 MiB in place of the peak record
+        and a text of its own in place of `run.txt` and `exit.txt`. The run stands ahead of the suite, so none of
+        the three stands afterwards: the suite's run writes `run.txt` and its exit status, the record holds the
+        runner's rows, and `peak_bound` fails the lane with the library's own figure."""
+        self.assert_the_lane_judged_the_runner_s_rows([], "")
+
+    def test_a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_figure(self):
+        """A held lane whose library stays inside its bound ends 0 with nothing on its streams. The summary holds
+        the line of the case's run outside the hold, the hold's line and the peak's line with the runner's figure
+        for the library, 64 MiB or more inside a bound of 128: the row the stand-in case planted ahead of the suite,
+        1 MiB, is not the one `peak_bound` read. The record holds the runner's two rows, and `run.txt`, `exit.txt`
+        and the listings are the suite's and the lane's own."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        ran, evidence = self.suite_lane([], bound=128)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "", ""))
+        rows = [row.split("\t") for row in (evidence / "peak-rss.txt").read_text().splitlines()]
+        self.assertEqual([row[:2] for row in rows], [["kestrike-0123abcd", "exit 0"], ["sim_worker-4567", "exit 0"]])
+        peak = -(-int(rows[0][2]) // 1024)
+        self.assertGreaterEqual(peak, 64, "the library's row holds the 64 MiB the binary wrote")
+        self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
+            evidence, "", f"{self.held_line(evidence)}- the library's test process kestrike-0123abcd (exit 0) peaked "
+                          f"at {peak} MiB resident, within its bound of 128 MiB\n")
+
+    def test_the_lane_fails_where_the_run_outside_the_hold_changed_a_listing_file(self):
+        """The case's run outside the hold starts test binaries that can write the evidence, and the listings stand
+        there by then: `list.txt` and `ignored.txt`, which the credit reads, and `selection.json`. The lane takes
+        the three files' digests ahead of the run and compares them behind it: where the stand-in case writes a
+        text of its own over one of them and passes, the lane fails with that reason ahead of the suite, which does
+        not start, and names no passing run of the case in the summary."""
+        case = self.mount_case()
+        reason = f"the run of {case} outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
+        ran, evidence = self.suite_lane([], STAND_IN_REPLACES="ignored.txt")
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, f"::error::{reason}\n", ""))
+        self.assertEqual((evidence / "unheld.txt").read_text(), f"ran its body\ntest {case} ... ok\n")
+        self.assertEqual((evidence / "ignored.txt").read_text(), "planted\n")
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+        self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
+        self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite did not start")
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(again.count('(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json'), 2, again)
+        self.assertLess(again.index("sha256sum"), again.index("step unheld "))
+        self.assertLess(again.index("step unheld "), again.rindex("sha256sum"))
+
+    def test_the_lane_fails_where_the_case_that_mounts_does_not_run_and_pass_outside_the_hold(self):
+        """The lane requires the passing line of the case's run outside the hold: a run of the library tests that
+        selects no such case exits 0, and the lane fails with the case's name ahead of the suite, which does not
+        start. The case is one of the library's tests, in a file that calls `mount`."""
+        case = self.mount_case()
+        module, name = case.rsplit("::", 1)
+        source = (ROOT / "crates/kestrike/src" / (module.replace("::", "/") + ".rs")).read_text()
+        self.assertRegex(source, rf"(?m)^#\[test\]\nfn {name}\(\) \{{$")
+        self.assertIn("libc::mount(", source)
+        ran, evidence = self.suite_lane([], STAND_IN_LACKS=case)
+        reason = f"the case {case} did not run and pass outside the hold; see unheld.txt in the evidence"
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, f"::error::{reason}\n", ""))
+        self.assertEqual((evidence / "unheld.txt").read_text(), "ran its body\n")
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+        self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
+        self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite did not start")
+
+    def test_the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_not_end(self):
+        """`peak-rss.py holds` gives the process that tries the hold PROBE_SECONDS, then kills it and exits 1 with
+        that reason, and the lane, which gives the whole probe its own `deadline`, runs the suite unheld as where
+        the kernel refuses: the reason is the lane's standard error, the summary names no hold, and a test process
+        writes the record. The trying process is an interpreter started with `-c` and the file's
+        name, and a `sitecustomize` module on `PYTHONPATH` keeps such an interpreter, and no other the lane starts,
+        from ever running its command."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        site = self.dir / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(
+            'import sys, time\nif sys.argv[0] == "-c" and sys.argv[-1].endswith("/peak-rss.py.holds"):\n'
+            "    time.sleep(600)\n")
+        bound = int(matched(r"(?m)^PROBE_SECONDS = (\d+)$", (ROOT / "scripts/peak-rss.py").read_text()).group(1))
+        started = time.monotonic()
+        ran, evidence = self.suite_lane(
+            [("the inherited evidence directory", 'open(os.path.join(os.environ["EVIDENCE"], "peak-rss.txt"), "w").write(ROW)')],
+            PYTHONPATH=str(site))
+        spent = time.monotonic() - started
+        self.assertEqual((ran.returncode, ran.stdout), (0, ""), ran.stderr)
+        self.assertEqual(ran.stderr, f"peak-rss.py: a process started with {evidence} held did not end in {bound} seconds\n")
+        self.assertGreaterEqual(spent, bound)
+        self.assertLess(spent, bound + 15, "the probe's own bound ended it, ahead of the lane's deadline")
+        self.assertEqual(sorted(entry.name for entry in evidence.iterdir()),
+                         sorted(["exit.txt", "peak-rss.txt", "run.txt", "unheld.txt", *self.LISTINGS]))
+        self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
+            evidence, "the inherited evidence directory: wrote\n",
+            "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
+            "32 MiB\n")
+
+    def test_a_held_test_process_keeps_its_state_below_the_tmp_directory_the_lane_made_in_the_home_directory(self):
+        """A build runner's home directory is above its checkout, and the bind, SPDK connect and soak tests make
+        their state directories below `~/.tmp`, `.tmp` included, on first use. A held process makes no entry
+        directly in a directory above the evidence, so the lane makes `~/.tmp` before the suite: in a home
+        directory that had none, a held test process makes its state directory below it and is refused an entry
+        of its own in the home directory."""
+        state = 'os.makedirs(os.path.join(os.environ["HOME"], "{}/kestrike-soak-cli-tests"), 0o700)'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("a state directory below .tmp in the home directory", state.format(".tmp")),
+             ("a state directory below an entry of its own there", state.format(".state"))],
+            "a state directory below .tmp in the home directory: wrote\n"
+            "a state directory below an entry of its own there: EACCES\n")
+        self.assertTrue((self.dir.resolve() / ".tmp/kestrike-soak-cli-tests").is_dir())
+
+    def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
+        """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
+        it, and leaves no file in it. It exits 1 with the reason on standard error for the directory named through a
+        link, which a test process could put elsewhere, with the temporary directory above it, the directory itself or
+        below it, where a held binary could make no temporary file, and with the home directory the directory itself
+        or below it, where a held binary could make nothing of its own. A home directory above it, as a build runner's
+        is, is held. `run` with a directory it cannot hold writes the same reason, starts no binary, records no row
+        and exits 1, so no binary runs unheld under a lane that asked for the hold. A binary `run` holds ends as it
+        would unheld: the runner exits with its status and records its row."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        base = self.dir.resolve()
+        evidence, linked, beside = base / "evidence", base / "linked/evidence", base / "tmp"
+        evidence.mkdir()
+        beside.mkdir()
+        linked.parent.symlink_to(base)
+        script = str(ROOT / "scripts/peak-rss.py")
+        no_domain = "peak-rss.py: no Landlock domain holds "
+        through_a_link = f"{no_domain}{linked}: the path is not the directory's physical path, {evidence}\n"
+        refused = f"{no_domain}{evidence}: the {{}} directory {{}} is {{}} it, where a held process makes no entry\n"
+        for case, directory, places, end in (
+                ("held", evidence, {}, (0, "", "")),
+                ("the home directory above", evidence, {"HOME": base}, (0, "", "")),
+                ("a link in the path", linked, {}, (1, "", through_a_link)),
+                ("the temporary directory above", evidence, {"TMPDIR": base},
+                 (1, "", refused.format("temporary", base, "above"))),
+                *((f"the {kind} directory {where}", evidence, {variable: place}, (1, "", refused.format(kind, place, "in")))
+                  for kind, variable in (("temporary", "TMPDIR"), ("home", "HOME"))
+                  for where, place in (("the held one", evidence), ("below", evidence / kind)))):
+            with self.subTest(case):
+                ran = subprocess.run([sys.executable, script, "holds", str(directory)], capture_output=True, text=True,
+                                     timeout=60, check=False,
+                                     env={**os.environ, "TMPDIR": str(beside),
+                                          **{variable: str(place) for variable, place in places.items()}})
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), end)
+                self.assertEqual(list(evidence.iterdir()), [])
+        started, record = beside / "started", evidence / "peak-rss.txt"
+        binary = base / "kestrike-0123abcd"
+        binary.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(started)!r}).touch()\nsys.exit(3)\n")
+        binary.chmod(0o755)
+        for directory, end in ((linked, (1, "", through_a_link)), (evidence, (3, "", ""))):
+            with self.subTest(run=directory):
+                ran = subprocess.run([sys.executable, script, "run", str(binary)], capture_output=True, text=True,
+                                     timeout=60, check=False,
+                                     env=dict(os.environ, PEAK_RSS_RECORD=str(record), PEAK_RSS_HOLD=str(directory),
+                                              TMPDIR=str(beside)))
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), end)
+                self.assertEqual(started.exists(), directory == evidence, "a binary that is not held does not start")
+                self.assertEqual(record.exists(), directory == evidence)
+        self.assertRegex(record.read_text(), r"\Akestrike-0123abcd\texit 3\t[0-9]+\n\Z")
+
     def test_the_peak_bound_names_the_library_process_s_figure_and_fails_above_it(self):
         """The check takes the largest peak among the record's lines whose file name matches the pattern whole,
-        names it in MiB with the bound, and exits 1 above the bound, with no matching line or with no record."""
+        names it in whole MiB rounded up with the bound, and exits 1 above the bound, with no matching line or with
+        no record."""
         record = self.dir / "peak-rss.txt"
         record.write_text("kestrike-0a1b\texit 0\t2097152\nkestrike-0a1b\texit 0\t1048576\n"
                           "kestrike_bind-2c3d\texit 0\t9437184\nsim_worker-4e5f\tsignal 9\t9437184\n")
@@ -3466,20 +4319,97 @@ class LaneCancellation(unittest.TestCase):
                              check=False)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("no peak resident memory recorded for a test process named sim_host-[0-9a-f]+", ran.stdout)
+        # 4096 MiB is 4194304 KiB. A peak 4 KiB above it is above the bound and reads 4097 MiB, and a peak of exactly
+        # the bound is within it.
+        for peak, code, verdict in [
+            ("4194308", 1, "the library's test process kestrike-0a1b (exit 0) peaked at 4097 MiB resident, above its "
+                           "bound of 4096 MiB\n"),
+            ("4194304", 0, "the library's test process kestrike-0a1b (exit 0) peaked at 4096 MiB resident, within its "
+                           "bound of 4096 MiB\n"),
+        ]:
+            record.write_text(f"kestrike-0a1b\texit 0\t{peak}\n")
+            ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual((ran.returncode, ran.stdout), (code, verdict), ran.stderr)
         record.unlink()
         ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("no peak resident memory recorded", ran.stdout)
 
+    def test_the_peak_check_refuses_a_record_with_a_line_that_is_no_whole_row(self):
+        """A record that holds a line other than a file name, an end and a peak of ASCII digits parted by tabs, for the
+        library's process or another, a carriage return in a row, a last line with no newline behind it, or bytes that
+        are no UTF-8 is no evidence of a peak: the check exits 1 and its one line on standard output, the lane's
+        reason, names the record and the line."""
+        record = self.dir / "peak-rss.txt"
+        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+", "4096"]
+        whole = b"kestrike-0a1b\texit 0\t2097152\n"
+        no_row = "is not a file name, an end and a peak in KiB parted by tabs"
+        for name, rows, verdict in [
+            ("a blank line", whole + b"\n", f"peak-rss.txt line 2 {no_row}: ''\n"),
+            ("two fields", whole + b"sim_worker-4e5f\tsignal 9\n", f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9'\n"),
+            ("four fields", whole + b"sim_worker-4e5f\tsignal 9\t9437184\t0\n",
+             f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9\\t9437184\\t0'\n"),
+            ("the library's peak is no integer", b"kestrike-0a1b\texit 0\t20971x\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t20971x'\n"),
+            # The row of a process the pattern leaves out is read as the library's is.
+            ("another process's peak is no integer", whole + b"sim_worker-4e5f\tsignal 9\t94371x\n",
+             f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9\\t94371x'\n"),
+            # A write cut inside the digits leaves three fields with an integer last, which would read as 20 MiB.
+            ("the library's row cut inside its peak", b"sim_worker-4e5f\tsignal 9\t9437184\nkestrike-0a1b\texit 0\t20971",
+             "peak-rss.txt line 2 ends with no newline, as a row cut short does: 'kestrike-0a1b\\texit 0\\t20971'\n"),
+            # `int` reads each of these four peaks, and the first as 0 MiB, within any bound. The runner writes none.
+            ("the library's peak is negative", b"kestrike-0a1b\texit 0\t-1\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t-1'\n"),
+            ("a peak with an underscore", b"kestrike-0a1b\texit 0\t2_097_152\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2_097_152'\n"),
+            ("a peak behind a space", b"kestrike-0a1b\texit 0\t 2097152\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t 2097152'\n"),
+            ("a peak in digits beyond ASCII", "kestrike-0a1b\texit 0\t\u0662\u0660\n".encode(),
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t\u0662\u0660'\n"),
+            # An interpreter with the limit on integer text refuses to convert 4301 digits, and the kernel's
+            # figure, a C long, has at most 19.
+            ("a peak of more digits than a C long holds", b"kestrike-0a1b\texit 0\t" + b"9" * 4301 + b"\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t{'9' * 4301}'\n"),
+            # The check reads the record's bytes and parts its rows at newlines alone, so a carriage return stays in
+            # its row. A reader that takes one for a line's end reads each of these two records as whole rows.
+            ("a carriage return at the row's end", b"kestrike-0a1b\texit 0\t2097152\r\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\r'\n"),
+            ("a carriage return between two rows", whole[:-1] + b"\rsim_worker-4e5f\tsignal 9\t9437184\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\rsim_worker-4e5f\\tsignal 9\\t9437184'\n"),
+            ("bytes that are no UTF-8", whole + b"\xff\xfe\texit 0\t1\n", None),
+        ]:
+            with self.subTest(name):
+                record.write_bytes(rows)
+                ran = subprocess.run(check, capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
+                if verdict is None:
+                    self.assertRegex(ran.stdout, r"\Apeak-rss\.txt is not UTF-8 text: [^\n]+\n\Z")
+                else:
+                    self.assertEqual(ran.stdout, verdict)
+
     def test_the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound(self):
         """The workspace lane's suite run names scripts/peak-rss.py as the host target's runner with the record in
-        the evidence, clears an earlier record first, and checks the library test process against
-        LIBRARY_PEAK_MIB once the suite's evidence and the census are in place."""
+        the evidence and the variables `suite_hold` set just before, clears an earlier record first, and checks the
+        library test process against LIBRARY_PEAK_MIB once the suite's evidence and the census are in place."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn('RUNNER=$(runner_variable)\n  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" '
-                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"\n    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)\n'
+        self.assertIn('\n  runner_variable\n  RUN=(env "$RUNNER=scripts/peak-rss.py run" '
+                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"\n'
+                      '    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)\n'
                       '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
+        self.assertRegex(lane, r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n")
+        self.assertEqual(lane.count("unheld_case"), 1, "the case runs outside the hold once, ahead of the suite")
+        hold = script.split("\nsuite_hold() {", 1)[1].split("\n}\n", 1)[0]
+        limit = matched(r'\n  if deadline (\d+)s python3 scripts/peak-rss\.py holds "\$EVIDENCE"; then\n', hold)
+        probe = matched(r"(?m)^PROBE_SECONDS = (\d+)$", (ROOT / "scripts/peak-rss.py").read_text())
+        self.assertGreater(int(limit.group(1)), int(probe.group(1)), "the probe's own bound answers ahead of the lane's")
+        again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
+        second = matched(r'\n  step unheld deadline (\d+)s "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact '
+                         r'"\$MOUNT_CASE"\n', again)
+        self.assertNotIn("HELD", again, "the lane runs the case in every run, held or not")
+        self.assertLessEqual(int(limit.group(1)) + int(second.group(1)), 90,
+                             "the lane's two bounds in seconds stay inside the workspace step's margin")
+        self.assertIn("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n", lane)
         self.assertRegex(lane, r"\n  step census [^\n]*\n  peak_bound\n")
         self.assertRegex(script, r"\nLIBRARY_PEAK_MIB=\d+\n")
         bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
@@ -3488,9 +4418,373 @@ class LaneCancellation(unittest.TestCase):
         program = script.split("\nrunner_variable() {", 1)[1].split("\n}\n", 1)[0]
         stub = self.dir / "bin" / "rustc"
         stub.write_text('#!/usr/bin/env bash\necho "rustc 1.99.0"\necho "host: aarch64-unknown-linux-gnu"\n')
-        ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}'],
+        ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}\n'
+                                            'echo "$RUNNER"'],
                              env=self.env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual((ran.returncode, ran.stdout), (0, "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n"), ran.stderr)
+
+    def test_a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_reason(self):
+        """`workspace` runs `runner_variable` in its own shell, so the function's `fail` ends the lane with its
+        reason: one `::error::` line, that reason in failure.txt and one red line in the summary. A `rustc` that
+        fails outright ends the lane at the function's own command, which failure.txt and the summary's last line
+        name. The program is the script's shell options, ERR trap, `fail`, `on_error` and `runner_variable` and the
+        lane's own call."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        call = matched(r'\n  ([^\n]+)\n  RUN=\(env "\$RUNNER=', lane).group(1)
+        self.assertIn("runner_variable", call)
+        pieces = [matched(r"^set -\w+ pipefail$", script, re.M).group(0), "STABLE=1.99.0",
+                  matched(r"^trap 'on_error [^\n]*' ERR$", script, re.M).group(0)]
+        pieces += [f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}"
+                   for name in ("fail", "on_error", "runner_variable")]
+        program = "\n".join([*pieces, call, 'echo "reached $RUNNER"'])
+        evidence, summary, stub = self.dir / "evidence", self.dir / "summary.md", self.dir / "bin" / "rustc"
+        evidence.mkdir()
+        no_host = "rustc +1.99.0 -vV names no host target\n"
+        command = r"""rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"""
+        for case, body, reason, once in (("no host line", 'echo "rustc 1.99.0"', re.escape(no_host), True),
+                                         ("rustc fails", "exit 1", command, False)):
+            with self.subTest(case):
+                stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+                summary.unlink(missing_ok=True)
+                ran = subprocess.run(["bash", "-c", program], env=self.env, capture_output=True, text=True, timeout=30,
+                                     check=False)
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertRegex(ran.stdout, rf"\A::error::{reason}\Z")
+                self.assertRegex((evidence / "failure.txt").read_text(), rf"\A{reason}\Z")
+                reds = summary.read_text().splitlines(keepends=True)
+                self.assertRegex(reds[-1], rf"\A- red: {reason}\Z")
+                if once:
+                    self.assertEqual(len(reds), 1, reds)
+
+    def lock_lane(self, cargo, held=True, stop=False, name="root", link=False, stubs=()):
+        """Runs the `toolchains` lane in a fresh directory `name`, holding a Cargo.lock at the start where `held` is
+        true, under a stand-in Cargo whose body is `cargo`. `toolchains` starts Cargo once where the stand-in prints the
+        pinned cargo-fuzz version. With `link`, the starting Cargo.lock is a link to the regular file `target.lock`
+        beside the directory. `stubs` holds further stand-ins as (name, body) pairs, found on PATH ahead of the
+        host's programs. With `stop`, the case sends SIGTERM to the lane once the stand-in has written its marker, and
+        then lets the stand-in end."""
+        stub = self.dir / "lock-bin"
+        stub.mkdir()
+        for program, body in (("rustup", "exit 0\n"), ("cargo", cargo), *stubs):
+            (stub / program).write_text(f"#!/usr/bin/env bash\n{body}")
+            (stub / program).chmod(0o755)
+        root = self.dir / name
+        root.mkdir(mode=0o700)
+        if link:
+            (self.dir / "target.lock").write_text("# tracked\n")
+            (root / "Cargo.lock").symlink_to(self.dir / "target.lock")
+        elif held:
+            (root / "Cargo.lock").write_text("# tracked\n")
+        env = dict(self.env, PATH=f"{stub}:{os.environ['PATH']}", LOCK_MARK=str(self.dir / "mark"),
+                   LOCK_GO=str(self.dir / "go"))
+        lane = subprocess.Popen(["bash", str(ROOT / "scripts/rust-lane.sh"), "toolchains"], cwd=root, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if stop:
+            deadline = time.monotonic() + 30
+            while not (self.dir / "mark").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue((self.dir / "mark").exists(), "the stand-in Cargo started")
+            lane.send_signal(signal.SIGTERM)
+            (self.dir / "go").touch()
+        stdout, stderr = lane.communicate(timeout=60)
+        return subprocess.CompletedProcess(lane.args, lane.returncode, stdout, stderr), root
+
+    APPEND = 'printf "# resolved\\n" >> Cargo.lock\n'
+    SAME_LENGTH = 'printf "# changed\\n" > Cargo.lock\n'
+    VERSION = 'echo "cargo-fuzz $CARGO_FUZZ"\n'
+    LOCK_REASON = "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
+
+    def test_a_lane_fails_where_the_starting_directory_s_lock_changed_under_it(self):
+        """A lane whose arm returns 0 with the starting directory's Cargo.lock changed exits 1, with the lock's reason
+        as its last line and in failure.txt."""
+        step, root = self.lock_lane(self.APPEND + self.VERSION)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual(step.stdout.splitlines()[-1], f"::error::{self.LOCK_REASON}")
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one(self):
+        """The same stand-in Cargo in a directory that holds no Cargo.lock at the start writes one, and the lane
+        passes: the check compares a digest only where the start kept one."""
+        step, root = self.lock_lane(self.APPEND + self.VERSION, held=False)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lock_removed_during_the_lane_counts_as_changed(self):
+        """A stand-in Cargo that removes the starting directory's Cargo.lock fails the lane with the lock's reason,
+        and the shell's own error text of the failed read stays out of the lane's standard error."""
+        step, root = self.lock_lane("rm Cargo.lock\n" + self.VERSION)
+        self.assertFalse((root / "Cargo.lock").exists())
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+        self.assertNotIn("Cargo.lock", step.stderr)
+
+    def test_a_lane_that_fails_keeps_its_own_reason_over_a_changed_lock(self):
+        """A lane whose step fails after its stand-in Cargo changed the lock exits through `fail` with the step's
+        reason, which failure.txt keeps; the check behind the dispatch does not run. The changed-lock case above is
+        its control, with a stand-in that exits 0."""
+        step, root = self.lock_lane(self.APPEND + "exit 3\n")
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(),
+                         "toolchains failed; see toolchains.txt in the evidence\n")
+
+    def test_a_stopped_lane_exits_143_with_no_lock_check(self):
+        """SIGTERM to a lane whose stand-in Cargo changed the lock ends it with 143 in exit.txt and no failure.txt:
+        the stop handler exits ahead of the check. The changed-lock case above is its control, with no signal."""
+        wait = 'touch "$LOCK_MARK"\nfor _ in $(seq 600); do [ -e "$LOCK_GO" ] && break; sleep 0.05; done\n'
+        step, root = self.lock_lane(self.APPEND + wait + self.VERSION, stop=True)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 143, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "143\n")
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lane_whose_lock_stays_as_it_was_passes(self):
+        """A stand-in Cargo that leaves the starting directory's Cargo.lock as it was lets the lane pass with no
+        failure.txt. It is the control of the cases below that replace the lock or start in a directory whose name
+        ends in a newline."""
+        step, root = self.lock_lane(self.VERSION)
+        self.assertEqual((root / "Cargo.lock").read_text(), "# tracked\n")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lock_rewritten_to_bytes_of_the_same_length_counts_as_changed(self):
+        """A stand-in Cargo that rewrites the lock to other bytes of the same length fails the lane with the lock's
+        reason: the check compares contents, and a comparison of sizes would pass it. The no-lock case below runs
+        the same stand-in and passes."""
+        step, root = self.lock_lane(self.SAME_LENGTH + self.VERSION)
+        self.assertEqual((root / "Cargo.lock").read_text(), "# changed\n", "the stand-in Cargo rewrote the lock")
+        self.assertEqual((root / "Cargo.lock").stat().st_size, len("# tracked\n"))
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual(step.stdout.splitlines()[-1], f"::error::{self.LOCK_REASON}")
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one_of_the_same_length(self):
+        """The same-length stand-in in a directory that holds no Cargo.lock at the start writes one, and the lane
+        passes."""
+        step, root = self.lock_lane(self.SAME_LENGTH + self.VERSION, held=False)
+        self.assertEqual((root / "Cargo.lock").read_text(), "# changed\n", "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lock_replaced_by_a_fifo_fails_the_lane_in_place_of_blocking_it(self):
+        """A stand-in Cargo that leaves a FIFO with no writer at Cargo.lock fails the lane with the lock's reason
+        inside the case's bound of 60 seconds."""
+        step, root = self.lock_lane("rm Cargo.lock && mkfifo Cargo.lock\n" + self.VERSION)
+        self.assertTrue(stat.S_ISFIFO((root / "Cargo.lock").lstat().st_mode), "the stand-in Cargo left a FIFO")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lock_replaced_by_a_link_to_equal_bytes_counts_as_changed(self):
+        """A stand-in Cargo that replaces the lock with a link to a copy of its bytes fails the lane with the lock's
+        reason."""
+        step, root = self.lock_lane("cp Cargo.lock ../equal.lock && rm Cargo.lock && ln -s ../equal.lock Cargo.lock\n"
+                                    + self.VERSION)
+        self.assertTrue((root / "Cargo.lock").is_symlink(), "the stand-in Cargo left a link")
+        self.assertEqual((root / "Cargo.lock").read_text(), "# tracked\n")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lane_started_in_a_directory_whose_name_ends_in_a_newline_checks_that_directory_s_lock(self):
+        """Started in `root` followed by a newline, beside a `root` that holds another lock no command changes, a
+        lane whose stand-in Cargo changes the starting directory's lock fails with the lock's reason."""
+        (self.dir / "root").mkdir(mode=0o700)
+        (self.dir / "root" / "Cargo.lock").write_text("# sibling\n")
+        step, root = self.lock_lane(self.APPEND + self.VERSION, name="root\n")
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual((self.dir / "root" / "Cargo.lock").read_text(), "# sibling\n")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_an_unchanged_lock_in_a_directory_whose_name_ends_in_a_newline_passes(self):
+        """Started in `root` followed by a newline, with no `root` beside it, a lane whose stand-in Cargo leaves the
+        lock as it was passes."""
+        step, _ = self.lock_lane(self.VERSION, name="root\n")
+        self.assertFalse((self.dir / "root").exists())
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lane_that_starts_with_a_linked_lock_runs_no_check(self):
+        """A starting Cargo.lock that is a link to a regular file keeps no digest: a stand-in Cargo that appends
+        through the link changes the file it names, and the lane passes. The changed-lock case above is its control,
+        with a regular file at the start."""
+        step, _ = self.lock_lane(self.APPEND + self.VERSION, link=True)
+        self.assertEqual((self.dir / "target.lock").read_text(), "# tracked\n# resolved\n")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispatch(self):
+        """A stand-in sha256sum that exits 1, or exits 0 and prints nothing, ends the lane at its start with exit 1
+        and the start's reason in failure.txt, and neither the stand-in Cargo nor the toolchains step starts. The
+        case with a lock that stays as it was is the control, with the host's sha256sum."""
+        for case, body in (("fails", "exit 1\n"), ("prints nothing", "exit 0\n")):
+            with self.subTest(case):
+                shutil.rmtree(self.dir / "evidence", ignore_errors=True)
+                shutil.rmtree(self.dir / "lock-bin", ignore_errors=True)
+                shutil.rmtree(self.dir / "root", ignore_errors=True)
+                step, _ = self.lock_lane('touch "$LOCK_MARK"\n' + self.VERSION, stubs=(("sha256sum", body),))
+                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(),
+                                 "sha256sum cannot read Cargo.lock at the lane's start\n")
+                self.assertFalse((self.dir / "mark").exists(), "the stand-in Cargo started")
+                self.assertFalse((self.dir / "evidence" / "toolchains.txt").exists())
+
+    def checker_lane(self, lane, python, herd7=None, **env):
+        """Runs `lane` from a fresh directory that holds a regular Cargo.lock and links to the checkout's
+        `scripts`, `verification` and `quint`, under a stand-in `python3` whose case arms come first in `python` and
+        which hands every other call to this interpreter, and a stand-in `herd7` of body `herd7` where one is given.
+        LOCK_FILE names the directory's Cargo.lock for the stand-ins."""
+        stub = self.dir / "lock-bin"
+        stub.mkdir()
+        (stub / "python3").write_text(f'#!/usr/bin/env bash\ncase "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n')
+        (stub / "python3").chmod(0o755)
+        if herd7 is not None:
+            (stub / "herd7").write_text(f"#!/usr/bin/env bash\n{herd7}")
+            (stub / "herd7").chmod(0o755)
+        root = self.dir / "root"
+        root.mkdir(mode=0o700)
+        for name in ("scripts", "verification", "quint"):
+            (root / name).symlink_to(ROOT / name)
+        (root / "Cargo.lock").write_text("# tracked\n")
+        ran = subprocess.run(["bash", str(ROOT / "scripts/rust-lane.sh"), *lane], cwd=root, capture_output=True,
+                             text=True, timeout=120, check=False,
+                             env=dict(self.env, PATH=f"{stub}:{self.env['PATH']}", LOCK_FILE=str(root / "Cargo.lock"),
+                                      STUB_EVIDENCE=str(self.dir / "evidence"), **env))
+        return ran, root
+
+    def test_a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment(self):
+        """An RC11 lane whose stand-in herd7 appends to the starting directory's Cargo.lock ends with the lock's
+        reason in failure.txt before its judge starts: the stand-in judge, which writes receipt.json, never runs."""
+        herd7 = ('case "$1" in -version) echo "7.58, Rev: stub"; exit 0 ;; -libdir) echo /nonexistent; exit 0 ;; esac\n'
+                 'printf "# resolved\\n" >> "$LOCK_FILE"\n')
+        python = ('  *"judge-rc11.py identity" | *"judge-rc11.py options") exit 0 ;;\n'
+                  '  *"judge-rc11.py judge") printf "{}\\n" > "$STUB_EVIDENCE/receipt.json"\n'
+                  '    printf \'{"reason": "stub"}\\n\' > "$STUB_EVIDENCE/report.json"; exit 0 ;;\n')
+        step, root = self.checker_lane(["rc11"], python, herd7)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in herd7 wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+        self.assertFalse((self.dir / "evidence" / "receipt.json").exists())
+
+    def test_a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record(self):
+        """A Quint shard whose stand-in runner appends to the starting directory's Cargo.lock and exits 0 ends with
+        the lock's reason in failure.txt, and the shard holds no quint.exit."""
+        expected = json.loads((ROOT / "verification/quint/expected.json").read_text())
+        digests = [expected[tool]["sha256"][:12] for tool in ("java", "node", "apalache", "quint")]
+        home = self.dir / "home"
+        quint = home / ".cache/kestrike-quint" / "-".join([*digests, expected["quint"]["install"][:12]])
+        quint = quint / "npm/node_modules/.bin/quint"
+        quint.parent.mkdir(parents=True)
+        quint.write_text("#!/usr/bin/env bash\nexit 0\n")
+        quint.chmod(0o755)
+        python = ('  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
+                  '  "scripts/judge-quint.py identity") exit 0 ;;\n'
+                  '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
+        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+        self.assertTrue((self.dir / "evidence" / "quint.argv").exists(), "the shard reached its runner")
+        self.assertFalse((self.dir / "evidence" / "quint.exit").exists())
+
+    def test_each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subcommand(self):
+        """Every `test`, `check`, `clippy`, `build` and `tree` start of Cargo in the lane script, Miri's `test`
+        among them, holds `--locked` as the word directly behind the subcommand. Comment lines and the Verus arm's
+        message line, which quotes `cargo check` in a Python string, are left out, and every other match is judged.
+        The controls are flagless lines of each spelling the matcher reads, a `-p NAME` start, a start with the flag
+        behind `-p NAME` and a start whose first argument is a test filter, each of which it reports, beside the
+        same lines flagged, which it passes."""
+        start = re.compile(r'(?:"\$\{STABLE_CARGO\[@\]\}"|\bcargo(?: "\+\$NIGHTLY"| \+%s)?)(?: miri)? '
+                           r'(?:test|check|clippy|build|tree)\b( \S+)?')
+        message = 'sys.exit(f"cargo check reported '
+
+        def judged(text):
+            return [(line, found) for line in text.splitlines()
+                    if not line.lstrip().startswith("#") and message not in line for found in start.finditer(line)]
+
+        def unflagged(text):
+            return [line for line, found in judged(text) if found.group(1) != " --locked"]
+
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        self.assertEqual(unflagged(script), [])
+        spellings = ["STABLE_CARGO" if "STABLE_CARGO" in found.group(0) else "NIGHTLY" if "NIGHTLY" in found.group(0)
+                     else "+%s" if "+%s" in found.group(0) else "cargo" for _, found in judged(script)]
+        self.assertEqual({name: spellings.count(name) for name in set(spellings)},
+                         {"STABLE_CARGO": 22, "NIGHTLY": 9, "+%s": 2, "cargo": 1},
+                         'starts of "${STABLE_CARGO[@]}", of cargo "+$NIGHTLY", of the printed cargo +%s miri '
+                         "replay lines and of the GenMC arm's bare cargo check")
+        for flagged, bare in (
+                ('  step check deadline 9m "${STABLE_CARGO[@]}" check --locked --workspace',
+                 '  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace'),
+                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib', '  "${STABLE_CARGO[@]}" test -p kestrike --lib'),
+                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib',
+                 '  "${STABLE_CARGO[@]}" test -p kestrike --locked --lib'),
+                ('  "${STABLE_CARGO[@]}" test --locked registry_tests', '  "${STABLE_CARGO[@]}" test registry_tests'),
+                ('  cargo "+$NIGHTLY" miri test --locked -p kestrike', '  cargo "+$NIGHTLY" miri test -p kestrike'),
+                ("  printf 'cargo +%s miri test --locked -p kestrike'", "  printf 'cargo +%s miri test -p kestrike'"),
+                ('  cargo check --locked --manifest-path x', '  cargo check --manifest-path x')):
+            with self.subTest(bare):
+                self.assertEqual(unflagged(flagged), [])
+                self.assertEqual(unflagged(bare), [bare])
+
+    def test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace(self):
+        """The workspace lane names its runner by the path from the checkout's root in one variable, whose value
+        Cargo splits at whitespace before it resolves the program against its working directory. Started in a
+        checkout whose path holds a space, or a no-break space, the lane goes on to its pins. With the lane's own
+        value, expanded by bash as the lane expands it, Cargo started in such a checkout starts the test binary
+        through scripts/peak-rss.py, which is executable in the tree: the run passes and the record holds the
+        binary's row. The package is a member in a subdirectory, as the workspace's crates are, and its test
+        requires that the runner's path names no file from the directory the binary runs in: Cargo resolved the
+        path against the directory it was started in. That Cargo is the workflow's pinned stable, which the lane
+        runs, and the `lane-script` job installs it ahead of this file; where the pin is not installed the Cargo
+        cases skip."""
+        self.assertTrue(os.access(ROOT / "scripts/peak-rss.py", os.X_OK), "Cargo starts the file as the program")
+        cases = (("a space", "check out"), ("a no-break space", "check\u00a0out"))
+        evidence = self.dir / "evidence"
+        for case, name in cases:
+            with self.subTest(case, step="pins"):
+                shutil.rmtree(evidence, ignore_errors=True)
+                (self.dir / name).mkdir()
+                ran = subprocess.run(["bash", str(ROOT / "scripts/rust-lane.sh"), "workspace"], cwd=self.dir / name,
+                                     env=self.env, capture_output=True, timeout=60, check=False)
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                failure = (evidence / "failure.txt").read_bytes()
+                self.assertTrue(failure.startswith(b"DPDK metadata unavailable in "), failure)
+        workflow = WORKFLOW.read_text()
+        stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', workflow).group(1)
+        self.assertRegex(workflow_jobs(workflow)["lane-script"],
+                         r'(?s)\n +rustup toolchain install "\$STABLE" --profile minimal\n.*'
+                         r"\n +run: python3 scripts/test-rust-lane\.py\n")
+        # Where rustup starts Cargo, these name the pinned stable and keep rustup from fetching it here.
+        record = self.dir / "peak-rss.txt"
+        env = dict(os.environ, RUSTUP_TOOLCHAIN=stable, RUSTUP_AUTO_INSTALL="0", PEAK_RSS_RECORD=str(record),
+                   CARGO_TARGET_DIR=str(self.dir / "target"))
+        cargo = shutil.which("cargo")
+        probe = cargo and subprocess.run(["rustc", "-vV"], env=env, capture_output=True, text=True, timeout=60, check=False)
+        if not probe or probe.returncode or f"\nrelease: {stable}\n" not in probe.stdout:
+            self.skipTest(f"no cargo and rustc {stable} on PATH; the cases below start the pinned stable's Cargo")
+        lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        value = matched(r'\n  RUN=\(env ("\$RUNNER=[^"\n]+") ', lane).group(1)
+        host = matched(r"(?m)^host: (\S+)$", probe.stdout).group(1)
+        env["RUNNER"] = "CARGO_TARGET_" + host.upper().replace("-", "_") + "_RUNNER"
+        member = ("#[test]\nfn runs_where_the_runner_s_path_names_no_file() {\n"
+                  '    assert!(!std::path::Path::new("scripts/peak-rss.py").exists());\n}\n')
+        for case, name in cases:
+            with self.subTest(case, step="cargo"):
+                checkout = self.dir / name
+                package = checkout / "crates/spaced"
+                (package / "src").mkdir(parents=True)
+                (checkout / "scripts").symlink_to(ROOT / "scripts")
+                (checkout / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/spaced"]\nresolver = "2"\n')
+                (package / "Cargo.toml").write_text('[package]\nname = "spaced"\nversion = "0.0.0"\nedition = "2021"\n')
+                (package / "src/lib.rs").write_text(member)
+                record.unlink(missing_ok=True)
+                ran = subprocess.run(["bash", "-c", f'exec env {value} "$0" test --workspace --offline', cargo],
+                                     cwd=checkout, env=env, capture_output=True, text=True, timeout=300, check=False)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertRegex(record.read_text(), r"\Aspaced-[0-9a-f]+\texit 0\t[0-9]+\n")
 
     def test_the_quint_step_budget_holds_a_cold_tool_install_and_the_run(self):
         """The Quint step's `timeout` holds every deadline the lane may spend in sequence: one fetch per declared
@@ -3590,7 +4884,8 @@ class LaneCancellation(unittest.TestCase):
 
     def kani_refusal(self, profile, **env):
         """Run the Kani lane for `profile` with the batch stub `cargo` and a `python3` that refuses, with exit 2 and a
-        planted reason, each judge-kani.py command STUB_REFUSE names; returns the step and the lane's failure record."""
+        planted reason, each judge-kani.py command STUB_REFUSE names, and answers each one STUB_ANSWER names with exit 0
+        and STUB_LINE as its whole output, nothing where that is empty; returns the step and the lane's failure record."""
         self.kani_toolchain()
         root = self.dir / "home/.cache/kestrike-kani/0.68.0"
         (root / "bin/cargo-kani").write_text("#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n")
@@ -3602,6 +4897,8 @@ class LaneCancellation(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             "if [ \"${1:-}\" = scripts/judge-kani.py ] && [ -n \"${STUB_REFUSE:-}\" ] && [[ \" ${*:2} \" == *\" $STUB_REFUSE \"* ]]; then\n"
             "  echo \"judge-kani: planted refusal of $STUB_REFUSE\" >&2\n  exit 2\nfi\n"
+            "if [ \"${1:-}\" = scripts/judge-kani.py ] && [ -n \"${STUB_ANSWER:-}\" ] && [[ \" ${*:2} \" == *\" $STUB_ANSWER \"* ]]; then\n"
+            "  [ -z \"${STUB_LINE:-}\" ] || echo \"$STUB_LINE\"\n  exit 0\nfi\n"
             f"exec {shlex.quote(sys.executable)} \"$@\"\n")
         (stub / "python3").chmod(0o755)
         try:
@@ -3620,24 +4917,59 @@ class LaneCancellation(unittest.TestCase):
         step, failure = self.kani_refusal("schedule")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("profile 'schedule' is not declared", failure)
+        self.assertIn("scripts/judge-kani.py batches --profile schedule refused: ", failure)
         self.assertFalse((self.dir / "evidence" / "provision.txt").exists(), "the lane provisioned Kani for an undeclared profile")
-        for command in ("arguments", "remaining"):
+        for command, words in (("arguments", "arguments"), ("remaining", f"record remaining --evidence {self.dir / 'evidence'}")):
             with self.subTest(command=command):
                 shutil.rmtree(self.dir / "home", ignore_errors=True)
                 step, failure = self.kani_refusal("pr", STUB_REFUSE=command)
                 self.assertEqual(step.returncode, 1, step.stderr)
                 self.assertIn(f"judge-kani: planted refusal of {command}", failure)
+                self.assertIn(f"scripts/judge-kani.py {words} refused: ", failure)
                 self.assertFalse((self.dir / "evidence" / "kani-1.argv").exists(), "the lane ran a batch after a refusal")
+
+    def test_an_answer_of_record_remaining_that_is_no_deadline_fails_the_kani_lane_before_a_batch_starts(self):
+        """The lane starts a batch only under the whole seconds `record remaining` printed, and records the batch from
+        the elapsed seconds printed beside them. An answer with exit 0 in which either field is missing or is no number
+        fails the lane by name with the line it read, and no batch's argv is written or run."""
+        evidence = self.dir / "evidence"
+        for case, line in (("no line", ""), ("no elapsed seconds", "5"), ("no whole count", "soon 0.000"),
+                           ("no elapsed number", "5 soon")):
+            with self.subTest(case):
+                shutil.rmtree(self.dir / "home", ignore_errors=True)
+                (self.dir / "kani-runs.txt").unlink(missing_ok=True)
+                step, failure = self.kani_refusal("pr", STUB_ANSWER="remaining", STUB_LINE=line)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertEqual(failure, f"record remaining printed no deadline: {line}\n")
+                self.assertEqual(list(evidence.glob("kani*.argv")), [], "the lane recorded a batch under no deadline")
+                self.assertFalse((self.dir / "kani-runs.txt").exists(), "the lane ran a batch under no deadline")
 
     def test_a_kani_listing_that_writes_no_file_fails_the_lane_and_leaves_an_earlier_listing_unread(self):
         """The lane removes the crate's listing before `cargo kani list` runs, so a listing step that exits 0 without
         writing one fails the lane by name, whatever an earlier run left in the crate."""
         stale = ROOT / "crates/kestrike/kani-list.json"
+        # Registered before the write, so the planted listing leaves the working tree when the lane's setup raises too.
+        self.addCleanup(stale.unlink, missing_ok=True)
         stale.write_text(json.dumps({"standard-harnesses": {"src/lib.rs": ["stale::harness"]}}))
         step, failure = self.kani_refusal("pr", STUB_NO_LISTING="1")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("cargo kani list wrote no kani-list.json", failure)
         self.assertFalse((self.dir / "evidence" / "kani-list.json").exists(), "the lane took an earlier run's listing")
+
+    def test_a_lock_file_is_planted_only_where_no_name_stands(self):
+        """`plant_lock` creates the file where the name is free and returns the stat of what it wrote, the fields the
+        cleanup of `kani_batches` compares. Where a file stands at the name its bytes stay, and where a link to a
+        missing target stands the target stays absent; each returns None, so the cleanup removes nothing."""
+        lock, text = self.dir / "Cargo.lock", "planted\n"
+        planted, now = plant_lock(lock, text), lock.stat()
+        self.assertEqual((lock.read_text(), lock.is_symlink()), (text, False))
+        self.assertEqual((planted.st_ino, planted.st_mtime_ns, planted.st_size), (now.st_ino, now.st_mtime_ns, now.st_size))
+        lock.write_text("another writer's\n")
+        self.assertEqual((plant_lock(lock, text), lock.read_text()), (None, "another writer's\n"))
+        lock.unlink()
+        target = self.dir / "missing"
+        lock.symlink_to(target)
+        self.assertEqual((plant_lock(lock, text), target.exists(), lock.is_symlink()), (None, False, True))
 
     def kani_batches(self, profile, **env):
         """Run the Kani lane for `profile` with a stub `cargo` whose Kani run prints a complete terse run of the
@@ -3652,13 +4984,10 @@ class LaneCancellation(unittest.TestCase):
         (stub / "cargo").chmod(0o755)
         log = self.dir / "kani-runs.txt"
         log.unlink(missing_ok=True)
-        # The lane copies the workspace lock file, which a fresh clone lacks. A planted one is removed afterwards while
-        # it is still the file and the bytes this helper wrote; a lock file written in its place stays.
+        # The lane copies the workspace Cargo.lock. The helper supplies one where the checkout holds none and removes
+        # its copy only while it is still the file and the bytes this helper wrote; a lock file written in its place stays.
         lock, text = ROOT / "Cargo.lock", '[[package]]\nname = "kestrike"\nversion = "0.1.0"\n'
-        planted = None
-        if not lock.exists():
-            lock.write_text(text)
-            planted = lock.stat()
+        planted = plant_lock(lock, text)
         try:
             step = subprocess.run(["bash", "scripts/rust-lane.sh", "kani", profile], cwd=ROOT,
                                   env=dict(self.env, PATH=f"{stub}:{self.env['PATH']}", RUNNER_TEMP=str(self.dir), STUB_ROOT=str(ROOT),
@@ -3850,8 +5179,7 @@ class LaneCancellation(unittest.TestCase):
                     self.assertEqual((evidence / "exit.txt").read_text(), "143\n")
                     # On a loaded host the lane can exit while the process it killed still shows in /proc, running with
                     # KILL pending; the process has until the runner's next signal to leave.
-                    while tracked(self.marker) and time.monotonic() < stopped + SIGINT_GRACE:
-                        time.sleep(0.01)
+                    self.await_untracked(stopped + SIGINT_GRACE)
                     self.assertEqual(tracked(self.marker), [], "a process of the draining batch survived the stop")
                     self.assertFalse((evidence / "kani-1.exit").exists() or (evidence / "report.json").exists())
                 finally:
@@ -3884,17 +5212,20 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(tracked(self.marker), [], "the group's member survived the stop")
         self.assertLess(ended - sent, SIGINT_GRACE, "the stop waited for a leader already reaped")
 
-    def deadline_kills(self, command, stop_after=None):
+    def deadline_kills(self, command, stop_in_limit=False):
         """Run the lane's `deadline --drain` on `command` with every `kill` it, its cleanups and the stop handler send
-        logged with its status, optionally stopping the shell by TERM `stop_after` seconds in; returns the shell's exit
-        status, the logged signals sent to the batch's group in order as (status, signal) pairs, and those sent to a
-        single process ID."""
+        logged with its status, optionally stopping the shell by TERM once the log holds the limit's TERM to the group;
+        returns the shell's exit status, the logged signals sent to the batch's group in order as (status, signal)
+        pairs, and those sent to a single process ID."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
                          for name in ("stop_group", "drain_group", "on_signal", "deadline"))
         log = self.dir / "kills"
         log.unlink(missing_ok=True)
-        stop = "" if stop_after is None else f"(sleep {stop_after}; builtin kill -TERM $$) &\n"
+        # The stopper reads the log for the first TERM to a group, which the limit's `stop_group` sends, so the stop lands
+        # inside that stop whatever the shell and its timer took to start. It gives up after ten seconds without one.
+        stop = "" if not stop_in_limit else (f"(for _ in {{1..200}}; do grep -qFe ' -TERM -- -' {shlex.quote(str(log))} 2>/dev/null && "
+                                             "{ builtin kill -TERM $$; break; }; sleep 0.05; done) &\n")
         run = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER=\n{bodies}"
                f"kill() {{ local code=0; builtin kill \"$@\" 2>/dev/null || code=$?; echo \"$code $*\" >> {shlex.quote(str(log))}; return \"$code\"; }}\n"
                f"trap on_signal TERM INT\n{stop}code=0\ndeadline --drain {command} || code=$?\nexit \"$code\"\n")
@@ -3912,22 +5243,31 @@ class LaneCancellation(unittest.TestCase):
         """When the limit passes, `deadline --drain` stops the batch's group with one TERM and one KILL and then leaves
         it: no drain probes or signals it after its leader's reap. When the leader exits first, the drain stops what
         remains of the group and sends nothing to the group once a probe finds it empty. A stop of the lane while the
-        limit's stop runs signals no process ID the shell has already reaped, the fired timer's included."""
+        limit's stop runs stops the group a second time and signals no process ID the shell has already reaped, the
+        fired timer's included."""
         code, group, single = self.deadline_kills("1 bash -c 'sleep 60'")
         self.assertEqual((code, [signal_ for _, signal_ in group]), (124, ["-TERM", "-KILL"]), (group, single))
         member = "bash -c 'trap \"exit 0\" TERM; while :; do sleep 0.05; done'"
         code, group, single = self.deadline_kills(shlex.quote(f"{member} & sleep 0.3").join(["20 bash -c ", ""]))
+        returned = time.monotonic()
         self.assertEqual(code, 0, (group, single))
         self.assertEqual(group[:2], [(0, "-0"), (0, "-TERM")], group)
         empty = next((at for at, (status, signal_) in enumerate(group) if signal_ == "-0" and status != 0), None)
         if empty is None:
             self.fail(f"the drain never found the group empty: {group}")
         self.assertEqual(group[empty + 1:], [], "the drain signalled a group it had found empty")
-        self.assertEqual(tracked(self.marker), [], "a member of the drained group survived")
-        # The leader takes two seconds to exit on TERM, and the lane's stop arrives during that grace.
+        # `deadline` sends the timer TERM and returns without waiting for it, so the timer has until the runner's next
+        # signal to leave.
+        self.await_untracked(returned + SIGINT_GRACE)
+        self.assertEqual(tracked(self.marker), [], "a member of the drained group, or the timer, survived")
+        # The leader takes two seconds to exit on a TERM: the limit passes at one second, and its stop would see the
+        # leader exit at three. The lane's stop comes once the limit's TERM is logged, inside that stop, and stops the
+        # group again, so the group gets a second TERM before its KILL. A stop that came before the limit would send
+        # the group one TERM and find no reaped timer to signal.
         code, group, single = self.deadline_kills("1 bash -c \"trap 'sleep 2; exit 0' TERM; while :; do sleep 0.05; done\"",
-                                                  stop_after=1.5)
+                                                  stop_in_limit=True)
         self.assertEqual(code, 143, (group, single))
+        self.assertEqual([signal_ for _, signal_ in group], ["-TERM", "-TERM", "-KILL"], (group, single))
         self.assertEqual([call for status, call in single if status != 0], [], "the stop signalled a process ID already reaped")
 
     def test_a_kani_deadline_is_a_positive_base_10_count(self):
@@ -4621,8 +5961,11 @@ class EventPolicy(unittest.TestCase):
                     self.assertIn("needs: [preflight, workspace]", self.jobs[name])
                 self.assertNotIn(name, self.verify.selected_jobs("schedule"))
         triggers = HARDWARE_WORKFLOW.read_text().partition("\npermissions:")[0]
-        self.assertIn("on:\n  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n", triggers,
-                      "the hardware workflow starts from a completed agent-checks run")
+        # A key beside `types` filters the completed runs out before the gate reads one: a `branches` key withholds
+        # the run of a dispatched branch it does not name. The block under `on:` is compared whole.
+        self.assertEqual(triggers.partition("\non:\n")[2],
+                         "  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n",
+                         "the hardware workflow starts from a completed agent-checks run and from no other event")
         self.assertNotIn("pull_request", triggers)
         gate = self.jobs["gate"]
         self.assertIn("(github.event.workflow_run.event == 'schedule' ||\n      github.event.workflow_run.event == 'workflow_dispatch') &&\n"
@@ -4751,6 +6094,17 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("if-no-files-found: error", body)
         self.assertNotIn("continue-on-error", body)
 
+    def test_the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests(self):
+        """The lane tests run with no deadline of their own, so the job's `timeout-minutes` is their bound. Beside
+        the toolchain step's whole limit, its `timeout` and the kill that follows it, the job keeps ten minutes for
+        the checkout and the tests."""
+        job = self.jobs["lane-script"]
+        self.assertEqual(job.count("exec timeout "), 1, job)
+        kill_after, minutes = matched(r"exec timeout --kill-after=(\d+)s (\d+)m\n"
+                                      r' +rustup toolchain install "\$STABLE" --profile minimal\n', job).groups()
+        timeout = int(matched(r"timeout-minutes: (\d+)", job)[1])
+        self.assertGreaterEqual(timeout - int(minutes) - int(kill_after) / 60, 10)
+
     def test_early_format_uses_only_pinned_stable_and_remains_bounded(self):
         job = self.jobs["rust-format"]
         self.assertIn("timeout-minutes: 12", job)
@@ -4764,10 +6118,24 @@ class EventPolicy(unittest.TestCase):
         self.assertNotIn("rust-lane.sh toolchains", job)
         self.assertIn("persist-credentials: false", job)
 
+    def test_build_workflow_starts_on_a_main_push_a_pull_request_the_daily_schedule_and_a_dispatch(self):
+        # The jobs' conditions, the gate, the hardware workflow and the close signal read the event of an agent-checks
+        # run, never its trigger. An `edited` type under `pull_request` starts a run the gate refuses, which cancels
+        # the run in progress; a `branches` key there withholds the run of a pull request whose base it does not
+        # name; without `schedule` and `workflow_dispatch` no run starts the heavy lanes or admits the hardware lane.
+        # The block under `on:` is compared whole.
+        self.assertEqual(WORKFLOW.read_text().partition("\non:\n")[2].partition("\npermissions:")[0],
+                         '  push:\n    branches: [main]\n  pull_request:\n  schedule:\n    - cron: "17 6 * * *"\n'
+                         "  workflow_dispatch:\n")
+
     def test_closed_signal_matches_pr_group_without_running_a_job_or_gate(self):
         text = (ROOT / ".github/workflows/agent-checks-cancel-closed.yml").read_text()
         header, jobs = text.split("\njobs:\n", 1)
-        self.assertIn("on:\n  pull_request:\n    types: [closed]", header)
+        # Each run of this workflow takes the pull request's group and cancels the agent-checks run in it. A second
+        # event under `on:` would cancel on that event too, and a `branches` key would withhold the close of a pull
+        # request whose base it does not name. The block under `on:` is compared whole.
+        self.assertEqual(header.partition("\non:\n")[2].partition("\npermissions:")[0],
+                         "  pull_request:\n    types: [closed]\n")
         for trigger in ("pull_request_target:", "push:", "schedule:", "workflow_dispatch:"):
             self.assertNotIn(trigger, header)
         self.assertIn("permissions: {}", header)

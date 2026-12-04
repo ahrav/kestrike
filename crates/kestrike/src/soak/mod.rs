@@ -28,6 +28,9 @@
 //! The soak stands in for the invalidation feed: it gives a feed position only to an
 //! invalidation that returned `Ok` and advances coverage to it.
 
+mod acceptance;
+#[cfg(test)]
+mod acceptance_tests;
 mod bound;
 mod monitor;
 
@@ -43,7 +46,8 @@ mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
-pub use bound::{BoundConfig, SMOKE_BOUND, soak_bound};
+pub use acceptance::{Judged, device_acceptance, exit_status};
+pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};
 pub use receipt::open_receipt;
 pub use store::STORE_DIR;
 #[cfg(test)]
@@ -261,7 +265,7 @@ impl SoakFailure {
             Self::Metadata {
                 outcome: MetadataOutcome::FormatMismatch,
             } => Some(
-                "the volume's root slots record another metadata layout or format. Zeroing both root slots, the volume's first two metadata blocks, discards its recovery state and every object its payload holds, so zero them only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory",
+                "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory",
             ),
             Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,

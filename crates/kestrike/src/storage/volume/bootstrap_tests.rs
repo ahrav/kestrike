@@ -49,6 +49,13 @@ pub(super) fn over(store: &Media) -> (SimDisk, SimControl) {
     sim_attached(CONFIG, Rc::clone(store), facts(BUFFER))
 }
 
+/// [`over`] on a simulated disk of `capacity` bytes.
+pub(super) fn over_capacity(store: &Media, capacity: u64) -> (SimDisk, SimControl) {
+    let config = SimConfig { capacity, ..CONFIG };
+    let facts = super::super::volume_fixture::facts_for(capacity, BUFFER);
+    sim_attached(config, Rc::clone(store), facts)
+}
+
 /// An arena whose maintenance pool holds `count` buffers of `len` bytes.
 pub(super) fn arena_maintaining(count: u32, len: u32) -> BufferArena<TestPlatform> {
     let pools = [
@@ -359,8 +366,8 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
 
 /// FOREIGN-FORMAT at the cold probe: a whole root of version `0x8003` in slot A beside an invalid slot B refuses
 /// `ForeignFormat` naming slot A and that version, and the same root with its version field damaged, which leaves its
-/// crc unmatched, refuses `Unsupported`; each writes nothing, a format request refuses with the outcome, and the media
-/// is unchanged.
+/// crc unmatched, refuses `Unsupported`; each reads slot A's block and slot B's and nothing else, writes nothing, a
+/// format request refuses with the outcome, and the media is unchanged.
 #[test]
 fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported()
 {
@@ -394,6 +401,11 @@ fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_re
         let mut volume = attach(&storage, &arena, disk);
         assert_eq!(run(&mut volume, &control), refused);
         assert_eq!(volume.format(), Err(refused));
+        assert_eq!(
+            read_starts(&control),
+            [0, 4096],
+            "{refused:?}: the two root probes alone"
+        );
         assert!(writes(&control).is_empty(), "{refused:?}");
         assert!(*store.borrow() == before, "{refused:?} left the media");
     }
@@ -700,7 +712,7 @@ fn every_payload_header_carries_the_tenure_session() {
 }
 
 /// Holds every write `control` captured past the first `seen`, returning the newly held tokens with their device starts.
-fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandToken, u64)> {
+pub(super) fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandToken, u64)> {
     let all = submitted(control, Operation::Write);
     let new = all[*seen..].to_vec();
     for (token, _) in &new {

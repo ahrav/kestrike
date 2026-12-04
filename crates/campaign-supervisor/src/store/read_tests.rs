@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
 
-use super::fixture::{Case, name, observed, scripted};
+use super::fixture::{Case, bind, name, observed, scripted};
 use super::{Error, Name, Store, Unreadable};
 use crate::exit::Supervisor;
 use crate::step::{Outcome, Step};
@@ -54,8 +54,7 @@ fn symlinks_fifos_and_directories_are_refused_without_blocking() {
     let state = File::open(&case.state).expect("the state directory opens");
     sys::mkfifo(&state, c"fifo").expect("the FIFO is made");
     fs::create_dir(case.state.join("directory")).expect("the directory is made");
-    let _socket = std::os::unix::net::UnixListener::bind(case.state.join("socket"))
-        .expect("the socket is bound");
+    let _socket = bind(&case.state, "socket");
     assert!(matches!(
         store.read(store.root(), &name("socket"), 64),
         Err(Unreadable::Io(error)) if error.raw_os_error() == Some(libc::ENXIO)

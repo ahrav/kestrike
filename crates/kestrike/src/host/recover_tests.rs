@@ -2,7 +2,9 @@ use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
-use super::recover::{Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role};
+use super::recover::{
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -20,6 +22,8 @@ use crate::failover::restart::tests::{host as owner_host, shard_record, store, v
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::restart::{self as restart_seq, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach::tests::execution_bytes;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{
     b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
 };
@@ -290,26 +294,35 @@ pub(crate) fn restarted_as<'a>(
     ),
     serving: Box<dyn crate::storage::ServingClock>,
 ) -> Recovery<'a, TestPlatform, Reserving> {
-    restarted_over(identity, store.clone(), device, serving)
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    restarted_over(
+        identity,
+        (store.clone(), reached_over(store)),
+        device,
+        serving,
+        &mut attempts,
+    )
 }
 
-/// [`restarted_as`] whose store client reaches the store through `store`.
+/// [`restarted_as`] whose store client reaches the store through `store`, as an incarnation that starts at turn
+/// time zero and marks `attempts`, the volume's recovery status.
 pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     identity: Identity,
-    store: S,
+    (store, reached): (S, Reached),
     (disk, arena, clock): (
         Reserving,
         &'a BufferArena<TestPlatform>,
         &'a dyn crate::storage::ServingClock,
     ),
     serving: Box<dyn crate::storage::ServingClock>,
+    attempts: &mut RecoveryStatus,
 ) -> Recovery<'a, TestPlatform, Reserving> {
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::holding(&log, (identity.local)());
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        Role::Restart,
+        (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
             client: &mut Client::open(store, MemLog::default()).unwrap(),
@@ -319,12 +332,14 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
         },
         fencer,
         serving,
+        (attempts, 0),
     )
 }
 
 /// `recover` of `role` through a fencer over `disk`. A restart finds the restart fixture's local record; the fresh
 /// path persists the fresh fixture's, under the key of the owner's attach entry (KEY-PER-ATTACH), and lists the own
-/// attachment. A fresh role's `disk` carries [`fresh_tests::own`].
+/// attachment. A fresh role's `disk` carries [`fresh_tests::own`]. The incarnation starts at turn time zero over a
+/// recovery status of its own.
 pub(super) fn recovered<'a>(
     role: Role,
     store: &Shared,
@@ -332,10 +347,13 @@ pub(super) fn recovered<'a>(
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a dyn crate::storage::ServingClock,
 ) -> Recovery<'a, TestPlatform, Reserving> {
-    recovered_on(role, store, disk, arena, clock, Box::new(ZeroClock))
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let serving = Box::new(ZeroClock);
+    recovered_on(role, store, disk, arena, clock, serving, (&mut attempts, 0))
 }
 
-/// [`recovered`] whose tenure reads `serving` as its serving clock.
+/// [`recovered`] whose tenure reads `serving` as its serving clock, as an incarnation that starts at turn time
+/// `now_us` and marks `attempts`, the volume's recovery status.
 pub(super) fn recovered_on<'a>(
     role: Role,
     store: &Shared,
@@ -343,6 +361,7 @@ pub(super) fn recovered_on<'a>(
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a dyn crate::storage::ServingClock,
     serving: Box<dyn crate::storage::ServingClock>,
+    (attempts, now_us): (&mut RecoveryStatus, u64),
 ) -> Recovery<'a, TestPlatform, Reserving> {
     let log = fresh_tests::Log::default();
     let pair = role_pair(role, store);
@@ -354,7 +373,7 @@ pub(super) fn recovered_on<'a>(
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        role,
+        (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
@@ -364,6 +383,7 @@ pub(super) fn recovered_on<'a>(
         },
         fencer,
         serving,
+        (attempts, now_us),
     )
 }
 
@@ -422,6 +442,20 @@ fn driver(registry: &Control) -> (Reserving, SimControl) {
 /// A driver over `registry` for the fresh path's pair.
 fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, fresh_tests::own(), 1)
+}
+
+/// The selector the role read's record gives over `store`, read without consuming the store's scheduled arms. A store
+/// whose shard record is absent or fails to decode returns no record to select by, so the selector is
+/// [`Reached::unread`], and the reservation sequence's own first read then reports the store's state.
+pub(crate) fn reached_over(store: &Shared) -> Reached {
+    let stored = store
+        .0
+        .borrow()
+        .current(&Key::Shard(shard()))
+        .and_then(|current| ShardRecord::decode(&current.value).ok());
+    stored.map_or_else(Reached::unread, |record| {
+        Reached::of(&record, execution_bytes())
+    })
 }
 
 /// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the
@@ -708,8 +742,9 @@ fn the_own_register_beside_a_full_table_is_read_through_the_fencer_and_the_arm_c
 /// none of this host's. Each row ends before the bump with Report #1 as the one command and the table unchanged.
 /// Every row admitted refuses `Lineage(Full)`: the host ends `Held` at the step-1 target and the status reads the
 /// recorded-holder check with the next step hold. This host's own pair holding beside admitted rows refuses
-/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, an
-/// unrecorded holder, an own-host row under another key and a count two above the bound request the flip.
+/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, beside C's
+/// holding and beside this host's own pair holding, an unrecorded holder, an own-host row under another key and a
+/// count two above the bound request the flip.
 #[test]
 fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_admitted_rows() {
     use crate::failover::evidence::{Pair, Registrant};
@@ -724,7 +759,7 @@ fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_
         fn(&mut Vec<Registrant>),
         (Exit, Option<Class>),
     );
-    let rows: [Row; 7] = [
+    let rows: [Row; 8] = [
         (
             "every row admitted",
             n_reg - 1,
@@ -760,6 +795,17 @@ fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_
             "an unknown registrant",
             n_reg - 1,
             |rows| rows.last_mut().unwrap().pair = foreign(),
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+        (
+            "the own pair holding beside an unknown registrant",
+            n_reg - 1,
+            |rows| {
+                rows.iter_mut().for_each(|entry| entry.holder = false);
+                rows[0].pair = foreign();
+                let last = rows.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
             (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
         ),
         (
@@ -849,12 +895,12 @@ pub(super) fn traced_recovery<'a, C, R>(
 ) -> (Recovery<'a, TestPlatform, Reserving>, Vec<(bool, Key)>)
 where
     C: FnOnce() -> Connected<Reserving>,
-    R: LocalSource + LocalRecords,
+    R: HoldSource + HoldRecords,
 {
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
-        role,
+        (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
             client: &mut client,
@@ -864,6 +910,7 @@ where
         },
         fencer,
         Box::new(ZeroClock),
+        (&mut RecoveryStatus::NO_ATTEMPT.clone(), 0),
     );
     (recovery, super::wait_tests::keyed(&recorder))
 }
@@ -1122,40 +1169,46 @@ fn unwound_restart(bomb: Option<Dropped>) {
 
 /// The fresh arm's own unwind boundary: a fresh path whose clock unwinds after it submitted Register, with the
 /// Register outstanding, ends `Rerun(Unwound)` after its acknowledged bump with no refusal, and returns the fencer's
-/// table, which still owns the Register, for the proven stop.
+/// table, which still owns the Register, for the proven stop. The same holds when dropping the unwind's payload
+/// panics.
 #[test]
 fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
-    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-    let registry = shared_table(Vec::new());
-    registry.borrow_mut().budget = Some(0);
-    let (disk, control) = fresh_driver(&registry);
-    let arena = arena_with(16, 9);
-    let clock = UnwindsAfterSubmit::over(&registry, None);
-    let log = fresh_tests::Log::default();
-    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
-    let (recovery, _) = traced_recovery(
-        Role::Fresh,
-        &store,
-        fencer,
-        (
-            &mut fresh_tests::records(&log),
-            &[],
-            &mut Refusals::default(),
-        ),
-    );
-    let (exit, device, next) = ended_with_class(recovery);
-    assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
-    assert_eq!(next, None, "an unwound sequence made no refusal");
-    assert_eq!(commands(&registry), ["register"]);
-    let Release::Outstanding(table) = device else {
-        panic!("the pending Register keeps its table");
-    };
-    drop(stop(table, &control));
-    assert_eq!(
-        fresh_tests::shard_now(&store).attempts,
-        1,
-        "the bump committed"
-    );
+    for bomb in [None, Some(Dropped::default())] {
+        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        registry.borrow_mut().budget = Some(0);
+        let (disk, control) = fresh_driver(&registry);
+        let arena = arena_with(16, 9);
+        let clock = UnwindsAfterSubmit::over(&registry, bomb.clone());
+        let log = fresh_tests::Log::default();
+        let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
+        let (recovery, _) = traced_recovery(
+            Role::Fresh,
+            &store,
+            fencer,
+            (
+                &mut fresh_tests::records(&log),
+                &[],
+                &mut Refusals::default(),
+            ),
+        );
+        let (exit, device, next) = ended_with_class(recovery);
+        assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+        assert_eq!(next, None, "an unwound sequence made no refusal");
+        assert_eq!(commands(&registry), ["register"]);
+        let Release::Outstanding(table) = device else {
+            panic!("the pending Register keeps its table");
+        };
+        drop(stop(table, &control));
+        assert_eq!(
+            fresh_tests::shard_now(&store).attempts,
+            1,
+            "the bump committed"
+        );
+        if let Some(dropped) = bomb {
+            assert_eq!(*dropped.lock().unwrap(), ["bomb"]);
+        }
+    }
 }
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
@@ -1324,6 +1377,26 @@ impl LocalRecords for Unreadable {
 
     fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!("the restart releases no refusal")
+    }
+}
+
+impl HoldSource for Unreadable {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        unreachable!("the restart reads no hold behind an unreadable record")
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        unreachable!("the restart releases no hold behind an unreadable record")
+    }
+}
+
+impl HoldRecords for Unreadable {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        unreachable!("the restart writes no hold")
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        unreachable!("the restart releases no fresh hold")
     }
 }
 
@@ -1694,5 +1767,477 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
         );
         assert_eq!(exit.parks(), parks, "{check:?}");
         assert!(parks || exit == Exit::Deposed, "{check:?}");
+    }
+}
+
+fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
+    let log = fresh_tests::Log::default();
+    match fresh {
+        true => (
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
+            fresh_tests::records(&log),
+        ),
+        false => (store(shard_record(4), with_c()), restart_local(&log)),
+    }
+}
+
+fn commit_total(store: &Shared) -> usize {
+    let held = store.0.borrow();
+    held.keys().map(|key| held.commit_count(key)).sum()
+}
+
+#[test]
+fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_reserving_fencer_with_no_bump()
+ {
+    use crate::failover::records::{Execution, Reach, TenureBinding};
+    use crate::failover::takeover::tests::rewrite;
+    let bound = TenureBinding {
+        instance: instance_of(owner_host()),
+        execution: Execution::new([7; 8]),
+    };
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let key = Key::Shard(shard());
+    for fresh in [false, true] {
+        for reach in [Reach::Instance, Reach::Attached] {
+            for binding in [None, Some(bound)] {
+                let context = format!("fresh {fresh} {reach:?} bound {}", binding.is_some());
+                let (store, mut local) = owned(fresh);
+                rewrite(&store, |record| ShardRecord {
+                    spare: None,
+                    reach,
+                    binding,
+                    ..record
+                });
+                let stored = store.0.borrow().current(&key).cloned().unwrap();
+                let commits = commit_total(&store);
+                let shard_commits = store.0.borrow().commit_count(&key);
+                let (mut client, recorder) = traced_client(&store);
+                let read = role(&mut client, shard(), inputs().holder()).unwrap();
+                let (registry, pair) = match fresh {
+                    true => (shared_table(Vec::new()), fresh_tests::own()),
+                    false => (own_holds(), own()),
+                };
+                let disk = super::fencer_tests::host(&registry, pair, 1).0;
+                let fencer = fencer_of(disk, pair, &arena, &clock);
+                let recovery = recover(
+                    &HostGate::qualified(),
+                    (read, reached_over(&store)),
+                    (&inputs(), &[]),
+                    Sources {
+                        client: &mut client,
+                        local: &mut local,
+                        plane: &mut fresh_tests::plane(),
+                        refusals: &mut Refusals::default(),
+                    },
+                    fencer,
+                    Box::new(ZeroClock),
+                    (
+                        &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                        0,
+                    ),
+                );
+                let Recovery::Ended(ended) = recovery else {
+                    panic!("{context}: the recovery did not end");
+                };
+                let (role, exit, next) = match fresh {
+                    true => (
+                        Role::Fresh,
+                        Exit::Rerun(Rerun::Unactivated),
+                        RecoveryNext::Stop,
+                    ),
+                    false => (
+                        Role::Restart,
+                        Exit::Held {
+                            recovery: Target::of(&shard_now(&store)),
+                        },
+                        RecoveryNext::Hold,
+                    ),
+                };
+                assert_eq!(read, role, "{context}");
+                assert_eq!(ended.exit, exit, "{context}");
+                assert_eq!(
+                    class_of(ended.refusal),
+                    Some((RecoveryCheck::Driver, next)),
+                    "{context}"
+                );
+                assert!(matches!(ended.device, Release::Unconnected), "{context}");
+                assert_eq!(commands(&registry), Vec::<&str>::new(), "{context}");
+                let keyed = super::wait_tests::keyed(&recorder);
+                assert_eq!(
+                    keyed[..2],
+                    reads_of(inputs().holder().volume)[..],
+                    "{context}"
+                );
+                assert_eq!(
+                    store.0.borrow().commit_count(&key),
+                    shard_commits,
+                    "{context}: no bump"
+                );
+                let volume_writes = usize::from(fresh);
+                assert_eq!(commit_total(&store), commits + volume_writes, "{context}");
+                let now = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(
+                    (now.version, now.value),
+                    (stored.version, stored.value),
+                    "{context}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (store, _) = owned(false);
+    let read = role(&mut client(&store), shard(), inputs().holder());
+    assert_eq!(read, Ok(Role::Restart));
+    let registry = own_holds();
+    let restarted = recovered(Role::Restart, &store, driver(&registry).0, &arena, &clock);
+    assert!(matches!(restarted, Recovery::Tenure(_)));
+    assert_eq!(shard_now(&store).attempts, 5);
+    let (store, _) = owned(true);
+    let read = role(&mut client(&store), shard(), inputs().holder());
+    assert_eq!(read, Ok(Role::Fresh));
+    let registry = shared_table(Vec::new());
+    let started = recovered(
+        Role::Fresh,
+        &store,
+        fresh_driver(&registry).0,
+        &arena,
+        &clock,
+    );
+    assert!(!matches!(started, Recovery::Waits));
+    assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
+}
+
+#[test]
+fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_its_owner_s_fresh_or_restart_role()
+ {
+    use crate::failover::records::Reach;
+    use crate::failover::takeover::tests::rewrite;
+    let elsewhere = VolumeId::new("vol-0c").unwrap();
+    let cases = [
+        (volume_id(), VolumeState::Retired, Some(Role::Retired)),
+        (volume_id(), VolumeState::Deleted, Some(Role::Retired)),
+        (elsewhere, VolumeState::Active, Some(Role::Retired)),
+        (elsewhere, VolumeState::Retired, Some(Role::Retired)),
+        (elsewhere, VolumeState::Fresh, Some(Role::Unnamed)),
+        (elsewhere, VolumeState::Provisioning, Some(Role::Unnamed)),
+        (volume_id(), VolumeState::Active, None),
+        (volume_id(), VolumeState::Fresh, None),
+        (volume_id(), VolumeState::Provisioning, None),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for attempts in [0, 4] {
+            let owned = match attempts {
+                0 => Role::Fresh,
+                _ => Role::Restart,
+            };
+            for (active, state, by_state) in cases {
+                let expected = by_state.unwrap_or(owned);
+                let held = VolumeRecord { state, ..with_c() };
+                let named = ShardRecord {
+                    active,
+                    ..shard_record(attempts)
+                };
+                let store = store(named, held);
+                rewrite(&store, |record| ShardRecord {
+                    spare: None,
+                    standby: None,
+                    reach,
+                    ..record
+                });
+                let (read, calls) = traced_role(&store, &holder_of(owner_host()));
+                let context = format!("{reach:?} E {attempts} {active:?} {state:?}");
+                assert_eq!(read, Ok(expected), "{context}");
+                assert_eq!(calls, two_reads(), "{context}");
+                let unnamed = by_state.unwrap_or(Role::Unnamed);
+                for other in [b_host(), c_host()] {
+                    let (read, calls) = traced_role(&store, &holder_of(other));
+                    assert_eq!(read, Ok(unnamed), "{context} {other:?}");
+                    assert_eq!(calls, two_reads(), "{context} {other:?}");
+                }
+            }
+            let store = store(shard_record(attempts), with_c());
+            rewrite(&store, |record| ShardRecord {
+                spare: None,
+                standby: Some(c_host()),
+                reach,
+                ..record
+            });
+            let (read, calls) = traced_role(&store, &holder_of(c_host()));
+            assert_eq!(
+                read,
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} E {attempts}: a single-reach record that names a standby"
+            );
+            assert_eq!(calls, two_reads(), "{reach:?} E {attempts}");
+        }
+    }
+}
+
+/// The turn-clock time each marking case starts an incarnation at.
+const STARTED_US: u64 = 4_000;
+/// The time past [`STARTED_US`] at which a marking case reads the volume's recovery part.
+const AGE_US: u64 = 70;
+
+/// How a marking case's incarnation ended.
+#[derive(Debug, PartialEq)]
+enum Ending {
+    /// The target of the tenure the sequence acquired.
+    Tenure(Target),
+    Exit(Exit),
+    Waits,
+}
+
+/// One incarnation of `role` over `store`, through a fencer over `disk` that reads `clock`, and the recovery part
+/// that `status`, the volume's recovery status, reads [`AGE_US`] after the incarnation's start at [`STARTED_US`]. A
+/// table that still owns a command ends through the proven stop.
+fn marked(
+    role: Role,
+    store: &Shared,
+    (disk, control): (Reserving, SimControl),
+    clock: &dyn crate::storage::ServingClock,
+    status: &mut RecoveryStatus,
+) -> (Ending, crate::failover::report::Recovery) {
+    let arena = arena_with(16, 9);
+    let serving = Box::new(ZeroClock);
+    let marks = (&mut *status, STARTED_US);
+    let ending = match recovered_on(role, store, disk, &arena, clock, serving, marks) {
+        Recovery::Tenure(tenure) => Ending::Tenure(tenure.target()),
+        Recovery::Ended(ended) => {
+            if let Release::Outstanding(table) = ended.device {
+                drop(stop(table, &control));
+            }
+            Ending::Exit(ended.exit)
+        }
+        Recovery::Waits => Ending::Waits,
+    };
+    (ending, status.recovery(STARTED_US + AGE_US))
+}
+
+/// The recovery part of a completed attempt of `kind`, the `attempts`-th of its status, read [`AGE_US`] after its
+/// start.
+fn completed(kind: RecoveryKind, attempts: u32) -> crate::failover::report::Recovery {
+    crate::failover::report::Recovery {
+        kind: Some(kind),
+        outcome: Some(crate::failover::report::RecoveryOutcome::Completed),
+        attempts: Some(attempts),
+        age_us: Some(AGE_US),
+        ..crate::failover::report::Recovery::UNAVAILABLE
+    }
+}
+
+/// A restart that acquires its tenure leaves the volume's recovery status at one completed attempt started at the
+/// incarnation's turn time. Its kind is `restart` over a table where the own pair holds, and `lineage` where the
+/// restart preempted another host's recorded pair through its lineage arm.
+#[test]
+fn a_restart_that_acquires_its_tenure_reads_completed_and_names_the_lineage_arm_only_where_it_ran()
+{
+    let clock = Ticking::default();
+    let records = store(shard_record(4), with_c());
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let plain = driver(&own_holds());
+    let (ending, part) = marked(Role::Restart, &records, plain, &clock, &mut status);
+    assert_eq!(ending, Ending::Tenure(Target::of(&shard_record(5))));
+    assert_eq!(part, completed(RecoveryKind::Restart, 1), "the plain arm");
+
+    let records = store(shard_record(4), with_c());
+    let held_by_c = shared_table(vec![
+        registrant(own(), 1, false),
+        registrant(c_pair(), 2, true),
+    ]);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let arm = driver(&held_by_c);
+    let (ending, part) = marked(Role::Restart, &records, arm, &clock, &mut status);
+    assert_eq!(ending, Ending::Tenure(Target::of(&shard_record(5))));
+    assert_eq!(commands(&held_by_c), ["report", "lineage", "report"]);
+    assert_eq!(part, completed(RecoveryKind::Lineage, 1), "the lineage arm");
+}
+
+/// A fresh first acquisition that acquires its tenure leaves one completed attempt of kind `fresh`.
+#[test]
+fn a_fresh_acquisition_that_acquires_its_tenure_reads_kind_fresh_completed() {
+    let records = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let (disk, control) = fresh_driver(&registry);
+    let driving = super::fencer_tests::Driving::new(&control, []);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let (ending, part) = marked(
+        Role::Fresh,
+        &records,
+        (disk, control),
+        &driving,
+        &mut status,
+    );
+    let Ending::Tenure(target) = ending else {
+        panic!("the fresh path acquired no tenure: {ending:?}");
+    };
+    assert_eq!(target.attempts, 1);
+    assert_eq!(part, completed(RecoveryKind::Fresh, 1));
+}
+
+/// A refused sequence leaves its attempt refused with the refusal's class, and the status counts each incarnation
+/// that ran a sequence. A restart whose bump reply is lost reads the held restart's part. The next incarnation's
+/// restart starts a second attempt, which replaces the first as the last one. A restart whose lineage preempt never
+/// completes reads kind `lineage` with the arm's own hold, and a fresh acquisition whose Acquire a foreign holder
+/// refuses reads kind `fresh` with the flip its refusal requests.
+#[test]
+fn a_refused_sequence_reads_refused_with_its_class_and_each_incarnation_counts_one_attempt() {
+    use crate::failover::report::{Recovery as Part, RecoveryOutcome};
+    let clock = Ticking::default();
+    let records = store(shard_record(4), with_c());
+    let registry = own_holds();
+    for arm in [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Timeout { commit: true },
+    ] {
+        records.schedule(arm);
+    }
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let lost = driver(&registry);
+    let (ending, part) = marked(Role::Restart, &records, lost, &clock, &mut status);
+    let held = Exit::Held {
+        recovery: Target::of(&shard_record(4)),
+    };
+    assert_eq!(ending, Ending::Exit(held));
+    assert!(part.unknown_bump_hold(), "{part:?}");
+    assert_eq!((part.attempts, part.age_us), (Some(1), Some(AGE_US)));
+    let next = driver(&registry);
+    let (ending, part) = marked(Role::Restart, &records, next, &clock, &mut status);
+    assert_eq!(ending, Ending::Tenure(Target::of(&shard_record(6))));
+    assert_eq!(part, completed(RecoveryKind::Restart, 2));
+
+    let records = store(shard_record(4), with_c());
+    let held_by_c = shared_table(vec![
+        registrant(own(), 1, false),
+        registrant(c_pair(), 2, true),
+    ]);
+    held_by_c.borrow_mut().budget = Some(1);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let arm = driver(&held_by_c);
+    let (ending, part) = marked(Role::Restart, &records, arm, &clock, &mut status);
+    let bumped = Exit::Held {
+        recovery: Target::of(&shard_record(5)),
+    };
+    assert_eq!(ending, Ending::Exit(bumped));
+    assert_eq!(commands(&held_by_c), ["report", "lineage"]);
+    let arm_hold = Part {
+        kind: Some(RecoveryKind::Lineage),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::RecordedHolder),
+        next: Some(RecoveryNext::Hold),
+        attempts: Some(1),
+        age_us: Some(AGE_US),
+        ..Part::UNAVAILABLE
+    };
+    assert_eq!(part, arm_hold, "the lineage arm's own hold");
+
+    let records = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let foreign_holds = shared_table(vec![registrant(foreign(), 9, true)]);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let refused = fresh_driver(&foreign_holds);
+    let (ending, part) = marked(Role::Fresh, &records, refused, &clock, &mut status);
+    assert!(
+        matches!(ending, Ending::Exit(Exit::Retire(_))),
+        "{ending:?}"
+    );
+    let flip = Part {
+        kind: Some(RecoveryKind::Fresh),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Acquire),
+        next: Some(RecoveryNext::Flip),
+        attempts: Some(1),
+        age_us: Some(AGE_US),
+        ..Part::UNAVAILABLE
+    };
+    assert_eq!(part, flip, "the fresh refusal");
+}
+
+/// An attempt ends only with a refusal or with the tenure. A restart whose sequence succeeded while its fencer kept
+/// a command ends `Held` with no refusal and builds no tenure, and a restart that unwinds ends `Rerun(Unwound)`:
+/// each leaves its attempt running, so the volume keeps its recovery slot.
+#[test]
+fn an_attempt_that_neither_refused_nor_built_its_tenure_stays_running() {
+    use crate::failover::report::{Recovery as Part, RecoveryOutcome};
+    let running = Part {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Running),
+        attempts: Some(1),
+        age_us: Some(AGE_US),
+        ..Part::UNAVAILABLE
+    };
+    let records = store(shard_record(4), with_c());
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    // The device completes the restart's three commands and leaves the Report the release submits pending.
+    let registry = own_holds();
+    registry.borrow_mut().budget = Some(3);
+    super::fencer::KEEPS_COMMAND.with(|keeps| keeps.set(true));
+    let kept = driver(&registry);
+    let ticking = Ticking::default();
+    let (ending, part) = marked(Role::Restart, &records, kept, &ticking, &mut status);
+    let untaken = super::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
+    assert!(!untaken, "the release took the kept command");
+    assert_eq!(
+        commands(&registry),
+        ["report", "preempt", "report", "report"]
+    );
+    let held = Exit::Held {
+        recovery: Target::of(&shard_record(5)),
+    };
+    assert_eq!(ending, Ending::Exit(held), "the bump committed");
+    assert_eq!(part, running, "a kept command");
+    assert!(status.running() && status.holds_slot());
+
+    let records = store(shard_record(4), with_c());
+    let registry = own_holds();
+    registry.borrow_mut().budget = Some(0);
+    let unwinding = UnwindsAfterSubmit::over(&registry, None);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let unwound = driver(&registry);
+    let (ending, part) = marked(Role::Restart, &records, unwound, &unwinding, &mut status);
+    assert_eq!(ending, Ending::Exit(Exit::Rerun(Rerun::Unwound)));
+    assert_eq!(part, running, "an unwound sequence");
+}
+
+/// A role that runs no sequence starts no attempt and ends none: a standby and an unnamed host wait and a retired
+/// volume ends `Retired`, each with the volume's recovery status as the incarnation found it. The incarnation finds
+/// the status earlier incarnations of the writer's boot left: no attempt, a second restart refused at a bump whose
+/// reply is unknown, and a restart left running, as after a success whose fencer kept a command.
+#[test]
+fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
+    let records = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let clock = Ticking::default();
+    let read = Target::of(&fresh_tests::shard_record(1));
+    let mut refused = RecoveryStatus::NO_ATTEMPT;
+    for started_us in [1, 2] {
+        refused.start(RecoveryKind::Restart, started_us);
+        refused.refuse(crate::host::agent::tests::unknown_bump(read));
+    }
+    let mut running = refused;
+    running.start(RecoveryKind::Restart, 3);
+    let roles = [
+        (Role::Unnamed, Ending::Waits),
+        (
+            Role::Standby {
+                target: Target::of(&fresh_tests::shard_record(1)),
+            },
+            Ending::Waits,
+        ),
+        (Role::Retired, Ending::Exit(Exit::Retired)),
+    ];
+    for found in [RecoveryStatus::NO_ATTEMPT, refused, running] {
+        for (role, ends) in &roles {
+            let mut status = found;
+            let unused = driver(&shared_table(Vec::new()));
+            let (ending, _) = marked(*role, &records, unused, &clock, &mut status);
+            assert_eq!(&ending, ends, "{role:?} over {found:?}");
+            assert_eq!(status, found, "{role:?}");
+        }
     }
 }

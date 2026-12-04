@@ -179,15 +179,23 @@ class ReceiptRunner(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 selected; 1 completed; 0 failed", result.stdout)
 
-    def test_worker_count_is_positive_and_capped_at_four(self):
-        for workers in ("0", "-1", "5", "many"):
+    def test_worker_count_is_positive_and_capped_at_eight(self):
+        for workers in ("0", "-1", "9", "many"):
             with self.subTest(workers=workers):
                 result = self.run_script("--workers", workers)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("workers must be an integer from 1 to 4", result.stderr)
-        for available, expected in ((1, 1), (2, 2), (64, 4)):
+                self.assertEqual(result.stderr.rstrip("\n").rpartition(": error: ")[2],
+                                 "argument --workers: workers must be an integer from 1 to 8")
+        self.assertEqual([runner.worker_count(value) for value in ("1", "8")], [1, 8])
+        for available, expected in ((1, 1), (2, 2), (8, 8), (64, 8)):
             with mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(available))):
                 self.assertEqual(runner.default_workers(), expected)
+        result = self.run_script("--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"at most {runner.MAX_WORKERS} concurrent cases", " ".join(result.stdout.split()))
+        guide = " ".join((runner.ROOT / "docs/agents/ci.md").read_text().split())
+        stated = f"Receipt self-tests run at most {runner.MAX_WORKERS} cases at once"
+        self.assertEqual(guide.count(stated), 1, f"docs/agents/ci.md must say once: {stated}")
 
     def test_explicit_workers_are_also_bounded_by_cpu_affinity(self):
         self.write('''

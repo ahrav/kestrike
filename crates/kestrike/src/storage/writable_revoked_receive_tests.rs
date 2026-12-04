@@ -53,7 +53,9 @@ struct Seen {
 
 /// Reserves the fill, receives `HEAD`, invalidates the key when `revoke` is set, offers each input of `later`
 /// in order, and aborts the fill. Returns what the run showed and the bytes of the receive buffer the arena
-/// hands out next, which is the buffer the abort returned last: the one the fill staged its bytes in.
+/// hands out next, which is the buffer returned to the arena last, the one the fill staged its bytes in: the
+/// abort returns it, and in a run that submitted the record's write that write's terminal returns it before
+/// the abort.
 fn run(revoke: bool, later: &[&[u8]]) -> (Seen, Vec<u8>) {
     let storage = ready(2);
     let buffers = arena();
@@ -81,7 +83,7 @@ fn run(revoke: bool, later: &[&[u8]]) -> (Seen, Vec<u8>) {
     let after = partition(&storage).0.reserved;
     let staged = buffers
         .acquire(PoolKind::ReceiveWrite)
-        .expect("the aborted fill returned its buffer")
+        .expect("the fill's buffer is back in the arena")
         .bytes()
         .to_vec();
     let seen = Seen {
@@ -173,25 +175,48 @@ fn an_unrevoked_fill_receives_the_rest_and_submits_its_record() {
 }
 
 /// The revocation answers before the length check: an input that runs past the payload is refused `Revoked` on
-/// the revoked fill and `LengthExceeded` on the unrevoked one, and neither run copies a byte or submits a write.
+/// the revoked fill and `LengthExceeded` on the unrevoked one. Neither run takes a byte or submits a write, the
+/// device accepts none, and the buffer the fill staged `HEAD` in holds, after the refusal, the bytes it holds when
+/// the same fill is offered nothing.
 #[test]
 fn revocation_answers_before_the_length_check() {
     let long = [0xD4; REST + 1];
+    // Each run's answer, `received()`, the volume's submitted writes, the device's accepted writes, the premise
+    // that the returned buffer is the one the fill staged its head in, and whether that buffer equals the one of
+    // the same run offered nothing.
     let observed: Vec<_> = [true, false]
         .into_iter()
         .map(|revoke| {
-            let (seen, _) = run(revoke, &[&long]);
-            (seen.later, seen.received, seen.writes_submitted)
+            let (seen, staged) = run(revoke, &[&long]);
+            let (_, offered_nothing) = run(revoke, &[]);
+            (
+                seen.later,
+                seen.received,
+                seen.writes_submitted,
+                seen.device_writes,
+                staged.windows(HEAD.len()).any(|window| window == HEAD),
+                staged == offered_nothing,
+            )
         })
         .collect();
     assert_eq!(
         observed,
         [
-            (vec![Err(ReceiveError::Revoked)], HEAD.len() as u64, 0),
+            (
+                vec![Err(ReceiveError::Revoked)],
+                HEAD.len() as u64,
+                0,
+                0,
+                true,
+                true
+            ),
             (
                 vec![Err(ReceiveError::LengthExceeded)],
                 HEAD.len() as u64,
-                0
+                0,
+                0,
+                true,
+                true
             ),
         ]
     );

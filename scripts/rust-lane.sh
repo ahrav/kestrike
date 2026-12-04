@@ -6,8 +6,10 @@ set -Eeuo pipefail
 # EVIDENCE is anchored to the directory the lane started in. The judges' writer
 # refuses a path that holds a `..` step, so the leading `..` steps of a relative
 # EVIDENCE are folded here against the physical starting directory, which is
-# where the kernel takes them. Every later component stays as it is named: an
-# evidence directory that is a link stays a link, and that writer refuses it.
+# where the kernel takes them, and a run of slashes behind a step goes with it,
+# since the run parts two steps as one slash does. Every later component stays
+# as it is named: an evidence directory that is a link stays a link, and that
+# writer refuses it.
 case $EVIDENCE in
   /*) ;;
   .. | ../*)
@@ -15,7 +17,7 @@ case $EVIDENCE in
     while [[ $EVIDENCE == .. || $EVIDENCE == ../* ]]; do
       EVIDENCE_ANCHOR=${EVIDENCE_ANCHOR%/*}
       EVIDENCE=${EVIDENCE#..}
-      EVIDENCE=${EVIDENCE#/}
+      while [[ $EVIDENCE == /* ]]; do EVIDENCE=${EVIDENCE#/}; done
     done
     EVIDENCE=$EVIDENCE_ANCHOR${EVIDENCE:+/$EVIDENCE}
     : "${EVIDENCE:=/}"
@@ -31,6 +33,11 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 # The process peaks at 2.2 to 2.4 GiB on aarch64 and at 2385 MiB in the lane's run on the x86-64 build runner; the
 # bound leaves a margin of about 1.7 over both and fails the lane well below a build runner's memory.
 LIBRARY_PEAK_MIB=4096
+# The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
+# The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
+# namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
+# body. The workspace lane runs the case outside the hold in a step of its own.
+MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -65,7 +72,13 @@ drain_group() {
 
 # Background children inherit ignored SIGINT, so shutdown sends SIGTERM. The
 # exit record marks the lane interrupted, whatever a judged run wrote before.
+# The copier of a judged suite's output is no member of the suite's group and
+# reads until the last holder of the suite's pipe closes it, which a process
+# outside that group may never do, so the stop kills the copier: run.txt then
+# holds what was copied until the stop. Bash unsets COPY_PID when it reaps the
+# copier, so the kill goes to no process ID this shell has reaped.
 on_signal() {
+  local copier
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
   [ -z "$TIMER" ] || kill "$TIMER" 2>/dev/null || true
@@ -76,6 +89,11 @@ on_signal() {
     kill -KILL -- "-$CHILD" 2>/dev/null || true
   elif [ -n "$CHILD" ]; then
     stop_group "$CHILD"
+  fi
+  copier=${COPY_PID-}
+  if [ -n "$copier" ]; then
+    kill -KILL "$copier" 2>/dev/null || true
+    wait "$copier" 2>/dev/null || true
   fi
   exit 143
 }
@@ -129,7 +147,7 @@ judged() {
   local -n lines=$1
   local reason
   shift
-  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "${*:2:3} refused: $reason"
+  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
   mapfile -t lines < "$EVIDENCE/judged.txt"
   rm -f "$EVIDENCE/judged.txt"
@@ -137,6 +155,19 @@ judged() {
 
 summary() {
   printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"
+}
+
+# Each checker lane calls this ahead of its judgment, and a Quint shard ahead of its `quint.exit`, so a lane whose
+# lock changed ends before a report, a receipt or a shard's exit exists. LOCK_PATH is empty where the start kept no
+# digest.
+lock_check() {
+  local digest=
+  [ -n "$LOCK_PATH" ] || return 0
+  if [ -f "$LOCK_PATH" ] && [ ! -L "$LOCK_PATH" ]; then
+    digest=$(sha256sum 2>/dev/null < "$LOCK_PATH") || digest=
+  fi
+  [ -n "$digest" ] && [ "$digest" = "$LOCK_DIGEST" ] \
+    || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
 # pkg-config over the selected install's metadata alone.
@@ -289,11 +320,11 @@ preflight() {
   modules=$(python3 -c 'import json; print(json.dumps(sorted(json.load(open("scripts/test-inventory.json"))["loom"])))')
   echo "loom-modules=$modules" >> "${GITHUB_OUTPUT:-/dev/null}"
   summary "### Native pins" "${PINS[@]}" "$(cat "$EVIDENCE/native.txt")" "- Loom modules $modules"
-  step registry-list "${STABLE_CARGO[@]}" test -p spdk-sys --lib registry_tests -- --list
+  step registry-list "${STABLE_CARGO[@]}" test --locked -p spdk-sys --lib registry_tests -- --list
   listed=$(grep -c ': test$' "$EVIDENCE/registry-list.txt" || true)
   [ "$listed" -eq "$REGISTRY_TESTS" ] || fail "$listed registry tests listed, declared $REGISTRY_TESTS"
   step registry-run deadline 20m \
-    "${STABLE_CARGO[@]}" test -p spdk-sys --lib registry_tests --no-fail-fast
+    "${STABLE_CARGO[@]}" test --locked -p spdk-sys --lib registry_tests --no-fail-fast
   grep -Eq "^test result: ok\. $REGISTRY_TESTS passed; 0 failed; 0 ignored;" \
     "$EVIDENCE/registry-run.txt" || fail "the $REGISTRY_TESTS registry tests did not all pass"
   summary "- the $REGISTRY_TESTS device-free registry tests passed; no hardware qualification is claimed"
@@ -306,28 +337,105 @@ listings() {
     --ignored "$EVIDENCE/ignored.txt" > "$EVIDENCE/selection.json"
 }
 
+# Runs RUN, the lane's suite, under its watchdog, records its exit status and judges what it printed. The suite's
+# standard output and error are a pipe, and a copier of the lane's own, outside the suite's process group, writes
+# what arrives into run.txt. No process of the suite holds a descriptor of that file, so through the streams it
+# inherits a process of the suite adds to run.txt by printing and neither truncates the file nor writes over a line
+# that stands in it. The file opened by its name is the hold's to refuse, in a lane that has one. The pipe is this
+# shell's standard output while the suite runs, and the shell prints nothing there: run.txt holds what the suite
+# printed and no line of the lane's, and the watchdog's line goes to the lane's standard error. The copier ends
+# when the last holder of the pipe has closed it, and the lane waits for that end ahead of the judge, so run.txt
+# holds the tail of a suite its watchdog stopped. The copier holds one end of a second pipe on its descriptor 3
+# until it ends, and the lane reads the other: a process that outlives the suite with the suite's pipe open holds
+# the lane 30 seconds, after which the lane kills the copier, says so on standard error and judges what the suite
+# had printed by then. A copier that ended at anything but the pipe's end, on a signal or a failed write, fails the
+# lane: run.txt may lack lines the suite printed.
 judge() {
-  local watchdog=$1 code
+  local watchdog=$1 code copier out ended waited
   shift
-  code=0
-  deadline "$watchdog" "${RUN[@]}" > "$EVIDENCE/run.txt" 2>&1 || code=$?
+  code=0 waited=0
+  coproc COPY { exec cat 3>&1 > "$EVIDENCE/run.txt"; }
+  copier=$COPY_PID
+  exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
+  deadline "$watchdog" bash -c 'exec "$@" 2>&1' bash "${RUN[@]}" >&"$out" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  exec {out}>&-
+  read -r -t 30 -u "$ended" || waited=$?
+  exec {ended}<&-
+  if [ "$waited" -gt 128 ]; then
+    echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
+    kill -KILL "$copier" 2>/dev/null || true
+    wait "$copier" 2>/dev/null || true
+  else
+    wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
+  fi
   python3 scripts/select-tests.py run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
 }
 
-# The variable that names Cargo's target runner for the pinned stable's host target.
+# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target. A caller runs it
+# as a plain command: in a command substitution its `fail` would end the subshell alone, and the caller's ERR trap
+# would write its own line over the reason.
 runner_variable() {
   local host
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
   host=${host^^}
-  printf 'CARGO_TARGET_%s_RUNNER\n' "${host//-/_}"
+  RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
+}
+
+# Sets HELD to the variable that has the peak runner start each test binary in a Landlock domain where no file under
+# EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
+# such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
+# starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
+# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
+# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
+# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
+# makes that directory first, private as `prepare_state_dir` makes a parent. Where the kernel refuses, or the probe
+# has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test binaries run as the
+# lane's own processes do, EVIDENCE theirs to write.
+suite_hold() {
+  HELD=()
+  if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
+    HELD=(PEAK_RSS_HOLD="$EVIDENCE")
+    [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
+    summary "- each test binary of the suite starts in a Landlock domain where it opens no file under $EVIDENCE"\
+" to change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane"\
+" copies into run.txt, so it holds no descriptor of that file. It writes the files outside $EVIDENCE that its user"\
+" may write, this lane's scripts among them"
+  fi
+}
+
+# Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
+# checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
+# passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
+# workspace receipt requires unheld.txt of every completed lane, and `scripts/verify-receipts.py credit` reads the
+# case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
+# command builds nothing: the lane's `build` step built the workspace's test binaries, and each but the library's
+# selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
+# The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
+# suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
+# unheld.txt stands under the hold from the suite's start. The listings stand by then: list.txt, ignored.txt and
+# selection.json, of which the credit reads the first two. The lane takes their digests ahead of the command and
+# fails where one differs behind it, so the run leaves the listings as the listing judge read them.
+unheld_case() {
+  local listed
+  listed=$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json) \
+    || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+  step unheld deadline 60s "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "$MOUNT_CASE"
+  [ "$listed" = "$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json 2>&1)" ] \
+    || fail "the run of $MOUNT_CASE outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
+  grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
+    || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
+  summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
 }
 
 # Fails the lane when the library's test process, `kestrike-<hash>`, peaked above LIBRARY_PEAK_MIB of resident
-# memory, with a message that names the figure, and adds the figure to the summary.
+# memory, with a message that names the figure, and adds the figure to the summary. The workspace receipt binds
+# peak-rss.txt, and credit makes the same check of the bytes it binds, as `peak_gap` of scripts/verify-receipts.py
+# does under the pattern and the bound it reads here, in the line below and in `LIBRARY_PEAK_MIB`.
 peak_bound() {
   local verdict
   verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" 'kestrike-[0-9a-f]+' "$LIBRARY_PEAK_MIB") \
@@ -341,15 +449,34 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 25m "${STABLE_CARGO[@]}" check --workspace
-  step clippy deadline 25m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
-  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --workspace)
+  step check deadline 9m "${STABLE_CARGO[@]}" check --locked --workspace
+  step clippy deadline 15m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets -- -D warnings
+  # `check` and `clippy` link no test binary, so `build` is the lane's first command that compiles and links
+  # the test binaries, all of them where the target directory holds none. Its deadline is a build's. The
+  # listings behind it name the same selection, so Cargo finds every test binary built and compiles no crate.
+  # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
+  # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
+  # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
+  # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. The listing's
+  # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an m8g.2xlarge aarch64
+  # host (Neoverse V2, 8 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty
+  # target directory, `check` took 30 s, `clippy` 154 s, the build 1411 s and each listing 5 s; at eight jobs
+  # the build took 493 s. The build's deadline holds twice the build at two jobs and the deadlines of `check`
+  # and `clippy` above five times theirs. The lane's deadlines, the 60 s of the unheld case's step and the 30 s
+  # of the probe of the suite's hold among them, sum to 159.5 of the 165 minutes the workflow gives the lane's
+  # step.
+  step build deadline 50m "${STABLE_CARGO[@]}" test --locked --workspace --no-run
+  LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
+  unheld_case
+  suite_hold
   # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
-  # in peak-rss.txt.
-  RUNNER=$(runner_variable)
-  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"
-    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
+  # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
+  # whitespace and then resolves a program path that holds a slash against its working directory, so the
+  # checkout's own path is no part of the value and may hold whitespace.
+  runner_variable
+  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"
+    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
   # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
@@ -357,10 +484,16 @@ workspace() {
   step census deadline 5m python3 scripts/test-classify-atomics.py
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
-  # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. A run that
-  # selects no case exits 0, so the lane also requires the case's passing line.
+  # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
+  # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's
+  # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`. From
+  # an empty directory at two Cargo jobs on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step took
+  # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
+  # holds twice that, as the build's holds twice the build. A run that selects no case exits 0, so the lane
+  # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
+  # same whole line there, as `contract_passed` of scripts/verify-receipts.py reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
-    CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test -p kestrike --test sim_worker \
+    CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
@@ -391,9 +524,9 @@ print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "li
   # libtest prints a case's start line only on one test thread, and credit
   # gives a libtest lane's case the lines between its start line and outcome.
   [ "${spec[3]}" != libtest ] || threads=(--test-threads=1)
-  LIST=(deadline 15m "${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}")
+  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p "$crate" "${selector[@]}")
   listings --cfg qualified --module "$lane"
-  RUN=("${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}" -- ${ignored:+"$ignored"} --nocapture "${threads[@]}" --exact "${ids[@]}")
+  RUN=("${STABLE_CARGO[@]}" test --locked -p "$crate" "${selector[@]}" -- ${ignored:+"$ignored"} --nocapture "${threads[@]}" --exact "${ids[@]}")
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only %s\n' "${RUN[*]}" \
     > "$EVIDENCE/replay.txt"
   judge 30m --cfg qualified --module "$lane"
@@ -427,15 +560,15 @@ loom() {
   unset "${!LOOM_@}"
   env | { grep '^LOOM_' || true; } > "$EVIDENCE/loom-env.txt"
   [ ! -s "$EVIDENCE/loom-env.txt" ] || fail "LOOM_* variables survived clearing"
-  version=$("${STABLE_CARGO[@]}" tree -p kestrike -i loom --target all --depth 0 \
+  version=$("${STABLE_CARGO[@]}" tree --locked -p kestrike -i loom --target all --depth 0 \
     --prefix none | awk '{print $2; exit}')
   [ "$version" = "v$LOOM" ] || fail "loom $version, pinned $LOOM"
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- loom $version" > "$EVIDENCE/pins.txt"
   export RUSTFLAGS="--cfg loom"
   unset CARGO_ENCODED_RUSTFLAGS
-  LIST=(deadline 15m "${STABLE_CARGO[@]}" test -p kestrike --lib --release "$module")
+  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --release "$module")
   listings --cfg loom --module "$module"
-  RUN=("${STABLE_CARGO[@]}" test -p kestrike --lib --release "$module" --no-fail-fast)
+  RUN=("${STABLE_CARGO[@]}" test --locked -p kestrike --lib --release "$module" --no-fail-fast)
   judge 60m --cfg loom --module "$module"
 }
 
@@ -491,9 +624,9 @@ asan() {
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  LIST=(deadline "${ASAN_BUILD_MINUTES}m" cargo "+$NIGHTLY" test -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike --lib)
+  LIST=(deadline "${ASAN_BUILD_MINUTES}m" cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike --lib)
   listings --cfg asan
-  RUN=(cargo "+$NIGHTLY" test -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike --lib --no-fail-fast)
+  RUN=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike --lib --no-fail-fast)
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
     "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
@@ -557,7 +690,7 @@ tsan() {
   local control_options="halt_on_error=1 allocator_may_return_null=1 log_path=$control_reports/report"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; TSAN_OPTIONS=$TSAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
-  local build=(cargo "+$NIGHTLY" test -Zbuild-std --target "$TSAN_TARGET" -p kestrike --lib)
+  local build=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike --lib)
   local run=("${build[@]}" -- "${TSAN_FILTERS[@]}" --skip "$TSAN_CONTROL")
   { printf '%q ' env -u CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
       CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false \
@@ -643,7 +776,7 @@ litmus() {
   for entry in "${LITMUS_TESTS[@]}"; do
     ids+=("${entry%% *}")
   done
-  local build=("${STABLE_CARGO[@]}" test -p kestrike --lib)
+  local build=("${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
   local run=("${build[@]}" -- --ignored --nocapture --test-threads=1 --exact "${ids[@]}")
   {
     printf 'env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS'
@@ -746,9 +879,9 @@ qemu() {
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" \
     "- guest inputs $KESTRIKE_GUEST_INPUTS; accel $GUEST_ACCEL; memory $GUEST_MEMORY_MIB MiB; cpus $GUEST_CPUS; backing $GUEST_BACKING_MIB MiB" \
     > "$EVIDENCE/pins.txt"
-  LIST=(deadline 15m "${STABLE_CARGO[@]}" test -p kestrike --lib)
+  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
   listings --cfg qemu
-  step build deadline 15m "${STABLE_CARGO[@]}" test -p kestrike --lib --no-run --message-format=json-render-diagnostics
+  step build deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json-render-diagnostics
   executable=$(python3 -c '
 import json, sys
 messages = [json.loads(line) for line in open(sys.argv[1]) if line.startswith("{")]
@@ -845,7 +978,7 @@ miri() {
   local ids
   interpreter "$CORPUS_FLAGS"
   mapfile -t ids < <(declared miri tests)
-  RUN=(cargo "+$NIGHTLY" miri test -p kestrike --lib -- --exact "${ids[@]}" --test-threads=1)
+  RUN=(cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "${ids[@]}" --test-threads=1)
   # The run interprets the selected IDs in one process from one seed, so only the
   # whole command replays its schedule; a per-ID command replays a failure
   # that reproduces in isolation. The empty CARGO_ENCODED_RUSTFLAGS outranks
@@ -854,11 +987,11 @@ miri() {
   {
     printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" %s\n' "$MIRIFLAGS" "${RUN[*]}"
     for id in "${ids[@]}"; do
-      printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" cargo +%s miri test -p kestrike --lib -- --exact %s --test-threads=1\n' \
+      printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" cargo +%s miri test --locked -p kestrike --lib -- --exact %s --test-threads=1\n' \
         "$MIRIFLAGS" "$NIGHTLY" "$id"
     done
   } > "$EVIDENCE/replay.txt"
-  LIST=(deadline 10m cargo "+$NIGHTLY" miri test -p kestrike --lib)
+  LIST=(deadline 10m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib)
   listings --cfg miri
   judge 20m --cfg miri
   miri_controls
@@ -879,9 +1012,9 @@ miri_controls() {
     [ -n "$id" ] || continue
     n=$((n + 1))
     code=0
-    deadline 3m cargo "+$NIGHTLY" miri test -p kestrike --lib -- --exact "$id" --test-threads=1 \
+    deadline 3m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "$id" --test-threads=1 \
       > "$EVIDENCE/control-$n.txt" 2>&1 || code=$?
-    printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" cargo +%s miri test -p kestrike --lib -- --exact %s --test-threads=1\n' \
+    printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" cargo +%s miri test --locked -p kestrike --lib -- --exact %s --test-threads=1\n' \
       "$MIRIFLAGS" "$NIGHTLY" "$id" >> "$EVIDENCE/replay.txt"
     found=absent
     ! grep -qF -- "$diagnostic" "$EVIDENCE/control-$n.txt" || found=found
@@ -903,10 +1036,10 @@ miri_sweep() {
   flags="-Zmiri-many-seeds=0..$seeds $PROVENANCE_FLAG -Zthreads=1"
   interpreter "$flags"
   mapfile -t ids < <(declared miri_sweep tests)
-  RUN=(cargo "+$NIGHTLY" miri test -p kestrike --lib -- --exact "${ids[@]}" --test-threads=1)
+  RUN=(cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "${ids[@]}" --test-threads=1)
   printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" %s\n' "$flags" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   # A listing interprets no test, so one seed lists what every seed would.
-  LIST=(deadline 10m cargo "+$NIGHTLY" miri test -p kestrike --lib)
+  LIST=(deadline 10m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib)
   MIRIFLAGS=$CORPUS_FLAGS
   listings --cfg miri-sweep
   MIRIFLAGS=$flags
@@ -955,6 +1088,7 @@ rc11() {
     printf '%s\n' "$code" > "$EVIDENCE/herd-$name.exit"
   done
   cd "$root"
+  lock_check
   code=0
   python3 scripts/judge-rc11.py judge --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1105,6 +1239,10 @@ kani() {
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
     judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    # The judge prints the whole seconds the total leaves and the seconds since `begin`, with three decimals. The
+    # first is the batch's limit and the second its recorded start, so any other answer fails the lane here,
+    # before a batch's argv is written.
+    [[ "${left[0]:-}" =~ ^[0-9]+\ [0-9]+\.[0-9]+$ ]] || fail "record remaining printed no deadline: ${left[0]:-}"
     read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
       python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
@@ -1128,8 +1266,7 @@ kani() {
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
-  # The workspace lock file is ignored, so the build resolves the dependency
-  # graph it proves against; the receipt binds that resolution.
+  lock_check
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
   python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
@@ -1248,6 +1385,7 @@ genmc() {
       > "$EVIDENCE/genmc-$case.intrinsics" || true
   done
   [ "$#" -eq 0 ] || return 0
+  lock_check
   code=0
   python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1292,7 +1430,7 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   printf '%s\n' "$code" > "$EVIDENCE/verus.exit"
   cat verification/verus/target/verus/kestrike_verus.d > "$EVIDENCE/verus.d" 2>/dev/null || true
   target_dir
-  step check deadline 15m "${STABLE_CARGO[@]}" check -p kestrike --lib --message-format=json-render-diagnostics
+  step check deadline 15m "${STABLE_CARGO[@]}" check --locked -p kestrike --lib --message-format=json-render-diagnostics
   # The check's artifact message identifies its library dep-info even when the check reuses existing output and the
   # shared target directory holds other kestrike units.
   library=$(python3 -c 'import json, sys
@@ -1312,7 +1450,8 @@ if len(found) != 1:
 path = Path(found[0])
 print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/check.txt")
   cat "$library" > "$EVIDENCE/cargo.d"
-  step tree "${STABLE_CARGO[@]}" tree -p kestrike -e normal,build --prefix none --target all
+  step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
+  lock_check
   python3 scripts/judge-verus.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1380,6 +1519,7 @@ tlc() {
   deadline "$((105 * 60 - SECONDS))s" "${argv[@]}" > "$EVIDENCE/tlc.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
+  lock_check
   python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1468,6 +1608,7 @@ quint() {
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   if [ -n "$shard" ]; then
@@ -1525,7 +1666,7 @@ campaign_fuzz() {
   rm -rf "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
-  deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" cargo "+$NIGHTLY" test --release -p kestrike \
+  deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" cargo "+$NIGHTLY" test --locked --release -p kestrike \
     --test sim_worker --no-run --target x86_64-unknown-linux-gnu --message-format=json \
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1662,7 +1803,7 @@ barriers() {
   target_dir barriers
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   code=0
-  deadline 40m "${STABLE_CARGO[@]}" test -p kestrike --lib --no-run --message-format=json \
+  deadline 40m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
   exe=$(python3 scripts/scan-barriers.py select --cargo-json "$EVIDENCE/build.json") \
@@ -1678,6 +1819,7 @@ barriers() {
   python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
+  lock_check
   code=0
   python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
@@ -1728,7 +1870,7 @@ tag_compare() {
   target_dir tag-compare
   printf '%s\n' "${PINS[@]}" "- objdump ${version//$'\n'/ }" > "$EVIDENCE/pins.txt"
   code=0
-  deadline 50m "${STABLE_CARGO[@]}" test --release -p kestrike --lib --no-run --message-format=json \
+  deadline 50m "${STABLE_CARGO[@]}" test --locked --release -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
   exe=$(python3 scripts/scan-tag-compare.py select --cargo-json "$EVIDENCE/build.json") \
@@ -1744,6 +1886,7 @@ tag_compare() {
   python3 scripts/scan-tag-compare.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
+  lock_check
   code=0
   python3 scripts/scan-tag-compare.py scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
@@ -1793,7 +1936,17 @@ hardware() {
 # hardware manifest before the build starts. FIS_STEP_SECONDS is the workflow step's `timeout` budget
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
-# effect timeout, leaving the build about eight minutes before the campaign is refused.
+# effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
+# the seconds of the build timer, which runs from the start of the kestrike library's test build
+# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# tool's second start for the campaign run outside the timer, so their time stays inside the
+# budget. The builds' deadline is FIS_STEP_SECONDS less those
+# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
+# of that deadline. The
+# tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
+# processors; each run started with an empty build directory. These timings apply only to the
+# tool build on that host.
 # FIS_KILL_GRACE_SECONDS is the step's `--kill-after`, the time the controller's
 # cleanup has after the step's signal; the controller admits only contracts
 # whose cleanup fits it.
@@ -1834,8 +1987,13 @@ if row not in platforms:
   # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
   # step to its timeout.
   deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
-    "${STABLE_CARGO[@]}" test -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
+    "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
+  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
+  deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \
+    || fail "the fis-controller tool did not build before the campaign; see fis-build.txt"
   # The step allows FIS_STEP_SECONDS; the campaign receives what the build left, less two minutes for the
   # summary, and refuses a profile set that no longer fits before it starts any episode. As in the hardware
   # lane, the job's whole evidence tree is the artifacts directory each case accepts untracked files under:
@@ -1845,11 +2003,12 @@ if row not in platforms:
   [ "$budget" -ge "$FIS_LEAST_BUDGET_SECONDS" ] \
     || fail "the build left the campaign $budget s of the step's $FIS_STEP_SECONDS s, under the least profile's $FIS_LEAST_BUDGET_SECONDS s"
   trap 'summary "### FIS: interrupted" "$(cat "$EVIDENCE/fis.txt")"; on_signal' TERM INT
-  python3 scripts/fis-controller.py campaign --operator "$KESTRIKE_FIS_OPERATOR" \
+  bash scripts/tool.sh fis-controller campaign --operator "$KESTRIKE_FIS_OPERATOR" \
     --budget-seconds "$budget" --kill-grace-seconds "$FIS_KILL_GRACE_SECONDS" \
     --artifacts "$EVIDENCE" --observer "$EVIDENCE/fis/observer" > "$EVIDENCE/fis.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### FIS: qualification episodes" "$(cat "$EVIDENCE/fis.txt")"
+  [ "$code" -ne 127 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
   [ "$code" -eq 0 ] || fail "a FIS episode was not credited; see fis.txt"
 }
 
@@ -2366,6 +2525,18 @@ if report["reason"]:
 EOF
 }
 
+# The check behind the dispatch rereads the starting directory's Cargo.lock by LOCK_PATH, so it finds the file
+# even where the lane changed directory. The `.` behind `pwd -P` keeps a directory name's trailing newlines,
+# which command substitution strips.
+LOCK_PATH=
+LOCK_DIGEST=
+if [ -f Cargo.lock ] && [ ! -L Cargo.lock ]; then
+  LOCK_PATH=$(pwd -P && printf .)
+  LOCK_PATH=${LOCK_PATH%$'\n.'}/Cargo.lock
+  LOCK_DIGEST=$(sha256sum < "$LOCK_PATH") && [ -n "$LOCK_DIGEST" ] \
+    || fail "sha256sum cannot read Cargo.lock at the lane's start"
+fi
+
 case "${1:-}" in
   toolchains) step toolchains toolchains ;;
   preflight) preflight ;;
@@ -2409,3 +2580,5 @@ case "${1:-}" in
     echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [SHARD]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
+
+lock_check

@@ -8,11 +8,13 @@ use super::super::halt::Halt;
 use super::{Runner, Runs};
 use crate::genmc::case::tests::{POSITIVE, POSITIVE_GRAPH, declaration, root as top};
 use crate::json::{self, Text, Value};
-use crate::orderings::check::GENMC;
+use crate::orderings::check::{GENMC, Models};
 use crate::orderings::sources::kernel_texts;
+use crate::orderings::sources::tests::{LIB, SPLICE};
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
+use crate::process::tests::{Held, open_record, pid_of, released, waitable};
 
 thread_local! {
     static DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -103,6 +105,7 @@ fn standing<'l>(
         declared,
         kernels,
         models: std::cell::RefCell::new(BTreeMap::new()),
+        first: BTreeMap::new(),
     }
 }
 
@@ -266,15 +269,27 @@ fn spelled(
     Ok((Some(0), 1.0))
 }
 
-/// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
-/// of the first case with roots: a case whose graph option or manifest names its directory through a link
-/// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
-/// keep theirs, as every case does where no case is linked. A graph directory under `//` is another
-/// directory than the same one under `/`. Two later cases under other roots, the same or each its own,
-/// both get no verdict. A first case with no exit code gives the roots too, and a case the lane left no
-/// output for gives none and keeps its own reason, first or between two cases with roots. A later call
-/// of `genmc` holds no roots of an earlier one, and a case of an earlier lane call is held to its own
-/// call's roots alone.
+/// The cases of one lane call's evidence directory are held to the roots of the first case with roots: a
+/// case whose roots differ from them gets no verdict and no executions, also where it has no exit code,
+/// and the cases before and behind it keep theirs, as every case does where all are spelled alike. In
+/// each row but one the first case is spelled plainly and a later one names its graph directory or its
+/// checkout through a link; where the lane left no output for the first case, the linked case behind it
+/// gives the roots and the plain one is refused. A graph directory written under `//` gives other roots
+/// than the same one under `/`. Two later cases under other roots, the same or each its own, both get
+/// no verdict. A first case with no exit code gives the roots too, and a case the lane left no output
+/// for gives none and keeps its own reason, first or between two cases with roots.
+///
+/// The runner holds a directory's first roots for each later call of `genmc`: in every row a later call
+/// that names the middle case alone, and one that names the last two cases, give each case the result
+/// the first call gave it, so a call that starts with a refused case refuses it again. A case of an
+/// earlier lane call is held to its own call's roots alone, and the first case of a lane call that
+/// starts in a later call of `genmc` gives that call's directory its roots, a linked case included,
+/// which each later call then holds the directory's cases to.
+///
+/// A later call of `genmc` still refuses a case that an earlier call refused for its roots, even after
+/// its recorded command names the first roots. For a case an earlier call judged, a recorded graph
+/// option changed to a path through a link makes the next call refuse the case, and restoring the plain
+/// path lets the next call judge it again.
 ///
 /// The roots' refusal comes ahead of a case's judgment: a linked case whose intrinsics file is no UTF-8,
 /// or whose output counts its executions past the digit limit, gets the roots' refusal between two
@@ -349,13 +364,20 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             .map(|(case, wanted)| wanted(case))
             .collect();
         assert_eq!(got, wanted, "{label}");
+        for later in [&three[1..2], &three[1..]] {
+            let again =
+                judged(&mut runner, &mut runs, later, PLAIN).expect("the cases are judged again");
+            let got: Vec<_> = again.iter().map(fields).collect();
+            let count = later.len();
+            assert_eq!(got, wanted[1..=count], "{label}: a later call of {count}");
+        }
     };
     let middle = Some("credit-seq-empty");
     let linked: &[&str] = &["credit-seq-empty"];
     let last: &[&str] = &["terminal-own"];
     let both: &[&str] = &["credit-seq-empty", "terminal-own"];
     #[rustfmt::skip]
-    let rows: [(&str, Spelling, [Wanted; 3]); 11] = [
+    let rows: [(&str, Spelling, [Wanted; 3]); 12] = [
         ("weaken-roots-plain", PLAIN, [survived, survived, survived]),
         ("weaken-roots-graph", Spelling { graph: linked, ..PLAIN }, [survived, moved, survived]),
         ("weaken-roots-checkout", Spelling { checkout: linked, ..PLAIN }, [survived, moved, survived]),
@@ -365,6 +387,8 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
         ("weaken-roots-unexited", Spelling { unexited: middle, ..PLAIN }, [survived, unexited, survived]),
         ("weaken-roots-unexited-graph", Spelling { graph: linked, unexited: middle, ..PLAIN }, [survived, moved, survived]),
         ("weaken-roots-first-unexited", Spelling { graph: linked, unexited: Some("join-production"), ..PLAIN },
+         [unexited, moved, survived]),
+        ("weaken-roots-first-unexited-checkout", Spelling { checkout: linked, unexited: Some("join-production"), ..PLAIN },
          [unexited, moved, survived]),
         ("weaken-roots-first-absent", Spelling { graph: linked, absent: Some("join-production"), ..PLAIN },
          [absent, survived, moved]),
@@ -385,7 +409,7 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = again.iter().map(fields).collect();
     assert_eq!(
         got,
-        vec![survived(""), moved("terminal-own")],
+        vec![moved("credit-seq-empty"), survived("")],
         "a later call"
     );
     let later = ["join-production", "credit-seq-pool1", "credit-seq-empty"];
@@ -393,6 +417,73 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = other.iter().map(fields).collect();
     #[rustfmt::skip]
     assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
+    let unjudged = [
+        "credit-fenced-empty",
+        "credit-seq-empty",
+        "credit-fenced-pool1",
+        "join-production",
+    ];
+    let fenced = Spelling {
+        graph: &["credit-fenced-empty"],
+        ..PLAIN
+    };
+    let fresh =
+        judged(&mut runner, &mut runs, &unjudged, fenced).expect("the third lane is judged");
+    let got: Vec<_> = fresh.iter().map(fields).collect();
+    let wanted = vec![
+        survived(""),
+        moved("credit-seq-empty"),
+        moved("credit-fenced-pool1"),
+        survived(""),
+    ];
+    assert_eq!(got, wanted, "a lane call no call has judged");
+    let held = ["credit-fenced-pool1", "credit-fenced-empty"];
+    let held = judged(&mut runner, &mut runs, &held, PLAIN).expect("the cases are judged");
+    let got: Vec<_> = held.iter().map(fields).collect();
+    assert_eq!(
+        got,
+        vec![moved("credit-fenced-pool1"), survived("")],
+        "the later call's roots, held"
+    );
+    let rewrite = |runs: &Runs, case: &'static str, linked: bool| {
+        let evidence = runs[&("genmc", Text::from(case))].evidence.clone();
+        let graph = if linked {
+            evidence.join("here")
+        } else {
+            evidence.clone()
+        };
+        Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+            .of(case)
+            .write_under(&evidence, &declaration(), &graph, &top());
+    };
+    let refused = Scratch::new("weaken-roots-rewritten-refused");
+    let mut runner = standing(&refused, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let wanted = [survived(""), moved("credit-seq-empty"), survived("")];
+    let first = judged(&mut runner, &mut runs, &three, graph).expect("the lane is judged");
+    assert_eq!(first.iter().map(fields).collect::<Vec<_>>(), wanted);
+    rewrite(&runs, "credit-seq-empty", false);
+    let again = judged(&mut runner, &mut runs, &three, PLAIN).expect("the cases are judged");
+    let got: Vec<_> = again.iter().map(fields).collect();
+    assert_eq!(got, wanted, "a refused case's command written again");
+    let rewritten = Scratch::new("weaken-roots-rewritten");
+    let mut runner = standing(&rewritten, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let all = [survived(""), survived(""), survived("")];
+    let first = judged(&mut runner, &mut runs, &three, PLAIN).expect("the lane is judged");
+    assert_eq!(first.iter().map(fields).collect::<Vec<_>>(), all);
+    for (linked, wanted) in [
+        (true, [moved("join-production"), survived(""), survived("")]),
+        (false, all.clone()),
+    ] {
+        rewrite(&runs, "join-production", linked);
+        let again = judged(&mut runner, &mut runs, &three, PLAIN).expect("the cases are judged");
+        let got: Vec<_> = again.iter().map(fields).collect();
+        assert_eq!(
+            got, wanted,
+            "an admitted case's command written again, linked: {linked}"
+        );
+    }
     #[rustfmt::skip]
     let failing: [(&str, Spelling, [Wanted; 3]); 2] = [
         ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }, [survived, moved, survived]),
@@ -427,7 +518,10 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             ..PLAIN
         },
     );
-    assert!(overflowed.contains("digits"), "{overflowed}");
+    assert_eq!(
+        overflowed,
+        "a string of 5000 digits passes the limit of 4300 for integer conversion"
+    );
 }
 
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());
@@ -524,6 +618,7 @@ fn modeled<'l>(scratch: &Scratch, launch: &'l Launch<'l>, model: &str) -> Runner
     let copy = scratch.0.join("copy");
     std::fs::create_dir_all(copy.join("crates/kestrike/src")).expect("made");
     std::fs::write(copy.join(MODEL), model).expect("written");
+    std::fs::write(copy.join(LIB), SPLICE).expect("written");
     runner.copy = copy;
     runner
 }
@@ -637,7 +732,7 @@ fn a_loom_failure_with_a_lone_surrogate_matches_no_literal() {
     let scratch = Scratch::new("weaken-surrogate");
     let interrupt = Interrupt::new();
     let launch = Launch::new(&interrupt);
-    let model = "mod m {\n    fn t() {\n        assert!(held(), \"\\ud800\");\n    }\n}\n";
+    let model = "mod m {\n    fn t() {\n        assert!(held(), r\"\\ud800\");\n    }\n}\n";
     let mut runner = modeled(&scratch, &launch, model);
     let output = failed_at("m::t", 3, "\\ud800");
     let (result, reason) = judged(&mut runner, "m::t", r#""\ud800""#, &output);
@@ -648,6 +743,33 @@ fn a_loom_failure_with_a_lone_surrogate_matches_no_literal() {
     );
     let (result, _) = judged(&mut runner, "m::t", r#""\\ud800""#, &output);
     assert_eq!(result, "\"killed\"");
+}
+
+#[test]
+fn a_model_source_that_is_no_rust_stops_the_run() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let output = failed_at("m::t", 3, "m");
+    for (space, stopped) in [('\u{a0}', true), (' ', false)] {
+        let scratch = Scratch::new("weaken-no-rust");
+        let model =
+            format!("mod m {{\n    fn t() {{\n        assert!(held(),{space}\"m\");\n    }}\n}}\n");
+        let mut runner = modeled(&scratch, &launch, &model);
+        let judged = entry_judged(&mut runner, &Text::from("m::t"), r#""m""#, &output);
+        match judged {
+            Err(Halt::Stop { code: 2, reason }) if stopped => assert_eq!(
+                reason.to_string(),
+                format!(
+                    "{MODEL}:3: {}",
+                    crate::rust_tokens::read(&model)
+                        .expect_err("U+00A0 is no white space")
+                        .reason()
+                )
+            ),
+            Ok((result, _)) if !stopped => assert_eq!(result, "\"killed\""),
+            other => panic!("{space:?}: {other:?}"),
+        }
+    }
 }
 
 /// A test the run looked up before any plant keeps the model text of that lookup, so its site is the
@@ -698,14 +820,24 @@ fn a_model_looked_up_before_the_plant_keeps_its_line_and_a_later_one_reads_the_p
     );
 }
 
-/// The run looks up the model of each test of every `kill` and `unrun` loom entry of the catalog, the
-/// rows the run does not select included, and of no test that only a `survives` entry names.
+/// `held` is the model sources of a check that held each of `tests` to the file `name` with the text
+/// `text`.
+fn held(tests: &[&Text], name: &str, text: &str) -> Models {
+    tests
+        .iter()
+        .map(|test| ((*test).clone(), (name.to_owned(), text.to_owned())))
+        .collect()
+}
+
+/// The run remembers the model of each test of every `kill` and `unrun` loom entry of the catalog, the
+/// rows the run does not select included, as the check held the test to it, and of no test that only a
+/// `survives` entry names, though the models given hold one for it. A test of those entries that the
+/// models lack ends the remembering with the refusal of exit 2 that names it.
 #[test]
 fn the_models_remembered_are_those_of_kill_and_unrun_loom_entries() {
     let scratch = Scratch::new("weaken-remembered");
     let interrupt = Interrupt::new();
     let launch = Launch::new(&interrupt);
-    let runner = modeled(&scratch, &launch, WITH_LITERAL);
     let catalog = r#"{"rows": [
         {"id": "a", "kill": [{"lane": "loom", "tests": ["m::t"], "failure": "the record holds"}]},
         {"id": "b", "survives": {"passed": [{"lane": "loom", "tests": ["m::u"], "failure": "x"}], "reason": "r"}},
@@ -713,14 +845,21 @@ fn the_models_remembered_are_those_of_kill_and_unrun_loom_entries() {
         {"id": "d", "unrun": {"needs": [{"lane": "genmc", "tests": ["join-production"], "failure": "z"}]}}
     ]}"#;
     let catalog = json::parse(catalog).expect("parses");
+    let [killed, survived, unrun] = ["m::t", "m::u", "n::v"].map(Text::from);
+    let runner = modeled(&scratch, &launch, WITH_LITERAL);
+    let models = held(&[&killed, &survived, &unrun], MODEL, WITH_LITERAL);
     runner
-        .remember_models(&catalog, &super::Checked::new())
+        .remember_models(&catalog, &models)
         .expect("remembered");
-    let models = runner.models.borrow();
-    let names: Vec<String> = models.keys().map(ToString::to_string).collect();
-    assert_eq!(names, ["m::t", "n::v"]);
-    assert!(models[&Text::from("m::t")].is_some());
-    assert!(models[&Text::from("n::v")].is_none(), "no module n stands");
+    let pair = Some((MODEL.to_owned(), WITH_LITERAL.to_owned()));
+    let wanted: BTreeMap<Text, _> = [(killed.clone(), pair.clone()), (unrun, pair)].into();
+    assert_eq!(*runner.models.borrow(), wanted);
+    let beside = Scratch::new("weaken-remembered-lacking");
+    let lacking = modeled(&beside, &launch, WITH_LITERAL);
+    assert_eq!(
+        refusal_of(lacking.remember_models(&catalog, &held(&[&killed, &survived], MODEL, ""))),
+        "the copy's check held the loom test 'n::v' to no model source"
+    );
 }
 
 /// A loom test a signal ended gives the negated signal number as its report's `exit`, a JSON integer.
@@ -968,7 +1107,8 @@ fn a_model_source_outside_the_copy_is_refused_unread() {
             format!("#[path = \"{absolute}\"]\nmod a;\n"),
             "a::t",
             format!(
-                "{MODEL}:1: the target {absolute} of the path attribute '{absolute}' is absolute"
+                "{MODEL}:1: the target {absolute} of the path attribute {} is absolute",
+                Text::from(absolute.as_str()).repr()
             ),
         ),
         (
@@ -1032,14 +1172,15 @@ fn a_declaration_read_again_with_a_case_name_of_another_shape_is_refused() {
         )
         .expect("written");
     };
+    let read = |path: &str| crate::genmc::read_decoded(&copy, path);
     declare("join/../../x");
     assert_eq!(
-        refusal_of(runner.prepare()),
+        refusal_of(runner.prepare(&read)),
         "the GenMC declaration names the case 'join/../../x', and a case name is a lowercase ASCII \
          letter followed by lowercase ASCII letters, digits, _ or -"
     );
     declare("join-x");
-    runner.prepare().expect("a plain name is prepared");
+    runner.prepare(&read).expect("a plain name is prepared");
     assert_eq!(
         runner.kernels.keys().collect::<Vec<_>>(),
         ["src/a_kernel.rs"]
@@ -1101,7 +1242,10 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
 
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
 /// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
-/// status identifies SIGKILL as the terminating signal.
+/// status identifies SIGKILL as the terminating signal. That the wait reaped a child is read from the
+/// child's own process record, opened while the child ran, which reads as released once the child is
+/// reaped; in the control a child killed with no wait behind it has ended, is held unreaped and its
+/// record still reads.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     use std::os::unix::process::ExitStatusExt;
@@ -1111,25 +1255,25 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
             .spawn()
             .expect("the child starts")
     };
+    let mut control = Held(spawn());
+    let kept = open_record(pid_of(&control));
+    control.kill().expect("killed");
+    assert_eq!(waitable(pid_of(&control), true), Some(true));
+    assert!(!released(&kept), "the control is unreaped");
+    drop(control);
     let mut children = [spawn(), spawn()];
+    let records = children.each_ref().map(|child| open_record(pid_of(child)));
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let waited = super::waited(&mut children, &interrupt);
+    let children = children.map(Held);
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    for child in &mut children {
-        let pid = libc::pid_t::try_from(child.id()).expect("a pid");
-        let mut status = 0;
-        // SAFETY: `waitpid` writes one integer to `status`, which outlives the call.
-        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-        let error = std::io::Error::last_os_error();
-        assert_eq!(
-            (reaped, error.raw_os_error()),
-            (-1, Some(libc::ECHILD)),
-            "the wait reaped the child {pid}"
-        );
+    for (mut child, kept) in children.into_iter().zip(records) {
+        let pid = pid_of(&child);
+        assert!(released(&kept), "the wait reaped the child {pid}");
         let ended = child.try_wait().expect("the kept status reads");
         assert_eq!(
             ended.and_then(|status| status.signal()),
@@ -1139,6 +1283,12 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     }
 }
 
+/// The models the run remembers are the ones the check held its tests to, and no file of the copy is
+/// read for them: the copy's model file holds a line more than the text the check read, and the cache
+/// holds that file's text for the test ahead of the hand-over, which the checked model replaces. A
+/// panic at the line of the check's text then kills and one at the line of the copy's file gives no
+/// verdict. A test the check held to no model ends the remembering with the refusal that names it, and
+/// nothing is remembered.
 #[test]
 fn the_models_remembered_come_from_the_texts_the_check_read() {
     let interrupt = Interrupt::new();
@@ -1149,48 +1299,118 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
     .expect("parses");
     let shifted = format!("// a line the check did not read\n{WITH_LITERAL}");
     let failure = r#""the record holds""#;
-    let rows: [(super::Checked, Option<usize>); 3] = [
-        (
-            [(MODEL.to_owned(), Ok(WITH_LITERAL.to_owned()))].into(),
-            Some(3),
-        ),
-        (
-            [(
-                MODEL.to_owned(),
-                Err(super::Failure::Other(
-                    std::io::ErrorKind::Other,
-                    "unreadable".to_owned(),
-                )),
-            )]
-            .into(),
-            None,
-        ),
-        (super::Checked::new(), Some(4)),
-    ];
-    for (at, (checked, line)) in rows.into_iter().enumerate() {
-        let scratch = Scratch::new("weaken-checked-models");
-        let mut runner = modeled(&scratch, &launch, &shifted);
-        runner
-            .remember_models(&catalog, &checked)
-            .expect("remembered");
-        for panicked in [3, 4] {
-            let output = failed_at("m::t", panicked, "the record holds");
-            let (result, _) = judged(&mut runner, "m::t", failure, &output);
-            let wanted = if line == Some(panicked) {
-                "\"killed\""
-            } else {
-                "\"no verdict\""
-            };
-            assert_eq!(result, wanted, "row {at}, a panic at line {panicked}");
-        }
+    let test = Text::from("m::t");
+    let scratch = Scratch::new("weaken-checked-models");
+    let mut runner = modeled(&scratch, &launch, &shifted);
+    assert_eq!(
+        runner.model(&test).expect("the copy's model"),
+        Some((MODEL.to_owned(), shifted.clone())),
+        "the cache holds the copy's model ahead of the hand-over"
+    );
+    runner
+        .remember_models(&catalog, &held(&[&test], MODEL, WITH_LITERAL))
+        .expect("remembered");
+    for (panicked, wanted) in [(3, "\"killed\""), (4, "\"no verdict\"")] {
+        let output = failed_at("m::t", panicked, "the record holds");
+        let (result, _) = judged(&mut runner, "m::t", failure, &output);
+        assert_eq!(result, wanted, "a panic at line {panicked}");
     }
+    let beside = Scratch::new("weaken-unchecked-models");
+    let lacking = modeled(&beside, &launch, &shifted);
+    assert_eq!(
+        refusal_of(lacking.remember_models(&catalog, &Models::new())),
+        "the copy's check held the loom test 'm::t' to no model source"
+    );
+    assert!(lacking.models.borrow().is_empty(), "nothing is remembered");
 }
 
-/// A `kill` entry's loom test whose last component holds a lone surrogate finds its module path
-/// through the lookup name, and a module file that a path attribute on that path places outside the
-/// copy ends the remembering with the refusal of exit 2 that names it, the test left unremembered. In
-/// the control the same entry's declaration places the file inside the copy, and the test is
-/// remembered with that file's name and text.
+/// The test compares `source.text` with the original line endings intact, `source.exact` (true when
+/// the text contains no `\r`), and `source.digest` with the digest of the original bytes. For invalid
+/// UTF-8, `source` returns the same `InvalidData` error kind and message as `read`.
+#[test]
+fn a_source_holds_the_text_the_digest_and_the_exactness_of_one_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let scratch = Scratch::new("weaken-source");
+    let runner = modeled(&scratch, &launch, "");
+    let rows: [(&[u8], &str, bool); 4] = [
+        (b"a\nb\n", "a\nb\n", true),
+        (b"a\r\nb\rc\n", "a\r\nb\rc\n", false),
+        (b"a\r\nb\r\n", "a\r\nb\r\n", false),
+        (b"", "", true),
+    ];
+    for (bytes, text, exact) in rows {
+        std::fs::write(runner.copy.join(MODEL), bytes).expect("written");
+        let source = runner.source(MODEL).expect("reads");
+        assert_eq!(source.text, runner.read(MODEL).expect("reads"));
+        assert_eq!(
+            (source.text.as_str(), source.exact, source.digest),
+            (text, exact, crate::python::hexdigest(bytes))
+        );
+    }
+    let failed = |result: std::io::Result<String>| {
+        let error = result.expect_err("the read fails");
+        (error.kind(), error.to_string())
+    };
+    std::fs::write(runner.copy.join(MODEL), b"a\xff\n").expect("written");
+    let as_source = failed(runner.source(MODEL).map(|source| source.text));
+    assert_eq!(as_source.0, std::io::ErrorKind::InvalidData);
+    assert_eq!(as_source, failed(runner.read(MODEL)));
+    let absent = "crates/kestrike/src/absent.rs";
+    let as_source = failed(runner.source(absent).map(|source| source.text));
+    assert_eq!(as_source.0, std::io::ErrorKind::NotFound);
+    assert_eq!(as_source, failed(runner.read(absent)));
+    std::fs::write(runner.copy.join(MODEL), "spelled\n").expect("written");
+    let spelled = "./crates//kestrike/src/./mod.rs";
+    let source = runner.source(spelled).expect("reads");
+    assert_eq!(source.text, "spelled\n");
+    assert_eq!(source.text, runner.read(spelled).expect("reads"));
+}
+
+/// The reader of the check's recorded reads gives a failed read again as the failure it was, with its
+/// kind and its text, and a model lookup through it finds no model where the module file's read
+/// failed: the copy holds a readable model file there, which a read of the copy would find.
+#[test]
+fn a_recorded_failure_is_replayed_with_its_kind_and_text_and_no_file_is_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let scratch = Scratch::new("weaken-replayed-failure");
+    let runner = modeled(&scratch, &launch, WITH_LITERAL);
+    let recorded = (
+        std::io::ErrorKind::PermissionDenied,
+        "the module file was unreadable at the check".to_owned(),
+    );
+    let failed = super::Failure::Other(recorded.0, recorded.1.clone());
+    let checked: super::Checked = [(MODEL.to_owned(), Err(failed))].into();
+    let read = super::replaying(&checked);
+    for request in 0..2 {
+        let error = read(MODEL).expect_err("the recorded read failed");
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            recorded,
+            "request {request}"
+        );
+    }
+    let lookup = |read: &dyn Fn(&str) -> std::io::Result<String>| {
+        crate::orderings::sources::module_file("m::", &runner.copy, read)
+            .expect("inside the copy")
+            .map(|(name, _)| name)
+    };
+    assert_eq!(lookup(&read), None, "the lookup read the copy");
+    assert_eq!(
+        lookup(&|path| runner.read(path)),
+        Some(MODEL.to_owned()),
+        "the copy's file holds the model"
+    );
+}
+
+/// A `kill` entry's loom test whose last component holds a lone surrogate is remembered under its full
+/// name with the model the check held it to. The check finds that model through the test's lookup
+/// name: where a path attribute on that path places the module file outside the copy the lookup ends
+/// with the refusal that names it, so the check holds the test to no model, and the remembering then
+/// ends with the refusal of exit 2 that names the test, the test left unremembered. In the control the
+/// same entry's declaration places the file inside the copy, and the test is remembered with that
+/// file's name and text.
 #[test]
 fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
     let interrupt = Interrupt::new();
@@ -1204,6 +1424,7 @@ fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
         other => panic!("{other:?}"),
     };
     assert!(test.to_str().is_none(), "the name is no UTF-8 text");
+    let name = crate::orderings::check::lookup_name(&test).expect("a lookup name");
     let rows = [
         ("../../../../outside.rs", None),
         ("inside.rs", Some("crates/kestrike/src/inside.rs")),
@@ -1218,16 +1439,28 @@ fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
             WITH_LITERAL,
         )
         .expect("written");
-        let checked: super::Checked = [(MODEL.to_owned(), Ok(declaration.clone()))].into();
-        let remembered = runner.remember_models(&catalog, &checked);
+        let looked_up =
+            crate::orderings::sources::module_file(&name, &runner.copy, &|path| runner.read(path));
+        let models: Models = match (&looked_up, found) {
+            (Ok(Some(model)), Some(_)) => [(test.clone(), model.clone())].into(),
+            (Err(refused), None) => {
+                assert_eq!(
+                    refused.to_string(),
+                    format!(
+                        "{MODEL}:1: the target ../outside.rs of the path attribute \
+                         '../../../../outside.rs' holds a .. component"
+                    )
+                );
+                Models::new()
+            }
+            other => panic!("{target}: {other:?}"),
+        };
+        let remembered = runner.remember_models(&catalog, &models);
         match found {
             None => {
                 assert_eq!(
                     refusal_of(remembered),
-                    format!(
-                        "a path outside the checkout: {MODEL}:1: the target ../outside.rs of the \
-                         path attribute '../../../../outside.rs' holds a .. component"
-                    )
+                    "the copy's check held the loom test 'b::t\\udcff' to no model source"
                 );
                 assert!(runner.models.borrow().is_empty(), "{target}");
             }
@@ -1241,4 +1474,122 @@ fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
             }
         }
     }
+}
+
+#[test]
+fn a_module_file_that_is_no_rust_stops_the_lookup() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let output = failed_at("m::t", 3, "m");
+    for (opener, stopped) in [("/*", true), ("//", false)] {
+        let scratch = Scratch::new("weaken-module-no-rust");
+        let model = format!(
+            "mod m {{\n    fn t() {{\n        assert!(held(), \"m\");\n    }}\n}}\n{opener} open\n"
+        );
+        let mut runner = modeled(&scratch, &launch, &model);
+        match entry_judged(&mut runner, &Text::from("m::t"), r#""m""#, &output) {
+            Err(Halt::Stop { code: 2, reason }) if stopped => assert_eq!(
+                reason.to_string(),
+                format!(
+                    "{MODEL}:6: {}",
+                    crate::rust_tokens::read(&model)
+                        .expect_err("the comment stays open")
+                        .reason()
+                )
+            ),
+            Ok((result, _)) if !stopped => assert_eq!(result, "\"killed\""),
+            other => panic!("{opener}: {other:?}"),
+        }
+    }
+}
+
+const LONE: &str = "a carriage return with no line feed behind it";
+
+#[test]
+fn a_model_the_run_looks_up_with_a_lone_carriage_return_stops_it_beside_its_crlf_control() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let test = Text::from("m::t");
+    let failure = r#""the record holds""#;
+    let last = WITH_LITERAL.matches('\n').count() + 1;
+    let rows = [
+        (
+            "above the assertion the failure names",
+            format!("// a\rb\n{WITH_LITERAL}"),
+            1,
+            5,
+        ),
+        (
+            "between two tokens outside a comment",
+            WITH_LITERAL.replacen("mod m", "mod\rm", 1),
+            1,
+            4,
+        ),
+        ("the file's last byte", format!("{WITH_LITERAL}\r"), last, 3),
+    ];
+    for (label, model, line, fed) in rows {
+        let refusal = format!("{MODEL}:{line}: {LONE}");
+        let scratch = Scratch::new("weaken-lone-model");
+        let mut runner = modeled(&scratch, &launch, &model);
+        assert_eq!(refusal_of(runner.model(&test)), refusal, "{label}");
+        let output = failed_at("m::t", fed, "the record holds");
+        assert_eq!(
+            refusal_of(entry_judged(&mut runner, &test, failure, &output)),
+            refusal,
+            "{label}"
+        );
+        assert!(runner.models.borrow().is_empty(), "{label}");
+        let results = ["\r\n", "\n"].map(|end| {
+            let scratch = Scratch::new("weaken-fed-model");
+            let mut runner = modeled(&scratch, &launch, &model.replace('\r', end));
+            [fed - 1, fed].map(|panicked| {
+                let output = failed_at("m::t", panicked, "the record holds");
+                judged(&mut runner, "m::t", failure, &output).0
+            })
+        });
+        let expected = ["\"no verdict\"", "\"killed\""].map(str::to_owned);
+        assert_eq!(results, [expected.clone(), expected], "{label}'s control");
+    }
+}
+
+#[test]
+fn a_recorded_read_with_a_lone_carriage_return_is_refused_again_and_no_file_is_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let scratch = Scratch::new("weaken-replayed-return");
+    let runner = modeled(&scratch, &launch, WITH_LITERAL);
+    type Looked = Result<Option<(String, usize)>, String>;
+    let lookup = |read: &dyn Fn(&str) -> std::io::Result<String>| -> Looked {
+        crate::orderings::sources::module_file("m::t", &runner.copy, read)
+            .map(|found| found.map(|(name, text)| (name, text.len())))
+            .map_err(|unread| unread.to_string())
+    };
+    let found: Looked = Ok(Some((MODEL.to_owned(), WITH_LITERAL.len())));
+    let rows: [(String, Looked); 3] = [
+        (
+            format!("// a\rb\n{WITH_LITERAL}"),
+            Err(format!("{MODEL}:1: {LONE}")),
+        ),
+        (WITH_LITERAL.replace('\n', "\r\n"), found.clone()),
+        (WITH_LITERAL.to_owned(), found.clone()),
+    ];
+    for (bytes, expected) in rows {
+        let source = super::Source::of(bytes.as_bytes()).expect("UTF-8");
+        assert_eq!(source.text, bytes);
+        let wrapper = super::Source::of(SPLICE.as_bytes()).expect("UTF-8");
+        let checked: super::Checked = [
+            (MODEL.to_owned(), Ok(source)),
+            (LIB.to_owned(), Ok(wrapper)),
+        ]
+        .into();
+        let read = super::replaying(&checked);
+        for request in 0..2 {
+            assert_eq!(lookup(&read), expected, "{bytes:?}: request {request}");
+        }
+    }
+    assert_eq!(
+        lookup(&|path| runner.read(path)),
+        found,
+        "the copy's file holds the model"
+    );
 }

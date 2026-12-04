@@ -1,0 +1,1114 @@
+//! This module checks the production source paths that a runbook or the README cites against the
+//! tracked files of one [`Sources`]. Each offset counts bytes from the start of its source text, and a
+//! line number counts the parts [`lines`](super::scan::lines) gives. On first use, each `LazyLock`
+//! compiles its pattern with the `regex` crate, whose searches take time linear in the text searched.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::decode::{decoded, unescape, unquote, unseen};
+use super::marks::{DESTINATION, bare, inset, spans, tagged, unled, unlinked, unspanned};
+use super::scan::{line_ends, lines, visible};
+use crate::classes::{self, NONSPACE};
+use crate::hit_gate::{Kind, Refusal};
+use crate::measurement_frame::{Sources, parent_gates, test_code, tracked};
+use crate::paths;
+use crate::text::{Text, strip_str};
+
+macro_rules! unit {
+    () => {
+        r"(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^A-Za-z0-9\s\x1c-\x1f<.])"
+    };
+}
+
+macro_rules! defined {
+    () => {
+        r"\A[ \t>*+-]*(?:[0-9]{1,9}[.)][ \t]+)?\[[^\]]+\]:[ \t]*"
+    };
+}
+
+macro_rules! spanning {
+    () => {
+        concat!(r"(?s:<!--.*?-->)|", spanning_tag!())
+    };
+}
+
+macro_rules! spanning_tag {
+    () => {
+        r"<[^<>]*>"
+    };
+}
+
+macro_rules! line_tag {
+    () => {
+        r#"<(?:[^<>"'\n]|"[^"\n]*"|'[^'\n]*')*>"#
+    };
+}
+
+macro_rules! quoting {
+    () => {
+        r#"<!--|<(?:[^<>"']|"[^"]*"|'[^']*')*>"#
+    };
+}
+
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(r"<!--.*?-->|", line_tag!())));
+static TAG_ONLY: LazyLock<Regex> = LazyLock::new(|| classes::compiled(line_tag!()));
+static SPANNING: LazyLock<Regex> = LazyLock::new(|| classes::compiled(spanning!()));
+static SPANNING_TAG: LazyLock<Regex> = LazyLock::new(|| classes::compiled(spanning_tag!()));
+static QUOTING: LazyLock<Regex> = LazyLock::new(|| classes::compiled(quoting!()));
+static SPANNING_AT: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(r"\A(?:", spanning!(), ")")));
+static SPANNING_TAG_AT: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(r"\A", spanning_tag!())));
+static QUOTING_AT: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(r"\A(?:", quoting!(), ")")));
+static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(concat!(
+        r"\.",
+        unit!(),
+        r"*(?:r",
+        unit!(),
+        r"*s|p",
+        unit!(),
+        r"*y|(?:[rp]",
+        unit!(),
+        r"*)?\][(\[])"
+    ))
+});
+static SPELLED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"(\\[!-/:-@\[-`{-~])|&#?[0-9A-Za-z]+;"));
+static DEFINED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(defined!()));
+static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(&format!(
+        r"\]\(({DESTINATION})\)|{}({NONSPACE}+)",
+        defined!()
+    ))
+});
+static OPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\](?:\(|:)[ \t]*\n?\z"));
+static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(
+        r"(?:\.{1,2}/)*([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+\.(?:rs|py))\.*(?:[^A-Za-z0-9_./\-]|\z)",
+    )
+});
+static RUN: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"\A {0,3}(?:`{3,}[^`]*|~{3,}.*)\z"));
+
+#[cfg(test)]
+thread_local! {
+    /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_READ` counts the tails
+    /// that [`Tails::continued`] reads, `TAILS_COPIED` counts the tails whose kept range it copies,
+    /// and `TAIL_BYTES` counts the bytes it returns.
+    /// `COMMENT_SEARCHES` counts the searches of [`matched`] and of [`Reading::at`] with a pattern
+    /// that holds the comment alternative. `CLOSER_SEARCHES` counts the calls of [`last_closer`]
+    /// and `CLOSER_BYTES` the bytes of the texts those calls search. `RANGE_PROBES` counts the
+    /// ranges that the binary search of [`hidden`] reads, `STARTS_BUILT` the lists of line starts
+    /// that [`hidden`] builds, and `STOPS_BUILT` the calls of [`Stops::of`]. `PATHS_TAKEN` counts the
+    /// listed paths each call of [`fits`] and of [`suffixed`] takes and the listed paths whose
+    /// lengths [`named_sources`] reads for the longest. `PARTS_WALKED` counts the
+    /// components of a citation that [`width`] walks, that [`fits`] walks for its literal text,
+    /// that [`named_sources`] steps over ahead of each shorter tail, and that [`suffixed`] walks for
+    /// an offset.
+    /// `PATH_BYTES` counts the bytes of the literal text [`fits`] builds and the bytes of each
+    /// listed path that [`fits`] or [`suffixed`] compares or matches after its length, range and
+    /// boundary tests, an upper bound on the bytes that comparison reads. The cases that bound
+    /// this module's work read these counters.
+    static MARKS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAILS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAILS_COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAIL_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static COMMENT_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CLOSER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CLOSER_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static RANGE_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STARTS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STOPS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATHS_TAKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PARTS_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATH_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn counted(count: &'static std::thread::LocalKey<std::cell::Cell<u64>>, more: usize) {
+    count.with(|held| held.set(held.get() + more as u64));
+}
+
+/// [`Tails`] uses two readings: [`Reading::Spanning`] reads a comment through its first `-->`,
+/// line ends included, and a tag through its first `>`; [`Reading::Quoting`] reads a tag with its
+/// quoted values whole and returns `None` at `<!--`.
+#[derive(Clone, Copy)]
+enum Reading {
+    Spanning,
+    Quoting,
+}
+
+/// The two orders in which [`hidden`] tries the readings of [`Tails`].
+const READINGS: [[Reading; 2]; 2] = [
+    [Reading::Spanning, Reading::Quoting],
+    [Reading::Quoting, Reading::Spanning],
+];
+
+impl Reading {
+    /// `at` returns the byte length of the reading's match at offset `at` of `content`, or `None` where
+    /// the reading finds no match at `at`. `last` is `content.rfind("-->")`. A comment that opens at
+    /// `at` ends at a `-->` that starts at `at + 4` or later; when `last` is `None` or less than
+    /// `at + 4`, [`Reading::Spanning`] uses [`SPANNING_TAG_AT`], whose search ends at the next `<` or `>`.
+    fn at(self, content: &str, at: usize, last: Option<usize>) -> Option<usize> {
+        #[cfg(test)]
+        counted(&MARKS_READ, 1);
+        let text = &content[at..];
+        match self {
+            Self::Spanning if last.is_some_and(|last| last >= at + 4) => {
+                #[cfg(test)]
+                counted(&COMMENT_SEARCHES, 1);
+                SPANNING_AT.find(text).map(|found| found.end())
+            }
+            Self::Spanning => SPANNING_TAG_AT.find(text).map(|found| found.end()),
+            Self::Quoting => QUOTING_AT
+                .find(text)
+                .filter(|found| found.as_str() != "<!--")
+                .map(|found| found.end()),
+        }
+    }
+}
+
+/// `matched` returns the ranges of the matches of `full` in `text`, searched from the left, each search
+/// starting at the end of the previous match. `full` is a comment alternative, which opens with `<!--`
+/// and ends with `-->`, ahead of `tags`, and `tags` is its other alternative alone. A comment that
+/// opens at `from` ends at a `-->` that starts at `from + 4` or later, so from the first `from` past
+/// that bound for `last`, which is `text.rfind("-->")`, the search uses `tags`, which gives the same
+/// matches.
+fn matched(
+    text: &str,
+    full: &Regex,
+    tags: &Regex,
+    last: Option<usize>,
+) -> Vec<std::ops::Range<usize>> {
+    let (mut ranges, mut from) = (Vec::new(), 0);
+    while from < text.len() {
+        let form = if last.is_some_and(|last| last >= from + 4) {
+            #[cfg(test)]
+            counted(&COMMENT_SEARCHES, 1);
+            full
+        } else {
+            tags
+        };
+        let Some(found) = form.find_at(text, from) else {
+            break;
+        };
+        from = found.end();
+        ranges.push(found.range());
+    }
+    ranges
+}
+
+fn last_closer(text: &str) -> Option<usize> {
+    #[cfg(test)]
+    counted(&CLOSER_SEARCHES, 1);
+    #[cfg(test)]
+    counted(&CLOSER_BYTES, text.len());
+    text.rfind("-->")
+}
+
+/// `untagged` preserves every line feed and removes the `TAG` matches that `matched` finds within
+/// each line.
+pub fn untagged(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for (at, part) in text.split('\n').enumerate() {
+        if at > 0 {
+            kept.push('\n');
+        }
+        let mut from = 0;
+        for range in matched(part, &TAG, &TAG_ONLY, last_closer(part)) {
+            kept.push_str(&part[from..range.start]);
+            from = range.end;
+        }
+        kept.push_str(&part[from..]);
+    }
+    kept
+}
+
+/// `urlsplit` returns `None` if `target` has a scheme or a host, and otherwise its path. It strips
+/// leading U+0000 to U+0020 and then removes every tab, line feed and carriage return. A scheme is the
+/// prefix before the first `:` if it starts with an ASCII letter and contains only ASCII letters,
+/// digits, `+`, `-` and `.`. After a leading `//`, the host ends at the first `/`, `?` or `#`. The
+/// path ends at the first `?` or `#`, whichever comes earlier.
+fn urlsplit(target: &str) -> Option<String> {
+    let url: String = target
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    if let Some(colon) = url.find(':')
+        && url.starts_with(|c: char| c.is_ascii_alphabetic())
+        && url[..colon]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
+    {
+        return None;
+    }
+    let mut rest = url.as_str();
+    if let Some(after) = rest.strip_prefix("//") {
+        let host = after.find(['/', '?', '#']).unwrap_or(after.len());
+        if host > 0 {
+            return None;
+        }
+        rest = after;
+    }
+    let rest = rest.split_once('#').map_or(rest, |(path, _)| path);
+    Some(
+        rest.split_once('?')
+            .map_or(rest, |(path, _)| path)
+            .to_owned(),
+    )
+}
+
+/// `spelled` processes escapes from left to right. A backslash ahead of one ASCII punctuation
+/// character consumes both and emits the punctuation; a character reference emits what [`unescape`]
+/// decodes it to. `spelled` resumes the scan after the input it consumed.
+fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
+    if !target.contains(['\\', '&']) {
+        return Ok(Cow::Borrowed(target));
+    }
+    let (mut read, mut from) = (String::with_capacity(target.len()), 0);
+    for found in SPELLED.captures_iter(target) {
+        let whole = found.get_match();
+        read.push_str(&target[from..whole.start()]);
+        if found.get(1).is_some() {
+            read.push_str(&whole.as_str()[1..]);
+        } else {
+            read.push_str(&unescape(whole.as_str())?);
+        }
+        from = whole.end();
+    }
+    read.push_str(&target[from..]);
+    Ok(Cow::Owned(read))
+}
+
+/// `linked_source` resolves a local link to a `.rs` or `.py` file against `folder`, the directory
+/// that holds the document. It applies [`spelled`] to `target`, then calls [`urlsplit`]. It returns
+/// `Ok(None)` for a destination with a scheme or a host, or when the path decoded by [`unquote`] lacks
+/// a `.rs` or `.py` suffix. Otherwise it joins the path to `folder` and normalizes the result, which
+/// can be root-relative or point outside the repository.
+///
+/// # Errors
+///
+/// `linked_source` propagates errors from [`unescape`].
+pub fn linked_source(target: &str, folder: &str) -> Result<Option<String>, Refusal> {
+    let Some(path) = urlsplit(&spelled(target)?) else {
+        return Ok(None);
+    };
+    let path = unquote(&path);
+    if !(path.ends_with(".rs") || path.ends_with(".py")) {
+        return Ok(None);
+    }
+    let joined = paths::normalize(paths::joined(folder, &path).as_bytes());
+    Ok(Some(
+        String::from_utf8(joined).expect("a normalized UTF-8 path is UTF-8"),
+    ))
+}
+
+/// `named` returns `true` where [`EXTENSION`] matches `text` as written, or, where `text` holds `<`,
+/// after [`untagged`] removes its tags and comments. A `true` result shows where a `.rs` or `.py` name
+/// can appear on the line; citation recognition and tracked-file lookup are separate checks.
+pub fn named(text: &str) -> bool {
+    EXTENSION.is_match(text) || text.contains('<') && EXTENSION.is_match(&untagged(text))
+}
+
+/// `Stops` holds the byte offsets of the `<` bytes of one text and of its `\r` and `\n` bytes, each
+/// list in ascending order.
+struct Stops {
+    opens: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+impl Stops {
+    fn of(content: &str) -> Self {
+        #[cfg(test)]
+        counted(&STOPS_BUILT, 1);
+        let (mut opens, mut ends) = (Vec::new(), Vec::new());
+        for (at, byte) in content.bytes().enumerate() {
+            match byte {
+                b'<' => opens.push(at),
+                b'\r' | b'\n' => ends.push(at),
+                _ => {}
+            }
+        }
+        Self { opens, ends }
+    }
+
+    /// `end` returns the offset of the first `\r` or `\n` at or after `from`, or `length`, the
+    /// text's length, where none follows.
+    fn end(&self, from: usize, length: usize) -> usize {
+        let at = self.ends.partition_point(|&end| end < from);
+        self.ends.get(at).copied().unwrap_or(length)
+    }
+
+    /// `next` returns the offset of the first `<`, `\r` or `\n` at or after `from`, or `length`, the
+    /// text's length, where none follows, and whether that byte is a `<`.
+    fn next(&self, from: usize, length: usize) -> (usize, bool) {
+        let end = self.end(from, length);
+        let at = self.opens.partition_point(|&open| open < from);
+        match self.opens.get(at) {
+            Some(&open) if open < end => (open, true),
+            _ => (end, false),
+        }
+    }
+}
+
+/// A `Tail` is what one order of the readings keeps from a `<` to the end of its logical line, held
+/// as ranges of the text. `kept` is the first range: the text between the match at the `<` and the
+/// next `<` or line end, or, where no reading matches at the `<`, the text from the `<` to the line
+/// end. `next` is the index of the tail at the `<` that ends `kept`, and `None` where `kept` ends the
+/// logical line. `solid` is the index of the first tail, from this one on along `next`, whose `kept`
+/// is not empty, and `None` where each of them is empty.
+struct Tail {
+    kept: Range<usize>,
+    next: Option<usize>,
+    solid: Option<usize>,
+}
+
+/// `Tails` reads logical lines of `content` under one order of the two readings and keeps a [`Tail`]
+/// for each `<` it has read. `known` maps the offset of such a `<` to the index of its tail in
+/// `tails`, so a `<` is read once however many logical lines' reads reach it, and the tails hold
+/// ranges of `content` and indexes alone. `last` is `content.rfind("-->")`.
+struct Tails<'a> {
+    content: &'a str,
+    readings: [Reading; 2],
+    last: Option<usize>,
+    known: HashMap<usize, usize>,
+    tails: Vec<Tail>,
+}
+
+impl<'a> Tails<'a> {
+    fn new(content: &'a str, readings: [Reading; 2], last: Option<usize>) -> Self {
+        Self {
+            content,
+            readings,
+            last,
+            known: HashMap::new(),
+            tails: Vec::new(),
+        }
+    }
+
+    /// `tail` returns the index of the tail at `open`, the offset of a `<`. It reads that `<` and
+    /// each `<` the logical line resumes at until it reaches one in `known` or the line's end, and
+    /// then links the new tails from the last to the first. At a `<` it takes the first of the
+    /// readings that matches there; the line resumes after the match, even if the match spans a line
+    /// ending.
+    fn tail(&mut self, stops: &Stops, open: usize) -> usize {
+        let (first, length) = (self.tails.len(), self.content.len());
+        let mut at = open;
+        let mut next = loop {
+            if let Some(&index) = self.known.get(&at) {
+                break Some(index);
+            }
+            self.known.insert(at, self.tails.len());
+            let read = self
+                .readings
+                .iter()
+                .find_map(|reading| reading.at(self.content, at, self.last));
+            let (kept, resumed) = match read {
+                Some(read) => {
+                    let (stop, open) = stops.next(at + read, length);
+                    (at + read..stop, open.then_some(stop))
+                }
+                None => (at..stops.end(at, length), None),
+            };
+            self.tails.push(Tail {
+                kept,
+                next: None,
+                solid: None,
+            });
+            let Some(resumed) = resumed else {
+                break None;
+            };
+            at = resumed;
+        };
+        for index in (first..self.tails.len()).rev() {
+            let solid = if self.tails[index].kept.is_empty() {
+                next.and_then(|next| self.tails[next].solid)
+            } else {
+                Some(index)
+            };
+            let tail = &mut self.tails[index];
+            (tail.next, tail.solid) = (next, solid);
+            next = Some(index);
+        }
+        next.expect("the loop ends at a known tail or pushes one")
+    }
+
+    /// `continued` reads a logical line from `content` at byte offset `start`, removing matched
+    /// comments and tags. It keeps the text before the first `<` ahead of a line ending and then the
+    /// ranges of the [`Tail`] at that `<`: the text after each match up to the next `<` or the end
+    /// of the logical line, and, from a `<` that no reading matches, the remaining text up to the
+    /// line ending or end of input. It passes over the tails that keep nothing, so one call costs two
+    /// binary searches of `stops`, the reading of each `<` that no earlier call reached, and the
+    /// bytes of the text it returns.
+    fn continued(&mut self, stops: &Stops, start: usize) -> String {
+        let (stop, open) = stops.next(start, self.content.len());
+        let mut kept = self.content[start..stop].to_owned();
+        let mut at = if open {
+            let index = self.tail(stops, stop);
+            #[cfg(test)]
+            counted(&TAILS_READ, 1);
+            self.tails[index].solid
+        } else {
+            None
+        };
+        while let Some(index) = at {
+            #[cfg(test)]
+            counted(&TAILS_COPIED, 1);
+            let tail = &self.tails[index];
+            #[cfg(test)]
+            counted(&TAILS_READ, 1 + usize::from(tail.next.is_some()));
+            kept.push_str(&self.content[tail.kept.clone()]);
+            at = tail.next.and_then(|next| self.tails[next].solid);
+        }
+        #[cfg(test)]
+        counted(&TAIL_BYTES, kept.len());
+        kept
+    }
+}
+
+/// `source_files` maps the name of each tracked file that ends in `.rs` or `.py` to its sorted
+/// repository paths. [`tracked`] keeps the first successful listing of a `Sources` instance and runs
+/// Git again after a failed listing. Each run uses the limit from `sources`, counted from the first
+/// clock reading after the spawn. [`tracked`] refuses a listing where an output stream of Git is
+/// still open at that limit, which includes a Git that has exited while a descendant still holds a
+/// stream open. After both streams end, the runner looks for Git's exit before it reads the clock:
+/// it accepts an exit that a look finds in the turn that reaches the limit, and [`tracked`] refuses
+/// a listing where a clock reading reaches the limit before a look has found Git ended. Until
+/// the call returns, the caller is the one waiter of the Git child and keeps SIGCHLD at its default
+/// disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases.
+///
+/// # Errors
+///
+/// `source_files` propagates errors from [`tracked`].
+pub fn source_files(sources: &mut Sources) -> Result<BTreeMap<Text, Vec<Text>>, Refusal> {
+    let (rust, python, slash) = (Text::from(".rs"), Text::from(".py"), Text::from("/"));
+    let mut found: BTreeMap<Text, Vec<Text>> = BTreeMap::new();
+    for (folder, names) in tracked(sources)?.iter() {
+        for name in names {
+            if !(name.ends_with(&rust) || name.ends_with(&python)) {
+                continue;
+            }
+            let path = if folder.is_empty() {
+                name.clone()
+            } else {
+                Text::join("", [folder, &slash, name])
+            };
+            found.entry(name.clone()).or_default().push(path);
+        }
+    }
+    for paths in found.values_mut() {
+        paths.sort();
+    }
+    Ok(found)
+}
+
+/// `components` returns the POSIX root first for absolute paths: `//` for exactly two leading slashes,
+/// `/` for one or three or more. It then returns each nonempty name other than `.` in path order.
+fn components(path: &Text) -> Vec<Text> {
+    let root = paths::root(path.as_bytes());
+    let mut parts = Vec::new();
+    if !root.is_empty() {
+        parts.push(Text::from(root));
+    }
+    let slash = u32::from('/');
+    let mut name = Vec::new();
+    for code in path.code_points().chain([slash]) {
+        if code != slash {
+            name.push(code);
+            continue;
+        }
+        let part = Text::from_code_points(name.drain(..))
+            .expect("each code point of a text is at most U+10FFFF");
+        if !part.is_empty() && part != "." {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// `production` returns `true` when both conditions hold: [`test_code`] returns `false` for the
+/// components of `path`, and if `path` ends in `.rs`, [`parent_gates`] returns `false` at the root of
+/// `sources` joined with `path`. `path` is a path of the repository's tracked listing, and
+/// `production` joins it to the root as given. For a `.rs` path outside test code, a call can start
+/// Git's listing of the tracked files, the Cargo build of the lister and the lister,
+/// each under the limit of `sources` and under the runner's conditions: the call is each child's only
+/// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler, with
+/// `SA_NOCLDWAIT` clear in both cases, and SIGPIPE stays ignored until the call returns.
+///
+/// # Errors
+///
+/// `production` propagates errors from [`test_code`] and [`parent_gates`]. It also returns a fault if
+/// [`test_code`] returns `false`, `path` ends in `.rs`, and `path.to_os()` returns `None`.
+pub fn production(path: &Text, sources: &mut Sources) -> Result<bool, Refusal> {
+    if test_code(&components(path))? {
+        return Ok(false);
+    }
+    if !path.ends_with(&Text::from(".rs")) {
+        return Ok(true);
+    }
+    let Some(name) = path.to_os() else {
+        return Err(Refusal::fault(Text::from(
+            "a source path holds a surrogate that no file name encodes",
+        )));
+    };
+    let target = sources.root().join(name);
+    Ok(!parent_gates(sources, &target)?)
+}
+
+const ANY: &str = r"(?-u:[^\n])+";
+
+fn part_width(part: &str) -> usize {
+    if part == "..." { 1 } else { part.len() }
+}
+
+/// `width` returns the fewest bytes of a path that matches `tail`: one for a component `...`, the byte
+/// length of every other component, and one for each `/` between two components.
+fn width(tail: &[&str]) -> usize {
+    #[cfg(test)]
+    counted(&PARTS_WALKED, tail.len());
+    tail.iter().map(|part| part_width(part)).sum::<usize>() + tail.len().saturating_sub(1)
+}
+
+/// `fits` returns paths in `listed` that match `tail` in full, with one or more leading directories
+/// where `below` holds. A component `...` matches one or more bytes other than a line feed; every other
+/// component matches literally. `fits` keeps the paths at least [`width`] of `tail` bytes long, two
+/// more where `below` holds, and builds a pattern only where one remains, so the pattern's size stays
+/// below a constant times the longest listed path. For a literal `tail`, `fits` compares bytes
+/// directly. For a `tail` containing `...`, `fits` lifts the pattern size limit during compilation.
+fn fits(listed: &[Text], tail: &[&str], below: bool) -> Vec<Text> {
+    #[cfg(test)]
+    counted(&PATHS_TAKEN, listed.len());
+    let fewest = width(tail) + if below { 2 } else { 0 };
+    let candidates = listed.iter().filter(|path| path.as_bytes().len() >= fewest);
+    if !tail.contains(&"...") {
+        let literal = tail.join("/");
+        #[cfg(test)]
+        counted(&PARTS_WALKED, tail.len());
+        #[cfg(test)]
+        counted(&PATH_BYTES, literal.len());
+        return candidates
+            .filter(|path| {
+                let bytes = path.as_bytes();
+                #[cfg(test)]
+                counted(&PATH_BYTES, bytes.len());
+                if !below {
+                    return bytes == literal.as_bytes();
+                }
+                bytes
+                    .strip_suffix(literal.as_bytes())
+                    .and_then(|lead| lead.strip_suffix(b"/"))
+                    .is_some_and(|lead| !lead.is_empty() && !lead.contains(&b'\n'))
+            })
+            .cloned()
+            .collect();
+    }
+    let candidates: Vec<&Text> = candidates.collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let shape: Vec<String> = tail
+        .iter()
+        .map(|part| {
+            if *part == "..." {
+                ANY.to_owned()
+            } else {
+                regex::escape(part)
+            }
+        })
+        .collect();
+    let lead = if below {
+        format!("(?:{ANY}/)")
+    } else {
+        String::new()
+    };
+    let shape = regex::bytes::RegexBuilder::new(&format!(r"\A(?:{lead}{})\z", shape.join("/")))
+        .size_limit(usize::MAX)
+        .build()
+        .unwrap_or_else(|error| panic!("the shape of a citation compiles: {error}"));
+    candidates
+        .into_iter()
+        .filter(|path| {
+            #[cfg(test)]
+            counted(&PATH_BYTES, path.as_bytes().len());
+            shape.is_match(path.as_bytes())
+        })
+        .cloned()
+        .collect()
+}
+
+/// `named_sources` returns the files of `listing` (from [`source_files`]) that the citation `cite`
+/// names. It tries matches in order: the normalized path from the repository root; for two or more
+/// remaining components, paths under `crates/` or `scripts/` that match those components as a suffix;
+/// then the longest matching proper suffix with at least two components and a first component other
+/// than `...`, matched from the root. A leading `...` combines the first two searches when at least two
+/// components follow it. The exception is when exactly one component follows the leading `...`, in
+/// which case `named_sources` returns an empty vector. In every search, an inner component `...`
+/// matches one or more bytes other than a line feed, which can span several directories, as
+/// `crates/.../lib.rs` names `crates/x/src/lib.rs`.
+pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Text> {
+    let normal = String::from_utf8(paths::normalize(cite.as_bytes()))
+        .expect("a normalized UTF-8 path is UTF-8");
+    let parts: Vec<&str> = normal.split('/').collect();
+    let last = parts[parts.len() - 1];
+    let listed = listing
+        .get(&Text::from(last))
+        .map_or(&[][..], Vec::as_slice);
+    let led = parts[0] == "...";
+    let rest = &parts[usize::from(led)..];
+    if listed.is_empty() || led && rest.len() == 1 {
+        return Vec::new();
+    }
+    let mut found = fits(listed, rest, false);
+    if (led || found.is_empty()) && rest.len() > 1 {
+        let (crates, scripts) = (Text::from("crates/"), Text::from("scripts/"));
+        let mut all: BTreeSet<Text> = found.into_iter().collect();
+        all.extend(
+            fits(listed, rest, true)
+                .into_iter()
+                .filter(|path| path.starts_with(&crates) || path.starts_with(&scripts)),
+        );
+        found = all.into_iter().collect();
+    }
+    if !found.is_empty() {
+        return found;
+    }
+    #[cfg(test)]
+    counted(&PATHS_TAKEN, listed.len());
+    let longest = listed
+        .iter()
+        .map(|path| path.as_bytes().len())
+        .max()
+        .expect("`listed` is not empty past the early return");
+    let end = rest.len().saturating_sub(1);
+    let literal = rest
+        .iter()
+        .rposition(|part| *part == "...")
+        .map_or(1, |dots| dots + 1);
+    let mut fewest = width(rest);
+    for at in 1..end.min(literal) {
+        #[cfg(test)]
+        counted(&PARTS_WALKED, 1);
+        fewest -= part_width(rest[at - 1]) + 1;
+        if rest[at] == "..." || fewest > longest {
+            continue;
+        }
+        let tails = fits(listed, &rest[at..], false);
+        if !tails.is_empty() {
+            return tails;
+        }
+    }
+    suffixed(listed, &normal, rest, literal..end)
+}
+
+/// `suffixed` returns the paths of `listed` equal to `rest[at..].join("/")` for the least `at` in `ats`
+/// where any path is, in the order of `listed`. `rest` holds the last components of `normal`, which ends
+/// in `rest.join("/")`. A path of `n` bytes can equal only the suffix of `normal` that starts `n` bytes
+/// before its end, so `suffixed` compares each listed path with at most one slice of `normal`: the
+/// slice whose start lies from the first byte of `rest[ats.start]` through the first byte of
+/// `rest[ats.end - 1]` and follows a `/`, which is where a component in `ats` starts.
+fn suffixed(listed: &[Text], normal: &str, rest: &[&str], ats: Range<usize>) -> Vec<Text> {
+    #[cfg(test)]
+    counted(&PATHS_TAKEN, listed.len());
+    if ats.is_empty() {
+        return Vec::new();
+    }
+    let offset = |at: usize| {
+        #[cfg(test)]
+        counted(&PARTS_WALKED, rest.len() - at);
+        normal.len() + 1 - rest[at..].iter().map(|part| part.len() + 1).sum::<usize>()
+    };
+    let (first, last) = (offset(ats.start), offset(ats.end - 1));
+    let (mut least, mut kept) = (usize::MAX, Vec::new());
+    for path in listed {
+        let bytes = path.as_bytes();
+        let Some(start) = normal.len().checked_sub(bytes.len()) else {
+            continue;
+        };
+        if start < first
+            || start > last.min(least)
+            || start > 0 && normal.as_bytes()[start - 1] != b'/'
+        {
+            continue;
+        }
+        #[cfg(test)]
+        counted(&PATH_BYTES, bytes.len());
+        if bytes != &normal.as_bytes()[start..] {
+            continue;
+        }
+        if start < least {
+            least = start;
+            kept.clear();
+        }
+        kept.push(path.clone());
+    }
+    kept
+}
+
+/// [`source_citations`] collects citations for one text. `found` maps each citation that names one
+/// production source to that file's repository path and the zero-based line numbers that hold it,
+/// sorted. `shared` holds the citations that name more than one production source, `unread` the
+/// one-based numbers of lines that name a source file outside plain text, `unplaced` the refusal
+/// messages from [`production`], and `links` the local link paths that name no tracked file. Each
+/// list is sorted.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Citations {
+    pub found: BTreeMap<String, (Text, Vec<usize>)>,
+    pub shared: Vec<String>,
+    pub unread: Vec<usize>,
+    pub unplaced: Vec<Text>,
+    pub links: Vec<String>,
+}
+
+fn decodable(line: &str) -> bool {
+    line.contains(['%', '&', '\\']) || unseen(line)
+}
+
+fn sourced(text: &str, held: &mut Vec<String>) {
+    held.extend(SOURCE.captures_iter(text).map(|found| found[1].to_owned()));
+}
+
+/// `hidden` adds a one-based line number to `unread` when a multiline comment or tag opens after a
+/// nonblank prefix. The prefix and a nonblank suffix from [`Tails::continued`] must together name a
+/// source file under at least one of the two reading orders, either as written or as decoded with
+/// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s, and tests each match once
+/// for a line end; a match of [`QUOTING`] that is a bare `<!--` holds none. For each match
+/// containing a line end whose opening line has a nonblank prefix and whose line number is absent
+/// from `unread`, it takes the suffix under each order from one [`Tails`] of that order. It tries the
+/// distinct suffixes in code point order, each joined text as written and then as decoded, stops at
+/// the first that names a source file, and returns the first fault of [`decoded`]. It passes
+/// over a [`QUOTING`] match with a line end and the same range as a [`SPANNING`] match, which one
+/// binary search of those ranges finds, because the first scan
+/// already considered that range: it skipped the range, returned a fault, added the line to
+/// `unread`, or found no source named in texts that a second read would build again.
+///
+/// For a text of `n` bytes the scans, the line starts and the [`Stops`] cost O(n), and each match
+/// with a line end costs O(log n) for its searches of them. Each order reads a `<` once, with at most
+/// two searches, however many suffixes pass that `<`. A search reads the match it finds; a search
+/// that fails reads to the next `<` or `>` outside a quoted value, or to the end of the text where
+/// none follows. Searches at different `<` can read the same bytes: each comment opener that a suffix
+/// resumes at inside one comment reads through that comment's `-->`, so `c` such openers in a comment
+/// of `m` bytes read O(c·m) bytes. For `k` matches with a line end on one logical line of `m` bytes,
+/// copying, joining, and testing can scan a match's suffix whole: the copy [`Tails::continued`]
+/// returns, the joined text, and the test of the joined text by [`named`]. If that test fails,
+/// `hidden` calls [`decoded`] and tests its output with [`named`]. Together they read O(k·m) bytes:
+/// quadratic in `k` where the suffixes grow in proportion to `k`, as in `x<\n>` repeated, and O(k)
+/// beside the searches where each prefix and suffix has a bounded length. `hidden` holds the ranges
+/// of the [`SPANNING`] matches, the line starts, the `Stops`, the two `Tails`, up to two suffixes, and
+/// one joined text with its decoding at a time, O(n) bytes.
+fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
+    let mut starts: Option<Vec<usize>> = None;
+    let mut stops: Option<Stops> = None;
+    let last = last_closer(content);
+    let mut tails = READINGS.map(|readings| Tails::new(content, readings, last));
+    let spanning = matched(content, &SPANNING, &SPANNING_TAG, last);
+    let quoting = QUOTING
+        .find_iter(content)
+        .map(|found| (found.range(), true));
+    let scans = spanning.iter().cloned().map(|found| (found, false));
+    for (found, quoted) in scans.chain(quoting) {
+        if !content[found.clone()].contains(['\n', '\r']) {
+            continue;
+        }
+        if quoted
+            && spanning
+                .binary_search_by_key(&found.start, |range| {
+                    #[cfg(test)]
+                    counted(&RANGE_PROBES, 1);
+                    range.start
+                })
+                .is_ok_and(|at| spanning[at].end == found.end)
+        {
+            continue;
+        }
+        let starts = starts.get_or_insert_with(|| {
+            #[cfg(test)]
+            counted(&STARTS_BUILT, 1);
+            std::iter::once(0)
+                .chain(line_ends(content).into_iter().map(|end| end.end))
+                .collect()
+        });
+        let at = starts.partition_point(|&start| start <= found.start) - 1;
+        let before = &content[starts[at]..found.start];
+        if strip_str(before).is_empty() || unread.contains(&(at + 1)) {
+            continue;
+        }
+        let stops = stops.get_or_insert_with(|| Stops::of(content));
+        let afters: BTreeSet<String> = tails
+            .iter_mut()
+            .map(|tails| tails.continued(stops, found.end))
+            .collect();
+        for after in afters {
+            if strip_str(&after).is_empty() {
+                continue;
+            }
+            let joined = format!("{before}{after}");
+            if named(&joined) || named(&decoded(&joined, true)?) {
+                unread.insert(at + 1);
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `linked` returns a copy of `line` with destinations removed from [`LOCAL`] matches that start
+/// outside code spans and whose destinations [`linked_source`] resolves. `linked` visits the matches
+/// from right to left, collects the destination ranges to remove, and builds the copy once from the
+/// ranges between them. `linked` appends paths in `listing` to `held` and inserts the rest into
+/// `links`. Each bucket of `listing` is sorted, as [`source_files`] returns it.
+fn linked(
+    line: &str,
+    folder: &str,
+    listing: &BTreeMap<Text, Vec<Text>>,
+    held: &mut Vec<String>,
+    links: &mut BTreeSet<String>,
+) -> Result<String, Refusal> {
+    let spans = spans(line);
+    let found: Vec<_> = LOCAL.captures_iter(line).collect();
+    let (mut cuts, mut span) = (Vec::new(), spans.len());
+    for link in found.iter().rev() {
+        let start = link.get_match().start();
+        let part = link
+            .get(1)
+            .or_else(|| link.get(2))
+            .expect("a match of LOCAL holds one of its two groups");
+        let Some(path) = linked_source(part.as_str(), folder)? else {
+            continue;
+        };
+        while span > 0 && spans[span - 1].start > start {
+            span -= 1;
+        }
+        if span > 0 && start < spans[span - 1].end {
+            continue;
+        }
+        cuts.push(part.range());
+        let name = path.rsplit('/').next().expect("a split yields one part");
+        let tracked = listing
+            .get(&Text::from(name))
+            .is_some_and(|paths| paths.binary_search(&Text::from(path.as_str())).is_ok());
+        if tracked {
+            held.push(path);
+        } else {
+            links.insert(path);
+        }
+    }
+    let mut cut = String::with_capacity(line.len());
+    let mut from = 0;
+    for range in cuts.into_iter().rev() {
+        cut.push_str(&line[from..range.start]);
+        from = range.end;
+    }
+    cut.push_str(&line[from..]);
+    Ok(cut)
+}
+
+fn built(
+    path: &Text,
+    sources: &mut Sources,
+    unplaced: &mut BTreeSet<Text>,
+) -> Result<bool, Refusal> {
+    match production(path, sources) {
+        Err(refusal) if refusal.kind() == Kind::Refused => {
+            unplaced.insert(refusal.sentence().clone());
+            Ok(false)
+        }
+        other => other,
+    }
+}
+
+/// `source_citations` resolves local links in `content` relative to `folder`, the document's
+/// directory. A citation found in text is a match of [`SOURCE`]: a path of two or more components that
+/// ends in `.rs` or `.py`. A local link that [`linked`] resolves gives the normalized path it names.
+/// [`named_sources`] treats a tracked link's path like a citation found in text, so a component `...`
+/// in it matches as a wildcard and the link can name several files or none; an untracked path goes to
+/// `links`.
+/// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
+/// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
+/// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
+/// line that names a source file holds citations only where it is ASCII, its text outside code spans
+/// satisfies [`bare`], the line above it ends in no open link ([`OPENED`]), and its text outside code
+/// spans holds no `]:` unless [`DEFINED`] matches at the line's start. A line that fails these checks,
+/// or whose entry from [`unspanned`] is `None`, gives no citation, and its one-based number goes to
+/// `unread`. Where fence handling is off and `content` holds `<`, [`hidden`] adds to `unread` the
+/// one-based opening line number of a multiline comment or tag when the prefix on the opening line
+/// and the suffix through the logical line's end are both nonblank and together name a source file.
+/// `source_citations` checks the remainder of a plain line as written, after decoding, and
+/// after stripping plain links and emphasis marks. Of the files a citation names, `source_citations`
+/// keeps those [`production`] accepts where there are several. One file left counts as production
+/// where `anchored` holds it, and otherwise where [`production`] accepts it. A call can start Git's
+/// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
+/// [`production`] states.
+///
+/// # Errors
+///
+/// `source_citations` propagates the refusal and the fault of [`source_files`], the fault of [`decoded`] and of
+/// [`linked_source`], and each fault of [`production`].
+pub fn source_citations(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Citations, Refusal> {
+    let lines = lines(content);
+    let mut fenced = (content.contains("```") || content.contains("~~~"))
+        && !content.contains("<!--")
+        && !lines.iter().any(|line| inset(line));
+    let shown = if fenced { visible(content) } else { Vec::new() };
+    let mut rest = unspanned(shown.iter().copied());
+    fenced = fenced
+        && shown.iter().all(|&(at, line)| {
+            !line.contains('<') || rest.get(&at).and_then(Option::as_deref).is_some_and(tagged)
+        });
+    let outside: Option<BTreeSet<usize>> =
+        fenced.then(|| shown.iter().map(|&(at, _)| at).collect());
+    if !fenced {
+        rest = unspanned(
+            lines
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, line)| !RUN.is_match(line)),
+        );
+    }
+    let listing = source_files(sources)?;
+    let mut unread = BTreeSet::new();
+    if outside.is_none() && content.contains('<') {
+        hidden(content, &mut unread)?;
+    }
+    let (mut cites, mut first) = (Vec::<(String, BTreeSet<usize>)>::new(), HashMap::new());
+    let mut links = BTreeSet::new();
+    for (at, &line) in lines.iter().enumerate() {
+        // Decoding precedes the `unread` test, so a line that `hidden` marked still returns the fault
+        // of `decoded`.
+        let whole = if line.is_ascii() && !decodable(line) {
+            None
+        } else {
+            Some(decoded(line, true)?)
+        };
+        if unread.contains(&(at + 1)) {
+            continue;
+        }
+        let shows = named(line)
+            || match &whole {
+                Some(whole) => named(whole) || named(&decoded(line, false)?.replace('\n', "")),
+                None => false,
+            };
+        if !shows {
+            continue;
+        }
+        let stripped = match rest.get(&at) {
+            None => Some(line),
+            Some(entry) => entry.as_deref(),
+        };
+        let mut held = Vec::new();
+        if outside
+            .as_ref()
+            .is_some_and(|outside| !outside.contains(&at))
+        {
+            sourced(line, &mut held);
+            if let Some(whole) = &whole {
+                sourced(whole, &mut held);
+            }
+        } else if let Some(stripped) = stripped
+            && line.is_ascii()
+            && bare(stripped)
+            && !(at > 0
+                && outside
+                    .as_ref()
+                    .is_none_or(|outside| outside.contains(&(at - 1)))
+                && OPENED.is_match(lines[at - 1]))
+            && !(stripped.contains("]:") && !DEFINED.is_match(line))
+        {
+            let cut = linked(line, folder, &listing, &mut held, &mut links)?;
+            let whole = if decodable(&cut) {
+                Cow::Owned(decoded(&cut, true)?)
+            } else {
+                Cow::Borrowed(cut.as_str())
+            };
+            let mut forms = if cut.contains('<') {
+                vec![unled(&cut), unled(&whole).into_owned().into()]
+            } else {
+                vec![Cow::Borrowed(cut.as_str()), whole.clone()]
+            };
+            forms.dedup();
+            for form in forms {
+                sourced(&form, &mut held);
+                sourced(&unlinked(&form), &mut held);
+            }
+        } else {
+            unread.insert(at + 1);
+            continue;
+        }
+        for cite in held {
+            let index = *first.entry(cite.clone()).or_insert_with(|| {
+                cites.push((cite, BTreeSet::new()));
+                cites.len() - 1
+            });
+            cites[index].1.insert(at);
+        }
+    }
+    let (mut found, mut shared, mut unplaced) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    for (cite, held) in cites {
+        let mut files = named_sources(&cite, &listing);
+        if files.len() > 1 {
+            let mut kept = Vec::new();
+            for file in files {
+                if built(&file, sources, &mut unplaced)? {
+                    kept.push(file);
+                }
+            }
+            files = kept;
+        }
+        if files.len() > 1 {
+            shared.insert(cite);
+        } else if let Some(file) = files.first()
+            && (anchored.contains(file) || built(file, sources, &mut unplaced)?)
+        {
+            found.insert(cite, (file.clone(), held.into_iter().collect()));
+        }
+    }
+    Ok(Citations {
+        found,
+        shared: shared.into_iter().collect(),
+        unread: unread.into_iter().collect(),
+        unplaced: unplaced.into_iter().collect(),
+        links: links.into_iter().collect(),
+    })
+}
+
+/// `cited_sources` returns two values: the sorted keys from `found` whose paths are absent from
+/// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. A call can start Git's
+/// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
+/// [`production`] states.
+///
+/// # Errors
+///
+/// `cited_sources` propagates each refusal and fault of [`source_citations`].
+pub fn cited_sources(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<(Vec<String>, Citations), Refusal> {
+    let citations = source_citations(content, anchored, folder, sources)?;
+    let loose = citations
+        .found
+        .iter()
+        .filter(|(_, (path, _))| !anchored.contains(path))
+        .map(|(cite, _)| cite.clone())
+        .collect();
+    Ok((loose, citations))
+}
+
+#[cfg(test)]
+#[path = "citations_tests.rs"]
+mod tests;

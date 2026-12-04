@@ -377,6 +377,22 @@ fn an_abstract_fill_flow_adds_no_fact() {
     assert!(verdict.satisfies(&[Obligation::Restart]), "{verdict:?}");
 }
 
+/// A cut record names no key and the ledger leaves it to the retained-set
+/// judgment: beside publications under as many keys as a history may name,
+/// none of them key zero, the history stays within its bound on keys and
+/// passes.
+#[test]
+fn a_cut_record_names_no_key_and_passes_the_ledger() {
+    let keys = [KeyId(1), KeyId(2)];
+    assert_eq!(keys.len(), super::bounds::MAX_KEYS);
+    let mut s = Script::new();
+    s.publish(keys[0], A, BODY);
+    s.publish(keys[1], C, BODY);
+    s.cut_recorded(RECOVERED, CutId(1));
+    let verdict = check(&s.finish());
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+}
+
 /// Host loss keeps every retained entry of the named cut outside the damage
 /// set: a lost entry fails even when every lookup misses. An earlier
 /// tenure's acknowledged invalidation covering the entry, at any ordinal,
@@ -401,13 +417,19 @@ fn an_abstract_fill_flow_adds_no_fact() {
 /// bound to a later tenure excuses nothing in an earlier recovery, and a
 /// cold start, or an activation naming a cut no capture recorded, replaces
 /// a captured cut only after whole-volume damage before the first lookup.
+/// A cut record before an activation records the activated cut, whatever
+/// entries it holds: a recovery from a recorded cut of no entry passes, and
+/// a recorded cut still owes each entry it captured and restores no entry
+/// it never captured. A record of another cut, a record after the
+/// activation, a record whose outcome carries no information and an earlier
+/// activation from the cut each record nothing.
 #[test]
 fn retained_set_after_host_loss() {
     use super::tenure_golden::{
-        LaterUse, Removal, Retained, invalidation_bound_above_recovery,
-        invalidation_omitted_in_later_tenure, removed_then_recaptured, restore_from_uncaptured_cut,
-        retained, superseded_by_earlier_tenure_fill,
-        unbound_invalidation_before_forced_publication,
+        CutRecord, LaterUse, Removal, Retained, invalidation_bound_above_recovery,
+        invalidation_omitted_in_later_tenure, recovered_from_a_cut_of_no_entry,
+        removed_then_recaptured, restore_from_uncaptured_cut, retained,
+        superseded_by_earlier_tenure_fill, unbound_invalidation_before_forced_publication,
     };
     for case in [
         Retained::Restored,
@@ -461,6 +483,7 @@ fn retained_set_after_host_loss() {
     }
     let stale = "a recovery-time stale refusal stood in for a recorded eviction";
     let cold = "host loss replaced a retained cut with a cold start";
+    let unrecorded = "host loss activated a cut no capture recorded";
     for (case, obligation, rule) in [
         (Retained::Lost, Obligation::Restart, lost),
         (Retained::RefusedEviction, Obligation::Restart, lost),
@@ -591,11 +614,8 @@ fn retained_set_after_host_loss() {
             Obligation::Restart,
             cold,
         ),
-        (
-            Retained::UnrecordedCut,
-            Obligation::Restart,
-            "host loss activated a cut no capture recorded",
-        ),
+        (Retained::UnrecordedCut, Obligation::Restart, unrecorded),
+        (Retained::RecordedCutLost, Obligation::Restart, lost),
     ] {
         assert_eq!(
             assert_violates(&retained(case), obligation),
@@ -603,6 +623,31 @@ fn retained_set_after_host_loss() {
             "{case:?}"
         );
     }
+    let recorded = check(&recovered_from_a_cut_of_no_entry(CutRecord::Recorded));
+    assert!(matches!(recorded, Verdict::Pass(_)), "{recorded:?}");
+    for record in [
+        CutRecord::Unrecorded,
+        CutRecord::OfAnotherCut,
+        CutRecord::AfterActivation,
+        CutRecord::Refused,
+        CutRecord::EarlierActivation,
+    ] {
+        let verdict = check(&recovered_from_a_cut_of_no_entry(record));
+        assert_eq!(
+            rule(&verdict),
+            Some((Obligation::Restart, unrecorded)),
+            "{record:?}: {verdict:?}"
+        );
+    }
+    let uncaptured = check(&retained(Retained::RecordedCutRestored));
+    assert_eq!(
+        rule(&uncaptured),
+        Some((
+            Obligation::Restart,
+            "a recovery restored an entry its cut never captured"
+        )),
+        "{uncaptured:?}"
+    );
     for history in [
         invalidation_bound_above_recovery(),
         unbound_invalidation_before_forced_publication(),
@@ -632,6 +677,20 @@ fn retained_set_after_host_loss() {
     );
     let restored = check(&retained(Retained::Restored));
     assert!(restored.satisfies(&[Obligation::Restart]), "{restored:?}");
+}
+
+/// A cut record is no capture. A cold start after a cut record alone
+/// replaces no retained cut and passes; after a capture it fails, whatever
+/// cut record follows the capture.
+#[test]
+fn a_cut_record_is_no_capture_for_a_later_cold_start() {
+    use super::tenure_golden::cold_start_after_a_cut_record;
+    let uncaptured = check(&cold_start_after_a_cut_record(false));
+    assert!(matches!(uncaptured, Verdict::Pass(_)), "{uncaptured:?}");
+    assert_eq!(
+        assert_violates(&cold_start_after_a_cut_record(true), Obligation::Restart),
+        "host loss replaced a retained cut with a cold start"
+    );
 }
 
 /// A hit of `key`'s `label` with a complete delivery of its bytes.

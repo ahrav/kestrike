@@ -35,6 +35,7 @@ use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME, make_fifo, release,
 };
 use super::host::Host;
+use super::kind::DeviceRequest;
 use super::lock::DeviceLock;
 
 /// The address the other owner's record names in the place of the ENI's.
@@ -112,7 +113,7 @@ impl Fed {
         };
         let bound = binder
             .bind(&BindRequest {
-                volume,
+                device: volume.map(DeviceRequest::ebs),
                 eni,
                 posture: ALLOWLISTED,
                 wc: &manifest,
@@ -230,7 +231,7 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
     let result = binder.bind(&BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -365,8 +366,8 @@ fn an_unchanged_eni_resolves_its_next_hops_under_its_lock_and_binds() {
 fn a_record_without_the_device_line_names_no_other_device() {
     for fed in [Fed::Eni, Fed::Controller] {
         let line = fed.device_line();
-        assert!(names_another_device(&format!("format=3\n{line}\n"), &line));
-        assert!(!names_another_device("format=3\n", &line), "{fed:?}");
+        assert!(names_another_device(&format!("format=4\n{line}\n"), &line));
+        assert!(!names_another_device("format=4\n", &line), "{fed:?}");
     }
 }
 

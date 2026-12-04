@@ -76,8 +76,24 @@ fn both_gates_require_the_go_byte_before_exec() {
     }
 }
 
+fn recorded(dir: &Path) -> Vec<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = fs::read(dir.join("argv")).unwrap();
+    let words = bytes
+        .strip_suffix(b"\0")
+        .expect("each argument ends with a NUL byte");
+    words
+        .split(|byte| *byte == 0)
+        .map(|word| std::ffi::OsStr::from_bytes(word).to_owned())
+        .collect()
+}
+
 #[test]
 fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
+    use kestrike_tools::args::Parsed;
+    use kestrike_tools::shell;
+    use kestrike_tools::text::Text;
+
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for kind in ["sweep", "episode"] {
         let mut case = Case::new(&format!("real-parser-{kind}"));
@@ -85,7 +101,7 @@ fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
         fs::rename(&case.lane, &quoted).unwrap();
         case.lane = quoted;
         let mut command = case.command();
-        let script = if kind == "episode" {
+        if kind == "episode" {
             let manifest = case.root.join("fis.json");
             fs::write(
                 &manifest,
@@ -96,14 +112,29 @@ fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
                 .arg("--operator")
                 .arg(case.root.join("operator.json"))
                 .arg("--fis")
-                .arg(&case.lane)
+                .arg(&case.fis)
                 .arg("--fis-manifest")
                 .arg(&manifest);
-            repository.join("scripts/fis-controller.py")
-        } else {
-            repository.join("scripts/hardware-lane.py")
-        };
+        }
         result(&command.output().unwrap(), 0);
+        if kind == "episode" {
+            let argv = recorded(&case.dir(1));
+            assert_eq!(
+                argv.first().and_then(|word| word.to_str()),
+                Some("fis-controller")
+            );
+            let Parsed::Run(read) =
+                kestrike_tools::fis_controller::read(&repository, &Vec::new(), &argv[1..])
+            else {
+                panic!("the tool's reader refuses the recorded arguments {argv:?}");
+            };
+            assert_eq!(
+                shell::split(read.lane()).expect("the lane splits"),
+                [Text::from("python3"), Text::from_os(case.lane.as_os_str())]
+            );
+            continue;
+        }
+        let script = repository.join("scripts/hardware-lane.py");
         let output = Command::new("python3").args(["-c", "import json, pathlib, runpy, shlex, sys; parser = runpy.run_path(sys.argv[1])['parser'](); args = parser.parse_args(json.loads(pathlib.Path(sys.argv[2]).read_text())); assert not hasattr(args, 'lane') or shlex.split(args.lane) == ['python3', sys.argv[3]]"]).arg(script).arg(case.dir(1).join("argv.json")).arg(&case.lane).output().unwrap();
         assert!(
             output.status.success(),
@@ -528,7 +559,7 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
         .arg("--fis-manifest")
         .arg(&fis_manifest)
         .arg("--fis")
-        .arg(&case.lane)
+        .arg(&case.fis)
         .output()
         .unwrap();
     let row = result(&output, 0);
@@ -539,10 +570,16 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
         "local"
     );
     let dir = case.dir(1);
-    let argv: Value = serde_json::from_slice(&fs::read(dir.join("argv.json")).unwrap()).unwrap();
+    let argv = Value::from(
+        recorded(&dir)
+            .into_iter()
+            .map(|word| word.into_string().expect("each argument is UTF-8"))
+            .collect::<Vec<_>>(),
+    );
     assert_eq!(
         argv,
         json!([
+            "fis-controller",
             "episode",
             "--profile",
             "fis",

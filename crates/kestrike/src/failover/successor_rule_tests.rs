@@ -78,6 +78,9 @@ fn shard() -> ShardRecord {
         namespace: Namespace::new([0x11; 16]).expect("premise: a nonzero namespace"),
         ancestry: chain(&[suffix(8, 90, 140, 140), suffix(10, 140, 150, 160)]),
         standby: None,
+        reach: crate::failover::records::Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
@@ -125,6 +128,7 @@ fn volume() -> VolumeRecord {
             event(2, EventKind::Force, 9),
             event(3, EventKind::Attach, 12),
         ],
+        shard: None,
     }
 }
 
@@ -523,9 +527,10 @@ fn a_shard_record_successor_keeps_and_appends_its_ancestry_by_the_rule() {
     assert!(found.is_empty(), "SUCCESSOR-RULES, ancestry: {found:#?}");
 }
 
-/// A volume record keeps its volume, creation source, lineage and layout, compacts its events only from the front,
-/// never clears its force mark, never moves its state backward, never clears a modification record, never lowers
-/// its fence and drops a recorded pair only with a fence raise; a value that breaks two rules names the earlier.
+/// A volume record keeps its volume, the shard it names, creation source, lineage and layout, compacts its events
+/// only from the front, never clears its force mark, never moves its state backward, never clears a modification
+/// record, never lowers its fence and drops a recorded pair only with a fence raise; a value that breaks two rules
+/// names the earlier.
 #[test]
 fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
     let prior = volume();
@@ -543,7 +548,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
         era: ERA + 1,
         ..attach
     };
-    let table: [Row<VolumeRecord>; 33] = [
+    let table: [Row<VolumeRecord>; 34] = [
         ("unchanged", prior.clone(), Ok(())),
         (
             "another volume",
@@ -552,6 +557,14 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
                 ..prior.clone()
             },
             Err(SuccessorRule::Identity),
+        ),
+        (
+            "a shard named where the prior record names none",
+            VolumeRecord {
+                shard: Shard::new(7),
+                ..prior.clone()
+            },
+            Ok(()),
         ),
         (
             "another creation source",
@@ -870,21 +883,123 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
         Err(SuccessorRule::Fence),
     )];
     found.extend(disagreements(&settled, &lowered));
+    let named = VolumeRecord {
+        shard: Shard::new(7),
+        ..prior.clone()
+    };
+    let shards: [Row<VolumeRecord>; 5] = [
+        ("the named shard kept", named.clone(), Ok(())),
+        (
+            "another shard",
+            VolumeRecord {
+                shard: Shard::new(8),
+                ..named.clone()
+            },
+            Err(SuccessorRule::Shard),
+        ),
+        (
+            "the shard dropped",
+            VolumeRecord {
+                shard: None,
+                ..named.clone()
+            },
+            Err(SuccessorRule::Shard),
+        ),
+        (
+            "another volume and another shard",
+            VolumeRecord {
+                volume: volume_id("vol-0c"),
+                shard: Shard::new(8),
+                ..named.clone()
+            },
+            Err(SuccessorRule::Identity),
+        ),
+        (
+            "another shard and another creation source",
+            VolumeRecord {
+                shard: Shard::new(8),
+                source: CreationSource::Foreign,
+                ..named.clone()
+            },
+            Err(SuccessorRule::Shard),
+        ),
+    ];
+    found.extend(disagreements(&named, &shards));
     assert!(
         found.is_empty(),
         "SUCCESSOR-RULES, volume record: {found:#?}"
     );
 }
 
-/// A coverage page never lowers its fence: a lower fence is refused `Fence`, an equal or higher one succeeds.
+/// The verdicts of `rule` on four successors of the volume record, each of which also appends a detach: a record
+/// that names no shard names shard 7, and a record that names shard 7 keeps it, names shard 8 in its place, and names
+/// none.
+fn shard_verdicts(rule: impl Fn(&VolumeRecord, &VolumeRecord) -> bool) -> [bool; 4] {
+    let unnamed = volume();
+    let appended = |shard: u32| {
+        let mut next = unnamed.clone();
+        next.push(EventKind::Detach, host(12), ERA);
+        next.shard = Shard::new(shard);
+        next
+    };
+    let named = VolumeRecord {
+        shard: Shard::new(7),
+        ..unnamed.clone()
+    };
+    [
+        rule(&appended(7), &unnamed),
+        rule(&appended(7), &named),
+        rule(&appended(8), &named),
+        rule(&appended(0), &named),
+    ]
+}
+
+fn assert_a_named_shard_stays(rule: impl Fn(&VolumeRecord, &VolumeRecord) -> bool) {
+    assert_eq!(
+        shard_verdicts(rule),
+        [true, true, false, false],
+        "a successor changes or drops the shard its prior record names"
+    );
+}
+
+/// A volume record that names no shard may name one, and a record that names a shard keeps it: a successor that
+/// names another shard or none is refused.
 #[test]
-fn a_coverage_page_successor_never_lowers_its_fence() {
+fn a_volume_record_successor_keeps_the_shard_it_names() {
+    assert_a_named_shard_stays(|next, prior| next.succeeds(prior).is_ok());
+}
+
+/// Negative control for the shard rule: a rule that admits any shard, the volume record's rules judged with the
+/// prior record's shard in place of the successor's, passes the changed and the dropped shard.
+#[test]
+#[should_panic(expected = "a successor changes or drops the shard its prior record names")]
+fn negative_control_a_rule_that_admits_any_shard_passes_a_changed_and_a_dropped_shard() {
+    let any_shard = |next: &VolumeRecord, prior: &VolumeRecord| {
+        let judged = VolumeRecord {
+            shard: prior.shard,
+            ..next.clone()
+        };
+        judged.succeeds(prior).is_ok()
+    };
+    assert_eq!(shard_verdicts(any_shard), [true; 4]);
+    assert_a_named_shard_stays(any_shard);
+}
+
+/// A coverage page never lowers its fence and never clears saturation: a lower fence is refused `Fence` and an equal
+/// or higher one succeeds; a page may set saturation, a saturated page keeps it, and a successor that clears it is
+/// refused `Saturation`. A value that lowers the fence and clears saturation names `Fence`, the earlier rule.
+#[test]
+fn a_coverage_page_successor_never_lowers_its_fence_or_clears_saturation() {
     let prior = CoveragePage {
         fence: session(10),
         saturated: false,
         entries: vec![1, 2, 3],
     };
-    let table: [Row<CoveragePage>; 4] = [
+    let saturated = CoveragePage {
+        saturated: true,
+        ..prior.clone()
+    };
+    let table: [Row<CoveragePage>; 5] = [
         ("unchanged", prior.clone(), Ok(())),
         (
             "the fence raised",
@@ -911,8 +1026,28 @@ fn a_coverage_page_successor_never_lowers_its_fence() {
             },
             Err(SuccessorRule::Fence),
         ),
+        ("saturation set", saturated.clone(), Ok(())),
     ];
-    let found = disagreements(&prior, &table);
+    let mut found = disagreements(&prior, &table);
+
+    // A saturated page keeps the flag: a successor that clears it is refused.
+    let over_saturated: [Row<CoveragePage>; 3] = [
+        ("saturation kept", saturated.clone(), Ok(())),
+        (
+            "saturation cleared",
+            prior.clone(),
+            Err(SuccessorRule::Saturation),
+        ),
+        (
+            "the fence lowered and saturation cleared",
+            CoveragePage {
+                fence: session(8),
+                ..prior.clone()
+            },
+            Err(SuccessorRule::Fence),
+        ),
+    ];
+    found.extend(disagreements(&saturated, &over_saturated));
     assert!(
         found.is_empty(),
         "SUCCESSOR-RULES, coverage page: {found:#?}"

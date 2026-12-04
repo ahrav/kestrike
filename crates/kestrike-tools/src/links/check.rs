@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::anchor::{Across, anchor};
+use super::anchor::{Across, anchor, resolved_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use super::{Definitions, Failed, Failure, Links, Started, start};
@@ -16,7 +15,8 @@ pub enum Outcome {
     Refused(Vec<Text>),
     /// The one line that ends the check, in place of every refusal gathered before it.
     Ended(Text),
-    /// `stop` returned `true` before the start or before a request to the child.
+    /// `stop` returned `true` before the start, before a request to the child, or while a cited
+    /// file that the check reads itself was under a write lease.
     Stopped,
 }
 
@@ -31,6 +31,10 @@ pub(super) struct Asker<'a> {
 }
 
 impl Asker<'_> {
+    /// `stopped` polls `stop` once during a write-lease wait.
+    pub(super) fn stopped(&mut self) -> bool {
+        (self.stop)()
+    }
     pub(super) fn ask<T>(
         &mut self,
         call: impl FnOnce(&mut Links) -> Result<T, Failure>,
@@ -50,15 +54,30 @@ pub(super) fn raised(class: &Text, text: &Text) -> Text {
     text!("the check stopped on ", class, ": ", text)
 }
 
-pub(super) fn typed(what: &str, class: &Text) -> Text {
+pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
     text!(
         "the check stopped on TypeError: ",
         what,
-        " of tla/check.py gives a ",
+        " of ",
+        file,
+        " gives a ",
         class
     )
 }
 
+/// `root` is absolute with every link resolved, holds no `..` part, and starts with one slash or
+/// with three or more, which compare as one. `check` compares paths against `root` as given. If
+/// `root` violates these requirements, `check` classifies every model and anchor as outside the
+/// tree.
+///
+/// `check` treats an enrolled model or anchor file as outside the tree when path resolution stops
+/// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
+/// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
+/// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
+/// counts a match when its span contains a non-whitespace character in the judge's masked text.
+/// The judge blanks each comment, each string and character literal behind its opening quote, and
+/// each raw literal behind its `r`; a `b` or `c` prefix stays. In every other file, `check` counts
+/// each occurrence of the quote.
 #[must_use]
 pub fn check(
     root: &Path,
@@ -107,6 +126,9 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         };
+        // `inside` tested the resolved path, and this read opens the cited name under `root`. A
+        // link that the walk cannot inspect, below a path of `PATH_MAX` bytes or more, can lead
+        // this read out of the tree.
         let read = registry::utf8(&root.join(&file));
         let model_text = match read {
             Ok(read) => Text::from(read),
@@ -203,7 +225,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
         }
         for (number, held) in row.anchors.iter().flatten().enumerate() {
             let label = text!(label, " anchor ", number);
-            anchor(asker, &mut across, root, &label, held, &mut refusals)?;
+            refusals.extend(anchor(asker, &mut across, root, &label, held)?);
         }
     }
     for (model, actions) in &known {
@@ -222,11 +244,8 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    let file = path.to_os().filter(|file| !file.as_bytes().contains(&0))?;
-    let resolved = crate::paths::resolve(&root.join(&file)).ok()?;
-    let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
-        == crate::paths::root(root.as_os_str().as_bytes());
-    (same_root && resolved.starts_with(root)).then_some((name, file))
+    resolved_under(root, path)?;
+    Some((name, path.to_os()?))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);
@@ -249,7 +268,7 @@ fn actions(asker: &mut Asker<'_>, text: &Text) -> Result<Option<NextBody>, End> 
         Err(Failed::Rendering { class, text } | Failed::Reading { class, text }) => {
             Err(End::Line(raised(&class, &text)))
         }
-        Err(Failed::Type { class }) => Err(End::Line(typed("definitions", &class))),
+        Err(Failed::Type { class }) => Err(End::Line(typed("definitions", "tla/check.py", &class))),
     }
 }
 
@@ -274,7 +293,11 @@ fn named(
     let lists = match asker.ask(|links| links.identifiers(&texts))? {
         Ok(lists) => lists,
         Err(Failed::Type { class }) => {
-            return Err(End::Line(typed("findall of IDENTIFIER", &class)));
+            return Err(End::Line(typed(
+                "findall of IDENTIFIER",
+                "tla/check.py",
+                &class,
+            )));
         }
         Err(
             Failed::Exception { class, text }
@@ -313,6 +336,6 @@ fn coverage(asker: &mut Asker<'_>, name: &Text) -> Result<BTreeSet<Text>, End> {
         Err(Failed::Rendering { class, text } | Failed::Reading { class, text }) => {
             Err(End::Line(raised(&class, &text)))
         }
-        Err(Failed::Type { class }) => Err(End::Line(typed("cases", &class))),
+        Err(Failed::Type { class }) => Err(End::Line(typed("cases", "tla/check.py", &class))),
     }
 }

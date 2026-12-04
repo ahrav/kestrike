@@ -6,10 +6,13 @@ use std::time::{Duration, Instant};
 use super::{Launch, execute, stop};
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
-use crate::process::tests::{Member, WATCH_BEGINS, group_script};
+use crate::process::tests::{
+    Held, Member, WATCH_BEGINS, group_script, open_record, pid_of, released,
+};
 use crate::process::{
     GroupStopped, INTERRUPT, Interrupt, Leader, install_handlers, leader_left_within,
 };
+use crate::restart::{Start, started_again};
 use crate::tools::weaken_orderings::halt::Halt;
 
 /// `watched` begins the watch of the worker of the [`group`] whose marker directory is `marker`, once
@@ -50,6 +53,18 @@ fn wait_for(path: &Path) {
 }
 
 const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
+const STARTED: &str = "KESTRIKE_WEAKEN_EXECUTE_STARTED";
+
+struct Ended(Child);
+
+/// The drop sends SIGKILL to the role and waits for its end for at most the grace of a stop, so an
+/// unwinding case returns where the kill has failed or the role's end is late.
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = crate::process::exited_within(&mut self.0, crate::process::GRACE, None);
+    }
+}
 
 /// A run whose handlers stand gets SIGTERM while its test runs; the test's group is stopped before the
 /// run ends, so no process of it stays, its worker that ignores SIGTERM included. The run is this test
@@ -57,8 +72,12 @@ const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
 /// prints the start of a result line there and the role exits before the line ends.
 #[test]
 fn an_interrupted_command_leaves_no_process_behind() {
-    if let Some(marker) = std::env::var_os(ROLE) {
+    if started_again(STARTED).is_some() {
+        let marker = std::env::var_os(ROLE).expect("the role is given a directory");
         let marker = PathBuf::from(marker);
+        // SAFETY: `signal` accepts `SIG_DFL` as a disposition for `SIGTERM`.
+        let previous = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+        assert_ne!(previous, libc::SIG_ERR, "SIGTERM takes its default action");
         install_handlers().expect("the handlers stand");
         let argv = group(&marker, false);
         let ran = execute(
@@ -82,24 +101,26 @@ fn an_interrupted_command_leaves_no_process_behind() {
         .to_owned()
         + "::an_interrupted_command_leaves_no_process_behind";
     let started = Instant::now();
-    let mut child = Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(ROLE, &scratch.0)
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("the role starts");
+        .stdout(Stdio::null());
+    let token = Start::of(&mut command, STARTED);
+    crate::process::refuse_ignored_sigchld().expect("the role's exit can be read");
+    let mut child = Ended(command.spawn().expect("the role starts"));
     wait_for(&scratch.0.join("leader"));
     let pid = read(&scratch.0.join("leader"));
     let (leader, worker) = (
         Member::watch(&pid, &pid).began(started),
         watched(&scratch.0, started),
     );
-    let role = libc::pid_t::try_from(child.id()).expect("a pid");
+    let role = libc::pid_t::try_from(child.0.id()).expect("a pid");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(role, libc::SIGTERM) }, 0);
     let start = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait().expect("the wait runs") {
+        if let Some(status) = child.0.try_wait().expect("the wait runs") {
             break status;
         }
         assert!(
@@ -113,13 +134,33 @@ fn an_interrupted_command_leaves_no_process_behind() {
         Some(0),
         "the run ended by its signal's interruption"
     );
+    token.expect_taken();
     leader.assert_gone("the test's leader");
     worker.assert_gone("the test's worker, which ignores SIGTERM,");
 }
 
+#[test]
+fn the_run_roles_run_only_with_the_token_of_their_start() {
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "an_interrupted_command_leaves_no_process_behind",
+        STARTED,
+        &[ROLE],
+        1,
+    );
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "a_child_takes_sigxfsz_at_its_default_action",
+        FSIZE_STARTED,
+        &[FSIZE_ROLE],
+        1,
+    );
+}
+
 /// A deadline ends the wait with no exit code, the stop ends the worker that ignores SIGTERM, and the
 /// loom judgment of a run with no exit code is a timeout. The group stands before the wait's first poll,
-/// and the deadline counts from before the start.
+/// and the deadline counts from before the start. The leader takes SIGTERM at its default action,
+/// whatever disposition this process inherited, so the stop's first signal ends it.
 #[test]
 fn a_deadline_ends_the_whole_process_group() {
     let scratch = Scratch::new("weaken-deadline");
@@ -131,12 +172,14 @@ fn a_deadline_ends_the_whole_process_group() {
         wait_for(&leader_file);
         worker.replace(Some(watched(&scratch.0, started)));
     };
+    let mut argv = words(&["/usr/bin/env", "--default-signal=TERM"]);
+    argv.extend(group(&scratch.0, false));
     let (code, seconds) = execute(
         &Launch {
             started: &on_start,
             ..Launch::new(&interrupt)
         },
-        &group(&scratch.0, false),
+        &argv,
         Path::new("."),
         None,
         Duration::from_secs(2),
@@ -162,13 +205,14 @@ fn a_deadline_ends_the_whole_process_group() {
 }
 
 /// `leader` starts the group with a leader that ignores SIGTERM in a session of its own and returns once
-/// the leader has written its pid.
-fn leader(marker: &Path) -> Child {
+/// the leader has written its pid. The leader is [`Held`] from its spawn, so a failure here or in the
+/// case, ahead of the stop that reaps the leader, leaves no child unreaped.
+fn leader(marker: &Path) -> Held {
     let argv = group(marker, true);
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     super::lead_session(&mut command);
-    let child = command.spawn().expect("the leader starts");
+    let child = Held(command.spawn().expect("the leader starts"));
     wait_for(&marker.join("leader"));
     child
 }
@@ -204,53 +248,73 @@ fn a_second_signal_during_the_grace_still_kills_the_group() {
     worker.assert_gone("the worker");
 }
 
-/// A signal recorded just after the child starts ends the wait at once: the child is stopped and reaped,
-/// the run ends by the signal and its hold is released.
+/// `execute` stops and reaps the child and returns within 10 seconds of the start hook recording
+/// SIGTERM. `execute` releases the interrupt hold and returns `Err(Halt::Interrupted(libc::SIGTERM))`.
+/// The start hook records SIGTERM once the child has written its marker, which the shell does after
+/// `env` has set SIGTERM to its default action, or once `WATCH_BEGINS` has passed without the
+/// marker. After `execute` returns, the test asserts that the start hook observed a nonempty marker
+/// before recording SIGTERM.
 #[test]
 fn a_signal_while_a_child_starts_stops_that_child() {
     let scratch = Scratch::new("weaken-spawn");
     let interrupt = Interrupt::new();
     let started = std::cell::RefCell::new(None);
+    let ready = scratch.0.join("ready");
+    let written = || std::fs::metadata(&ready).is_ok_and(|status| status.len() > 0);
+    let readied = std::cell::Cell::new(false);
+    let sent = std::cell::Cell::new(None);
     let on_start = |child: &Child| {
-        *started.borrow_mut() = Some(child.id());
+        *started.borrow_mut() = Some(open_record(pid_of(child)));
+        let begun = Instant::now();
+        while !written() && begun.elapsed() < WATCH_BEGINS {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        readied.set(written());
         interrupt.record(libc::SIGTERM);
+        sent.set(Some(Instant::now()));
     };
     let launch = Launch {
         started: &on_start,
         ..Launch::new(&interrupt)
     };
-    let start = Instant::now();
+    let mut argv = words(&["/usr/bin/env", "--default-signal=TERM", "sh", "-c"]);
+    argv.extend(words(&["echo ready > \"$1\" && exec sleep 60", "sh"]));
+    argv.push(ready.clone().into_os_string());
     let ran = execute(
         &launch,
-        &words(&["sleep", "60"]),
+        &argv,
         Path::new("."),
         None,
         Duration::from_secs(120),
         &scratch.0.join("out"),
     );
     assert!(
+        readied.get(),
+        "the child wrote its marker within {WATCH_BEGINS:?}"
+    );
+    assert!(
         matches!(ran, Err(Halt::Interrupted(libc::SIGTERM))),
         "{ran:?}"
     );
+    let took = sent.get().expect("the child started").elapsed();
     assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the wait ended at once: {:?}",
-        start.elapsed()
+        took < Duration::from_secs(10),
+        "the wait ended at once: {took:?}"
     );
     assert!(!interrupt.held());
-    let pid = started.borrow().expect("the child started");
-    let pid = libc::pid_t::try_from(pid).expect("a pid");
-    // SAFETY: `waitpid` with a null status pointer and `WNOHANG` writes nothing and returns at once.
-    let waited = match unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } {
-        -1 => std::io::Error::last_os_error().raw_os_error(),
-        0 => panic!("the child {pid} still runs"),
-        _ => panic!("the child {pid} had exited and the stop left it unreaped"),
-    };
-    assert_eq!(
-        waited,
-        Some(libc::ECHILD),
-        "the stop reaped the child {pid}, so this process has no such child to wait for"
-    );
+    let kept = started.take().expect("the child started");
+    assert!(released(&kept), "the stop reaped the child");
+}
+
+#[test]
+fn the_signal_cases_pass_where_the_runner_ignores_sigterm_and_blocks_sigxfsz() {
+    for name in [
+        "a_signal_while_a_child_starts_stops_that_child",
+        "a_deadline_ends_the_whole_process_group",
+    ] {
+        let options = ["--ignore-signal=TERM", "--block-signal=XFSZ"];
+        crate::restart::passes_under(module_path!(), name, &options);
+    }
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a
@@ -525,6 +589,7 @@ fn a_test_that_its_own_signal_ends_gives_the_negated_number() {
 }
 
 const FSIZE_ROLE: &str = "KESTRIKE_WEAKEN_CHILD_FSIZE_ROLE";
+const FSIZE_STARTED: &str = "KESTRIKE_WEAKEN_CHILD_FSIZE_STARTED";
 
 /// A child started through the run's launch hook takes SIGXFSZ at its default action, though the run
 /// ignores it: past the soft file size limit the child's write ends it by SIGXFSZ. The run is this test
@@ -532,18 +597,32 @@ const FSIZE_ROLE: &str = "KESTRIKE_WEAKEN_CHILD_FSIZE_ROLE";
 #[test]
 fn a_child_takes_sigxfsz_at_its_default_action() {
     use std::os::unix::process::ExitStatusExt;
-    if let Some(at) = std::env::var_os(FSIZE_ROLE) {
+    if started_again(FSIZE_STARTED).is_some() {
+        let at = std::env::var_os(FSIZE_ROLE).expect("the role is given a directory");
         let at = PathBuf::from(at);
         // SAFETY: `signal` takes a signal number and a disposition constant; `getrlimit` and `setrlimit`
         // read and write a local record that outlives the calls.
         let set = unsafe {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let core = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &core), 0);
             let mut limits: libc::rlimit = std::mem::zeroed();
             libc::getrlimit(libc::RLIMIT_FSIZE, &mut limits);
             limits.rlim_cur = limits.rlim_max.min(100);
             libc::setrlimit(libc::RLIMIT_FSIZE, &limits)
         };
         assert_eq!(set, 0);
+        // SAFETY: `sigemptyset` initializes the set before `sigaddset` and `pthread_sigmask` read it.
+        let unblocked = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
+        };
+        assert_eq!(unblocked, 0, "SIGXFSZ is unblocked");
         let mut command = Command::new("sh");
         command
             .args(["-c", r#"exec head -c 200 /dev/zero > "$1""#, "sh"])
@@ -563,15 +642,17 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
         .map_or("", |(_, rest)| rest)
         .to_owned()
         + "::a_child_takes_sigxfsz_at_its_default_action";
-    let status = Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
-        .env(FSIZE_ROLE, &scratch.0)
-        .output()
-        .expect("the role runs");
+        .env(FSIZE_ROLE, &scratch.0);
+    let token = Start::of(&mut command, FSIZE_STARTED);
+    let status = command.output().expect("the role runs");
     assert_eq!(
         status.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&status.stderr)
     );
+    token.expect_taken();
 }

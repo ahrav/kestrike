@@ -8,6 +8,7 @@ use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
 use crate::failover::assignment_tests::{HOST_KEY, other_record, record, sample, verified};
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::restart::Local;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -336,6 +337,384 @@ fn fresh_records_persist_refuses_each_mismatch_before_writing() {
     }
 }
 
+pub(crate) fn marker_files(setup: &Setup) -> usize {
+    fs::read_dir(&setup.state)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy()
+                .starts_with(super::authority::REFUSAL_PREFIX)
+        })
+        .count()
+}
+
+/// The entries of the state directory under the hold's prefix, its staging file included.
+pub(crate) fn hold_files(setup: &Setup) -> usize {
+    holds_in(&setup.state)
+}
+
+fn holds_in(state: &Path) -> usize {
+    fs::read_dir(state)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy()
+                .starts_with(super::authority::UNCONFIRMED_PREFIX)
+        })
+        .count()
+}
+
+/// `OwnerLock` derives admission reach from the device kind and PCI identity in the locked mappings file. An instance
+/// storage row passes the deletion check for `None` and `Some(true)`. Attached and shared rows, including crossed
+/// instance storage pairs, require `delete_on_termination == Some(false)`. For `None` or `Some(true)`,
+/// `prepare_fresh_verified` returns `FreshError::Admission(AdmissionError::DeleteOnTermination)` before any record
+/// step and the compare-and-swap.
+#[test]
+fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observation() {
+    use super::DeviceKind::{Ebs, Hdd, Nvme};
+    let rows = [
+        (Nvme, (0x1d0f, 0xcd01), None, true),
+        (Nvme, (0x1d0f, 0xcd01), Some(true), true),
+        (Nvme, (0x1d0f, 0xcd01), Some(false), true),
+        (Hdd, (0x1d0f, 0xcd02), None, true),
+        (Hdd, (0x1d0f, 0xcd02), Some(true), true),
+        (Hdd, (0x1d0f, 0xcd02), Some(false), true),
+        (Ebs, (0x1d0f, 0x8061), None, false),
+        (Ebs, (0x1d0f, 0x8061), Some(true), false),
+        (Ebs, (0x1d0f, 0x8061), Some(false), true),
+        (Hdd, (0x1d0f, 0x8061), None, false),
+        (Hdd, (0x1d0f, 0x8061), Some(true), false),
+        (Hdd, (0x1d0f, 0x8061), Some(false), true),
+        (Nvme, (0x1d0f, 0xcd02), None, false),
+        (Nvme, (0x1d0f, 0xcd02), Some(true), false),
+        (Hdd, (0x1d0f, 0xcd01), None, false),
+        (Hdd, (0x1d0f, 0xcd01), Some(true), false),
+    ];
+    for (kind, pci, deletion, admitted) in rows {
+        let mut setup = Setup::new();
+        let mut written = mappings_tests::sample(None);
+        let nvme = written.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci) = (kind, pci);
+        written.write(&setup.state.join("mappings")).unwrap();
+        let assignment = verified(&Assignment {
+            delete_on_termination: deletion,
+            ..sample()
+        });
+        let prepared = setup
+            .lock
+            .prepare_verified(setup.host(), &Placement, assignment.clone())
+            .map(|authority| authority.mapped().clone());
+        let expected = match admitted {
+            true => Ok(written.nvme.clone().unwrap()),
+            false => Err(AdmissionError::DeleteOnTermination),
+        };
+        assert_eq!(prepared, expected, "{kind:?} {pci:x?} {deletion:?}");
+        let key = crate::failover::identity::Key::attachment(assignment.fields().incarnation);
+        let before = fs::read(setup.state.join("authority")).unwrap();
+        let (fresh, order, steps) = setup.fresh_under(&assignment, 0);
+        if admitted {
+            assert_eq!(
+                fresh,
+                Ok(()),
+                "{kind:?} {pci:x?} {deletion:?}: the fresh preparation admits the row"
+            );
+            assert_eq!(
+                order,
+                ["record", "cas"],
+                "{kind:?} {pci:x?} {deletion:?}: the local write precedes the compare-and-swap"
+            );
+            assert_eq!(steps, WRITE, "{kind:?} {pci:x?} {deletion:?}");
+            let durable = local(&setup).unwrap();
+            assert_eq!(durable.binding(), record().binding());
+            assert_eq!(durable.pair().key, key);
+            continue;
+        }
+        assert_eq!(
+            fresh,
+            Err(FreshError::Admission(AdmissionError::DeleteOnTermination)),
+            "{kind:?} {pci:x?} {deletion:?}"
+        );
+        assert!(
+            order.is_empty() && steps.is_empty(),
+            "{kind:?} {pci:x?} {deletion:?}: {order:?} {steps:?}"
+        );
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
+    let setup = Setup::new();
+    let agreeing = setup
+        .lock
+        .restart_authority(setup.host(), record())
+        .unwrap()
+        .unwrap();
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(agreeing.mapped(), &entry);
+    assert_eq!(agreeing.pair(), record().pair());
+    let mut elsewhere = record().binding().clone();
+    elsewhere.instance = "i-0fedcba9876543210".into();
+    let foreign = LocalRecord::fresh(elsewhere, record().pair().key, || Some([4; 16])).unwrap();
+    let refused = setup.lock.restart_authority(setup.host(), foreign);
+    assert_eq!(
+        refused.unwrap().map(drop),
+        Err(AdmissionError::Binding),
+        "a record of another instance"
+    );
+    type Rewrite = (&'static str, fn(&mut Mappings));
+    let rewrites: [Rewrite; 3] = [
+        ("another volume", |mappings| {
+            mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
+        }),
+        ("another instance", |mappings| {
+            mappings.instance = "i-0fedcba9876543210".into();
+        }),
+        ("another boot", |mappings| {
+            mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+        }),
+    ];
+    for (name, rewrite) in rewrites {
+        let setup = Setup::new();
+        let mut written = setup.lock.mappings().unwrap();
+        let before = written.clone();
+        rewrite(&mut written);
+        assert_ne!(written, before, "{name}");
+        written.write(&setup.state.join("mappings")).unwrap();
+        let refused = setup.lock.restart_authority(setup.host(), record());
+        assert_eq!(
+            refused.unwrap().map(drop),
+            Err(AdmissionError::Binding),
+            "{name}"
+        );
+    }
+    let setup = Setup::new();
+    let mut bare = setup.lock.mappings().unwrap();
+    bare.nvme = None;
+    bare.eni = Some(mappings_tests::eni(1));
+    bare.write(&setup.state.join("mappings")).unwrap();
+    assert_eq!(setup.lock.mappings().unwrap().nvme, None);
+    let refused = setup.lock.restart_authority(setup.host(), record());
+    assert_eq!(
+        refused.unwrap().map(drop),
+        Err(AdmissionError::Binding),
+        "a mappings file with no device entry"
+    );
+    let setup = Setup::new();
+    fs::remove_file(setup.state.join("mappings")).unwrap();
+    assert!(
+        setup
+            .lock
+            .restart_authority(setup.host(), record())
+            .is_err(),
+        "an absent mappings file is the outer error"
+    );
+    type Missing = (&'static str, fn(&super::Host) -> PathBuf);
+    let missing: [Missing; 2] = [
+        ("instance", |host| {
+            host.sys.join("devices/virtual/dmi/id/board_asset_tag")
+        }),
+        ("boot", |host| host.proc.join("sys/kernel/random/boot_id")),
+    ];
+    for (name, identifier) in missing {
+        for mapped in [true, false] {
+            let setup = Setup::new();
+            fs::remove_file(identifier(setup.host())).unwrap();
+            assert_eq!(setup.host().instance_and_boot(), None, "{name}");
+            if !mapped {
+                fs::remove_file(setup.state.join("mappings")).unwrap();
+            }
+            let refused = setup.lock.restart_authority(setup.host(), record());
+            assert_eq!(
+                refused.unwrap().map(drop),
+                Err(AdmissionError::Instance),
+                "a host with no {name} refuses Instance ahead of the mappings read; mappings file present: {mapped}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut found, mut taken) = (Vec::new(), Vec::new());
+    let (mut admissions, mut named) = (Vec::new(), Vec::new());
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !name.ends_with("_tests") && name != "tests" {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let mut production = String::new();
+            let mut rest = source.as_str();
+            while let Some(at) = rest.find("#[cfg(test)]\nmod ") {
+                production.push_str(&rest[..at]);
+                let module = &rest[at..];
+                let line = module.find('\n').unwrap() + 1;
+                let declared = line + module[line..].find('\n').unwrap_or(module.len() - line);
+                if module[line..declared].trim_end().ends_with(';') {
+                    rest = &module[declared..];
+                } else {
+                    rest = "";
+                }
+            }
+            production.push_str(rest);
+            let flat: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+            let file = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            for pattern in [
+                "AttachAuthority{",
+                "Self{record",
+                "Self{mapped",
+                ".restart_authority(",
+                "AttachAuthority::of(",
+            ] {
+                let own = !pattern.starts_with("Self{") || file == "bind/authority.rs";
+                for _ in flat.matches(pattern).filter(|_| own) {
+                    found.push((file.clone(), pattern));
+                }
+            }
+            for by_value in [
+                ":AttachAuthority,",
+                ":AttachAuthority)",
+                ":(AttachAuthority,",
+            ] {
+                for (at, _) in flat.match_indices(by_value) {
+                    let before = &flat[..at];
+                    let holder = ["fn", "struct"]
+                        .into_iter()
+                        .filter_map(|keyword| Some((before.rfind(keyword)?, keyword.len())))
+                        .max()
+                        .map_or("", |(start, length)| &before[start + length..]);
+                    let holder = holder.split(['(', '<', '{']).next().unwrap();
+                    taken.push((file.clone(), holder.to_owned()));
+                }
+            }
+            for pattern in [
+                "structFreshAdmission{",
+                "implFreshAdmission{",
+                "FreshAdmission{authority,config}",
+                "Result<FreshAdmission,SpdkAttachError>",
+                "admitted:FreshAdmission,",
+                "Option<FreshAdmission>",
+                "Admission(FreshAdmission)",
+                "{ConnectError,FreshAdmission,SingleConnected}",
+            ] {
+                for _ in flat.matches(pattern) {
+                    admissions.push((file.clone(), pattern));
+                }
+            }
+            for _ in flat.matches("FreshAdmission") {
+                named.push(file.clone());
+            }
+        }
+    }
+    found.sort();
+    let expected = [
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "Self{record"),
+        ("storage/device/spdk/disk.rs", ".restart_authority("),
+    ];
+    let expected: Vec<(String, &str)> = expected
+        .iter()
+        .map(|(file, pattern)| (file.to_string(), *pattern))
+        .collect();
+    assert_eq!(
+        found, expected,
+        "the struct, its impl, the preparation's and the restart's literal, the test build's constructor and the driver's one call"
+    );
+    taken.sort();
+    let driver = "storage/device/spdk/disk.rs".to_owned();
+    let connect = "storage/device/spdk/connect.rs".to_owned();
+    assert_eq!(
+        taken,
+        [
+            (connect.clone(), "FreshAdmission".to_owned()),
+            (connect, "of".to_owned()),
+            (driver.clone(), "attach_single_fresh".to_owned()),
+            (driver.clone(), "connect_admitted".to_owned()),
+            (driver, "set_authority".to_owned())
+        ],
+        "the functions and the struct outside tests that take an authority by value"
+    );
+    admissions.sort();
+    let fencer = "host/fencer.rs";
+    let spdk = "storage/device/spdk/connect.rs";
+    let holders = [
+        (fencer, "Admission(FreshAdmission)"),
+        (fencer, "Option<FreshAdmission>"),
+        (fencer, "Result<FreshAdmission,SpdkAttachError>"),
+        (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
+        (spdk, "admitted:FreshAdmission,"),
+        (spdk, "implFreshAdmission{"),
+        (spdk, "structFreshAdmission{"),
+    ];
+    let holders: Vec<(String, &str)> = holders
+        .iter()
+        .map(|(file, pattern)| (file.to_string(), *pattern))
+        .collect();
+    assert_eq!(
+        admissions, holders,
+        "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
+         argument, and in the connect module the type, the admission that builds it and the connect that opens it"
+    );
+    named.sort();
+    let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();
+    assert_eq!(
+        named, files,
+        "every place that names the fresh admission is one of the holders"
+    );
+    let connect = fs::read_to_string(root.join(spdk)).unwrap();
+    assert!(
+        connect.contains(
+            "pub struct FreshAdmission {\n    authority: crate::bind::AttachAuthority,\n    config: SpdkConfig,\n}"
+        ),
+        "the admission's fields are private to the connect module"
+    );
+    assert!(
+        connect.contains("pub struct Compared(());")
+            && connect.contains("    #[cfg(test)]\n    pub(crate) fn assumed() -> Self {"),
+        "the single-reach connect's witness is built in the connect module, and by tests"
+    );
+    let authority = fs::read_to_string(root.join("bind/authority.rs")).unwrap();
+    assert!(
+        authority.contains("    #[cfg(test)]\n    pub(crate) fn of(record: LocalRecord, mapped: NvmeBinding) -> Self {"),
+        "the constructor that takes any record and entry stands in the test build alone"
+    );
+    assert!(
+        authority.contains("pub(crate) struct AttachAuthority {\n    record: LocalRecord,\n")
+            && authority.contains("\n    mapped: NvmeBinding,\n}"),
+        "the authority's fields are private to this module"
+    );
+    let disk = fs::read_to_string(root.join("storage/device/spdk/disk.rs")).unwrap();
+    assert!(
+        disk.contains("\n    fn connect_admitted(\n"),
+        "the connect under an authority is private to the driver"
+    );
+    assert!(
+        disk.contains("    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"),
+        "the driver's setter of an authority stands in the test build alone"
+    );
+}
+
 pub(crate) fn marker_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
     setup.state.join(super::authority::refusal_name(
         record.binding(),
@@ -366,6 +745,10 @@ pub(crate) fn fresh_records(setup: &Setup) -> super::authority::FreshRecords<'_>
 /// fresh owner's first pair, beside the assignment its issuer signs for entry 0, which carries incarnation 1, so a
 /// connect admits the record.
 pub(crate) fn owner_setup() -> Setup {
+    owner_setup_observing(Some(false))
+}
+
+pub(crate) fn owner_setup_observing(delete_on_termination: Option<bool>) -> Setup {
     let setup = Setup::seeded(&crate::failover::fresh::tests::local_record());
     let path = setup.state.join("assignment");
     fs::remove_file(&path).unwrap();
@@ -374,6 +757,7 @@ pub(crate) fn owner_setup() -> Setup {
             .pair()
             .key
             .incarnation(),
+        delete_on_termination,
         ..sample()
     };
     private(&path, &assignment.sign(&HOST_KEY).unwrap());
@@ -974,6 +1358,10 @@ type Fresh = (
 impl Setup {
     /// Runs the fresh path at attempt counter `attempt` with a compare-and-swap that succeeds, and returns its result, the order of its record write, logged as `record` at the directory sync, and its compare-and-swap, logged as `cas`, and the filesystem steps it reached.
     fn fresh(&mut self, attempt: u32) -> Fresh {
+        self.fresh_under(&assignment(), attempt)
+    }
+
+    fn fresh_under(&mut self, assignment: &AuthenticatedAssignment, attempt: u32) -> Fresh {
         let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (log, observed) = (std::rc::Rc::clone(&order), std::rc::Rc::clone(&order));
         SCRIPT.set(Some(Script {
@@ -988,9 +1376,9 @@ impl Setup {
         let result = self.lock.prepare_fresh_verified(
             &self.host.host,
             &Placement,
-            &assignment(),
+            assignment,
             attempt,
-            crate::failover::identity::Key::attachment(assignment().fields().incarnation),
+            crate::failover::identity::Key::attachment(assignment.fields().incarnation),
             move || {
                 log.borrow_mut().push("cas");
                 Ok(())
@@ -1019,7 +1407,7 @@ fn owner_lock_mappings_refuse_a_non_regular_or_oversized_entry() {
         }),
         ("symlink", |path| {
             let target = path.with_extension("target");
-            fs::write(&target, "format=3\n").unwrap();
+            fs::write(&target, "format=4\n").unwrap();
             std::os::unix::fs::symlink(&target, path).unwrap();
         }),
         ("directory", |path| fs::create_dir(path).unwrap()),
@@ -1078,7 +1466,7 @@ fn local_record_written_before_attempt_cas() {
         assert!(drawn(&written), "{start}: {written:?}");
         assert!(!drawn_ids.contains(&written.pair().exhid), "{start}");
         drawn_ids.push(written.pair().exhid);
-        assert_eq!(setup.prepare().unwrap().record, written, "{start}");
+        assert_eq!(setup.prepare().unwrap().into_record(), written, "{start}");
     }
 }
 
@@ -2151,4 +2539,1275 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
         }
         assert_eq!(local(&setup), Ok(retried), "{step:?}");
     }
+}
+
+pub(crate) fn hold_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
+    setup.state.join(super::authority::unconfirmed_name(
+        record.binding(),
+        record.pair().key.incarnation(),
+    ))
+}
+
+/// A hold's file name stays stable across releases, so a hold an earlier build wrote still refuses. The digest runs
+/// under its own tag, so it differs from the refusal marker's, and another key incarnation gives another name.
+#[test]
+fn the_hold_name_is_stable_and_its_digest_is_its_own() {
+    use super::authority::{REFUSAL_PREFIX, UNCONFIRMED_PREFIX, refusal_name, unconfirmed_name};
+    let (binding, incarnation) = (
+        record().binding().clone(),
+        record().pair().key.incarnation(),
+    );
+    let name = unconfirmed_name(&binding, incarnation);
+    assert_eq!(name, HOLD_NAME);
+    assert_ne!(
+        name.strip_prefix(UNCONFIRMED_PREFIX),
+        refusal_name(&binding, incarnation).strip_prefix(REFUSAL_PREFIX)
+    );
+    let other = crate::failover::fresh::tests::local_record()
+        .pair()
+        .key
+        .incarnation();
+    assert_ne!(other, incarnation);
+    assert_ne!(unconfirmed_name(&binding, other), name);
+    let mut attachment = binding.clone();
+    attachment.attachment = "attach-replacement".into();
+    assert_ne!(unconfirmed_name(&attachment, incarnation), name);
+}
+
+const HOLD_NAME: &str =
+    "authority-unconfirmed-a3c52b1bcad781ff6a98ce3763a46b8066bbee75c3a41ccdc6f6bfeb6b1a6941";
+
+/// The hold stands from its write to its release, whatever the entry under its name holds, and both production
+/// sources read and release the same file. The local record and the marker's reads stay as they were.
+#[test]
+fn the_hold_file_stands_whatever_its_bytes_until_a_release_removes_it() {
+    use crate::failover::restart::LocalSource;
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    assert_eq!(
+        (local.held(&own), setup.lock.held(&own)),
+        (Ok(false), Ok(false))
+    );
+    assert_eq!(local.release_hold(&own), Ok(()), "an absent hold releases");
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+
+    local.hold(&own).unwrap();
+    assert_eq!(
+        LocalRecord::decode(&fs::read(&path).unwrap()),
+        Ok(own.clone())
+    );
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    local.hold(&own).unwrap();
+    assert_eq!(hold_files(&setup), 1, "a second write replaces the file");
+    assert_eq!(local.local(), Ok(own.clone()), "the hold is no marker");
+    assert_eq!(marker_files(&setup), 0);
+
+    let foreign = other_record().encode().unwrap();
+    type Plant = (&'static str, Box<dyn Fn(&Path)>);
+    let states: [Plant; 5] = [
+        ("its own record", Box::new(|_| {})),
+        ("no bytes", Box::new(|path| fs::write(path, b"").unwrap())),
+        (
+            "bytes that decode to no record",
+            Box::new(|path| fs::write(path, [0x5a; 64]).unwrap()),
+        ),
+        (
+            "a record of another binding",
+            Box::new(move |path| fs::write(path, foreign.as_slice()).unwrap()),
+        ),
+        (
+            "a link to nothing",
+            Box::new(|path| {
+                fs::remove_file(path).unwrap();
+                std::os::unix::fs::symlink("absent", path).unwrap();
+            }),
+        ),
+    ];
+    for (state, plant) in &states {
+        local.hold(&own).unwrap();
+        plant(&path);
+        assert_eq!(
+            (local.held(&own), setup.lock.held(&own)),
+            (Ok(true), Ok(true)),
+            "{state}"
+        );
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{state}");
+        assert_eq!(hold_files(&setup), 0, "{state}");
+        assert_eq!(
+            (local.held(&own), setup.lock.held(&own)),
+            (Ok(false), Ok(false)),
+            "{state}"
+        );
+    }
+
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        setup.lock.held(&own),
+        Ok(true),
+        "a directory under the name"
+    );
+    assert_eq!(local.release_hold(&own), Err(AdmissionError::DurableWrite));
+    assert_eq!(
+        local.held(&own),
+        Ok(true),
+        "a failed release leaves the hold"
+    );
+    fs::remove_dir(&path).unwrap();
+
+    assert_eq!(local.hold(&other_record()), Err(AdmissionError::Binding));
+    assert_eq!(
+        local.release_hold(&other_record()),
+        Err(AdmissionError::Binding)
+    );
+    assert_eq!(hold_files(&setup), 0, "a foreign record writes no hold");
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+}
+
+/// Rename publishes the hold during both the initial write and release write-back. An unlink failure preserves the
+/// original file bytes.
+#[test]
+fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_step_left_it() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let entries = fs::read_dir(&setup.state).unwrap().count();
+    let mut local = owner_records(&setup);
+    let failing = |step| {
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+    };
+    let path = hold_path(&setup, &own);
+    let earlier = [0x5a; 64];
+    for standing in [false, true] {
+        for step in WRITE
+            .into_iter()
+            .filter(|step| *step != RecordStep::TemporaryUnlink)
+        {
+            if standing {
+                local.hold(&own).unwrap();
+                fs::write(&path, earlier).unwrap();
+            }
+            failing(step);
+            let held = local.hold(&own);
+            SCRIPT.take().unwrap();
+            assert_eq!(held, Err(AdmissionError::DurableWrite), "{step:?}");
+            let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
+            let entry = fs::symlink_metadata(&path)
+                .map(|_| fs::read(&path).unwrap())
+                .map_err(|error| error.kind());
+            let expected = match (landed, standing) {
+                (true, _) => Ok(own.encode().unwrap().to_vec()),
+                (false, true) => Ok(earlier.to_vec()),
+                (false, false) => Err(std::io::ErrorKind::NotFound),
+            };
+            assert_eq!(
+                entry, expected,
+                "{step:?}: a write over a hold that stands ({standing}) leaves the name as its step left it"
+            );
+            assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+            assert_eq!(
+                local.hold(&own),
+                Ok(()),
+                "{step:?}: the next write passes over what the failed one left"
+            );
+            assert_eq!(hold_files(&setup), 1, "{step:?}: no staging file stays");
+            assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+        }
+    }
+    // A hold read as absent is synced before it counts as absent, so an unlink whose directory sync never ran
+    // cannot come back behind a tenure that the read let through. A hold that stands needs no sync.
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        for through_the_lock in [false, true] {
+            failing(step);
+            let read = match through_the_lock {
+                true => setup.lock.held(&own),
+                false => local.held(&own),
+            };
+            SCRIPT.take().unwrap();
+            assert_eq!(read, Err(Local::Unreadable), "{step:?}");
+            failing(step);
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            SCRIPT.take().unwrap();
+            assert_eq!(
+                released,
+                Err(AdmissionError::DurableWrite),
+                "{step:?}: a release of an absent hold fails where its sync fails"
+            );
+            assert_eq!(hold_files(&setup), 0, "{step:?}: no hold where none stood");
+        }
+    }
+    for through_the_lock in [false, true] {
+        let steps = reached(|| {
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            assert_eq!(released, Ok(()));
+        });
+        assert_eq!(
+            steps,
+            [
+                RecordStep::Probe,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ],
+            "a release of an absent hold probes first and runs no unlink"
+        );
+    }
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let released = setup.lock.release_held(&own);
+    SCRIPT.take().unwrap();
+    assert_eq!(
+        released,
+        Ok(()),
+        "a denied unlink fails no release of an absent hold"
+    );
+    let absent = reached(|| assert_eq!(setup.lock.held(&own), Ok(false)));
+    assert_eq!(
+        absent,
+        [
+            RecordStep::Probe,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync
+        ],
+        "an absent hold is read behind a directory sync"
+    );
+    local.hold(&own).unwrap();
+    let standing = reached(|| assert_eq!(setup.lock.held(&own), Ok(true)));
+    assert_eq!(
+        standing,
+        [RecordStep::Probe],
+        "a hold that stands is read by its probe alone"
+    );
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    let planted = [0x5a; 64];
+    for step in [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ] {
+        for through_the_lock in [false, true] {
+            local.hold(&own).unwrap();
+            fs::write(&path, planted).unwrap();
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(step, Scripted::Errno(libc::EIO)); 3],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            let steps: Vec<_> = SCRIPT.take().unwrap().reached;
+            let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
+            assert_eq!(hold_files(&setup), 1, "{step:?}: the hold stands");
+            let bytes = fs::read(&path).unwrap();
+            if step == RecordStep::DirectoryOpen {
+                assert_eq!(bytes, planted, "a failed directory open runs no unlink");
+                assert_eq!(
+                    steps,
+                    [
+                        RecordStep::Probe,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::Probe
+                    ]
+                );
+            } else if step == RecordStep::Unlink {
+                assert_eq!(bytes, planted, "a failed unlink's entry is not replaced");
+                assert_eq!(
+                    steps,
+                    [
+                        RecordStep::Probe,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::Unlink,
+                        RecordStep::Probe
+                    ]
+                );
+            } else {
+                assert_eq!(
+                    LocalRecord::decode(&bytes),
+                    Ok(own.clone()),
+                    "{step:?}: the release wrote the hold back with its record"
+                );
+                assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+            }
+            assert_eq!(local.held(&own), Ok(true), "{step:?}");
+            assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+            let again = reached(|| assert_eq!(setup.lock.release_held(&own), Ok(())));
+            assert_eq!(
+                again,
+                [
+                    RecordStep::Probe,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::Unlink,
+                    RecordStep::DirectorySync
+                ],
+                "{step:?}: a clean retry removes the hold"
+            );
+            assert_eq!(local.held(&own), Ok(false), "{step:?}");
+        }
+    }
+    for (second, stands) in [
+        (RecordStep::Create, false),
+        (RecordStep::Write, false),
+        (RecordStep::FileSync, false),
+        (RecordStep::Rename, false),
+        (RecordStep::DirectoryOpen, true),
+        (RecordStep::DirectorySync, true),
+    ] {
+        local.hold(&own).unwrap();
+        // The removal's directory open is the first occurrence of that step and takes the scripted pass.
+        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+        if second == RecordStep::DirectoryOpen {
+            outcomes.push((second, Scripted::Pass));
+        }
+        outcomes.push((second, Scripted::Errno(libc::EIO)));
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+        let released = setup.lock.release_held(&own);
+        let left = SCRIPT.take().unwrap().outcomes;
+        assert!(left.is_empty(), "{second:?}: a fault was left: {left:?}");
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{second:?}");
+        assert_eq!(
+            fs::symlink_metadata(&path).err().map(|error| error.kind()),
+            (!stands).then_some(std::io::ErrorKind::NotFound),
+            "a write-back that fails at {second:?}"
+        );
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
+        assert_eq!(local.held(&own), Ok(false), "{second:?}");
+        local.hold(&own).unwrap();
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
+        assert_eq!(
+            fs::read_dir(&setup.state).unwrap().count(),
+            entries,
+            "{second:?}: no staging file stays"
+        );
+    }
+}
+
+#[test]
+fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hold_over() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    for step in [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ] {
+        local.hold(&own).unwrap();
+        let planted = [0x5a; 64];
+        fs::write(&path, planted).unwrap();
+        SCRIPT.set(Some(Script {
+            outcomes: vec![
+                (step, Scripted::Errno(libc::EIO)),
+                (RecordStep::Probe, Scripted::Pass),
+                (RecordStep::Probe, Scripted::Errno(libc::EACCES)),
+            ],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+        let released = setup.lock.release_held(&own);
+        let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{step:?}: {:?}",
+            script.outcomes
+        );
+        let steps = script.reached;
+        let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
+        let write_back = steps.iter().position(|at| *at == RecordStep::Create);
+        let write_back = write_back.map(|at| &steps[at..]);
+        let bytes = fs::read(&path).unwrap();
+        if step == RecordStep::DirectorySync {
+            assert_eq!(
+                write_back,
+                Some(
+                    &[
+                        RecordStep::Create,
+                        RecordStep::Write,
+                        RecordStep::FileSync,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::DirectorySync
+                    ][..]
+                ),
+                "the write-back creates the hold the unlink removed"
+            );
+            assert_eq!(LocalRecord::decode(&bytes), Ok(own.clone()));
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        } else {
+            assert_eq!(
+                write_back,
+                Some(&[RecordStep::Create][..]),
+                "{step:?}: the exclusive create fails at the entry that stands"
+            );
+            assert_eq!(bytes, planted, "{step:?}: the entry keeps its bytes");
+        }
+        assert_eq!(local.held(&own), Ok(true), "{step:?}");
+        assert_eq!(hold_files(&setup), 1, "{step:?}");
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+        assert_eq!(local.held(&own), Ok(false), "{step:?}");
+    }
+}
+
+/// After exclusive creation, the entry at the hold path counts as a standing hold even if `Write`, `FileSync`,
+/// `DirectoryOpen`, or `DirectorySync` fails.
+#[test]
+fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_that_counts_as_the_hold()
+ {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let encoded = own.encode().unwrap();
+    let mut local = owner_records(&setup);
+    let failed = Scripted::Errno(libc::EIO);
+    let written = [RecordStep::Write, RecordStep::FileSync];
+    let cases = [
+        (
+            "a failed write",
+            vec![(RecordStep::Write, failed)],
+            vec![RecordStep::Write],
+            0,
+        ),
+        (
+            "a write that stops after seven bytes",
+            vec![
+                (RecordStep::Write, Scripted::Short(7)),
+                (RecordStep::Write, failed),
+            ],
+            vec![RecordStep::Write, RecordStep::Write],
+            7,
+        ),
+        (
+            "a failed file sync",
+            vec![(RecordStep::FileSync, failed)],
+            written.to_vec(),
+            encoded.len(),
+        ),
+        (
+            "a failed open of the directory",
+            vec![
+                (RecordStep::DirectoryOpen, Scripted::Pass),
+                (RecordStep::DirectoryOpen, failed),
+            ],
+            [&written[..], &[RecordStep::DirectoryOpen]].concat(),
+            encoded.len(),
+        ),
+        (
+            "a failed sync of the directory",
+            vec![(RecordStep::DirectorySync, failed)],
+            [
+                &written[..],
+                &[RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+            ]
+            .concat(),
+            encoded.len(),
+        ),
+    ];
+    for (case, faults, behind, left) in cases {
+        local.hold(&own).unwrap();
+        let expected = [&[RecordStep::Create][..], &behind].concat();
+        let mut outcomes = vec![
+            (RecordStep::DirectorySync, failed),
+            (RecordStep::Probe, Scripted::Pass),
+            (RecordStep::Probe, Scripted::Errno(libc::EACCES)),
+        ];
+        outcomes.extend(faults);
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+        let released = setup.lock.release_held(&own);
+        let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{case}: a scripted fault was left: {:?}",
+            script.outcomes
+        );
+        let steps: Vec<_> = script
+            .reached
+            .into_iter()
+            .map(|reached| reached.0)
+            .collect();
+        let create = steps.iter().position(|at| *at == RecordStep::Create);
+        assert_eq!(
+            create.map(|at| &steps[at..]),
+            Some(expected.as_slice()),
+            "{case}: the exclusive create ends at its failed step"
+        );
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{case}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            encoded[..left],
+            "{case}: the entry the failed create left"
+        );
+        assert_eq!(
+            (local.held(&own), setup.lock.held(&own)),
+            (Ok(true), Ok(true)),
+            "{case}: the entry counts as the hold"
+        );
+        assert_eq!(hold_files(&setup), 1, "{case}");
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        let again = reached(|| assert_eq!(setup.lock.release_held(&own), Ok(())));
+        assert_eq!(
+            again,
+            [
+                RecordStep::Probe,
+                RecordStep::DirectoryOpen,
+                RecordStep::Unlink,
+                RecordStep::DirectorySync
+            ],
+            "{case}: a clean retry removes the entry"
+        );
+        assert_eq!(local.held(&own), Ok(false), "{case}");
+        assert_eq!(hold_files(&setup), 0, "{case}");
+    }
+}
+
+/// The directory's open precedes the unlink, so `ENOENT` at the open or at the unlink leaves the entry as it stood.
+#[test]
+fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let mut local = owner_records(&setup);
+    for step in [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ] {
+        for through_the_lock in [false, true] {
+            local.hold(&own).unwrap();
+            fs::write(&path, [0x5a; 64]).unwrap();
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(step, Scripted::Errno(libc::ENOENT))],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            SCRIPT.take().unwrap();
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
+            let bytes = fs::read(&path).unwrap();
+            if step != RecordStep::DirectorySync {
+                assert_eq!(bytes, [0x5a; 64], "an entry that stands is not replaced");
+            } else {
+                assert_eq!(
+                    LocalRecord::decode(&bytes),
+                    Ok(own.clone()),
+                    "{step:?}: the release wrote the hold back with its record"
+                );
+            }
+            assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
+            assert_eq!(local.held(&own), Ok(false), "{step:?}");
+        }
+    }
+}
+
+/// A hold of another attachment or key incarnation in the same directory is no hold of this one: the read
+/// answers by the exact name, and a release removes its own file alone.
+#[test]
+fn a_hold_of_another_attachment_is_neither_read_nor_removed() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let other = hold_path(&setup, &other_record());
+    assert_ne!(other, hold_path(&setup, &own));
+    fs::write(&other, other_record().encode().unwrap()).unwrap();
+    let mut local = owner_records(&setup);
+    assert_eq!(
+        (local.held(&own), setup.lock.held(&own)),
+        (Ok(false), Ok(false))
+    );
+    local.hold(&own).unwrap();
+    assert_eq!(local.release_hold(&own), Ok(()));
+    local.hold(&own).unwrap();
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    local.hold(&own).unwrap();
+    assert_eq!(HoldSource::release_held(&local, &own), Ok(()));
+    assert_eq!(
+        fs::read(&other).unwrap(),
+        other_record().encode().unwrap(),
+        "the other attachment's hold keeps its bytes"
+    );
+    assert_eq!(hold_files(&setup), 1);
+}
+
+/// The fresh records as a restart source read and release the hold of their own binding and key incarnation
+/// alone: a record of another attachment refuses `Binding` at the read and at the release, and the hold stays.
+#[test]
+fn the_fresh_records_refuse_a_hold_read_or_release_for_a_record_of_another_binding() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let mut local = owner_records(&setup);
+    local.hold(&own).unwrap();
+    assert_eq!(local.held(&other_record()), Err(Local::Binding));
+    assert_eq!(
+        local.release_held(&other_record()),
+        Err(AdmissionError::Binding)
+    );
+    assert_eq!(hold_files(&setup), 1, "no refused release removed the hold");
+
+    let mut replaced = own.binding().clone();
+    replaced.attachment = "attach-replacement".into();
+    let attachment =
+        LocalRecord::fresh(replaced, own.pair().key, || Some(own.pair().exhid.bytes())).unwrap();
+    let incarnation = record();
+    assert_eq!(incarnation.binding(), own.binding());
+    assert_ne!(
+        incarnation.pair().key.incarnation(),
+        own.pair().key.incarnation()
+    );
+    let authority = setup.state.join("authority");
+    let stored = fs::read(&authority).unwrap();
+    for (case, foreign) in [
+        ("another attachment", attachment),
+        ("another key incarnation", incarnation),
+    ] {
+        fs::write(&authority, foreign.encode().unwrap()).unwrap();
+        let theirs = hold_path(&setup, &foreign);
+        fs::write(&theirs, [0x5a; 64]).unwrap();
+        assert_eq!(
+            setup.lock.held(&foreign),
+            Ok(true),
+            "{case}: the owner lock's gate admits the stored record, so each refusal is the fresh records' own"
+        );
+        assert_eq!(local.held(&foreign), Err(Local::Binding), "{case}");
+        assert_eq!(
+            HoldSource::release_held(&local, &foreign),
+            Err(AdmissionError::Binding),
+            "{case}: the restart's release"
+        );
+        assert_eq!(
+            local.release_hold(&foreign),
+            Err(AdmissionError::Binding),
+            "{case}: the fresh sequence's release"
+        );
+        assert_eq!(
+            local.hold(&foreign),
+            Err(AdmissionError::Binding),
+            "{case}: the fresh sequence's write"
+        );
+        assert_eq!(
+            fs::read(&theirs).unwrap(),
+            [0x5a; 64],
+            "{case}: the other hold keeps its bytes"
+        );
+        assert_eq!(setup.lock.release_held(&foreign), Ok(()), "{case}");
+        assert_eq!(
+            hold_files(&setup),
+            1,
+            "{case}: the fresh records' hold stays"
+        );
+    }
+    fs::write(&authority, stored).unwrap();
+    assert_eq!(local.release_held(&own), Ok(()));
+    assert_eq!(hold_files(&setup), 0);
+}
+
+/// A restart over the owner lock whose read of an absent hold cannot sync the directory ends `Local(Unreadable)`
+/// before its connect, over a record that names a checkpoint and over one that names nothing.
+#[test]
+fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot_sync() {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script as Device, fresh_for, fresh_store, instance, restart_for, single,
+    };
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, shard};
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let store = fresh_store(single(
+        crate::failover::fresh::tests::shard_record(0),
+        instance(),
+    ));
+    fresh_for(instance())
+        .run(
+            &mut client(&store),
+            &mut owner_records(&setup),
+            &mut Device::new(own.pair()),
+        )
+        .map(drop)
+        .expect("the fresh sequence enrolls the pair and releases its hold");
+    for named in [false, true] {
+        if named {
+            let mut other = client(&store);
+            let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let held = *read.value();
+            let checkpoint = NamedCheckpoint {
+                slot: 1,
+                session: crate::net::ownership::session_of(held.generation.get() as u32, 2),
+                capture: 1,
+                units: 2,
+            };
+            let next = ShardRecord {
+                checkpoint: Some(checkpoint),
+                cut: 5,
+                ..held
+            };
+            other.replace(&read, next).unwrap();
+        }
+        let mut script = Device::new(own.pair());
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+        let refused = restart_for(crate::failover::fresh::tests::holder(), instance())
+            .run(&mut client(&store), &setup.lock, &mut script)
+            .map(drop);
+        SCRIPT.take().unwrap();
+        assert_eq!(
+            refused.map_err(|refused| refused.check),
+            Err(SingleReachCheck::Local(Local::Unreadable)),
+            "a record that names a checkpoint: {named}"
+        );
+        assert!(script.calls().is_empty(), "no device call");
+        assert_eq!(
+            crate::failover::fresh::tests::shard_now(&store).attempts,
+            1,
+            "no bump"
+        );
+    }
+}
+
+/// Row 18 over the files: a restart whose release fails at the directory's open or sync ends `Release` behind its
+/// own bump with the hold standing. A checkpoint named behind that stop refuses `Unconfirmed` before the connect,
+/// and without such a name the next restart bumps again and removes the hold.
+#[test]
+fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_standing() {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script as Device, fresh_for, fresh_store, instance, restart_for, single,
+    };
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, shard};
+    let shard_now = crate::failover::fresh::tests::shard_now;
+    let own = crate::failover::fresh::tests::local_record();
+    let removal = [
+        RecordStep::DirectoryOpen,
+        RecordStep::Unlink,
+        RecordStep::DirectorySync,
+    ];
+    let cases = [libc::EIO, libc::ENOENT].into_iter().flat_map(|errno| {
+        let staged = removal.iter().enumerate();
+        staged.map(move |(stage, step)| (errno, stage, *step))
+    });
+    for (errno, stage, step) in cases {
+        for raced in [false, true] {
+            let setup = owner_setup();
+            let store = fresh_store(single(
+                crate::failover::fresh::tests::shard_record(0),
+                instance(),
+            ));
+            fresh_for(instance())
+                .run(
+                    &mut client(&store),
+                    &mut owner_records(&setup),
+                    &mut Device::new(own.pair()),
+                )
+                .map(drop)
+                .expect("the fresh sequence enrolls the pair");
+            owner_records(&setup).hold(&own).unwrap();
+            let restart = restart_for(crate::failover::fresh::tests::holder(), instance());
+            let mut script = Device::new(own.pair());
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(step, Scripted::Errno(errno))],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+            let refused = restart
+                .run(&mut client(&store), &setup.lock, &mut script)
+                .map(drop);
+            let reached = SCRIPT.take().unwrap().reached;
+            let reached = reached.into_iter().map(|reached| reached.0);
+            let reached: Vec<_> = reached.filter(|at| *at != RecordStep::Probe).collect();
+            let step = format!("{step:?} with errno {errno}");
+            assert_eq!(
+                refused.map_err(|refused| refused.check),
+                Err(SingleReachCheck::Release(AdmissionError::DurableWrite)),
+                "{step}"
+            );
+            assert_eq!(
+                reached[..=stage],
+                removal[..=stage],
+                "{step}: the removal ends at its failed step"
+            );
+            assert_eq!(
+                reached.len() > stage + 1,
+                stage == 2,
+                "{step}: the write-back runs behind a completed unlink alone: {reached:?}"
+            );
+            assert_eq!(shard_now(&store).attempts, 2, "behind its own bump");
+            assert!(!script.calls().contains(&"mint"), "{:?}", script.calls());
+            assert_eq!(
+                LocalRecord::decode(&fs::read(hold_path(&setup, &own)).unwrap()),
+                Ok(own.clone()),
+                "{step}: the hold stands behind the failed release"
+            );
+            if raced {
+                let mut other = client(&store);
+                let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+                let held = *read.value();
+                let checkpoint = NamedCheckpoint {
+                    slot: 1,
+                    session: crate::net::ownership::session_of(held.generation.get() as u32, 4),
+                    capture: 1,
+                    units: 2,
+                };
+                let next = ShardRecord {
+                    checkpoint: Some(checkpoint),
+                    cut: 5,
+                    ..held
+                };
+                other.replace(&read, next).unwrap();
+            }
+            let mut script = Device::new(own.pair());
+            let next = restart
+                .run(&mut client(&store), &setup.lock, &mut script)
+                .map(drop);
+            if raced {
+                assert_eq!(
+                    next.map_err(|refused| refused.check),
+                    Err(SingleReachCheck::Unconfirmed),
+                    "{step}"
+                );
+                assert!(script.calls().is_empty(), "no device call");
+                assert_eq!(shard_now(&store).attempts, 2, "no bump");
+                assert_eq!(hold_files(&setup), 1);
+            } else {
+                assert_eq!(next.map_err(|refused| refused.check), Ok(()), "{step}");
+                assert_eq!(shard_now(&store).attempts, 3);
+                assert_eq!(hold_files(&setup), 0, "{step}: the retry removed the hold");
+            }
+        }
+    }
+}
+
+/// The owner lock answers a hold read or release only for the binding and key incarnation of the stored local
+/// record. With holds of attachments A and B at one key incarnation, a restart admitted under A whose stored
+/// record changes to B refuses `Binding` at the read and at the release, and B's hold keeps its bytes.
+#[test]
+fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record() {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::failover::restart::LocalSource;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script as Device, fresh_for, fresh_store, instance, restart_for, single,
+    };
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, shard};
+    struct Admitted<'a>(&'a OwnerLock, LocalRecord, std::cell::Cell<u32>);
+    impl LocalSource for Admitted<'_> {
+        fn local(&self) -> Result<LocalRecord, Local> {
+            self.2.set(self.2.get() + 1);
+            Ok(self.1.clone())
+        }
+    }
+    impl HoldSource for Admitted<'_> {
+        fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
+            self.0.held(record)
+        }
+        fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+            self.0.release_held(record)
+        }
+    }
+    let shard_now = crate::failover::fresh::tests::shard_now;
+    let own = crate::failover::fresh::tests::local_record();
+    let mut replaced = own.binding().clone();
+    replaced.attachment = "attach-replacement".into();
+    let other =
+        LocalRecord::fresh(replaced, own.pair().key, || Some(own.pair().exhid.bytes())).unwrap();
+    assert_eq!(other.pair().key.incarnation(), own.pair().key.incarnation());
+    for (switch_at_the_connect, named) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let setup = owner_setup();
+        let store = fresh_store(single(
+            crate::failover::fresh::tests::shard_record(0),
+            instance(),
+        ));
+        fresh_for(instance())
+            .run(
+                &mut client(&store),
+                &mut owner_records(&setup),
+                &mut Device::new(own.pair()),
+            )
+            .map(drop)
+            .expect("the fresh sequence enrolls the pair");
+        owner_records(&setup).hold(&own).unwrap();
+        let theirs = hold_path(&setup, &other);
+        assert_ne!(theirs, hold_path(&setup, &own));
+        fs::write(&theirs, [0x5a; 64]).unwrap();
+        assert_eq!(setup.lock.held(&other), Err(Local::Binding));
+        assert_eq!(
+            setup.lock.release_held(&other),
+            Err(AdmissionError::Binding),
+            "the stored record is A's, so a release for B is refused before its unlink"
+        );
+        assert_eq!(setup.lock.held(&own), Ok(true));
+        if named {
+            let mut racer = client(&store);
+            let read = racer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let held = *read.value();
+            let checkpoint = NamedCheckpoint {
+                slot: 1,
+                session: crate::net::ownership::session_of(held.generation.get() as u32, 2),
+                capture: 1,
+                units: 2,
+            };
+            let next = ShardRecord {
+                checkpoint: Some(checkpoint),
+                cut: 5,
+                ..held
+            };
+            racer.replace(&read, next).unwrap();
+        }
+
+        let authority = setup.state.join("authority");
+        let stored = other.encode().unwrap();
+        let switch = move || fs::write(&authority, stored).unwrap();
+        let mut script = Device::new(own.pair());
+        if switch_at_the_connect {
+            script = script.on("start", switch);
+        } else {
+            switch();
+        }
+        let admitted = Admitted(&setup.lock, own.clone(), std::cell::Cell::new(0));
+        let refused = restart_for(crate::failover::fresh::tests::holder(), instance())
+            .run(&mut client(&store), &admitted, &mut script)
+            .map(drop);
+        assert_eq!(
+            admitted.2.get(),
+            1,
+            "the restart reads the local record once"
+        );
+        let (check, attempts) = match (switch_at_the_connect, named) {
+            (false, _) => (SingleReachCheck::Local(Local::Binding), 1),
+            (true, false) => (SingleReachCheck::Release(AdmissionError::Binding), 2),
+            (true, true) => (SingleReachCheck::Unconfirmed, 1),
+        };
+        assert_eq!(
+            refused.map_err(|refused| refused.check),
+            Err(check),
+            "named: {named}"
+        );
+        assert_eq!(shard_now(&store).attempts, attempts);
+        assert_eq!(
+            script.calls().is_empty(),
+            !switch_at_the_connect || named,
+            "a changed identity at the read, and a name under A's standing hold, refuse before any device call"
+        );
+        assert!(!script.calls().contains(&"mint"), "{:?}", script.calls());
+        if switch_at_the_connect && named {
+            assert_eq!(setup.lock.held(&own), Ok(true), "the stored record is A's");
+            assert_eq!(hold_files(&setup), 2);
+            continue;
+        }
+        assert_eq!(setup.lock.held(&own), Err(Local::Binding));
+        assert_eq!(
+            setup.lock.release_held(&own),
+            Err(AdmissionError::Binding),
+            "the stored record is B's, so a release for A is refused"
+        );
+        let mut fresh = owner_records(&setup);
+        assert_eq!(fresh.held(&own), Err(Local::Binding));
+        assert_eq!(
+            HoldSource::release_held(&fresh, &own),
+            Err(AdmissionError::Binding),
+            "the fresh records are A's and the stored record is B's"
+        );
+        assert_eq!(fresh.release_hold(&own), Err(AdmissionError::Binding));
+        assert_eq!(hold_files(&setup), 2, "neither hold was removed");
+        assert_eq!(fs::read(&theirs).unwrap(), [0x5a; 64]);
+        assert_eq!(
+            LocalRecord::decode(&fs::read(hold_path(&setup, &own)).unwrap()),
+            Ok(own.clone())
+        );
+    }
+}
+
+/// Each answer of the owner lock's gate, by the stored local record it reads.
+#[test]
+fn the_owner_lock_s_gate_answers_by_the_stored_local_record_s_state() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    owner_records(&setup).hold(&own).unwrap();
+    let same_binding = record();
+    assert_eq!(same_binding.binding(), own.binding());
+    assert_ne!(
+        same_binding.pair().key.incarnation(),
+        own.pair().key.incarnation()
+    );
+    fs::write(hold_path(&setup, &same_binding), [0x5a; 64]).unwrap();
+    assert_eq!(
+        setup.lock.held(&same_binding),
+        Err(Local::Binding),
+        "another key incarnation alone"
+    );
+    assert_eq!(
+        setup.lock.release_held(&same_binding),
+        Err(AdmissionError::Binding)
+    );
+    let authority = setup.state.join("authority");
+    let stored = fs::read(&authority).unwrap();
+    fs::write(&authority, [0x5a; 64]).unwrap();
+    assert_eq!(setup.lock.held(&own), Err(Local::Unreadable));
+    assert!(matches!(
+        setup.lock.release_held(&own),
+        Err(AdmissionError::RecordCodec(_))
+    ));
+    fs::remove_file(&authority).unwrap();
+    assert_eq!(setup.lock.held(&own), Err(Local::Absent));
+    assert_eq!(setup.lock.release_held(&own), Err(AdmissionError::Record));
+    assert_eq!(hold_files(&setup), 2, "no refused release removed a hold");
+    private(&authority, &stored);
+    assert_eq!(setup.lock.held(&own), Ok(true));
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    assert_eq!(hold_files(&setup), 1);
+}
+
+/// `EACCES` leaves the hold's presence unknown: the read returns `Local::Unreadable`, and release preserves the hold
+/// state and returns `AdmissionError::DurableWrite`.
+#[test]
+fn a_hold_probe_that_fails_refuses_the_read_and_the_release_and_leaves_the_entry() {
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let mut local = owner_records(&setup);
+    let denied = || {
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::Probe, Scripted::Errno(libc::EACCES))],
+            reached: vec![],
+            observe: Box::new(|_| {}),
+        }));
+    };
+    let steps = || {
+        let reached = SCRIPT.take().unwrap().reached;
+        reached.into_iter().map(|at| at.0).collect::<Vec<_>>()
+    };
+    for stands in [false, true] {
+        if stands {
+            local.hold(&own).unwrap();
+        }
+        for through_the_lock in [false, true] {
+            let case = format!("stands: {stands}, through the lock: {through_the_lock}");
+            denied();
+            let read = match through_the_lock {
+                true => setup.lock.held(&own),
+                false => local.held(&own),
+            };
+            assert_eq!(
+                steps(),
+                [RecordStep::Probe],
+                "{case}: the read ends at its probe"
+            );
+            assert_eq!(read, Err(Local::Unreadable), "{case}");
+            denied();
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            assert_eq!(
+                steps(),
+                [RecordStep::Probe],
+                "{case}: the release ends at its probe, with no unlink and no write-back"
+            );
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{case}");
+            assert_eq!(hold_files(&setup), usize::from(stands), "{case}");
+            assert_eq!(setup.lock.held(&own), Ok(stands), "{case}");
+        }
+    }
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+}
+
+/// A state directory that fails its check reads no hold: each source refuses `Unreadable`, and the single-reach
+/// restart over it ends `Local(Unreadable)` before any device call.
+#[test]
+fn an_unreadable_state_directory_refuses_the_hold_s_read_as_unreadable() {
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script, fresh_store, instance, restart_for, single,
+    };
+    use crate::storage::store_tests::client;
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let mut local = owner_records(&setup);
+    local.hold(&own).unwrap();
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+    let held = (local.held(&own), setup.lock.held(&own));
+    let released = (local.release_hold(&own), setup.lock.release_held(&own));
+    let rewritten = local.hold(&own);
+    let store = fresh_store(single(
+        crate::failover::fresh::tests::shard_record(1),
+        instance(),
+    ));
+    let mut script = Script::new(own.pair());
+    let refused = restart_for(crate::failover::fresh::tests::holder(), instance())
+        .run(&mut client(&store), &setup.lock, &mut script)
+        .map(drop);
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(held, (Err(Local::Unreadable), Err(Local::Unreadable)));
+    assert_eq!(
+        released,
+        (
+            Err(AdmissionError::StateDirectory),
+            Err(AdmissionError::StateDirectory)
+        )
+    );
+    assert_eq!(rewritten, Err(AdmissionError::StateDirectory));
+    assert_eq!(
+        refused.map_err(|refused| refused.check),
+        Err(SingleReachCheck::Local(Local::Unreadable))
+    );
+    assert!(script.calls().is_empty());
+    assert_eq!(local.held(&own), Ok(true), "the hold stays");
+}
+
+/// A reservation fresh start and the restart behind it, over the production records of a shared-reach attachment:
+/// no hold file stands at any record step or at the end, and the store requests, the device commands and the
+/// state directory's record steps are the ones this case pins.
+#[test]
+fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_requests_commands_and_record_steps()
+ {
+    use crate::failover::fresh::Refusals;
+    use crate::failover::fresh::tests::{self, Card, Log};
+    use crate::storage::store::sim::{MemLog, Recorder, Request};
+    use crate::storage::store::{Client, Key};
+    use crate::storage::store_tests::shard;
+    let setup = owner_setup();
+    let store = tests::store(tests::shard_record(0), tests::volume_record());
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    let keys = |recorder: &Recorder| {
+        (recorder.take().into_iter())
+            .map(|request| match request {
+                Request::Read(key) => (false, key),
+                Request::Write(key, _) => (true, key),
+                Request::Device(_) => unreachable!("the card traces its own commands"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let state = setup.state.clone();
+    let held_at_a_step = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = std::rc::Rc::clone(&held_at_a_step);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![],
+        reached: vec![],
+        observe: Box::new(move |_| {
+            let holds = holds_in(&state);
+            seen.set(seen.get() + holds);
+        }),
+    }));
+    let mut local = owner_records(&setup);
+    let activated = tests::fresh_of(shard(), tests::holder()).run(
+        &mut client,
+        &mut tests::plane(),
+        &mut local,
+        &mut card,
+        &mut Refusals::default(),
+    );
+    assert!(activated.is_ok(), "the fresh start activates");
+    let fresh = (keys(&recorder), log.borrow().clone());
+    let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
+        .run(&mut client, &local, &mut card)
+        .map(drop)
+        .map_err(|refused| refused.check);
+    let restart = (keys(&recorder), log.borrow()[fresh.1.len()..].to_vec());
+    let steps: Vec<RecordStep> = (SCRIPT.take().unwrap().reached.into_iter())
+        .map(|reached| reached.0)
+        .collect();
+    assert_eq!(hold_files(&setup), 0, "no hold file at the end");
+    assert_eq!(held_at_a_step.get(), 0, "no hold file at any record step");
+    assert_eq!(marker_files(&setup), 0);
+    let (volume, pages) = (
+        Key::Volume(tests::holder().volume),
+        [0, 1].map(|page| Key::Page(shard(), page)),
+    );
+    let shard = Key::Shard(shard());
+    let fence = [
+        (false, pages[0]),
+        (false, pages[1]),
+        (true, pages[0]),
+        (true, pages[1]),
+    ];
+    assert_eq!(
+        fresh,
+        (
+            [
+                vec![
+                    (false, volume),
+                    (false, shard),
+                    (true, volume),
+                    (true, shard),
+                    (true, shard)
+                ],
+                fence.to_vec()
+            ]
+            .concat(),
+            vec!["host", "register", "acquire", "report", "write", "read"]
+        ),
+        "the fresh start's store requests and device commands"
+    );
+    assert_eq!(
+        restarted,
+        Ok(()),
+        "the restart reaches the fencing boundary"
+    );
+    assert_eq!(
+        restart,
+        (
+            [
+                vec![
+                    (false, volume),
+                    (false, shard),
+                    (false, volume),
+                    (true, shard),
+                    (false, volume)
+                ],
+                fence.to_vec()
+            ]
+            .concat(),
+            vec!["start", "ready", "host", "report", "preempt", "report"]
+        ),
+        "the restart's store requests and device commands"
+    );
+    let removal = [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert_eq!(
+        steps,
+        [&WRITE[..], &WRITE[..], &removal[..]].concat(),
+        "the local record's write, the marker's write and the marker's removal, and no step of the restart"
+    );
 }

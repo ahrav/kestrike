@@ -39,7 +39,7 @@ const DIRECTORIES: [&str; 4] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     Ident(String),
     Str(String),
     Punct(char),
@@ -58,7 +58,7 @@ fn package() -> PathBuf {
 
 /// The tokens of `text`: identifiers, the contents of string literals and every other character
 /// outside whitespace, comments, char literals and numbers.
-fn tokens(text: &str) -> Vec<Token> {
+pub(crate) fn tokens(text: &str) -> Vec<Token> {
     let mut found = Vec::new();
     let mut at = 0;
     for (kind, start, end) in lexemes(text) {
@@ -688,7 +688,9 @@ fn the_scan_passes_over_the_test_only_files_alone() {
         let root =
             fs::read_to_string(package().join("src/gameday/mod.rs")).expect("the source reads");
         assert!(
-            root.contains(&format!("#[cfg(test)]\nmod {module};\n")),
+            ["", "pub(crate) "]
+                .iter()
+                .any(|seen| root.contains(&format!("#[cfg(test)]\n{seen}mod {module};\n"))),
             "{rel} is declared under cfg(test)"
         );
     }

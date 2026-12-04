@@ -298,8 +298,7 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
         );
         return;
     }
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    fs::create_dir_all(root).expect("the scratch root is made");
+    let root = crate::scratch_support::scratch_root();
     let environ = [
         pair(ROLE, "1"),
         pair("A", "1"),

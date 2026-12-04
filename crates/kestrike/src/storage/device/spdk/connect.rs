@@ -8,7 +8,7 @@
 //! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
 //! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
-//! registered ([`hold`]), since a command the controller still owns may write its buffer.
+//! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -19,9 +19,10 @@ use super::native::Native;
 use crate::bind::{Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
-use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Watchdog};
+use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Unregistered, Watchdog};
 use crate::storage::device::{
-    CommandTable, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits, SubmitRefusal,
+    CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
+    SubmitRefusal,
 };
 
 /// Why a connect produced no ready driver: the attach refused, or a readiness step failed after it, with the
@@ -50,6 +51,17 @@ pub enum ConnectError<D> {
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
 /// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
+
+pub struct Compared(());
+
+impl Compared {
+    #[cfg(test)]
+    pub(crate) fn assumed() -> Self {
+        Self(())
+    }
+}
+
+pub type SingleConnected<D> = Result<(D, Pair, Compared), ConnectError<D>>;
 
 /// The readiness step of the arena registration or the driver that failed after the attach.
 #[derive(Debug)]
@@ -101,6 +113,106 @@ pub fn connect_restart<'l, N: Native>(
     readied(disk, registration)
 }
 
+/// The single-reach restart's connect: [`SpdkDisk::attach_single_restart`] under `record` and the shard record's
+/// `reach`, then [`ready`], with the obligations of [`connect_restart`].
+///
+/// # Errors
+///
+/// As for [`connect_restart`].
+pub fn connect_single_restart<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    held: (
+        LocalRecord,
+        crate::failover::records::Reach,
+        &crate::bind::NvmeBinding,
+    ),
+    limits: ReservationLimits,
+) -> SingleConnected<SpdkDisk<'l, N>> {
+    let (record, reach, built) = held;
+    let disk = attach_or_hold(registration, |registration| {
+        let held = (record, reach, built);
+        SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
+    })
+    .map_err(ConnectError::Attach)?;
+    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+}
+
+pub struct FreshAdmission {
+    authority: crate::bind::AttachAuthority,
+    config: SpdkConfig,
+}
+
+impl FreshAdmission {
+    pub fn entry(&self) -> &crate::bind::NvmeBinding {
+        self.authority.mapped()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
+        Self { authority, config }
+    }
+}
+
+/// The single-reach fresh sequence's admission ahead of its bump: the assignment's authentication and the checks of
+/// the local record the fresh path persisted, its instance, mapped volume and zone through `metadata`, as
+/// [`SpdkDisk::attach`] runs them before its connect.
+///
+/// # Errors
+///
+/// In this order: `SpdkAttachError::Config` for an invalid `config`;
+/// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
+/// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
+pub fn admit_fresh(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    reach: crate::failover::records::Reach,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    use crate::failover::admission::AdmissionError;
+    if !config.is_valid() {
+        return Err(SpdkAttachError::Config);
+    }
+    if reach == crate::failover::records::Reach::Shared {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    let authority = lock
+        .prepare_authority(host, metadata)
+        .map_err(SpdkAttachError::Authority)?;
+    let mapped = authority.mapped();
+    if crate::bind::identity_reach(mapped.kind, mapped.pci) != reach {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    if mapped.nsid == 0 {
+        return Err(SpdkAttachError::Identity(
+            super::checks::IdentityPart::Namespace,
+        ));
+    }
+    Ok(FreshAdmission { authority, config })
+}
+
+pub fn connect_single_fresh<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    metadata: &dyn Metadata,
+    registration: &mut ArenaRegistration<'_>,
+    admitted: FreshAdmission,
+    reach: crate::failover::records::Reach,
+    limits: ReservationLimits,
+) -> SingleConnected<SpdkDisk<'l, N>> {
+    let FreshAdmission { authority, config } = admitted;
+    let disk = attach_or_hold(registration, |registration| {
+        let admitted = (authority, reach);
+        SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
+    })
+    .map_err(ConnectError::Attach)?;
+    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+}
+
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local
 /// record the fresh path persisted under `lock` and confirms the instance and availability zone through `metadata`,
 /// then [`ready`]. The fresh path calls it only after its acknowledged `E` bump.
@@ -133,9 +245,9 @@ pub fn connect_fresh<'l, N: Native>(
     readied(disk, registration)
 }
 
-/// If `attach` fails after increasing the device count of `registration`, [`hold`] parks the thread and keeps
-/// `registration` alive for the attached controller. `attach` must lease a device on failure only for a controller
-/// it left attached.
+/// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
+/// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
+/// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
@@ -143,9 +255,43 @@ pub(crate) fn attach_or_hold<D>(
     let leased = registration.devices();
     attach(registration).inspect_err(|error| {
         if registration.devices() > leased {
-            hold(&format!("attach: {error:?} kept the controller attached"));
+            hold(&format!(
+                "attach: {error}\nkestrike: the refused attach kept the controller attached"
+            ));
         }
     })
+}
+
+/// [`SpdkDisk::inspect`] connects the driver for inspection only. `Inspected` exposes the acceptance record and
+/// [`Inspected::stop`] while the registration remains unmapped, so its holder submits only the attach's own admin
+/// commands and the stop.
+#[must_use]
+pub(crate) struct Inspected<'l, N: Native>(SpdkDisk<'l, N>);
+
+impl<'l, N: Native> Inspected<'l, N> {
+    pub(super) fn new(disk: SpdkDisk<'l, N>) -> Self {
+        Self(disk)
+    }
+
+    pub(crate) fn acceptance(&self) -> &DeviceAcceptance {
+        self.0.acceptance()
+    }
+
+    /// # Errors
+    ///
+    /// As [`stop`].
+    pub(crate) fn stop(
+        self,
+        registration: ArenaRegistration<'_>,
+        patience: Duration,
+    ) -> Result<Watchdog, String> {
+        stop(self.0, registration, patience)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_disk(self) -> SpdkDisk<'l, N> {
+        self.0
+    }
 }
 
 fn readied<'l, N: Native>(
@@ -192,15 +338,28 @@ pub fn stop<N: Native>(
     registration
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))?;
-    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
-        .map_err(|error| format!("watchdog: {error}"))?;
-    let undone = registration
-        .unregister(&watchdog)
-        .map_err(|retained| format!("unregister: {:?}", retained.error))?;
+    let (watchdog, undone) = unregistered(registration)?;
     if !disk.detach(&undone) {
         return Err("the controller stayed attached".to_owned());
     }
     Ok(watchdog)
+}
+
+pub(crate) fn unregistered(
+    registration: ArenaRegistration<'_>,
+) -> Result<(Watchdog, Unregistered<'_>), String> {
+    let watchdog = teardown_watchdog()?;
+    let undone = registration
+        .unregister(&watchdog)
+        .map_err(|retained| format!("unregister: {:?}", retained.error))?;
+    Ok((watchdog, undone))
+}
+
+/// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
+/// indefinitely when it drops the watchdog.
+pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
+    Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
+        .map_err(|error| format!("watchdog: {error}"))
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table

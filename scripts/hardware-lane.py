@@ -246,7 +246,7 @@ CUSTODY_DIR = "/var/tmp/kestrike-hardware-custody"
 # its deadline, the acknowledgement, the start, the readiness and the exit events.
 OBSERVER_OPERATIONS = 5
 # The one mappings file format `Mappings::read` (crates/kestrike/src/bind/mappings.rs, FORMAT) accepts.
-MAPPINGS_FORMAT = "3"
+MAPPINGS_FORMAT = "4"
 # The reproducer's recorded environment names that change what a build produces; the roles of a profile must share them.
 BUILD_ENVIRONMENT = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_PROFILE_DEV_OPT_LEVEL",
                      "CARGO_PROFILE_DEV_DEBUG", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "SPDK_PKG_CONFIG_PATH")

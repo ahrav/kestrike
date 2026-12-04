@@ -11,20 +11,22 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use super::config::{self, pins, stables};
 use super::options::Options;
-use super::process::{INTERRUPT, capture, exit_code, file_size_default};
+use super::process::{INTERRUPT, capture, exit_code, program_in};
 use super::stop::{Fault, Stop};
 pub(super) use crate::environ::Environ;
 use crate::environ::{get, set};
-use crate::git::REPOSITORY_VARIABLES;
+use crate::git::{REPOSITORY_VARIABLES, is_object_id};
 use crate::ownership::{self, foreign_toolchain_paths};
 use crate::paths;
 use crate::text::{Text, text};
 
 pub(super) const CONFIG: &str = ".cargo/mutants.toml";
+/// The remote-tracking ref whose merge base with the head is the default base.
+const MAIN: &str = "refs/remotes/origin/main";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 pub(super) const DEFAULT_TESTS: [&str; 8] = [
@@ -106,29 +108,36 @@ impl GitError {
     }
 }
 
-/// `git` runs `git -C top ARGS` in `git_env` and returns its standard output.
-pub(super) fn git(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
-    let mut command = Command::new("git");
-    file_size_default(&mut command)
-        .arg("-C")
-        .arg(top)
-        .args(args)
-        .env_clear()
-        .envs(git_env.iter().cloned());
-    let output = match capture(&mut command, &INTERRUPT) {
-        Err(stop) => return Err(GitError::Interrupted(Stop::from(stop))),
-        Ok(Err(error)) => return Err(GitError::Start(Fault::os(&error, Some(OsStr::new("git"))))),
-        Ok(Ok(output)) => output,
-    };
-    if output.status.success() {
-        return Ok(output.stdout);
+/// `git_output` runs `git -C top ARGS` in `git_env` and returns its exit status and both streams.
+fn git_output(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Output, GitError> {
+    let mut command = program_in(OsStr::new("git"), git_env);
+    command.arg("-C").arg(top).args(args);
+    match capture(&mut command, &INTERRUPT) {
+        Err(stop) => Err(GitError::Interrupted(Stop::from(stop))),
+        Ok(Err(error)) => Err(GitError::Start(Fault::os(&error, Some(OsStr::new("git"))))),
+        Ok(Ok(output)) => Ok(output),
     }
+}
+
+/// `failed` is the failure of a call `git ARGS` that exited other than 0: the call, then Git's standard
+/// error.
+fn failed(args: &[&OsStr], stderr: &[u8]) -> GitError {
     let mut call = Text::from("git");
     for arg in args {
         call = text!(call, " ", arg);
     }
-    let detail = Text::from(String::from_utf8_lossy(&output.stderr).into_owned()).strip();
-    Err(GitError::Failed(text!(call, ": ", detail)))
+    let detail = Text::from(String::from_utf8_lossy(stderr).into_owned()).strip();
+    GitError::Failed(text!(call, ": ", detail))
+}
+
+/// `git` runs `git -C top ARGS` in `git_env` and returns its standard output.
+pub(super) fn git(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
+    let output = git_output(git_env, top, args)?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(failed(args, &output.stderr))
+    }
 }
 
 /// `hex` decodes Git's output as strict UTF-8 and strips the whitespace `str.strip` strips; output that is
@@ -156,7 +165,53 @@ fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Sto
     }
 }
 
-/// `base_commit` is the given base, or the merge base of `head` with `origin/main`.
+/// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its exact
+/// name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the default base on
+/// the remote-tracking ref alone. After a failed read, `main_id` checks the exit of a second, quiet read.
+/// Exit 1 means Git read no ref of that name: the clone holds none, or holds one that is unreadable,
+/// malformed or a symbolic ref to an absent ref. Any other exit rejects the run with the first read's
+/// standard error.
+///
+/// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`] in case
+/// alone.
+///
+/// The reply must be a full object ID of the length of `head`, the full ID Git printed for the head in
+/// this repository. Git reads an ID of the other hash's length as a name, which a tag or a branch can
+/// carry.
+fn main_id(git_env: &Environ, top: &OsStr, head: &str) -> Result<String, Stop> {
+    let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
+    let found = git_output(git_env, top, &read).map_err(GitError::rejected)?;
+    if !found.status.success() {
+        let probe = ["show-ref", "--verify", "--quiet", "--", MAIN].map(OsStr::new);
+        let probe = git_output(git_env, top, &probe).map_err(GitError::rejected)?;
+        return Err(if exit_code(probe.status) == 1 {
+            Stop::rejected(text!(
+                "Git reads no ref ",
+                MAIN,
+                " in this clone; name --base"
+            ))
+        } else {
+            failed(&read, &found.stderr).rejected()
+        });
+    }
+    let id = std::str::from_utf8(&found.stdout)
+        .ok()
+        .and_then(|id| id.strip_suffix('\n'))
+        .filter(|id| is_object_id(id) && id.len() == head.len());
+    id.map(str::to_owned).ok_or_else(|| {
+        Stop::rejected(text!(
+            "git show-ref --verify --hash -- ",
+            MAIN,
+            " printed no object ID"
+        ))
+    })
+}
+
+/// `base_commit` resolves a given `base` to its commit ID, or returns the merge base of `head` and the
+/// commit [`MAIN`] names. `base_commit` passes `git merge-base` the object ID that [`main_id`] read, so
+/// the base comes from that one read of the ref whatever the clone's refs hold afterward. The default
+/// base requires a full object ID for `head` because [`main_id`] uses its length to validate the ref's
+/// object ID.
 fn base_commit(
     git_env: &Environ,
     top: &Path,
@@ -166,12 +221,28 @@ fn base_commit(
     if let Some(base) = base {
         return commit(git_env, top, base);
     }
-    let args = [
-        OsStr::new("merge-base"),
-        OsStr::new(head),
-        OsStr::new("origin/main"),
-    ];
-    hex(&git(git_env, top.as_os_str(), &args).map_err(GitError::rejected)?)
+    if !is_object_id(head) {
+        return Err(Stop::rejected(Text::from(
+            "git rev-parse --verify printed no object ID for the head",
+        )));
+    }
+    let top = top.as_os_str();
+    let main = main_id(git_env, top, head)?;
+    let args = ["merge-base", head, &main].map(OsStr::new);
+    let found = git_output(git_env, top, &args).map_err(GitError::rejected)?;
+    if exit_code(found.status) == 1 && found.stdout.is_empty() {
+        return Err(Stop::rejected(text!(
+            "the head ",
+            head,
+            " has no merge base with ",
+            MAIN,
+            "; name --base"
+        )));
+    }
+    if !found.status.success() {
+        return Err(failed(&args, &found.stderr).rejected());
+    }
+    hex(&found.stdout)
 }
 
 /// `rejected_fault` is the refusal `<Kind>: <text>` of an unexpected error in the input checks.
@@ -209,11 +280,8 @@ pub(super) fn read_pins(path: &Path) -> Result<String, Stop> {
 }
 
 fn text_command(program: &OsStr, args: &[&str], env: &Environ) -> Command {
-    let mut command = Command::new(program);
-    file_size_default(&mut command)
-        .args(args)
-        .env_clear()
-        .envs(env.iter().cloned());
+    let mut command = program_in(program, env);
+    command.args(args);
     command
 }
 

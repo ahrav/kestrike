@@ -10,6 +10,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use super::{ReadError, SyncSteps, closed, read_file, read_file_with, read_sized};
@@ -18,10 +19,15 @@ use crate::gameday::test_support::within_deadline;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
+/// A test that relaunches itself sets `SCRATCH_PARENT` to the scratch parent it expects the child
+/// to select.
+const SCRATCH_PARENT: &str = "KESTRIKE_GAMEDAY_READ_PARENT";
+
 /// A scratch directory of mode 0700 under a fresh name, in the first of the temporary directory and
 /// `gameday-read` beside the test executable's directory in Cargo's build tree, made when it is reached,
 /// in which an unnamed file takes `O_DIRECT` as a synced read sets it. Where neither serves, every case
-/// that asks for one fails with a message that names both.
+/// that asks for one fails with a message that names both. When `SCRATCH_PARENT` is set,
+/// `direct_scratch` requires an exact path match.
 fn direct_scratch(label: &str) -> Scratch {
     static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let parent = PARENT.get_or_init(|| {
@@ -45,6 +51,13 @@ fn direct_scratch(label: &str) -> Scratch {
     let parent = parent
         .as_ref()
         .unwrap_or_else(|message| panic!("{message}"));
+    if let Some(expected) = std::env::var_os(SCRATCH_PARENT) {
+        assert_eq!(
+            parent.as_os_str(),
+            expected,
+            "the scratch directories stand in the directory the case names"
+        );
+    }
     Scratch::under(parent, label)
 }
 
@@ -89,9 +102,7 @@ fn read_file_reads_a_regular_file_and_refuses_every_other_input() {
     fs::write(top.join("a"), "abcd").expect("written");
     symlink("a", top.join("link")).expect("linked");
     fs::create_dir(top.join("dir")).expect("made");
-    let made = std::process::Command::new("mkfifo")
-        .arg(top.join("fifo"))
-        .status();
+    let made = Command::new("mkfifo").arg(top.join("fifo")).status();
     assert!(made.expect("mkfifo starts").success(), "the fifo is made");
     let dir = File::open(top).expect("the directory opens");
     #[rustfmt::skip]
@@ -541,4 +552,34 @@ fn naming_counts_while_a_descriptor_names_a_path_past_the_limit() {
     drop(short);
     assert_eq!(naming(&path), 0, "the closed descriptor names nothing");
     drop(held);
+}
+
+#[test]
+fn the_synced_read_cases_pass_under_a_temporary_directory_reached_through_a_link() {
+    let scratch = direct_scratch("gameday-read-linked");
+    let (real, link) = (scratch.0.join("real"), scratch.0.join("link"));
+    fs::create_dir(&real).expect("the directory is made");
+    symlink(&real, &link).expect("linked");
+    let child = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([
+            "--exact",
+            "gameday::read::tests::read_file_reads_a_regular_file_and_refuses_every_other_input",
+            "gameday::read::tests::a_synced_file_is_returned_only_when_a_read_past_the_page_cache_returns_its_bytes",
+        ])
+        .args(["--test-threads=1", "-q"])
+        .env("TMPDIR", &link)
+        .env(
+            SCRATCH_PARENT,
+            real.canonicalize().expect("the directory resolves"),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the child starts");
+    let said = String::from_utf8_lossy(&child.stdout) + String::from_utf8_lossy(&child.stderr);
+    assert!(
+        child.status.success() && said.contains("2 passed"),
+        "the two cases pass under the linked directory: {said}"
+    );
 }

@@ -16,7 +16,7 @@ use super::refusal::{
     Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_error,
     read_json, replaced, single, string, strings, tool_failure,
 };
-use crate::classes::{SPACE, compiled};
+use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::sources::{Unsited, check_site};
 use crate::ownership::status;
@@ -24,8 +24,6 @@ use crate::paths::{confined, plain, pure_bytes};
 use crate::python::{DIGIT, decimal, equal, less, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
-
-const NONSPACE: &str = r"[^\s\x1c-\x1f]";
 
 static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     compiled(
@@ -261,6 +259,11 @@ impl Judged {
     }
 }
 
+/// The integer of a run of decimal digits. The run holds at most
+/// [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS) digits, a fixed limit equal to the default
+/// of Python's limit for the conversion of a string to an integer. An interpreter applies its active
+/// limit, which `PYTHONINTMAXSTRDIGITS`, the option `-X int_max_str_digits` or the running program
+/// can set to another value.
 fn integer(digits: &str) -> Result<Integer, Error> {
     decimal(digits).map_err(Error::Value)
 }

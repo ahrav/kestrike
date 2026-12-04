@@ -4,8 +4,9 @@
 //! inputs of the takeover and restart paths, and this decision reads only volume health.
 //!
 //! - LOSS-NEEDS-EVIDENCE: [`decide`] returns [`Decision::Provision`] only for [`Health::Lost`] of the shard
-//!   record's active volume while no other volume of the AZ is impaired or lost; an available or impaired volume,
-//!   and evidence about any other volume, retain it.
+//!   record's active volume while no other volume of the AZ is impaired or lost, on a record of [`Reach::Shared`]
+//!   reach; an available or impaired volume, evidence about any other volume, and a record of `Instance` or
+//!   `Attached` reach retain it.
 //! - CORRELATED-HOLD: a loss beside another impaired or lost volume of the AZ, or at the last generation a session
 //!   activates, returns [`Decision::Hold`]. `Reconciler::replacement` latches an unreleased [`Receipt`] of that
 //!   replacement held at its [`Phase`], and a create step that reads a held receipt refuses before its provider call,
@@ -50,8 +51,8 @@
 //!   A create over a receipt that records its volume returns `Stale` once the shard record holds its generation.
 
 use crate::failover::records::{
-    CodecError, Layout, Namespace, Reader, Record, ShardRecord, SuccessorRule, VOLUME, VolumeId,
-    head,
+    CodecError, Layout, Namespace, Reach, Reader, Record, ShardRecord, SuccessorRule, VOLUME,
+    VolumeId, head,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -86,9 +87,10 @@ pub enum Decision {
 
 /// The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,
 /// while `others` other volumes of the AZ are impaired or lost. A replacement names a generation of at most
-/// `2^32 - 2`, the last one a session activates.
+/// `2^32 - 2`, the last one a session activates. A record of `Instance` or `Attached` reach retains for every
+/// evidence.
 pub fn decide(record: &ShardRecord, evidence: (VolumeId, Health), others: usize) -> Decision {
-    if evidence != (record.active, Health::Lost) {
+    if record.reach != Reach::Shared || evidence != (record.active, Health::Lost) {
         return Decision::Retain;
     }
     let request = ShardGeneration::new(record.generation.get() + 1)

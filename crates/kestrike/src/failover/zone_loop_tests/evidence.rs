@@ -6,7 +6,7 @@ use crate::failover::loss::Health;
 use crate::failover::records::{ERA, Host, VolumeId};
 use crate::failover::report::tests as report_tests;
 use crate::failover::report::{
-    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, Writer,
+    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, Writer, field_at,
 };
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone as ZoneNumber;
@@ -406,6 +406,12 @@ impl Sealer {
     }
 }
 
+/// The boot nonce in the header of the sealed report `sealed`: the 16 bytes after the magic (4), the schema (2) and
+/// the writer host (8).
+pub(crate) fn sealed_boot(sealed: &[u8]) -> [u8; 16] {
+    field_at(sealed, 14)
+}
+
 fn intake(reader: &mut Reader, reports: &mut ReportMemory, bytes: &[u8], now_us: u64) {
     let accepted = reader.accept_boot(bytes, |_| Some(ReportKey::derive(&KEY)));
     let (report, admission) = accepted.unwrap();
@@ -492,9 +498,10 @@ fn two_earlier_boots_that_alternate_keep_the_running_host_live() {
     assert_eq!(zone.loop_verdict(now_us), HostEvidence::Live);
 }
 
-/// After five boots, delayed higher sequences of the boots the reader still keeps stamp no advance and leave the
-/// last boot's report latest, so a terminated instance never reads `Conflict` and reads lost once the last advance
-/// is past the silent window.
+/// After five boots the latest report is the fifth boot's, the boot its sealed bytes name, though that boot took
+/// the slot of the boot that was current. Delayed higher sequences of the boots the reader still keeps stamp no
+/// advance and leave that report latest, so a terminated instance never reads `Conflict` and reads lost once the
+/// last advance is past the silent window.
 #[test]
 fn a_delayed_report_of_a_boot_the_reader_keeps_stamps_no_advance() {
     let mut zone = Zone::new();
@@ -502,14 +509,16 @@ fn a_delayed_report_of_a_boot_the_reader_keeps_stamps_no_advance() {
     let mut boots: Vec<Sealer> = (0..5).map(|_| Sealer::new()).collect();
     let order = [(1, 2_000), (2, 3_000), (3, 4_000), (0, 1_000), (4, 5_000)];
     let mut now_us = START;
+    let mut last_boot = [0; 16];
     for (boot, sealed_at_us) in order {
         let bytes = boots[boot].seal(sealed_at_us);
+        last_boot = sealed_boot(&bytes);
         intake(&mut reader, &mut zone.reports, &bytes, now_us);
         now_us += S;
     }
     let last = now_us - S;
     let held = |zone: &Zone| zone.reports.latest(host(1)).unwrap().writer.boot;
-    let last_boot = held(&zone);
+    assert_eq!(held(&zone), last_boot);
     zone.hold(&[terminated(1)], last, last + 50 * S);
     let delayed = [(1, 2_010), (2, 3_010), (3, 4_010)];
     for (window, (boot, sealed_at_us)) in (1..).zip(delayed) {
@@ -1715,6 +1724,35 @@ fn report_memory_holds_no_report_of_an_instance_the_directory_replaced() {
     let renamed = Directory::<ReconcilerProjection>::new(renamed, keys).unwrap();
     reports.track(&renamed, START + S);
     assert!(reports.latest(host(1)).is_none());
+}
+
+/// A report that takes no baseline and stamps no advance leaves the held report as it was, so the held report and
+/// the stamp the silence reads stay those of one accepted report. Three direct calls stamp nothing: a slot at or
+/// above [`BOOTS`], the sequence the slot already holds for the boot, and a kept admission of another boot on the
+/// current slot.
+#[test]
+fn a_report_that_stamps_nothing_leaves_the_held_report() {
+    let first = report(1, 1);
+    let mut repeat = first.clone();
+    repeat.host.detector.self_suspect_us = Some(9);
+    let mut other = repeat.clone();
+    other.writer.boot = [0x5c; 16];
+    let beyond = BootAdmission::New { slot: BOOTS };
+    let kept = BootAdmission::Kept { slot: 0 };
+    let unstamped = [
+        ("a slot at or above BOOTS", repeat.clone(), beyond),
+        ("the sequence the slot holds", repeat, kept),
+        ("another boot kept on the current slot", other, kept),
+    ];
+    for (path, arrived, admission) in unstamped {
+        let mut reports = ReportMemory::default();
+        reports.track(&directory(1, 1), START);
+        reports.accepted(first.clone(), BootAdmission::New { slot: 0 }, START);
+        reports.accepted(arrived, admission, START + S);
+        assert_eq!(**reports.latest(host(1)).unwrap(), first, "{path}");
+        let stamped = reports.silence(host(1), START + S);
+        assert_eq!(stamped, silence(false, S), "{path}");
+    }
 }
 
 #[test]

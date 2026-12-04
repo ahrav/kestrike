@@ -1,0 +1,1720 @@
+//! The zone loop over a shard whose record states `Instance` or `Attached` reach, with the owner's host lost and
+//! the active volume unlisted or in `error`: over a run longer than the configured loss run, with every shard read,
+//! the loop plans no step for the shard and writes none of its records, while the same fixture at `Shared` reach
+//! plans the replacement and writes its receipt.
+
+use std::collections::BTreeMap;
+
+use crate::failover::loss::{Health, Phase, Receipt};
+use crate::failover::records::{Reach, Record, ShardRecord};
+use crate::failover::report::VolumeEntry;
+use crate::failover::report::status::{BLOCKERS, STANDBYS, Standby};
+use crate::failover::standbys::{Attach, Census, Entry, Need, Population};
+use crate::failover::zone_loop::Tick;
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::evidence::{VolumeJudgement, loss_run};
+use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
+use crate::host::duties::tests::rewrite;
+use crate::storage::store::Key;
+
+use super::actuate::{Cell, census_of, hosts_of, owner};
+use super::config::config_of;
+use super::observe::{S, ZONE, condition, error, id, in_use, owner_of, volume};
+use super::world::Event;
+
+const HOSTS: u64 = 6;
+const TICKS: usize = 40;
+
+fn with_reach(cell: &Cell, reach: Reach) {
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+        reach,
+        ..record
+    });
+}
+
+fn commits(cell: &Cell) -> BTreeMap<Key, usize> {
+    let held = cell.store().0.borrow();
+    held.keys()
+        .map(|key| (*key, held.commit_count(key)))
+        .collect()
+}
+
+fn written(cell: &Cell, before: &BTreeMap<Key, usize>) -> Vec<Key> {
+    let after = commits(cell);
+    let moved =
+        (after.iter()).filter(|(key, count)| before.get(*key).copied().unwrap_or(0) != **count);
+    moved.map(|(key, _)| *key).collect()
+}
+
+fn assert_no_plan(survey: &Survey, context: &str) {
+    let row = survey.plan.shards.iter().find(|plan| plan.shard == id(1));
+    let state = row.map(|row| row.state);
+    assert!(
+        state.is_some_and(|state| !matches!(state, ShardState::Unobserved(_))),
+        "the planner assessed shard 1: {context}: {state:?}"
+    );
+    let found = planned(survey);
+    assert!(
+        found.is_empty(),
+        "a single-reach shard plans no step: {context}: {found:?}"
+    );
+}
+
+fn assert_no_writes(cell: &Cell, before: &BTreeMap<Key, usize>, context: &str) {
+    let moved = written(cell, before);
+    assert!(
+        moved.is_empty(),
+        "a single-reach shard writes no record: {context}: {moved:?}"
+    );
+}
+
+fn planned(survey: &Survey) -> Vec<String> {
+    let mut found: Vec<String> = (survey.plan.steps.iter())
+        .filter(|step| step.shard() == id(1))
+        .map(|step| format!("{step:?}"))
+        .collect();
+    let row = survey.plan.shards.iter().find(|plan| plan.shard == id(1));
+    let state = row.map(|row| row.state);
+    if matches!(
+        state,
+        Some(ShardState::Replacing { .. } | ShardState::Enrolling { .. })
+    ) {
+        found.push(format!("{state:?}"));
+    }
+    found
+}
+
+fn judgement(survey: &Survey) -> VolumeJudgement {
+    let shards = &survey.observation.zone.as_ref().unwrap().shards;
+    let view = shards.iter().find(|view| view.shard == id(1)).unwrap();
+    view.records.as_ref().unwrap().as_ref().unwrap().judgement
+}
+
+fn lost_owner(reach: Reach, unlisted: bool) -> Cell {
+    let mut cell = Cell::new(HOSTS, 1);
+    with_reach(&cell, reach);
+    assert_eq!(cell.shard(1).reach, reach);
+    cell.lose(owner_of(1, HOSTS).get());
+    match unlisted {
+        true => (cell.fixture.world.volumes).retain(|listed| listed.volume != volume(1)),
+        false => cell.fixture.world.volume(volume(1), error()),
+    }
+    cell
+}
+
+fn run(cell: &mut Cell) -> (Vec<Survey>, BTreeMap<Key, usize>) {
+    let before = commits(cell);
+    let surveys = (0..TICKS).map(|_| cell.tick().0).collect();
+    (surveys, before)
+}
+
+#[test]
+fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        for unlisted in [false, true] {
+            let mut cell = lost_owner(reach, unlisted);
+            let (surveys, before) = run(&mut cell);
+            for (tick, survey) in surveys.iter().enumerate() {
+                assert_no_plan(
+                    survey,
+                    &format!("{reach:?} unlisted {unlisted} tick {tick}"),
+                );
+            }
+            assert_no_writes(&cell, &before, &format!("{reach:?} unlisted {unlisted}"));
+            let last = surveys.last().unwrap();
+            assert!(last.observation.complete.store, "every shard read");
+            assert!(!last.plan.holds.warm_up);
+            if !unlisted {
+                let run = loss_run(cell.bounds.config().loss_ticks);
+                assert!(
+                    judgement(last).streak >= run,
+                    "{reach:?}: {:?}",
+                    judgement(last)
+                );
+            }
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn the_same_fixture_with_shared_reach_plans_the_replacement() {
+    let mut cell = lost_owner(Reach::Shared, false);
+    let (surveys, before) = run(&mut cell);
+    let replacing = surveys.iter().any(|survey| {
+        let row = survey.plan.shards.iter().find(|plan| plan.shard == id(1));
+        row.is_some_and(|row| row.state == ShardState::Replacing { phase: Phase::Open })
+    });
+    assert!(replacing);
+    assert!(replaces(&surveys, 1));
+    assert!(written(&cell, &before).contains(&Key::Replacement(id(1))));
+}
+
+#[test]
+#[should_panic(expected = "a single-reach shard plans no step: planted")]
+fn a_survey_row_planted_as_replacing_trips_the_loop_check() {
+    let mut cell = lost_owner(Reach::Instance, false);
+    let (surveys, _) = run(&mut cell);
+    let mut planted = surveys.last().unwrap().clone();
+    assert!(
+        planned(&planted).is_empty(),
+        "the unplanted survey plans nothing"
+    );
+    let row = planted
+        .plan
+        .shards
+        .iter_mut()
+        .find(|plan| plan.shard == id(1));
+    row.unwrap().state = ShardState::Replacing { phase: Phase::Open };
+    assert_no_plan(&planted, "planted");
+}
+
+/// Negative control for the store check: a census entry written for the single-reach shard shows as a written key.
+#[test]
+#[should_panic(expected = "a single-reach shard writes no record: planted census")]
+fn negative_control_a_planted_census_entry_trips_the_store_check() {
+    let mut cell = lost_owner(Reach::Instance, false);
+    let before = commits(&cell);
+    let record = cell.shard(1);
+    let census = Population { cap: 8 }
+        .admit(
+            &Census::empty(ZONE),
+            &record,
+            &crate::failover::standbys::tests::roomy(crate::failover::sim::host(3)),
+            Attach::Open,
+            |_| None,
+            |_| false,
+        )
+        .unwrap()
+        .unwrap();
+    let mut client = crate::storage::store_tests::client(cell.store());
+    client.create(Key::Standbys(ZONE), census).unwrap();
+    cell.tick();
+    assert_no_writes(&cell, &before, "planted census");
+}
+
+fn states(surveys: &[Survey], number: u32) -> Vec<ShardState> {
+    let state = |survey: &Survey| super::survey::state_of(&survey.plan, number).0;
+    surveys.iter().map(state).collect()
+}
+
+#[test]
+fn an_unlisted_volume_leaves_a_shared_shard_its_fresh_need_and_a_single_reach_shard_none() {
+    let mut shared = lost_owner(Reach::Shared, true);
+    let (surveys, _) = run(&mut shared);
+    assert!(
+        states(&surveys, 1).contains(&ShardState::NoCandidate),
+        "{:?}",
+        states(&surveys, 1)
+    );
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut single = lost_owner(reach, true);
+        let (surveys, _) = run(&mut single);
+        let state = |survey: &Survey| super::survey::state_of(&survey.plan, 1);
+        let seen: Vec<_> = surveys.iter().map(state).collect();
+        assert!(
+            seen.iter().all(|row| *row == (ShardState::Protected, None)),
+            "{reach:?}: {seen:?}"
+        );
+        let row = |survey: &Survey| {
+            let rows = &survey.status.shards;
+            let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
+            (row.exposure_us, row.overdue)
+        };
+        let exposures: Vec<_> = surveys.iter().map(row).collect();
+        assert!(
+            exposures.iter().all(|read| *read == (None, false)),
+            "{reach:?}: {exposures:?}"
+        );
+        assert_eq!(
+            single.zone.survey.exposure.of(id(1), single.now_us),
+            None,
+            "{reach:?}"
+        );
+    }
+}
+
+fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
+    let record = cell.shard(1);
+    let next = record.generation.get().checked_add(1).unwrap();
+    let receipt = crate::failover::loss::Receipt {
+        request: crate::failover::loss::Request {
+            namespace: record.namespace,
+            shard: id(1),
+            generation: crate::net::ownership::ShardGeneration::new(next).unwrap(),
+        },
+        layout: cell.bounds.config().replacement,
+        attempt: 1,
+        phase,
+        held: false,
+        released: false,
+    };
+    let mut client = super::actuate::reconciler_client(cell.store());
+    client
+        .create(Key::Replacement(id(1)), receipt.clone())
+        .unwrap();
+    receipt
+}
+
+fn store_created(cell: &mut Cell, phase: Phase) {
+    if let Phase::Created(made) = phase {
+        let layout = cell.bounds.config().replacement;
+        let mut reconciler = super::observe::reconciler(cell.store());
+        reconciler.provision(made, layout).unwrap();
+        cell.fixture.world.volume(made, in_use());
+    }
+}
+
+fn replaces(surveys: &[Survey], number: u32) -> bool {
+    let replace = |step: &Step| matches!(step, Step::Replace { shard, .. } if *shard == id(number));
+    (surveys.iter()).any(|survey| survey.plan.steps.iter().any(replace))
+}
+
+#[test]
+fn a_stored_receipt_beside_a_single_reach_shard_drives_no_replacement() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        for phase in [Phase::Open, Phase::Issued, Phase::Created(volume(9))] {
+            let mut cell = lost_owner(reach, false);
+            let seeded = seed_receipt(&cell, phase);
+            store_created(&mut cell, phase);
+            let (surveys, before) = run(&mut cell);
+            for (tick, survey) in surveys.iter().enumerate() {
+                assert_no_plan(survey, &format!("{reach:?} {phase:?} tick {tick}"));
+            }
+            let last = surveys.last().unwrap();
+            assert!(
+                last.observation.complete.store,
+                "{reach:?} {phase:?}: every shard read"
+            );
+            judgement(last);
+            assert_no_writes(&cell, &before, &format!("{reach:?} {phase:?}"));
+            assert_eq!(cell.fixture.world.provider.calls, 0, "{reach:?} {phase:?}");
+            let held = cell
+                .store()
+                .0
+                .borrow()
+                .current(&Key::Replacement(id(1)))
+                .cloned();
+            let stored = crate::failover::loss::Receipt::decode(&held.unwrap().value).unwrap();
+            assert_eq!(stored, seeded, "{reach:?} {phase:?}");
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn the_same_stored_receipt_beside_a_shared_shard_drives_the_replacement() {
+    let mut cell = lost_owner(Reach::Shared, false);
+    seed_receipt(&cell, Phase::Open);
+    let (surveys, before) = run(&mut cell);
+    assert!(replaces(&surveys, 1));
+    assert!(cell.fixture.world.provider.calls > 0);
+    assert!(written(&cell, &before).contains(&Key::Replacement(id(1))));
+}
+
+fn beside_a_lost_shared_shard(reach: Reach, unlisted: bool) -> Cell {
+    let mut cell = Cell::new(HOSTS, 2);
+    with_reach(&cell, reach);
+    cell.lose(owner_of(2, HOSTS).get());
+    cell.fixture.world.volume(volume(2), error());
+    match unlisted {
+        true => (cell.fixture.world.volumes).retain(|listed| listed.volume != volume(1)),
+        false => cell.fixture.world.volume(volume(1), error()),
+    }
+    cell
+}
+
+#[test]
+fn an_unlisted_instance_device_leaves_a_lost_shared_neighbor_its_replacement() {
+    let mut cell = beside_a_lost_shared_shard(Reach::Instance, true);
+    let (surveys, before) = run(&mut cell);
+    assert!(replaces(&surveys, 2));
+    let open = ShardState::Replacing { phase: Phase::Open };
+    assert!(states(&surveys, 2).contains(&open));
+    assert!(cell.fixture.world.provider.calls > 0);
+    let moved = written(&cell, &before);
+    let own = [
+        Key::Shard(id(1)),
+        Key::Replacement(id(1)),
+        Key::Volume(cell.shard(1).active),
+    ];
+    assert!(
+        own.iter().all(|key| !moved.contains(key)),
+        "shard 1 keeps its records: {moved:?}"
+    );
+    assert_eq!(cell.shard(1).reach, Reach::Instance);
+}
+
+#[test]
+fn an_unlisted_or_impaired_attached_volume_holds_a_lost_shared_neighbor() {
+    for (unlisted, held) in [
+        (true, ShardState::LossUnconfirmed),
+        (false, ShardState::ReplacementHeld),
+    ] {
+        let mut cell = beside_a_lost_shared_shard(Reach::Attached, unlisted);
+        let (surveys, _) = run(&mut cell);
+        let seen = states(&surveys, 2);
+        assert!(seen.contains(&held), "unlisted {unlisted}: {seen:?}");
+        let open = ShardState::Replacing { phase: Phase::Open };
+        assert!(!seen.contains(&open), "unlisted {unlisted}: {seen:?}");
+        assert_eq!(cell.fixture.world.provider.calls, 0, "unlisted {unlisted}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_listed_row_in_error_under_an_instance_devices_name_holds_a_lost_shared_neighbor() {
+    let mut cell = beside_a_lost_shared_shard(Reach::Instance, false);
+    let (surveys, _) = run(&mut cell);
+    let seen = states(&surveys, 2);
+    assert!(seen.contains(&ShardState::ReplacementHeld), "{seen:?}");
+    let open = ShardState::Replacing { phase: Phase::Open };
+    assert!(!seen.contains(&open), "{seen:?}");
+    assert_eq!(cell.fixture.world.provider.calls, 0);
+    cell.clean();
+}
+
+#[test]
+fn a_stored_receipt_beside_a_single_reach_shard_takes_no_hold_while_a_neighbor_is_lost() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = beside_a_lost_shared_shard(reach, false);
+        let seeded = seed_receipt(&cell, Phase::Open);
+        let (surveys, before) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+        }
+        let moved = written(&cell, &before);
+        let own = [
+            Key::Shard(id(1)),
+            Key::Replacement(id(1)),
+            Key::Volume(cell.shard(1).active),
+        ];
+        assert!(
+            own.iter().all(|key| !moved.contains(key)),
+            "{reach:?}: shard 1 keeps its records: {moved:?}"
+        );
+        let held = (cell.store().0.borrow())
+            .current(&Key::Replacement(id(1)))
+            .cloned();
+        let stored = crate::failover::loss::Receipt::decode(&held.unwrap().value).unwrap();
+        assert_eq!(stored, seeded, "{reach:?}");
+        assert!(!stored.held, "{reach:?}");
+        cell.clean();
+    }
+}
+
+fn attaching(step: &Step) -> bool {
+    matches!(step, Step::Attach { .. })
+}
+
+fn attach_of(outcomes: &[Outcome]) -> Outcome {
+    *(outcomes.iter())
+        .find(|outcome| attaching(&outcome.step))
+        .expect("the survey planned a standby attach")
+}
+
+#[test]
+fn a_standby_attach_planned_before_the_record_reads_single_reach_sends_no_request() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        let survey = cell.planned(attaching);
+        with_reach(&cell, reach);
+        let calls = cell.attach_calls().len();
+        let before = commits(&cell);
+        let outcome = attach_of(&cell.actuate(&survey));
+        if reach == Reach::Shared {
+            assert_eq!(outcome.verdict, Verdict::Advance);
+            assert_eq!(cell.attach_calls().len(), calls + 1);
+            continue;
+        }
+        assert_eq!(
+            (outcome.verdict, outcome.reply),
+            (Verdict::Wait(Reason::Moved), None),
+            "{reach:?}"
+        );
+        assert_eq!(cell.attach_calls().len(), calls, "{reach:?}");
+        assert_no_writes(&cell, &before, &format!("{reach:?}"));
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_recorded() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut config = config_of(8);
+        config.attach_stuck_us = 120 * S;
+        let mut cell = Cell::with(HOSTS, 1, true, config.validate().unwrap());
+        cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+        let stuck = hosts_of(&cell.volume(1))[1];
+        cell.unenrolled.push(stuck.get());
+        assert_eq!(cell.shard(1).standby, None);
+        with_reach(&cell, reach);
+        cell.lose(stuck.get());
+        let (surveys, before) = run(&mut cell);
+        let reclaims = |survey: &Survey| {
+            (survey.plan.steps.iter()).any(|step| {
+                matches!(
+                    step,
+                    Step::End { .. } | Step::Detach { .. } | Step::ReleaseAttach { .. }
+                )
+            })
+        };
+        if reach == Reach::Shared {
+            assert!(surveys.iter().any(reclaims));
+            assert!(written(&cell, &before).contains(&Key::Volume(volume(1))));
+            continue;
+        }
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert!(!reclaims(survey), "{reach:?} tick {tick}");
+        }
+        assert_no_writes(&cell, &before, &format!("{reach:?}"));
+        assert_eq!(hosts_of(&cell.volume(1)).len(), 2, "{reach:?}");
+        cell.clean();
+    }
+}
+
+type Wanted = fn(&Replaced) -> bool;
+
+/// The first tick of the `Shared` lost-owner fixture whose replace step reports `wanted`.
+fn tick_of(wanted: Wanted) -> usize {
+    let mut cell = lost_owner(Reach::Shared, false);
+    for tick in 0..2 * TICKS {
+        let (_, outcomes) = cell.tick();
+        let reported = |outcome: &Outcome| outcome.replaced.as_ref().is_some_and(wanted);
+        if outcomes.iter().any(reported) {
+            return tick;
+        }
+    }
+    panic!("no replace step of the Shared fixture reported the effect");
+}
+
+#[test]
+fn a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved() {
+    let recorded: Wanted = |replaced| *replaced == Replaced::Recorded;
+    let requested: Wanted = |replaced| matches!(replaced, Replaced::Requested(_));
+    for (stage, wanted) in [("record", recorded), ("request", requested)] {
+        let at = tick_of(wanted);
+        for reach in [Reach::Instance, Reach::Attached] {
+            let case = format!("{stage} at tick {at}, {reach:?}");
+            let mut cell = lost_owner(Reach::Shared, false);
+            for _ in 0..at {
+                cell.tick();
+            }
+            let survey = cell.survey();
+            with_reach(&cell, reach);
+            let calls = cell.attach_calls().len();
+            let before = commits(&cell);
+            let outcomes = cell.actuate(&survey);
+            let replace = (outcomes.iter())
+                .find(|o| matches!(o.step, Step::Replace { shard, .. } if shard == id(1)))
+                .expect("the survey planned the replace step");
+            assert_eq!(
+                (replace.verdict, replace.replaced),
+                (Verdict::Wait(Reason::Moved), None),
+                "{case}"
+            );
+            assert_eq!(cell.attach_calls().len(), calls, "{case}");
+            assert_no_writes(&cell, &before, &case);
+        }
+    }
+}
+
+/// A census entry for shard 1 under host 4 at the record's target, then the owner's bump, which leaves the entry at
+/// an earlier `E`, and the loss of the entry's host.
+fn stale_slot(cell: &mut Cell) -> Entry {
+    let record = cell.shard(1);
+    let census = Population { cap: 8 }
+        .admit(
+            &Census::empty(ZONE),
+            &record,
+            &crate::failover::standbys::tests::roomy(crate::failover::sim::host(4)),
+            Attach::Open,
+            |_| None,
+            |_| false,
+        )
+        .unwrap()
+        .unwrap();
+    let mut client = crate::storage::store_tests::client(cell.store());
+    client.create(Key::Standbys(ZONE), census).unwrap();
+    let mut owner = owner(cell.store());
+    let read = owner.read::<ShardRecord>(Key::Shard(id(1))).unwrap();
+    owner.bump(&read).unwrap();
+    cell.lose(4);
+    census_of(cell.store()).unwrap().slot(id(1)).unwrap()
+}
+
+fn releases_slot(survey: &Survey) -> bool {
+    (survey.plan.steps.iter())
+        .any(|step| matches!(step, Step::Release { shard, .. } if *shard == id(1)))
+}
+
+#[test]
+fn a_stale_census_entry_beside_a_single_reach_shard_is_neither_released_nor_written() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        for unlisted in [false, true] {
+            let case = format!("{reach:?} unlisted {unlisted}");
+            let mut cell = lost_owner(reach, unlisted);
+            let planted = stale_slot(&mut cell);
+            assert_ne!(planted.target.attempts, cell.shard(1).attempts, "{case}");
+            let (surveys, before) = run(&mut cell);
+            for (tick, survey) in surveys.iter().enumerate() {
+                assert_no_plan(survey, &format!("{case} tick {tick}"));
+            }
+            assert_no_writes(&cell, &before, &case);
+            let last = surveys.last().unwrap();
+            assert!(last.observation.complete.store && !last.plan.holds.warm_up);
+            assert_eq!(
+                census_of(cell.store()).unwrap().slot(id(1)),
+                Some(planted),
+                "{case}"
+            );
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn the_same_stale_census_entry_beside_a_shared_shard_is_released() {
+    let mut cell = lost_owner(Reach::Shared, false);
+    stale_slot(&mut cell);
+    let (surveys, before) = run(&mut cell);
+    assert!(surveys.iter().any(releases_slot));
+    assert!(written(&cell, &before).contains(&Key::Standbys(ZONE)));
+}
+
+fn unnamed(survey: &Survey) -> Option<u32> {
+    survey.observation.zone.as_ref().unwrap().unnamed
+}
+
+#[test]
+fn a_listed_active_volume_in_error_is_no_unnamed_volume_of_a_single_reach_shard() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = lost_owner(reach, false);
+        let (surveys, _) = run(&mut cell);
+        let counts: Vec<Option<u32>> = surveys.iter().map(unnamed).collect();
+        assert!(
+            counts.iter().all(|count| *count == Some(0)),
+            "{reach:?}: {counts:?}"
+        );
+        cell.clean();
+    }
+    let mut shared = lost_owner(Reach::Shared, false);
+    assert_eq!(unnamed(&shared.tick().0), Some(0));
+}
+
+#[test]
+fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_any_reach() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        cell.fixture.world.volume(volume(1), impaired);
+        cell.fixture.world.volume(volume(7), impaired);
+        let mut reconciler = super::observe::reconciler(cell.store());
+        let layout = cell.bounds.config().replacement;
+        reconciler.provision(volume(7), layout).unwrap();
+        let (surveys, _) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
+            assert!(
+                !judgement(survey).complete,
+                "{reach:?} tick {tick}: the call made no lookup"
+            );
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_created_receipts_impaired_volume_is_unnamed_beside_single_reach_and_named_beside_shared() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let phase = Phase::Created(volume(9));
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        seed_receipt(&cell, phase);
+        store_created(&mut cell, phase);
+        cell.fixture.world.volume(volume(9), impaired);
+        let (surveys, _) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
+            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+        }
+    }
+    let mut shared = Cell::new(HOSTS, 1);
+    seed_receipt(&shared, phase);
+    store_created(&mut shared, phase);
+    shared.fixture.world.volume(volume(9), impaired);
+    assert_eq!(unnamed(&shared.survey()), Some(0));
+}
+
+#[test]
+fn a_later_generation_receipt_beside_a_single_reach_shard_alone_starts_no_lookup() {
+    let read_by = |reach: Reach, phase: Option<Phase>| {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        if let Some(phase) = phase {
+            let seeded = seed_receipt(&cell, phase);
+            assert!(seeded.request.generation > cell.shard(1).generation);
+        }
+        cell.fixture.world.log.borrow_mut().clear();
+        let (surveys, before) = run(&mut cell);
+        let context = format!("{reach:?} {phase:?}");
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert!(!judgement(survey).complete, "{context} tick {tick}");
+            assert_no_plan(survey, &format!("{context} tick {tick}"));
+        }
+        assert_no_writes(&cell, &before, &context);
+        reads(&cell)
+    };
+    for reach in [Reach::Instance, Reach::Attached] {
+        let alone = read_by(reach, None);
+        assert!(alone.contains(&Key::Replacement(id(1))), "{reach:?}");
+        for phase in [Phase::Open, Phase::Issued] {
+            assert_eq!(read_by(reach, Some(phase)), alone, "{reach:?} {phase:?}");
+        }
+    }
+    for phase in [Phase::Open, Phase::Issued] {
+        let mut shared = Cell::new(HOSTS, 1);
+        seed_receipt(&shared, phase);
+        assert!(judgement(&shared.tick().0).complete, "{phase:?}");
+    }
+}
+
+#[test]
+fn the_same_created_receipt_beside_a_shared_shard_reads_replacing() {
+    let phase = Phase::Created(volume(9));
+    let mut cell = lost_owner(Reach::Shared, false);
+    seed_receipt(&cell, phase);
+    store_created(&mut cell, phase);
+    let survey = cell.survey();
+    assert_eq!(states(&[survey], 1), [ShardState::Replacing { phase }]);
+}
+
+/// Shard 2 `Shared` with its owner lost and its volume in error, shard 1's volume healthy, an issued receipt of a
+/// later generation stored beside shard 1, and a listed volume in error that no record names.
+fn issued_beside_a_lost_shared_shard(reach: Reach) -> (Cell, crate::failover::loss::Receipt) {
+    let mut cell = beside_a_lost_shared_shard(reach, false);
+    cell.fixture.world.volume(volume(1), in_use());
+    cell.fixture.world.volume(volume(7), error());
+    let seeded = seed_receipt(&cell, Phase::Issued);
+    (cell, seeded)
+}
+
+#[test]
+fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_its_replacement() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let (mut cell, seeded) = issued_beside_a_lost_shared_shard(reach);
+        let (surveys, _) = run(&mut cell);
+        assert!(replaces(&surveys, 2), "{reach:?}");
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+        }
+        let held = (cell.store().0.borrow())
+            .current(&Key::Replacement(id(1)))
+            .cloned();
+        let stored = crate::failover::loss::Receipt::decode(&held.unwrap().value).unwrap();
+        assert_eq!(stored, seeded, "{reach:?}");
+    }
+}
+
+#[test]
+fn the_same_issued_receipt_beside_a_shared_shard_leaves_the_neighbors_loss_unconfirmed() {
+    let (mut cell, _) = issued_beside_a_lost_shared_shard(Reach::Shared);
+    let (surveys, _) = run(&mut cell);
+    let seen = states(&surveys, 2);
+    assert!(seen.contains(&ShardState::LossUnconfirmed), "{seen:?}");
+    assert!(!replaces(&surveys, 2), "{seen:?}");
+}
+
+/// Returns the keys the loop read since the fixture's log was last cleared.
+fn reads(cell: &Cell) -> Vec<Key> {
+    let events = cell.fixture.world.events();
+    let read = |seen: &Event| match seen {
+        Event::Read(key) => Some(*key),
+        _ => None,
+    };
+    events.iter().filter_map(read).collect()
+}
+
+fn omitted_after_its_receipt_read(reach: Reach, seen: Phase) -> (Cell, Vec<Survey>, Vec<Key>) {
+    let mut cell = beside_a_lost_shared_shard(reach, false);
+    cell.fixture.world.volume(volume(1), in_use());
+    cell.fixture.world.volume(volume(7), error());
+    seed_receipt(&cell, seen);
+    for _ in 0..3 {
+        let survey = cell.survey();
+        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 2);
+        cell.now_us += 10 * S;
+    }
+    let mut reduced = cell.fixture.listing.clone().unwrap();
+    reduced.shards.retain(|entry| entry.shard == id(2));
+    reduced.version += 1;
+    cell.fixture.listing = Some(reduced);
+    rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+        phase: Phase::Issued,
+        ..receipt
+    });
+    cell.fixture.world.log.borrow_mut().clear();
+    let (surveys, _) = run(&mut cell);
+    for survey in &surveys {
+        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+    }
+    let read = reads(&cell);
+    (cell, surveys, read)
+}
+
+/// After the directory omits an `Instance` or `Attached` shard whose receipt read `Open` or `Issued` while listed,
+/// `issuers` excludes the shard and the loop's reads skip its receipt.
+#[test]
+fn an_omitted_single_reach_shard_whose_receipt_read_open_or_issued_is_no_remembered_issuer() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        for seen in [Phase::Open, Phase::Issued] {
+            let (cell, surveys, read) = omitted_after_its_receipt_read(reach, seen);
+            let context = format!("{reach:?}, last read {seen:?}");
+            assert!(!cell.zone.issuers.contains(&id(1)), "{context}");
+            assert!(!read.contains(&Key::Replacement(id(1))), "{context}");
+            let neighbor = states(&surveys, 2);
+            assert!(replaces(&surveys, 2), "{context}: {neighbor:?}");
+            assert!(
+                !neighbor.contains(&ShardState::LossUnconfirmed),
+                "{context}: {neighbor:?}"
+            );
+            assert!(cell.fixture.world.provider.calls > 0, "{context}");
+            let held = (cell.store().0.borrow())
+                .current(&Key::Replacement(id(1)))
+                .cloned();
+            let stored = Receipt::decode(&held.unwrap().value).unwrap();
+            assert_eq!(stored.phase, Phase::Issued, "{context}");
+        }
+    }
+}
+
+/// A `Shared` shard whose receipt read `Open` or `Issued` while listed stays in `issuers` after the directory omits
+/// it, and each round rereads its receipt.
+#[test]
+fn the_same_omitted_shared_shard_stays_a_remembered_issuer_and_leaves_the_neighbors_loss_unconfirmed()
+ {
+    for seen in [Phase::Open, Phase::Issued] {
+        let (cell, surveys, read) = omitted_after_its_receipt_read(Reach::Shared, seen);
+        assert!(cell.zone.issuers.contains(&id(1)), "last read {seen:?}");
+        let rereads = (read.iter()).filter(|key| **key == Key::Replacement(id(1)));
+        assert_eq!(rereads.count(), TICKS, "last read {seen:?}");
+        let neighbor = states(&surveys, 2);
+        assert!(
+            (neighbor.iter()).all(|state| *state == ShardState::LossUnconfirmed),
+            "last read {seen:?}: {neighbor:?}"
+        );
+        assert!(!replaces(&surveys, 2), "last read {seen:?}");
+        assert_eq!(cell.fixture.world.provider.calls, 0, "last read {seen:?}");
+    }
+}
+
+/// Shard 2 `Shared` with its owner lost and its volume in error, shard 1's volume healthy, and beside shard 1 a
+/// receipt of a later generation that records a created volume the store holds no record of.
+fn created_without_a_record_beside_a_lost_shared_shard(reach: Reach) -> Cell {
+    let mut cell = beside_a_lost_shared_shard(reach, false);
+    cell.fixture.world.volume(volume(1), in_use());
+    seed_receipt(&cell, Phase::Created(volume(9)));
+    cell
+}
+
+#[test]
+fn a_created_receipt_with_no_volume_record_beside_a_single_reach_shard_leaves_every_shard_read() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = created_without_a_record_beside_a_lost_shared_shard(reach);
+        let (surveys, _) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+        }
+        assert!(replaces(&surveys, 2), "{reach:?}");
+        assert!(surveys.last().unwrap().observation.complete.store);
+    }
+}
+
+#[test]
+fn the_same_created_receipt_beside_a_shared_shard_leaves_its_shard_unread_and_the_neighbor_waiting()
+{
+    let mut cell = created_without_a_record_beside_a_lost_shared_shard(Reach::Shared);
+    let (surveys, _) = run(&mut cell);
+    let unread = |state: &ShardState| matches!(state, ShardState::Unobserved(_));
+    assert!(states(&surveys, 1).iter().all(unread));
+    assert!(!replaces(&surveys, 2));
+}
+
+/// A zone of two shards at one in-flight enrollment, with a census entry for shard 1 under host 5 at the record's
+/// own target.
+fn slot_at_target(reach: Reach) -> Cell {
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let cell = Cell::with(HOSTS, 2, true, config.validate().unwrap());
+    with_reach(&cell, reach);
+    let census = Population { cap: 8 }
+        .admit(
+            &Census::empty(ZONE),
+            &cell.shard(1),
+            &crate::failover::standbys::tests::roomy(crate::failover::sim::host(5)),
+            Attach::Open,
+            |_| None,
+            |_| false,
+        )
+        .unwrap()
+        .unwrap();
+    let mut client = crate::storage::store_tests::client(cell.store());
+    client.create(Key::Standbys(ZONE), census).unwrap();
+    cell
+}
+
+fn reserves(survey: &Survey, number: u32) -> bool {
+    (survey.plan.steps.iter())
+        .any(|step| matches!(step, Step::Reserve { shard, .. } if *shard == id(number)))
+}
+
+#[test]
+fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = slot_at_target(reach);
+        let (surveys, _) = run(&mut cell);
+        assert_eq!(surveys[0].plan.inflight, 0, "{reach:?}");
+        assert!(
+            surveys.iter().any(|survey| reserves(survey, 2)),
+            "{reach:?}"
+        );
+        assert!(cell.shard(2).standby.is_some(), "{reach:?}");
+        assert!(census_of(cell.store()).unwrap().slot(id(1)).is_some());
+    }
+}
+
+#[test]
+fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
+    let mut cell = slot_at_target(Reach::Shared);
+    let (surveys, _) = run(&mut cell);
+    assert_eq!(surveys[0].plan.inflight, 1);
+    let first = surveys.iter().position(|survey| reserves(survey, 2));
+    assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
+}
+
+fn without_a_candidate() -> Cell {
+    let mut cell = Cell::new(HOSTS, 1);
+    let record = cell.shard(1);
+    assert_eq!(record.reach, Reach::Shared);
+    assert!(record.attempts > 0 && record.standby.is_none());
+    for number in (1..=HOSTS).map(crate::failover::sim::host) {
+        if number != record.owner {
+            cell.drain(number);
+        }
+    }
+    cell
+}
+
+fn held_by_the_zone(reach: Reach) -> Cell {
+    let mut cell = Cell::new(HOSTS, 1);
+    with_reach(&cell, reach);
+    let record = cell.shard(1);
+    assert!(record.attempts > 0 && record.standby.is_none());
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    listing.zone_hold = true;
+    cell.fixture.listing = Some(listing);
+    cell
+}
+
+/// Each `Reading` pairs shard 1's status row with the loop's exposure clock and the status part's slots at the same
+/// tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reading {
+    state: ShardState,
+    blocker: Option<Blocker>,
+    exposure_us: Option<u64>,
+    overdue: bool,
+    clock_us: Option<u64>,
+    blockers: [u32; BLOCKERS],
+    standby: [u32; STANDBYS.len() - 1],
+    label: Option<Standby>,
+    reserves: bool,
+    lost: u32,
+    unjudged: u32,
+}
+
+fn reading(cell: &Cell, tick: &Tick) -> Reading {
+    let [_available, _impaired, lost, unjudged] = tick.part.volumes;
+    let rows = &tick.survey.status.shards;
+    let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
+    Reading {
+        state: row.state,
+        blocker: row.blocker,
+        exposure_us: row.exposure_us,
+        overdue: row.overdue,
+        clock_us: cell.zone.survey.exposure.of(id(1), cell.now_us),
+        blockers: tick.part.blockers,
+        standby: tick.part.standby,
+        label: (tick.part.rows.iter())
+            .find(|row| row.shard == id(1))
+            .map(|row| row.standby),
+        reserves: reserves(&tick.survey, 1),
+        lost,
+        unjudged,
+    }
+}
+
+fn readings_past_the_target(cell: &mut Cell) -> Vec<(u64, Reading)> {
+    let target = cell.bounds.config().standby_target_us;
+    let first_us = cell.now_us;
+    let mut seen = Vec::new();
+    while cell.now_us <= first_us + target + 20 * S {
+        let tick = super::slot_host::part_tick(cell);
+        seen.push((cell.now_us - first_us, reading(cell, &tick)));
+        cell.now_us += 10 * S;
+    }
+    seen
+}
+
+#[test]
+fn a_single_reach_shard_past_its_first_attempt_reads_protected_and_runs_no_clock() {
+    let mut cell = held_by_the_zone(Reach::Shared);
+    let target = cell.bounds.config().standby_target_us;
+    let seen = readings_past_the_target(&mut cell);
+    let past = STANDBYS.iter().position(|listed| *listed == Standby::Past);
+    let past = past.unwrap();
+    let unreserved = |state: ShardState| {
+        matches!(
+            state,
+            ShardState::Enrolling {
+                phase: EnrollPhase::Unreserved,
+                ..
+            }
+        )
+    };
+    for (elapsed_us, read) in &seen {
+        let overdue = *elapsed_us > target;
+        let waits = read.state == ShardState::OwnerUnknown || unreserved(read.state);
+        assert!(waits && !read.reserves, "{elapsed_us}: {read:?}");
+        assert_eq!(read.exposure_us, Some(*elapsed_us), "{read:?}");
+        assert_eq!(read.clock_us, Some(*elapsed_us), "{read:?}");
+        assert_eq!(read.overdue, overdue, "{elapsed_us}: {read:?}");
+        assert_eq!(
+            read.standby[past],
+            u32::from(overdue),
+            "{elapsed_us}: {read:?}"
+        );
+    }
+    assert!(seen.iter().any(|(elapsed_us, _)| *elapsed_us > target));
+    let first = seen.iter().position(|(_, read)| unreserved(read.state));
+    assert!(first.is_some_and(|at| { seen[at..].iter().all(|(_, read)| unreserved(read.state)) }));
+    assert!(first.is_some_and(|at| seen[at].0 < target), "{first:?}");
+    assert!(first.is_some_and(|at| at > 0), "{first:?}");
+    cell.clean();
+    let mut wrong = Vec::new();
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = held_by_the_zone(reach);
+        let seen = readings_past_the_target(&mut cell);
+        let protected = Reading {
+            state: ShardState::Protected,
+            blocker: None,
+            exposure_us: None,
+            overdue: false,
+            clock_us: None,
+            blockers: [0; BLOCKERS],
+            standby: [0; STANDBYS.len() - 1],
+            label: Some(Standby::Unneeded),
+            reserves: false,
+            lost: 0,
+            unjudged: 0,
+        };
+        let first = seen.iter().find(|(_, read)| *read != protected);
+        if let Some(first) = first {
+            wrong.push((reach, first.clone()));
+        }
+        cell.clean();
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+fn tick_until(cell: &mut Cell, wanted: ShardState) -> Reading {
+    for _ in 0..30 {
+        let tick = super::slot_host::part_tick(cell);
+        let read = reading(cell, &tick);
+        if read.state == wanted {
+            return read;
+        }
+        cell.now_us += 10 * S;
+    }
+    panic!("shard 1 reads {wanted:?} within 30 ticks");
+}
+
+#[test]
+fn a_shared_shard_whose_named_standby_reads_unknown_reads_standby_unknown_with_an_open_clock() {
+    let mut cell = Cell::new(HOSTS, 1);
+    cell.run_until(200, Cell::designated);
+    let standby = cell.shard(1).standby.unwrap();
+    assert_eq!(cell.shard(1).reach, Reach::Shared);
+    assert_eq!(tick_until(&mut cell, ShardState::Protected).clock_us, None);
+    cell.silent.push(standby.get());
+    let read = tick_until(&mut cell, ShardState::StandbyUnknown);
+    assert_eq!(read.blocker, Some(Blocker::LossUnconfirmed), "{read:?}");
+    assert_eq!(read.exposure_us, Some(0), "{read:?}");
+    assert_eq!(read.clock_us, Some(0), "{read:?}");
+    let slot = Blocker::LossUnconfirmed.position();
+    assert_eq!(read.blockers[slot], 1, "{read:?}");
+    assert_eq!(read.blockers.iter().sum::<u32>(), 1, "{read:?}");
+    cell.now_us += 10 * S;
+    let later = super::slot_host::part_tick(&mut cell);
+    let later = reading(&cell, &later);
+    assert_eq!(later.state, ShardState::StandbyUnknown, "{later:?}");
+    assert_eq!(later.exposure_us, Some(10 * S), "{later:?}");
+    cell.clean();
+}
+
+#[test]
+fn an_impaired_volume_keeps_a_single_reach_shard_impaired_and_its_clock_closed_at_every_attempt() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    for first in [false, true] {
+        for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+            let case = format!("{reach:?} first attempt {first}");
+            let mut cell = Cell::new(HOSTS, 1);
+            rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+                reach,
+                attempts: if first { 0 } else { record.attempts },
+                ..record
+            });
+            assert_eq!(cell.shard(1).attempts == 0, first, "{case}");
+            cell.fixture.world.volume(volume(1), impaired);
+            let mut seen = Vec::new();
+            for at in 0..4 {
+                let tick = super::slot_host::part_tick(&mut cell);
+                seen.push((at * 10 * S, reading(&cell, &tick)));
+                cell.now_us += 10 * S;
+            }
+            for (elapsed_us, read) in &seen {
+                let row = (read.state, read.blocker);
+                let impaired = (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
+                assert_eq!(row, impaired, "{case}: {read:?}");
+                let slot = Blocker::VolumeImpaired.position();
+                assert_eq!(read.blockers[slot], 1, "{case}: {read:?}");
+                let shown = (read.exposure_us, read.clock_us, read.overdue);
+                let open = Some(*elapsed_us);
+                match reach {
+                    Reach::Shared => assert_eq!(shown, (open, open, false), "{case}: {read:?}"),
+                    _ => assert_eq!(shown, (None, None, false), "{case}: {read:?}"),
+                }
+            }
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protected_at_the_planner() {
+    use super::survey::{Scene, bounds_with, records, volume_record};
+    use crate::storage::store_tests::OWNER;
+    let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    let held = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+    let views = [
+        (false, 0, false),
+        (true, 1, false),
+        (true, 2, true),
+        (false, 0, true),
+    ];
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for (attempts, others) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            for (complete, streak, confirmed) in views {
+                let view = format!("complete {complete} streak {streak} confirmed {confirmed}");
+                let case = format!("{reach:?} E = {attempts} others {others} {view}");
+                let mut read = records(1, OWNER, None, volume_record());
+                read.record.reach = reach;
+                read.record.attempts = attempts;
+                read.judgement = VolumeJudgement {
+                    health: Some(Health::Lost),
+                    others,
+                    complete,
+                    streak,
+                    confirmed,
+                };
+                let plan = Scene::new(vec![read]).plan_under(&bounds_with(|_| {}));
+                let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+                let read = (row.state, row.blocker);
+                assert_eq!(row.protected, reach != Reach::Shared, "{case}");
+                let decided = match others {
+                    0 => complete && streak >= 2,
+                    _ => confirmed,
+                };
+                match (decided, reach, attempts) {
+                    (false, _, _) => assert_eq!(read, unconfirmed, "{case}"),
+                    (true, Reach::Shared, _) if others > 0 => assert_eq!(read, held, "{case}"),
+                    (true, Reach::Shared, _) => {
+                        let replacing = matches!(row.state, ShardState::Replacing { .. });
+                        assert!(replacing, "{case}: {read:?}");
+                    }
+                    (true, _, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
+                    (true, _, _) => assert_eq!(read, (ShardState::Protected, None), "{case}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_owner_entrys_hold_or_retirement_request_keeps_a_single_reach_shard_protected_with_its_blocker()
+ {
+    use super::survey::{Scene, bounds_with, owner_entry, records, volume_record};
+    use crate::failover::report::{Phase as OwnerPhase, Withdrawal};
+    use crate::storage::store_tests::OWNER;
+    type Change = fn(&mut VolumeEntry);
+    let recorded: Change = |entry| entry.withdrawal = Some(Withdrawal::RecordedHolder);
+    let device: Change = |entry| entry.phase = Some(OwnerPhase::Held);
+    let flip: Change = |entry| entry.flip = true;
+    let cases = [
+        (recorded, ShardState::Protected, Blocker::RecordedHolderHold),
+        (device, ShardState::Protected, Blocker::DeviceFailureHold),
+        (
+            flip,
+            ShardState::RetirementRequested,
+            Blocker::RetirementRequested,
+        ),
+    ];
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for (change, state, blocker) in cases {
+            let case = format!("{reach:?} {blocker:?}");
+            let mut held = records(1, OWNER, None, volume_record());
+            held.record.reach = reach;
+            assert!(held.record.attempts > 0, "{case}");
+            held.entries = vec![owner_entry(1, change)];
+            let mut restart = held.clone();
+            restart.held = true;
+            let plan = Scene::new(vec![held]).plan_under(&bounds_with(|_| {}));
+            let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+            if reach == Reach::Shared {
+                let enrolls = matches!(row.state, ShardState::Enrolling { .. });
+                let requested = state == ShardState::RetirementRequested;
+                assert_eq!(row.blocker, Some(blocker), "{case}");
+                assert_eq!(row.state == state, requested, "{case}: {:?}", row.state);
+                assert!(requested || enrolls, "{case}: {:?}", row.state);
+                assert!(!row.protected, "{case}");
+                continue;
+            }
+            assert_eq!((row.state, row.blocker), (state, Some(blocker)), "{case}");
+            assert!(row.protected, "{case}");
+            assert!(
+                plan.steps.iter().all(|step| step.shard() != id(1)),
+                "{case}"
+            );
+            let plan = Scene::new(vec![restart]).plan_under(&bounds_with(|_| {}));
+            let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+            let ahead = match state {
+                ShardState::Protected => Blocker::RestartHeld,
+                _ => blocker,
+            };
+            assert_eq!((row.state, row.blocker), (state, Some(ahead)), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_clock_a_shared_record_opened_closes_at_the_first_survey_that_reads_single_reach() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = without_a_candidate();
+        let mut opened = None;
+        for _ in 0..3 {
+            let tick = super::slot_host::part_tick(&mut cell);
+            opened = reading(&cell, &tick).clock_us;
+            cell.now_us += 10 * S;
+        }
+        assert_eq!(opened, Some(20 * S), "{reach:?}");
+        with_reach(&cell, reach);
+        let tick = super::slot_host::part_tick(&mut cell);
+        let read = reading(&cell, &tick);
+        match reach {
+            Reach::Shared => assert_eq!(read.clock_us, Some(30 * S), "{read:?}"),
+            _ => {
+                let row = (read.state, read.blocker, read.exposure_us, read.clock_us);
+                assert_eq!(row, (ShardState::Protected, None, None, None), "{reach:?}");
+                assert!(read.blockers.iter().all(|count| *count == 0), "{read:?}");
+            }
+        }
+        cell.clean();
+    }
+}
+
+type Enters = fn(&mut Cell, Reach) -> Reading;
+
+fn enters_impaired(cell: &mut Cell, reach: Reach) -> Reading {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(volume(1), impaired);
+    let opened = super::slot_host::part_tick(cell);
+    assert_eq!(reading(cell, &opened).clock_us, Some(0), "{reach:?}");
+    with_reach(cell, reach);
+    cell.now_us += 10 * S;
+    let tick = super::slot_host::part_tick(cell);
+    reading(cell, &tick)
+}
+
+fn enters_requested(cell: &mut Cell, reach: Reach) -> Reading {
+    let record = cell.shard(1);
+    let attempts = record.attempts;
+    let mut entry = super::observe::entry("vol-0a", 1, record.generation.get(), attempts);
+    entry.volume = volume(1);
+    entry.serving = Some(crate::failover::serving::State::Serving);
+    entry.flip = true;
+    let entries = [entry];
+    let publisher = Some((record.owner, &entries[..]));
+    let opened = super::slot_host::publishing_tick(cell, publisher);
+    assert_eq!(reading(cell, &opened).clock_us, Some(0), "{reach:?}");
+    with_reach(cell, reach);
+    cell.now_us += 10 * S;
+    let tick = super::slot_host::publishing_tick(cell, publisher);
+    reading(cell, &tick)
+}
+
+fn enters_unconfirmed(cell: &mut Cell, reach: Reach) -> Reading {
+    cell.fixture.world.volume(volume(1), error());
+    let opened = super::slot_host::part_tick(cell);
+    assert_eq!(reading(cell, &opened).clock_us, Some(0), "{reach:?}");
+    with_reach(cell, reach);
+    cell.now_us += 10 * S;
+    let tick = tick_with_shard_2_unread(cell);
+    reading(cell, &tick)
+}
+
+#[test]
+fn a_clock_a_shared_record_opened_closes_where_the_first_single_reach_survey_reads_an_earlier_state()
+ {
+    let impaired = (ShardState::VolumeImpaired, Blocker::VolumeImpaired);
+    let requested = (
+        ShardState::RetirementRequested,
+        Blocker::RetirementRequested,
+    );
+    let unconfirmed = (ShardState::LossUnconfirmed, Blocker::LossUnconfirmed);
+    let entries: [(Enters, (ShardState, Blocker), &[bool]); 3] = [
+        (enters_impaired, impaired, &[false, true]),
+        (enters_requested, requested, &[false]),
+        (enters_unconfirmed, unconfirmed, &[false, true]),
+    ];
+    let reaches = [Reach::Shared, Reach::Instance, Reach::Attached];
+    for (enters, (state, blocker), starts) in entries {
+        for (reach, first) in reaches
+            .into_iter()
+            .flat_map(|reach| starts.iter().map(move |first| (reach, *first)))
+        {
+            let case = format!("{reach:?} {state:?} first attempt {first}");
+            let mut cell = Cell::new(HOSTS, 2);
+            rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+                attempts: if first { 0 } else { record.attempts },
+                ..record
+            });
+            assert_eq!(cell.shard(1).attempts == 0, first, "{case}");
+            let read = enters(&mut cell, reach);
+            assert_eq!((read.state, read.blocker), (state, Some(blocker)), "{case}");
+            cell.now_us += 10 * S;
+            let unread = tick_with_shard_1_unread(&mut cell);
+            for (read, elapsed_us) in [(&read, 10 * S), (&unread, 20 * S)] {
+                let shown = (read.exposure_us, read.clock_us, read.overdue);
+                let open = Some(elapsed_us);
+                match reach {
+                    Reach::Shared => assert_eq!(shown, (open, open, false), "{case}: {read:?}"),
+                    _ => assert_eq!(shown, (None, None, false), "{case}: {read:?}"),
+                }
+            }
+            cell.clean();
+        }
+    }
+}
+
+fn tick_with_shard_1_unread(cell: &mut Cell) -> Reading {
+    use crate::storage::store::sim::Arm;
+    cell.fixture.store.schedule(Arm::Pass);
+    cell.fixture.store.schedule(Arm::Unavailable);
+    let tick = super::slot_host::part_tick(cell);
+    let read = reading(cell, &tick);
+    assert!(
+        matches!(read.state, ShardState::Unobserved(_)),
+        "the store refused shard 1's record: {read:?}"
+    );
+    read
+}
+
+#[test]
+fn a_survey_that_leaves_the_shard_unread_keeps_an_open_clock_counting_and_opens_none() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = without_a_candidate();
+        let tick = super::slot_host::part_tick(&mut cell);
+        assert_eq!(reading(&cell, &tick).clock_us, Some(0), "{reach:?}");
+        with_reach(&cell, reach);
+        cell.now_us += 10 * S;
+        let unread = tick_with_shard_1_unread(&mut cell);
+        let open = (unread.exposure_us, unread.clock_us);
+        assert_eq!(open, (Some(10 * S), Some(10 * S)), "{reach:?}: {unread:?}");
+        cell.now_us += 10 * S;
+        let tick = super::slot_host::part_tick(&mut cell);
+        let read = reading(&cell, &tick);
+        cell.now_us += 10 * S;
+        let unread = tick_with_shard_1_unread(&mut cell);
+        match reach {
+            Reach::Shared => {
+                assert_eq!(read.clock_us, Some(20 * S), "{read:?}");
+                assert_eq!(unread.clock_us, Some(30 * S), "{unread:?}");
+                let slot = |label| STANDBYS.iter().position(|listed| *listed == label);
+                let (past, unknown) = (
+                    slot(Standby::Past).unwrap(),
+                    slot(Standby::Unknown).unwrap(),
+                );
+                cell.now_us += cell.bounds.config().standby_target_us;
+                let unread = tick_with_shard_1_unread(&mut cell);
+                assert!(unread.overdue, "{unread:?}");
+                let counted = (unread.standby[past], unread.standby[unknown]);
+                assert_eq!(counted, (0, 1), "{unread:?}");
+                cell.now_us += 10 * S;
+                let tick = super::slot_host::part_tick(&mut cell);
+                let read = reading(&cell, &tick);
+                assert!(read.overdue, "{read:?}");
+                let counted = (read.standby[past], read.standby[unknown]);
+                assert_eq!(counted, (1, 0), "{read:?}");
+            }
+            _ => {
+                let row = (read.state, read.exposure_us, read.clock_us);
+                assert_eq!(row, (ShardState::Protected, None, None), "{reach:?}");
+                let closed = (unread.exposure_us, unread.clock_us, unread.overdue);
+                assert_eq!(closed, (None, None, false), "{reach:?}: {unread:?}");
+            }
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_held_restart_gives_a_single_reach_shard_protected_with_restart_held_and_no_clock() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        let read = cell.shard(1);
+        let run = crate::host::link::tests::run(7);
+        let held = crate::host::agent::tests::held_final(&read, run)
+            .entry
+            .unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            let entries = [held];
+            let publisher = Some((read.owner, &entries[..]));
+            let tick = super::slot_host::publishing_tick(&mut cell, publisher);
+            if reach != Reach::Shared {
+                assert_no_plan(&tick.survey, &format!("{reach:?}"));
+            }
+            seen.push(reading(&cell, &tick));
+            cell.now_us += 10 * S;
+        }
+        let restart = |read: &Reading| read.blocker == Some(Blocker::RestartHeld);
+        let first = seen.iter().position(restart);
+        assert!(first.is_some(), "{reach:?}: {seen:?}");
+        let held_from = &seen[first.unwrap()..];
+        assert!(
+            held_from.len() > 10 && held_from.iter().all(restart),
+            "{seen:?}"
+        );
+        let slot = Blocker::RestartHeld.position();
+        assert!(
+            held_from.iter().all(|read| read.blockers[slot] == 1),
+            "{reach:?}: {seen:?}"
+        );
+        if reach == Reach::Shared {
+            let enrolling = |read: &Reading| {
+                matches!(read.state, ShardState::Enrolling { .. }) && read.clock_us.is_some()
+            };
+            assert!(held_from.iter().all(enrolling), "{seen:?}");
+        } else {
+            let closed = |read: &Reading| {
+                let clock = (read.exposure_us, read.clock_us);
+                read.state == ShardState::Protected && clock == (None, None)
+            };
+            assert!(seen.iter().all(closed), "{reach:?}: {seen:?}");
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn the_release_of_an_omitted_single_reach_shards_census_entry_alarms_on_each_turn() {
+    use super::actuate::{released, relist};
+    use crate::failover::reconcile::ReconcileError;
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        let planted = stale_slot(&mut cell);
+        relist(&mut cell, Vec::clear);
+        let before = commits(&cell);
+        let mut asked = Vec::new();
+        for _ in 0..TICKS {
+            let (survey, outcomes) = cell.tick();
+            asked.push((survey.plan.holds.warm_up, released(&outcomes)));
+        }
+        let first = asked.iter().position(|(warming, _)| !warming);
+        let first = first.expect("the survey leaves its warm-up");
+        assert!(
+            asked[..first]
+                .iter()
+                .all(|(_, verdicts)| verdicts.is_empty()),
+            "{asked:?}"
+        );
+        let turns: Vec<_> = asked[first..]
+            .iter()
+            .map(|(_, verdicts)| verdicts.clone())
+            .collect();
+        match reach {
+            Reach::Shared => {
+                assert_eq!(turns[0], [(1, Verdict::Advance)], "{asked:?}");
+                assert!(turns[1..].iter().all(Vec::is_empty), "{asked:?}");
+                assert_eq!(census_of(cell.store()).unwrap().slot(id(1)), None);
+            }
+            _ => {
+                let alarm = Verdict::Alarm(Reason::Step(ReconcileError::SingleReach));
+                assert!(turns.len() > TICKS / 2, "{reach:?}: {asked:?}");
+                assert!(
+                    turns.iter().all(|verdicts| *verdicts == [(1, alarm)]),
+                    "{reach:?}: {asked:?}"
+                );
+                let slot = census_of(cell.store()).unwrap().slot(id(1));
+                assert_eq!(slot, Some(planted), "{reach:?}");
+                assert_no_writes(&cell, &before, &format!("{reach:?}"));
+            }
+        }
+        cell.clean();
+    }
+}
+
+fn starts_beside(reach: Reach, impaired: bool) -> Vec<u32> {
+    use super::survey::{Scene, bounds_with, records, volume_record};
+    use crate::storage::store_tests::OWNER;
+    let owners = [(1, OWNER), (2, 13), (3, 13), (4, OWNER), (5, OWNER)];
+    let shards = owners.map(|(number, owner)| {
+        let mut held = records(number, owner, None, volume_record());
+        if number > 3 {
+            held.record.reach = reach;
+            if impaired {
+                held.judgement.health = Some(Health::Impaired);
+            }
+        }
+        held
+    });
+    let scene = Scene::new(shards.to_vec());
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
+    let plan = scene.plan_under(&bounds);
+    for (number, _) in owners {
+        let (state, _) = super::survey::state_of(&plan, number);
+        let standby = matches!(
+            state,
+            ShardState::Enrolling {
+                need: Need::Standby,
+                ..
+            }
+        );
+        match (number > 3, impaired, reach) {
+            (true, true, _) => assert_eq!(state, ShardState::VolumeImpaired, "{number}"),
+            (true, false, Reach::Instance | Reach::Attached) => {
+                assert_eq!(state, ShardState::Protected, "{number}");
+            }
+            _ => assert!(standby, "{number}: {state:?}"),
+        }
+    }
+    (super::survey::reserves(&plan).iter())
+        .map(|(shard, _)| *shard)
+        .collect()
+}
+
+/// Starts tied on need and exposure order by the owner's count of unprotected shards, which counts `Shared` shards
+/// alone.
+#[test]
+fn the_start_order_counts_an_owners_shared_shards_alone_in_a_zone_of_mixed_reaches() {
+    assert_eq!(starts_beside(Reach::Shared, false), [1, 4, 5, 2, 3]);
+    assert_eq!(starts_beside(Reach::Shared, true), [1, 2, 3]);
+    for reach in [Reach::Instance, Reach::Attached] {
+        for impaired in [false, true] {
+            let starts = starts_beside(reach, impaired);
+            assert_eq!(starts, [2, 3, 1], "{reach:?} impaired {impaired}");
+        }
+    }
+}
+
+fn tick_with_shard_2_unread(cell: &mut Cell) -> Tick {
+    use crate::storage::store::sim::Arm;
+    for _ in 0..4 {
+        cell.fixture.store.schedule(Arm::Pass);
+    }
+    cell.fixture.store.schedule(Arm::Unavailable);
+    let tick = super::slot_host::part_tick(cell);
+    let neighbor = super::survey::state_of(&tick.survey.plan, 2).0;
+    assert!(
+        matches!(neighbor, ShardState::Unobserved(_)),
+        "the store refused shard 2's record: {neighbor:?}"
+    );
+    tick
+}
+
+#[test]
+fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clock_at_the_loop() {
+    let slot = Blocker::LossUnconfirmed.position();
+    let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    let closed = |read: &Reading| (read.exposure_us, read.clock_us, read.overdue);
+    for first in [false, true] {
+        for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+            let case = format!("{reach:?} first attempt {first}");
+            let mut cell = Cell::new(HOSTS, 2);
+            rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+                reach,
+                attempts: if first { 0 } else { record.attempts },
+                ..record
+            });
+            assert_eq!(cell.shard(1).attempts == 0, first, "{case}");
+            cell.fixture.world.volume(volume(1), error());
+            let decided = match (reach, first) {
+                (Reach::Shared, _) => ShardState::Replacing { phase: Phase::Open },
+                (_, true) => ShardState::Initial,
+                (_, false) => ShardState::Protected,
+            };
+            let first_us = cell.now_us;
+            let assert_clock = |read: &Reading, now_us: u64, at: &str| {
+                let open = Some(now_us - first_us);
+                match reach {
+                    Reach::Shared => {
+                        let shown = (read.exposure_us, read.clock_us);
+                        assert_eq!(shown, (open, open), "{case} {at}: {read:?}");
+                    }
+                    _ => assert_eq!(closed(read), (None, None, false), "{case} {at}: {read:?}"),
+                }
+            };
+            let assert_decided = |read: &Reading, now_us: u64, at: &str| {
+                let counts = (read.blockers[slot], read.lost);
+                let row = (read.state, read.blocker);
+                assert_eq!((row, counts), ((decided, None), (0, 1)), "{case} {at}");
+                if reach != Reach::Shared {
+                    assert_eq!(read.label, Some(Standby::Unneeded), "{case} {at}");
+                }
+                assert_clock(read, now_us, at);
+            };
+            let before = tick_until(&mut cell, decided);
+            assert_decided(&before, cell.now_us, "before");
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                cell.now_us += 10 * S;
+                let tick = tick_with_shard_2_unread(&mut cell);
+                seen.push((cell.now_us, reading(&cell, &tick)));
+            }
+            cell.now_us += 10 * S;
+            let readable = super::slot_host::part_tick(&mut cell);
+            let neighbor = super::survey::state_of(&readable.survey.plan, 2).0;
+            let read = !matches!(neighbor, ShardState::Unobserved(_));
+            assert!(read, "{case}: the tick read shard 2: {neighbor:?}");
+            seen.push((cell.now_us, reading(&cell, &readable)));
+            for (at, (now_us, read)) in seen.iter().enumerate() {
+                assert_eq!((read.state, read.blocker), unconfirmed, "{case} {at}");
+                let counts = (read.blockers[slot], read.lost);
+                assert_eq!(counts, (1, 1), "{case} {at}: {read:?}");
+                assert_clock(read, *now_us, &format!("{at}"));
+                if reach != Reach::Shared {
+                    assert_eq!(read.label, Some(Standby::Unneeded), "{case} {at}");
+                }
+            }
+            cell.now_us += 10 * S;
+            let tick = super::slot_host::part_tick(&mut cell);
+            assert_decided(&reading(&cell, &tick), cell.now_us, "after");
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn a_volume_in_error_with_no_status_value_leaves_a_single_reach_shard_protected_and_uncounted() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        assert!(cell.shard(1).attempts > 0, "{reach:?}");
+        cell.fixture.world.volume(volume(1), unvalued);
+        for at in 0..4 {
+            let tick = super::slot_host::part_tick(&mut cell);
+            let read = reading(&cell, &tick);
+            assert_eq!(
+                (read.lost, read.unjudged),
+                (0, 1),
+                "{reach:?} {at}: {read:?}"
+            );
+            let loss = Blocker::LossUnconfirmed.position();
+            let impaired = Blocker::VolumeImpaired.position();
+            let slots = (read.blockers[loss], read.blockers[impaired]);
+            assert_eq!(slots, (0, 0), "{reach:?} {at}: {read:?}");
+            match reach {
+                Reach::Shared => {
+                    assert_ne!(read.state, ShardState::Protected, "{at}: {read:?}");
+                    assert_eq!(read.clock_us, Some(at * 10 * S), "{at}: {read:?}");
+                }
+                _ => {
+                    let row = (read.state, read.blocker, read.label);
+                    let protected = (ShardState::Protected, None, Some(Standby::Unneeded));
+                    assert_eq!(row, protected, "{reach:?} {at}");
+                    let closed = (read.exposure_us, read.clock_us, read.overdue);
+                    assert_eq!(closed, (None, None, false), "{reach:?} {at}: {read:?}");
+                    assert_no_plan(&tick.survey, &format!("{reach:?} {at}"));
+                }
+            }
+            cell.now_us += 10 * S;
+        }
+        cell.fixture.world.volume(volume(1), error());
+        let decided = match reach {
+            Reach::Shared => ShardState::Replacing { phase: Phase::Open },
+            _ => ShardState::Protected,
+        };
+        let valued = tick_until(&mut cell, decided);
+        assert_eq!(
+            (valued.lost, valued.unjudged),
+            (1, 0),
+            "{reach:?}: {valued:?}"
+        );
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_retirement_request_keeps_a_single_reach_shard_in_its_slot_with_no_clock_at_the_loop() {
+    let slot = Blocker::RetirementRequested.position();
+    let requested = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        let record = cell.shard(1);
+        assert!(record.attempts > 0, "{reach:?}");
+        let mut entry = super::observe::entry("vol-0a", 1, record.generation.get(), 1);
+        entry.volume = volume(1);
+        entry.serving = Some(crate::failover::serving::State::Serving);
+        entry.flip = true;
+        let entries = [entry];
+        for at in 0..6 {
+            let publisher = Some((record.owner, &entries[..]));
+            let tick = super::slot_host::publishing_tick(&mut cell, publisher);
+            let read = reading(&cell, &tick);
+            assert_eq!((read.state, read.blocker), requested, "{reach:?} {at}");
+            assert_eq!(read.blockers[slot], 1, "{reach:?} {at}: {read:?}");
+            let elapsed = Some(at * 10 * S);
+            match reach {
+                Reach::Shared => {
+                    let open = (read.exposure_us, read.clock_us);
+                    assert_eq!(open, (elapsed, elapsed), "{at}: {read:?}");
+                }
+                _ => {
+                    let closed = (read.exposure_us, read.clock_us, read.overdue);
+                    assert_eq!(closed, (None, None, false), "{reach:?} {at}: {read:?}");
+                    assert_eq!(read.label, Some(Standby::Unneeded), "{reach:?} {at}");
+                    assert_no_plan(&tick.survey, &format!("{reach:?} {at}"));
+                }
+            }
+            cell.now_us += 10 * S;
+        }
+        cell.clean();
+    }
+}

@@ -2,7 +2,7 @@
   "id": "contract-change-2241",
   "kind": "contract-change",
   "pull_request": 2241,
-  "changed": "The obligation record fleet-zone-hold-ends-only-a-down-zones-leftover-entries is new. The invariant of fleet-scenarios-end-in-their-required-outcomes loses the frozen finding zone-paused, which is a legal entry now, and counts 1744 member lines and 87 situations. The control of fleet-zone-loss-retains-every-volume-and-each-returning-owner-fences-before-its-first-admission cites the new text of the fleet's zone rule (DOWN_ZONE_WRITE of crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs).",
+  "changed": "The obligation record fleet-zone-hold-ends-only-a-down-zones-leftover-entries is new. The invariant of fleet-scenarios-end-in-their-required-outcomes loses the frozen finding zone-paused, which is a legal entry now, and counts 1744 member lines and 87 situations. The control of fleet-zone-loss-retains-every-volume-and-each-returning-owner-fences-before-its-first-admission cites the new text of the fleet's zone rule (DOWN_ZONE_WRITE of crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs). The LIMITS of fleet-cycles-keep-fleet-oracles-under-legal-faults lose the limit that the slot ledger draws no zone loss in a zone after a host loss, pause or isolation in it, so that no run judged a zone loss after a takeover in its zone: zone-paused is a legal entry, and the draw no longer leaves that sequence out (open_targets of crates/kestrike/src/net/takeover_history_tests/fleet/cycles.rs admits, in a run that has drawn no zone loss, the loss of each zone whose every host the slot ledger reads restartable, a zone that took a host loss, pause or isolation included).",
   "property_action": {
     "action": "added",
     "place": "obligation",

@@ -22,13 +22,13 @@ use crate::failover::zone_loop::actuate::{
     Discard, Outcome, Reason, Reclaim, Verdict, backoff_us, verdict_of,
 };
 use crate::failover::zone_loop::config::ZoneBounds;
-use crate::failover::zone_loop::directory::{Color, DirectoryState};
+use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
 };
-use crate::failover::zone_loop::status::ShardState;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
@@ -36,7 +36,7 @@ use crate::storage::store::{
 };
 
 use super::config::{bounds, config_of};
-use super::directory::{instance, listing};
+use super::directory::{instance, listing, shard_entry};
 use super::observe::{Fixture, S, START, ZONE, owner_of, volume};
 use super::survey::roomy_fixture;
 use super::world::{AttachFault, Event, Recording, World};
@@ -94,8 +94,7 @@ pub(super) enum Site {
 
 #[derive(Default)]
 pub(super) struct Crash {
-    pub(super) effects: usize,
-    /// The site of each counted effect, by its index.
+    /// The site of each counted effect, by its index. Its length is the effect count.
     pub(super) sites: Vec<Site>,
     pub(super) at: Option<(usize, Arm)>,
     pub(super) dead: bool,
@@ -104,9 +103,12 @@ pub(super) struct Crash {
 }
 
 impl Crash {
+    pub(super) fn effects(&self) -> usize {
+        self.sites.len()
+    }
+
     fn effect(&mut self, site: Site) -> Option<Arm> {
-        let seen = self.effects;
-        self.effects += 1;
+        let seen = self.sites.len();
         self.sites.push(site);
         match self.at {
             Some((at, arm)) if at == seen => {
@@ -646,7 +648,7 @@ impl Cell {
     pub(super) fn fault_next(&mut self, arm: Arm) {
         let mut faults = self.faults.borrow_mut();
         faults.survives = true;
-        faults.at = Some((faults.effects, arm));
+        faults.at = Some((faults.effects(), arm));
     }
 
     /// Marks `host` draining in the directory the next survey reads.
@@ -851,8 +853,17 @@ fn an_attach_request_before_its_entry_fails_the_order_check() {
     let lost = probe.write(&key, &exact);
     assert!(matches!(lost, Written::Unknown), "{lost:?}");
     assert!(cell.fixture.early.borrow().is_empty(), "no entry is stored");
-    let committed = probe.write(&key, &exact);
-    assert!(matches!(committed, Written::Committed(_)), "{committed:?}");
+    cell.fault_next(Arm::Timeout { commit: true });
+    let unacknowledged = probe.write(&key, &exact);
+    assert!(
+        matches!(unacknowledged, Written::Unknown),
+        "{unacknowledged:?}"
+    );
+    assert_eq!(
+        cell.fixture.early.borrow().len(),
+        1,
+        "a commit behind a lost reply is reported"
+    );
     // A second loop's probe, opened with faults of its own, reports to the same cell.
     let quiet = Faults::default();
     let mut second = Cell::probe(&cell.fixture, &quiet, &cell.hook, &cell.after);
@@ -862,6 +873,14 @@ fn an_attach_request_before_its_entry_fails_the_order_check() {
     let value = again.encode();
     let committed = second.write(&key, &Write::Exact { expect, value });
     assert!(matches!(committed, Written::Committed(_)), "{committed:?}");
+    // Until a loop of the cell actuates, the cell's list is empty and both reports stand in the fixture's list,
+    // where `Cell::clean` reads them.
+    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    let unclean = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.clean()));
+    let named = unclean.unwrap_err();
+    let named = named.downcast_ref::<String>().unwrap();
+    let reports = named.matches("written before its slot").count();
+    assert_eq!(reports, 2, "{named}");
     let survey = cell.survey();
     cell.actuate(&survey);
     let early = |held: &&String| held.ends_with("written before its slot");
@@ -1150,10 +1169,7 @@ fn a_refused_attach_request_gives_the_attach_failed_row_and_an_accepted_one_its_
     let (reply, fault, refused_parts) = run(true);
     assert_eq!(reply, AttachReply::Refused(AttachRefusal::Other));
     let (reply, clean, accepted_parts) = run(false);
-    assert!(
-        matches!(reply, AttachReply::Accepted | AttachReply::AlreadyListed),
-        "{reply:?}"
-    );
+    assert_eq!(reply, AttachReply::Accepted);
     assert_eq!(
         controls::Twin { fault, clean },
         controls::attach_failed(),
@@ -1254,7 +1270,7 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
         baseline.tick();
     }
     converged(&baseline, &commits).unwrap();
-    let effects = baseline.faults.borrow().effects;
+    let effects = baseline.faults.borrow().effects();
     assert!(effects >= 10, "{effects} effects");
     let arms = [
         Arm::Pass,
@@ -1281,6 +1297,9 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
             }
             if result.is_ok() && !cell.breaks.is_empty() {
                 result = Err(format!("{:?}", cell.breaks));
+            }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
             }
             if result.is_ok() && !cell.fixture.world.breaks.is_empty() {
                 result = Err(format!("{:?}", cell.fixture.world.breaks));
@@ -1609,6 +1628,10 @@ fn each_store_error_maps_to_its_verdict() {
         (
             ReconcileError::Retry,
             Verdict::Alarm(Reason::Step(ReconcileError::Retry)),
+        ),
+        (
+            ReconcileError::ForeignVolume,
+            Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)),
         ),
     ];
     for (error, verdict) in rows {
@@ -2227,23 +2250,11 @@ fn an_entry_bound_to_another_instance_or_none_takes_no_attach_request() {
             .find(|step| attaching(step))
             .unwrap();
         survey.plan.steps.push(step);
-        let mut store = cell.store().clone();
-        let item = store
-            .0
-            .borrow()
-            .current(&Key::Volume(volume(1)))
-            .cloned()
-            .unwrap();
-        let mut rebound: VolumeRecord = stored(&store, Key::Volume(volume(1)));
-        let seq = rebound.live(candidate).unwrap();
-        let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
-        entry.unwrap().instance = other;
-        let write = Write::Exact {
-            expect: item.version,
-            value: rebound.encoded(&Key::Volume(volume(1))).unwrap(),
-        };
-        let written = store.write(&Key::Volume(volume(1)), &write);
-        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+        plant_volume(&cell, 1, |rebound| {
+            let seq = rebound.live(candidate).unwrap();
+            let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = other;
+        });
         let events = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
         let outcome = attach_outcome(&outcomes);
@@ -2274,27 +2285,18 @@ fn a_record_whose_other_bindings_fail_takes_no_attach_request() {
         let mut cell = Cell::new(6, 1);
         let survey = cell.planned(attaching);
         let candidate = candidate_of(&survey);
-        let mut store = cell.store().clone();
-        let item = store
-            .0
-            .borrow()
-            .current(&Key::Volume(volume(1)))
-            .cloned()
-            .unwrap();
-        let mut rebound: VolumeRecord = stored(&store, Key::Volume(volume(1)));
-        let own = rebound.live(candidate).unwrap();
-        let own = rebound.event(own).and_then(|event| event.instance);
-        let (seq, _) = (rebound.live_attaches())
-            .find(|&(_, live)| live != candidate)
-            .unwrap();
-        let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
-        entry.unwrap().instance = own.filter(|_| duplicate);
-        let write = Write::Exact {
-            expect: item.version,
-            value: rebound.encoded(&Key::Volume(volume(1))).unwrap(),
-        };
-        let written = store.write(&Key::Volume(volume(1)), &write);
-        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+        plant_volume(&cell, 1, |rebound| {
+            let own = rebound.live(candidate).unwrap();
+            let own = rebound
+                .event(own)
+                .and_then(|event| event.instance)
+                .expect("the candidate's entry binds its instance");
+            let (seq, _) = (rebound.live_attaches())
+                .find(|&(_, live)| live != candidate)
+                .unwrap();
+            let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = duplicate.then_some(own);
+        });
         let outcomes = cell.actuate(&survey);
         let outcome = attach_outcome(&outcomes);
         assert_eq!(
@@ -2745,6 +2747,199 @@ fn two_census_releases_under_one_write_per_tick_take_two_ticks() {
     }
     assert!(budgeted);
     assert_eq!(listed(&cell), 0);
+}
+
+/// The directory the next survey reads: the cell's listing at the next version, with `change` applied to its shards.
+pub(super) fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    change(&mut listing.shards);
+    cell.fixture.listing = Some(listing);
+}
+
+/// Shard `number`'s named standby takes it over, and the census entry names the new owner at the earlier target.
+pub(super) fn take_over(cell: &Cell, number: u32) -> Host {
+    let mut client = owner(cell.store());
+    let read = client
+        .read::<ShardRecord>(Key::Shard(shard(number)))
+        .unwrap();
+    let successor = read.value().standby.unwrap();
+    client
+        .take_over(&read, Target::of(read.value()), successor)
+        .unwrap();
+    let record = cell.shard(number);
+    let entry = census_of(cell.store())
+        .unwrap()
+        .slot(shard(number))
+        .unwrap();
+    assert_eq!((record.owner, record.standby), (successor, None));
+    assert!(entry.host == successor && entry.target != Target::of(&record));
+    successor
+}
+
+/// CENSUS-COVERS releases a slot by its shard's record, whether or not the directory lists the shard. At a cap of
+/// two, shards 1 and 2 hold the census's two slots. Shard 2's standby takes the shard over, so its slot is stale
+/// and names the owner, and the next directory leaves shard 2 out and lists shard 3, which reads `CensusFull`. The
+/// loop releases shard 2's slot, and shard 3 takes the place and a standby.
+#[test]
+fn a_left_out_shards_stale_slot_is_released_and_its_place_admits_a_listed_shard() {
+    let mut cell = Cell::with(6, 3, true, config_of(2).validate().unwrap());
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.shards.retain(|entry| entry.shard != shard(3));
+    cell.fixture.listing = Some(listing);
+    let named = |cell: &Cell, number: u32| cell.shard(number).standby.is_some();
+    cell.run_until(200, |cell| named(cell, 1) && named(cell, 2));
+    take_over(&cell, 2);
+    relist(&mut cell, |shards| {
+        shards.retain(|entry| entry.shard != shard(2));
+        shards.push(shard_entry(3));
+    });
+    let survey = cell.survey();
+    let full = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    let row = survey.plan.shards.iter().find(|row| row.shard == shard(3));
+    assert_eq!(row.map(|row| (row.state, row.blocker)), Some(full));
+    cell.actuate(&survey);
+    cell.after_actuate();
+    for _ in 0..60 {
+        if named(&cell, 3) {
+            break;
+        }
+        cell.tick();
+    }
+    let census = census_of(cell.store()).unwrap();
+    assert_eq!(
+        census.slot(shard(2)),
+        None,
+        "the left-out shard's stale slot"
+    );
+    assert!(named(&cell, 3), "{:?}", cell.shard(3));
+    let host = |number: u32| census.slot(shard(number)).map(|slot| slot.host);
+    assert_eq!(host(1), cell.shard(1).standby);
+    assert_eq!(host(3), cell.shard(3).standby);
+    assert_eq!(census.len(), 2);
+    cell.clean();
+}
+
+/// The shard and verdict of each `Release` among `outcomes`.
+pub(super) fn released(outcomes: &[Outcome]) -> Vec<(u32, Verdict)> {
+    let release = |outcome: &Outcome| match outcome.step {
+        Step::Release { shard, .. } => Some((shard.get(), outcome.verdict)),
+        _ => None,
+    };
+    outcomes.iter().filter_map(release).collect()
+}
+
+/// CENSUS-COVERS keeps the slot of a left-out shard whose record names a standby, and that slot does not hold the
+/// turn of one the census drops. Shards 2 and 3 leave the directory, shard 2 with its standby named and shard 3
+/// taken over by its standby. Two ticks ask for one release each: shard 2's waits and its slot stays as it was,
+/// shard 3's advances and its slot goes. Each later tick with one slot left asks for shard 2's again, which waits.
+#[test]
+fn a_left_out_shards_slot_stays_while_its_record_names_a_standby_and_yields_its_turn() {
+    let mut cell = Cell::new(6, 3);
+    cell.run_until(200, Cell::designated);
+    let kept = census_of(cell.store()).unwrap().slot(shard(2));
+    assert_eq!(kept.map(|slot| slot.host), cell.shard(2).standby);
+    take_over(&cell, 3);
+    relist(&mut cell, |shards| {
+        shards.retain(|entry| entry.shard == shard(1))
+    });
+    let mut asked = released(&cell.tick().1);
+    asked.extend(released(&cell.tick().1));
+    asked.sort_by_key(|&(number, _)| number);
+    let waits = (2, Verdict::Wait(Reason::Moved));
+    assert_eq!(asked, [waits, (3, Verdict::Advance)]);
+    for _ in 0..3 {
+        assert_eq!(released(&cell.tick().1), [waits]);
+    }
+    let census = census_of(cell.store()).unwrap();
+    assert_eq!(census.slot(shard(2)), kept);
+    assert_eq!(census.slot(shard(3)), None);
+    assert_eq!(census.len(), 2);
+    cell.clean();
+}
+
+/// A left-out shard's stale slot stays with a host that is not the owner while that host holds a live attach of the
+/// active volume and does not read lost, and goes once it reads lost: the release of a shard outside the view takes
+/// the host's verdict as its loss evidence. The owner's bump leaves the reserved, attached candidate's slot stale
+/// before its designation, and the next directory lists no shard.
+#[test]
+fn a_left_out_shards_stale_slot_stays_with_a_live_attached_host_until_that_host_reads_lost() {
+    let mut cell = Cell::new(6, 1);
+    cell.planned(|step| matches!(step, Step::Designate { .. }));
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    client.bump(&read).unwrap();
+    relist(&mut cell, Vec::clear);
+    let stale = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+    let record = cell.shard(1);
+    assert_ne!(stale.target, Target::of(&record));
+    assert_eq!(record.standby, None);
+    assert_ne!(stale.host, record.owner);
+    assert!(cell.volume(1).live(stale.host).is_some());
+    for _ in 0..3 {
+        let waits = (1, Verdict::Wait(Reason::Moved));
+        assert_eq!(released(&cell.tick().1), [waits]);
+    }
+    assert_eq!(census_of(cell.store()).unwrap().slot(shard(1)), Some(stale));
+    cell.lose(stale.host.get());
+    let listed = |cell: &Cell| census_of(cell.store()).is_some_and(|census| !census.is_empty());
+    let asked = cell.run_until(60, |cell| !listed(cell));
+    assert_eq!(released(&asked).last(), Some(&(1, Verdict::Advance)));
+    assert!(cell.volume(1).live(stale.host).is_some());
+    cell.clean();
+}
+
+/// The release of a census entry outside the view takes only a write that the listed shards' steps leave. At one
+/// write per tick, shards 2 and 3 leave the directory with their standbys named, so the census keeps both slots
+/// and each tick asks for one of them in turn, which waits. Listed shard 1's reservation returns unknown once and
+/// commits nothing, so it is a tried step (WRITE-YIELD). It takes the next tick's one write, and shard 1 ends
+/// with a named standby while both kept slots stay.
+#[test]
+fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_listed_shards_tried_step() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(12, 3, true, config.validate().unwrap());
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.shards.retain(|entry| entry.shard != shard(1));
+    cell.fixture.listing = Some(listing);
+    let named = |cell: &Cell, number: u32| cell.shard(number).standby.is_some();
+    cell.run_until(400, |cell| named(cell, 2) && named(cell, 3));
+    relist(&mut cell, |shards| {
+        shards.clear();
+        shards.push(shard_entry(1));
+    });
+    cell.fault_next(Arm::Timeout { commit: false });
+    let outcomes = cell.tick().1;
+    let tried = outcomes.iter().find(|o| o.step.shard() == shard(1));
+    let tried = tried.map(|o| (matches!(o.step, Step::Reserve { .. }), o.verdict));
+    assert_eq!(tried, Some((true, Verdict::Wait(Reason::Unknown))));
+    let mut asked = released(&outcomes);
+    for _ in 0..40 {
+        if named(&cell, 1) {
+            break;
+        }
+        let events = cell.fixture.world.events().len();
+        let outcomes = cell.tick().1;
+        assert!(cell.writes_since(events) <= 1, "{outcomes:?}");
+        asked.extend(released(&outcomes));
+    }
+    assert!(named(&cell, 1), "{:?}", cell.shard(1));
+    for _ in 0..4 {
+        asked.extend(released(&cell.tick().1));
+    }
+    let waits = |number: u32| asked.contains(&(number, Verdict::Wait(Reason::Moved)));
+    assert!(waits(2) && waits(3), "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|&(_, verdict)| verdict != Verdict::Advance)
+    );
+    let census = census_of(cell.store()).unwrap();
+    let host = |number: u32| census.slot(shard(number)).map(|slot| slot.host);
+    for number in 1..=3 {
+        assert_eq!(host(number), cell.shard(number).standby);
+    }
+    cell.clean();
 }
 
 #[test]

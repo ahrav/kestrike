@@ -172,6 +172,7 @@ pub enum QuiesceStatus {
 /// - **I8.** The driver performs no device access outside an accepted command's range and keeps no host-side accounting of buffer ownership. Holding the arena's registration borrow is allowed.
 /// - **I9.** Each value of the implementing type owns its command queue: a command accepted through one value is reported only through that value, and never through another value or a later borrow of the same device after the first is dropped. A handle type that shares a device, such as `&mut Driver`, cannot uphold this.
 /// - **I10.** A submit that unwinds leaves its command possibly accepted: the device may still access its memory and a later pick may report its token, and a `quiesce` that returns `Stopped` ends that access as I6 ends an accepted command's. The driver stays usable for later picks and quiesce calls.
+/// - **I11.** [`single_reach`](Self::single_reach) returns `Some` only from the value that owns the command queue its submits use (I9), at a call when one host alone reaches the device those submits address, and only for the pair its medium admission opens for.
 ///
 /// A `quiesce` that returns `Stopped` proves that device access has ended (I6). A driver whose `Drop` frees device resources resets the controller first, or documents that outstanding commands may write the arena until the process exits.
 ///
@@ -271,8 +272,13 @@ pub unsafe trait Disk {
 
     /// Reservation capacity, constant for the driver's life and read from driver-owned data, including after stop or detach.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
-    /// A volume's attach gate runs through these commands, so outside test builds `None` ends the attach bootstrap `Unfenced(Unsupported)` before any medium command.
+    /// Outside test builds, the attach gate returns `Unfenced(Unsupported)` before issuing any medium command when `reservation_limits` and [`single_reach`](Self::single_reach) both return `None`.
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        None
+    }
+
+    /// A driver that returns `Some` attests that only one host can reach its device.
+    fn single_reach(&self) -> Option<super::reach::SingleReach<'_>> {
         None
     }
 
@@ -311,7 +317,8 @@ pub unsafe trait Disk {
 
     /// A gate value exists once Register, type-2 Acquire and Report have shown the own pair as the one holder and the
     /// one registrant, or the restart Report #2 an authority carries has shown it as the one holder with every other
-    /// registrant a recorded pair. The volume passes its value at its gate, and before the volume exists the fresh
+    /// registrant a recorded pair. The attach gate's single-reach arm mints its value from the attached driver's live
+    /// [`single_reach`](Self::single_reach) statement for the own pair. The volume passes its value at its gate, and before the volume exists the fresh
     /// first acquisition's fencer passes its value before each write and read of the activation unit, so a driver receives the call
     /// more than once. A driver that enabled reservations installs the reservation gate's range as its data range
     /// here; one whose attach authority withholds reads and writes also opens them; a repeated value changes nothing

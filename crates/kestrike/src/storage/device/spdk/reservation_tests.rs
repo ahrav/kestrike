@@ -236,19 +236,33 @@ fn conservation(
     assert_eq!(r.abandoned, quarantined, "{r:?}");
 }
 
-/// The first `len` bytes of the payload the driver passed with its latest submit, read at the address the
-/// script recorded.
+/// The first `len` bytes of the payload the driver passed with its latest submit, read through `arena`'s
+/// backing at the offset of the address the script recorded.
+///
+/// # Panics
+///
+/// If those `len` bytes do not lie inside `arena`'s backing.
 ///
 /// # Safety
 ///
-/// The latest submit's payload is at least `len` bytes of a buffer in a live arena, its command has ended,
-/// and nothing writes the buffer during the call.
-unsafe fn submitted_payload(len: usize) -> Vec<u8> {
+/// The latest submit's command has ended, and nothing writes its buffer during the call.
+unsafe fn submitted_payload(arena: &BufferArena<TestPlatform>, len: usize) -> Vec<u8> {
     let address = SCRIPT
         .with_borrow(|s| s.submits.last().map(|submit| submit.payload))
         .expect("the driver submitted a command");
-    // SAFETY: the caller's contract.
-    unsafe { std::slice::from_raw_parts(address as *const u8, len) }.to_vec()
+    let backing = arena.backing();
+    let base = backing.base().as_ptr();
+    let offset = address
+        .checked_sub(base.addr())
+        .expect("the payload starts at or above the arena's base");
+    assert!(
+        offset + len <= backing.extent(),
+        "the payload's {len} bytes at offset {offset} end inside the arena's {} bytes",
+        backing.extent()
+    );
+    // SAFETY: the two checks above keep the `len` bytes inside the arena's one mapping, which `arena` keeps
+    // mapped, and the pointer is derived from the mapping's base. The caller's contract covers the rest.
+    unsafe { std::slice::from_raw_parts(base.add(offset), len) }.to_vec()
 }
 
 #[test]
@@ -257,11 +271,16 @@ fn connect_options_replace_the_process_default_with_the_persisted_exhid() {
     let mut opts = spdk_sys::spdk_nvme_ctrlr_opts::default();
     // SAFETY: the options structure is writable and the fixture represents a persisted identity.
     unsafe {
-        Spdk::connect_options(&mut opts, persisted.bytes());
+        Spdk::connect_options(&mut opts, Some(persisted.bytes()));
     }
     assert_eq!(opts.extended_host_id, *b"persisted-exhid!");
     assert_eq!(opts.opts_size, std::mem::size_of_val(&opts));
     assert_ne!(opts.num_io_queues, 0);
+    // SAFETY: `&mut opts` grants `Spdk::connect_options` exclusive write access for the duration of the call.
+    unsafe {
+        Spdk::connect_options(&mut opts, None);
+    }
+    assert_eq!((opts.host_id, opts.extended_host_id), ([0; 8], [0; 16]));
     assert_eq!(
         Exhid::new([0; 16]),
         Err(crate::failover::identity::IdentityError::ExhidZero)
@@ -655,9 +674,9 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         1
     );
     assert_eq!(
-        // SAFETY: the latest submit is the Report `token`, whose payload starts a reservation buffer of `arena`
-        // no shorter than `report(1)`. The Report has ended and this thread alone reads the buffer.
-        unsafe { submitted_payload(report(1).len()) },
+        // SAFETY: the latest submit is the Report `token`, which the terminal above ended, and this test's thread
+        // alone touches its buffer.
+        unsafe { submitted_payload(&arena, report(1).len()) },
         report(1),
         "the Report's bytes reached the command's buffer, so the timeout alone withholds them"
     );
@@ -968,9 +987,9 @@ fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffe
         1
     );
     assert_eq!(
-        // SAFETY: the latest submit is the Report `first`, whose payload starts a reservation buffer of
-        // `arena` no shorter than `report(1)`. The Report has ended and this thread alone reads the buffer.
-        unsafe { submitted_payload(report(1).len()) },
+        // SAFETY: the latest submit is the Report `first`, which the terminal above ended, and this test's thread
+        // alone touches its buffer.
+        unsafe { submitted_payload(&arena, report(1).len()) },
         report(1),
         "the Report's bytes are in the command's buffer after the callback"
     );
@@ -1038,13 +1057,6 @@ fn a_failed_report_exposes_no_bytes_although_its_buffer_holds_the_report() {
         let mut out = Vec::with_capacity(8);
         let polled = table.poll(&mut out);
         assert_eq!(
-            // SAFETY: the latest submit is this Report, whose payload starts a reservation buffer of `arena`
-            // no shorter than `bytes`. The Report has ended and this thread alone reads the buffer.
-            unsafe { submitted_payload(bytes.len()) },
-            bytes,
-            "premise, status {status:#x}: the Report's bytes are in the command's buffer after the callback"
-        );
-        assert_eq!(
             super::disk_tests::calls()
                 .iter()
                 .filter(|call| **call == Call::Report)
@@ -1067,6 +1079,13 @@ fn a_failed_report_exposes_no_bytes_although_its_buffer_holds_the_report() {
                 }] if *ended == token && *raw == status
             ),
             "premise, status {status:#x}: the terminal names the Report and carries the failed status and no identity refusal: {out:?}"
+        );
+        assert_eq!(
+            // SAFETY: the latest submit is this Report, which the terminal above ended, and this test's thread
+            // alone touches its buffer.
+            unsafe { submitted_payload(&arena, bytes.len()) },
+            bytes,
+            "premise, status {status:#x}: the Report's bytes are in the command's buffer after the callback"
         );
         assert!(
             table.reservation_report(token).is_none(),
@@ -1303,9 +1322,13 @@ fn report_output_identity_type_and_bound_refusals_are_distinct() {
 }
 
 /// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` whose one own-host row is the own pair holding
-/// nothing as the other three rows at count 3, in key order, and refuses as `Inconclusive` with the header's count:
-/// an own-host row under another key beside the own row, holding or not, a row that fails decoding, and a count of
-/// `N_reg` or `N_reg + 2`.
+/// nothing as the other three rows at count 3, whole and in key order, into a slice of `N_reg + 1` rows, with the
+/// own key above, between and below the other keys. It refuses as `Inconclusive` with the header's count:
+/// an own-host row under another key beside the own row, holding or not, a row that fails decoding, a count of
+/// `N_reg` or `N_reg + 2`, one own-host row under another key, holding or not, a second own-host row under the own
+/// key or under a key above it, and another host ID under the own key. The second own-host row sorts at or above
+/// the own row, so the own row is the first the parse reads. Bytes shorter than the header refuse as `Truncated`,
+/// and a slice of `N_reg` rows under the `Beside` bytes refuses as `OutputShort`.
 #[test]
 fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
     use crate::storage::AboveBound;
@@ -1315,37 +1338,75 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
     };
     let foreign = |n: u8, holder| (10 + u16::from(n), n, key(u64::from(n)), holder);
     let own_row = |holder| (20, 9, key(9), holder);
+    let listed = |(cntlid, host, key, holder): (u16, u8, Key, bool)| Registrant {
+        cntlid,
+        holder,
+        pair: Pair {
+            exhid: Exhid::new([host; 16]).unwrap(),
+            key,
+        },
+    };
     let mut entries = vec![
         Registrant {
             cntlid: 0,
             holder: false,
             pair: own,
         };
-        5
+        bounds().registrants() as usize + 1
     ];
-    let beside = rows_at(&[
+    let beside = [
         own_row(false),
         foreign(1, true),
         foreign(2, false),
         foreign(3, false),
-    ]);
-    let Ok(AboveBound::Beside(report)) =
-        crate::storage::parse_above_bound(&beside, bounds(), own, &mut entries)
-    else {
-        panic!("the own Register beside a full table reads as the table at the bound");
-    };
-    assert_eq!(
-        (report.regctl, report.rtype),
-        (3, ReservationType::ExclusiveAccess)
-    );
-    assert_eq!(
-        report
-            .entries
-            .iter()
-            .map(|entry| (entry.cntlid, entry.pair.key, entry.holder))
-            .collect::<Vec<_>>(),
-        [(11, key(1), true), (12, key(2), false), (13, key(3), false)]
-    );
+    ];
+    for (case, own_key, rows, kept) in [
+        (
+            "the own key above every other key",
+            9,
+            beside,
+            [foreign(1, true), foreign(2, false), foreign(3, false)],
+        ),
+        (
+            "the own key between two other keys",
+            2,
+            [
+                foreign(1, true),
+                (20, 9, key(2), false),
+                foreign(3, false),
+                foreign(4, false),
+            ],
+            [foreign(1, true), foreign(3, false), foreign(4, false)],
+        ),
+        (
+            "the own key below every other key",
+            1,
+            [
+                (20, 9, key(1), false),
+                foreign(2, true),
+                foreign(3, false),
+                foreign(4, false),
+            ],
+            [foreign(2, true), foreign(3, false), foreign(4, false)],
+        ),
+    ] {
+        let own = Pair {
+            key: key(own_key),
+            ..own
+        };
+        let Ok(AboveBound::Beside(report)) =
+            crate::storage::parse_above_bound(&rows_at(&rows), bounds(), own, &mut entries)
+        else {
+            panic!("{case}: the own Register beside a full table reads as the table at the bound");
+        };
+        assert_eq!(
+            (report.regctl, report.rtype),
+            (3, ReservationType::ExclusiveAccess),
+            "{case}"
+        );
+        assert_eq!(report.entries, kept.map(listed), "{case}");
+    }
+    let beside = rows_at(&beside);
     let mut undecodable = rows_at(&[
         foreign(1, true),
         foreign(2, false),
@@ -1391,6 +1452,56 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
             ]),
             5,
         ),
+        (
+            "one own-host row under another key, holding nothing",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                foreign(3, false),
+                (21, 9, key(8), false),
+            ]),
+            4,
+        ),
+        (
+            "one own-host row under another key, holding",
+            rows_at(&[
+                foreign(1, false),
+                foreign(2, false),
+                foreign(3, false),
+                (21, 9, key(8), true),
+            ]),
+            4,
+        ),
+        (
+            "two rows of the own pair",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                own_row(false),
+                (21, 9, key(9), false),
+            ]),
+            4,
+        ),
+        (
+            "an own-host row under a higher key beside the own row",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                own_row(false),
+                (21, 9, key(10), false),
+            ]),
+            4,
+        ),
+        (
+            "another host ID under the own key",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                (21, 5, key(9), false),
+                own_row(false),
+            ]),
+            4,
+        ),
     ] {
         assert!(
             matches!(
@@ -1400,6 +1511,18 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
             "{case}"
         );
     }
+    assert!(
+        matches!(
+            crate::storage::parse_above_bound(&beside[..63], bounds(), own, &mut entries),
+            Err(ReportError::Truncated)
+        ),
+        "bytes one short of the header"
+    );
+    assert_eq!(
+        crate::storage::parse_above_bound(&beside, bounds(), own, &mut entries[..3]).err(),
+        Some(ReportError::OutputShort),
+        "a slice of N_reg rows under a header that counts N_reg + 1"
+    );
 }
 
 /// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` with no own-host row as a full table listing
@@ -1760,7 +1883,18 @@ fn every_report_parse_refusal_maps_to_its_sole_registrant_refusal() {
             NotSole::DuplicateOwnRecord,
         ),
         (ReportError::OwnHostIdKey, NotSole::DuplicateOwnRecord),
+        // A type NVMe defines other than Exclusive Access (1, 3 to 6) shows the reservation held under that type.
         (ReportError::ReservationType(1), NotSole::ReservationType),
+        (ReportError::ReservationType(3), NotSole::ReservationType),
+        (ReportError::ReservationType(4), NotSole::ReservationType),
+        (ReportError::ReservationType(5), NotSole::ReservationType),
+        (ReportError::ReservationType(6), NotSole::ReservationType),
+        // None (0) and Exclusive Access (2), which the parser reads as types and never refuses, and the values NVMe
+        // reserves (7 to 255) are no observation of the reservation, so none of them is retirement evidence.
+        (ReportError::ReservationType(0), NotSole::Unreadable),
+        (ReportError::ReservationType(2), NotSole::Unreadable),
+        (ReportError::ReservationType(7), NotSole::Unreadable),
+        (ReportError::ReservationType(255), NotSole::Unreadable),
         (ReportError::Inconclusive { regctl: 9 }, NotSole::Excess),
         (ReportError::OutputShort, NotSole::Unreadable),
         (ReportError::Unchecked, NotSole::Unreadable),
@@ -2361,7 +2495,7 @@ fn durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands()
     let mut opts = spdk_sys::spdk_nvme_ctrlr_opts::default();
     // SAFETY: the writable options carry the pair returned after durable preparation.
     unsafe {
-        Spdk::connect_options(&mut opts, pair.exhid.bytes());
+        Spdk::connect_options(&mut opts, Some(pair.exhid.bytes()));
     }
     assert_eq!(opts.extended_host_id, [9; 16]);
     let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
@@ -2938,7 +3072,7 @@ fn host_id_confirmed_before_reservation_command() {
     use super::attach_tests::{configure_with, script};
     use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig};
     use crate::native::{Environment, registration_tests};
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct Case {
         name: &'static str,
         host_id: [u8; 16],
@@ -2965,83 +3099,83 @@ fn host_id_confirmed_before_reservation_command() {
     };
     let unconfirmed = |failure| Err(SpdkAttachError::HostIdUnconfirmed(failure));
     for case in [
-        confirmed,
+        confirmed.clone(),
         Case {
             name: "phase",
             status: 0x0001,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "flags",
             status: 0xF001,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "other",
             host_id: *b"another-host-id!",
             expected: Err(SpdkAttachError::HostIdMismatch),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "failed",
             status: 0x2 << 1,
             expected: unconfirmed(HostIdFailure::Status(0x2 << 1)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "type",
             status: 1 << 9,
             expected: unconfirmed(HostIdFailure::Status(1 << 9)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "refused",
             rc: -12,
             expected: unconfirmed(HostIdFailure::Submit(-12)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "poll-failed",
             held: true,
             admin_rc: Some(-6),
             expected: unconfirmed(HostIdFailure::Poll(-6)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "poll-failed-after-completion",
             admin_rc: Some(-6),
             expected: unconfirmed(HostIdFailure::Poll(-6)),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "outstanding",
             held: true,
             expected: unconfirmed(HostIdFailure::Timeout),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "zero-timeout",
             timeout_us: 0,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "zero-timeout-outstanding",
             held: true,
             timeout_us: 0,
             expected: unconfirmed(HostIdFailure::Timeout),
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "inline",
             inline: true,
-            ..confirmed
+            ..confirmed.clone()
         },
         Case {
             name: "outstanding-detach-refused",
             held: true,
             detach_rc: -16,
             expected: unconfirmed(HostIdFailure::Timeout),
-            ..confirmed
+            ..confirmed.clone()
         },
     ] {
         let name = case.name;

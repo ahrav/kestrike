@@ -12,6 +12,7 @@ pub(crate) mod observe;
 mod reclaim;
 mod replace;
 mod retention;
+mod single_reach;
 mod slot_host;
 mod survey;
 mod tick;

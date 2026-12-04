@@ -318,9 +318,9 @@ impl Peer {
 
     /// Close an observed logical window exactly `h` after the last accepted close
     /// or construction time. A gap (`observed=false`) closes at least `h` later
-    /// and reanchors the boundary, and reads a declared suspicion gray. Time-range
-    /// refusal preserves the peer. Exhaustion masks the result as Unknown while
-    /// counters still advance.
+    /// and reanchors the boundary, and reads a declared suspicion gray, or silent
+    /// once the empty count reaches `D`. Time-range refusal preserves the peer.
+    /// Exhaustion masks the result as Unknown while counters still advance.
     pub fn window(
         &mut self,
         b: &DetectBounds,

@@ -2,7 +2,7 @@
 
 This directory holds the operator procedures and investigation guides of the
 EBS kestrike failover system. `index.json` lists one entry per runbook
-slug, and `python3 scripts/readiness.py check` checks the entries against the
+slug, and `bash scripts/tool.sh readiness check` checks the entries against the
 alarm catalog `crates/kestrike/src/failover/report/alarms.json`, as
 [the readiness section of the CI guide](../../agents/ci.md) states. An alarm
 row's `runbook` is the `id` of an index entry. A paging alarm is a row with
@@ -114,7 +114,7 @@ path order, by its path, the section anchor and the symbol of each declaration
 links, each behind a NUL byte, a NUL byte and the 32-byte SHA-256 of the
 file. The entry so records those files and the declaration each linked section
 names in them as its own rehearsal met them, and reads `STALE` when one of
-them changes afterwards or moves to another section. `python3 scripts/readiness.py digest docs/runbooks/failover/<file>`
+them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
 prints the digest of a runbook as it stands; a rehearsal record takes its
 `verified_sha256` from that command. A pass of `check` does not show that a procedure
 works; only a non-author rehearsal does, for the paths it lists.
@@ -148,9 +148,28 @@ only on the form it can read in full, and every other form is held:
   reference to a character outside ASCII. Outside fenced blocks and code
   spans, a line holds an HTML tag only as one closed anchor
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
-  with a destination free of spaces, quotes, parentheses, backslashes, `%`
-  and `&`: no other tag, no comment, no image, no reference link and no link
-  title. A fenced block opens and closes at the first column of its line. A
+  with a destination free of spaces, quotes, parentheses, angle brackets,
+  backslashes, `%` and `&`: no other tag, no image, no reference link and no
+  link title. A code span is one `check` pairs on one line: a run of
+  backticks, not behind a backslash, up to the next run of that length on
+  the line. The page pairs a run with one on a later line of the paragraph
+  too, and can show as text what stands between two spans of a line. It
+  also pairs no backtick inside a tag, inside the destination, title or
+  label of a link, inside a web address, which runs from `://` or `www.`
+  to the next blank, or inside the label of a footnote's definition
+  (`[^label]:`). So a code span opens behind plain text: between it and
+  the span before it, on its line and on the lines before it back to a
+  blank line or fenced block, stand no `<` but in an anchor that leads its
+  line, no link but a whole `[text](destination)` as above, and neither a
+  web address nor a `[^` without its `]` that runs up to the backtick. A
+  line that keeps a backtick outside those spans (a span that runs on to
+  the next line, a backtick behind a backslash) or opens a span elsewhere
+  holds no `<` and no link of
+  another form, inside a span either, and neither does a line after it, up
+  to the next blank line or fenced block. On every line, inside a fenced
+  block or a code span too, the
+  text holds no comment opener, and a run of three backticks or tildes
+  stands only at the first column. A
   mild header over other text is held as a header that states no effect is.
 - A guide reaches a procedure for an alarm when a line of the guide that holds
   the alarm's id also holds the procedure's file name, in a plain link or
@@ -170,12 +189,18 @@ only on the form it can read in full, and every other form is held:
   entry point an index entry anchors, or of a label a row reads, revises the
   runbook in the same change and raises its revision.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
-  entries it touches and recomputes `runbooks_sha256` in
-  `verification/readiness/failover.json` in the same commit; `check` refuses an
-  entry whose `alarms` are not exactly the rows that name it, and a pin that
-  differs from its file.
-- A commit that changes `verification/readiness/gamedays.json` recomputes
-  `gamedays_sha256` the same way.
+  entries it touches; `check` refuses an entry whose `alarms` are not exactly
+  the rows that name it.
+- Each pin in `verification/readiness/failover.json` is the SHA-256 of the
+  bytes of the file it names, and `check` refuses a set pin that differs from
+  that file. So a commit that changes any byte of `index.json` (an entry's
+  `alarms`, an anchor, a status, a rehearsal, a limitation) recomputes
+  `runbooks_sha256` in the same commit, and a commit that changes
+  `verification/readiness/gamedays.json` recomputes `gamedays_sha256`.
+  `alarms_sha256` reads null on this tree; once it is set, a commit that
+  changes `crates/kestrike/src/failover/report/alarms.json` recomputes it
+  the same way. A change to a runbook's text alone moves no pin:
+  `runbooks_sha256` covers `index.json`, not the runbooks' bytes.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -198,17 +223,28 @@ only on the form it can read in full, and every other form is held:
   names no file ask for nothing. A link is read apart from the text: a link
   or a link definition outside a code span whose destination is a local path
   to a `.rs` or `.py` file, before any query or fragment and with its
+  character references, its backslashes ahead of punctuation and its
   percent escapes decoded, cites the file at that path from the runbook's
   directory, and `check` refuses the entry where
-  git tracks no file there.
+  git tracks no file there. `check` reads a link definition in one form: its
+  label opens the line, behind quote and list markers and at most one
+  ordinal, and holds no closing bracket. A line that names a `.rs` or `.py`
+  file and holds `]:` outside a code span in any other place is refused, and
+  so is one that names such a file behind a line that ends in `](` or `]:`.
   A tail that more than one production source ends
   in is refused: cite a path that names one file. A Rust file that `check`
   cannot place in a build (no `mod` line it reads declares the file) is
   refused too: name such a file without its directory. A line that names a
   `.rs` or `.py` file keeps to plain text, as a runbook with a mild header
-  does, or `check` refuses the entry; a line of a fenced block is read as
-  written and with its escapes decoded, in a runbook that holds no comment and no other tag than such an
-  anchor. Cite a source by path only where the procedure rests on it.
+  does, or `check` refuses the entry: it keeps no backtick outside the code
+  spans of its line, opens each code span behind plain text as stated there,
+  and follows no line that does otherwise, back to the last blank
+  line or fenced block. A line of a fenced block is read as
+  written and with its escapes decoded, in a runbook that holds no comment
+  opener, no run of three backticks or tildes off the first column of a
+  line, no other tag than such an
+  anchor, and no `<` on a line that keeps or follows such a backtick. Cite a
+  source by path only where the procedure rests on it.
 - A change that cites a `.rs` or `.py` file outside test code in this README
   anchors one declaration of that file in the member `sections` of
   `index.json`, under the anchor of a section that holds the citing line (the
@@ -216,7 +252,8 @@ only on the form it can read in full, and every other form is held:
   change that removes the last such citation from a section removes the
   anchor. `check` refuses a README citation the list does not anchor and a
   listed source its section does not cite, and the rules above for a path that
-  names one file, a file `check` can place and a line in plain text hold for
+  names one file, a file `check` can place, a local link to a file git
+  tracks and a line in plain text hold for
   this README too. An entry rests on the sources that the sections it links
   cite; a link to the whole README rests on every source the README cites, so
   link the section a step reads.
@@ -241,9 +278,19 @@ only on the form it can read in full, and every other form is held:
   rehearsed entry with such a link reads `STALE`. A comment and a
   fenced block open at the first column of their line, and a fenced block
   closes there, never behind a list marker, a quote marker or spaces.
+  Every comment opener and every run of three backticks or tildes in this
+  README stands at the first column of its line, in a code span and inside
+  a fenced block too.
   Outside fenced blocks, comments and code spans, a line holds an HTML tag
   only as one closed anchor `<a id="..."></a>` that leads the line and
-  carries no other attribute. A heading is
+  carries no other attribute. A code span is one `check` pairs on one line,
+  as stated above for a runbook with a mild header: a line that keeps a
+  backtick outside such spans or opens one elsewhere than behind plain
+  text, and each line after it up to the next blank
+  line, fenced block or comment, holds no `<` at all. The line that ends a
+  comment block holds no
+  `<` behind the comment's end: the page shows what stands there as raw
+  HTML. A heading is
   a line that starts with its `#` run behind at most three spaces, holds
   ASCII letters, digits, single spaces and the marks `.,;()/'"?#-`, a colon only
   before a space, and stands behind no list or quote marker; no heading is
@@ -285,10 +332,12 @@ stay unreadable to it. Judge liveness by whether new documents keep arriving:
 failed it still holds the previous tick. The alarm evaluator reads the sealed status under the
 labels of `crates/kestrike/src/failover/report/status_contract.json`
 (`zones.blockers.<label>`, `zones.flags.<flag>`). Some fields live only in
-`status.sealed` (`zones.stale_serving`, `zones.budgets.*`, `zones.hosts.*`,
-`zones.events.*`, `stale_oldest_us`); the command that shows an operator a field
-of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there does not
-mean its condition ended.
+`status.sealed` (`zones.stale_serving`, `zones.stale_oldest_us`,
+`zones.budgets.*`, `zones.hosts.silent`, `zones.hosts.self_suspect`,
+`zones.events.*`); `status.json` prints the four counts of
+`zones.hosts.verdicts` as `verdicts`. The command that shows an operator a
+field of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there
+does not mean its condition ended.
 
 ### Reading a host report
 
@@ -317,11 +366,11 @@ aws dynamodb get-item --profile {store_read_profile} --region {region} --table-n
   --consistent-read --key '{"pk":{"S":"shard#<shard>"}}'
 ```
 
-The command that decodes `val` into the record's fields: `TBD - BLOCKS
-EXECUTION`. No production binary decodes a store record; the decoder it would
-call is `Record::decode` of `crates/kestrike/src/failover/records.rs` (shard
-and volume records), `failover/standbys.rs` (the census) and `failover/loss.rs`
-(the receipt).
+The command that decodes `val` into the record's fields:
+`TBD - BLOCKS EXECUTION`. No production binary decodes a store record; the
+decoder it would call is `Record::decode` of
+`crates/kestrike/src/failover/records.rs` (shard and volume records),
+`failover/standbys.rs` (the census) and `failover/loss.rs` (the receipt).
 
 ## Parameters
 
@@ -368,8 +417,21 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
 The zone reconciler service (`crates/kestrike-reconciler`) observes and
 plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
-mutating steps take gates (`StandbyGate`, `OperatorRelease`) whose constructors
-are test-only, so every step here that drives one of them reads
-`TBD - BLOCKS EXECUTION` until the change that opens the production gate adds
-its command. [RB-activation](RB-activation.md) lists the conditions that
-change must meet.
+gated steps take a gate (`StandbyGate`, `OperatorRelease`) whose constructor is
+test-only. Six of its write steps take no gate (`Reconciler::create_shard`,
+`provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
+the service calls none of them. So every step here that drives a reconciler
+write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
+gated step that is the change that opens the production gate. Four of the six
+writes that take no gate take a volume and a shard from their caller as
+separate inputs: `retire`, `retire_spare`, `add_spare` and `create_shard`.
+`retire`, `retire_spare` for a volume its shard record names in no role, and
+`add_spare` write only where the volume's own record names that shard;
+`create_shard` pairs the two on its caller's word. For a step that
+drives one of the four it is any change that gives that write a caller outside
+the zone loop's actuation, an operator's retire command among them, whether
+or not it opens a gate.
+[RB-activation](RB-activation.md) lists the conditions each of those changes
+must meet, and its
+[step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)
+holds each such caller. No step here drives `add_spare` or `create_shard`.

@@ -91,8 +91,8 @@ fn a_reset_root_carries_its_generation_as_incarnation_and_the_empty_range() {
 }
 
 /// A whole root of version `0x8003` decodes `Foreign` in either slot, its role byte and crc checking under the shared
-/// header offsets; the same root with a damaged version field, which leaves its crc unmatched, or with another role
-/// byte decodes `Unsupported`.
+/// header offsets; the same root with a damaged version field, which leaves its crc unmatched, decodes `Unsupported`,
+/// and so does one with another role byte under a crc that checks, so the role byte alone refuses it.
 #[test]
 fn a_root_of_the_previous_version_decodes_foreign_and_a_damaged_one_unsupported() {
     let crc = Crc32c::detect();
@@ -110,6 +110,7 @@ fn a_root_of_the_previous_version_decodes_foreign_and_a_damaged_one_unsupported(
             );
             let mut role = bytes.to_vec();
             role[10] = 2;
+            reseal(&mut role);
             assert_eq!(
                 decode(crc, LAYOUT, &role, slot),
                 Err(Undecodable::Unsupported { version: 0x8003 })
@@ -586,4 +587,24 @@ fn roots_of_other_block_lengths_seal_and_decode_over_their_whole_block() {
             "{unit}"
         );
     }
+}
+
+/// Slot B's root of generation 7, root sequence 3, content incarnation 5 and the range `[9, 10)`, in 16,384-byte
+/// blocks over a sixteen-unit prefix at encoding version `0x8004`.
+const KIB16: &[u8] = include_bytes!("../../sim/fixtures/root-16k-unit-v8004.block");
+
+#[test]
+fn a_root_on_a_16_kib_unit_encodes_to_its_golden_bytes() {
+    let crc = Crc32c::detect();
+    let layout = Layout {
+        unit: 16384,
+        metadata_units: 16,
+    };
+    let mut bytes = vec![0xA5; 16384];
+    encode(crc, layout, FORMAT, &golden(9..10), Slot::B, &mut bytes);
+    assert_eq!(bytes, KIB16);
+    assert_eq!(
+        decode(crc, layout, KIB16, Slot::B),
+        Ok((FORMAT, golden(9..10)))
+    );
 }

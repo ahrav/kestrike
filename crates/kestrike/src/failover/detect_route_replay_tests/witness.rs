@@ -3,9 +3,11 @@
 //!
 //! Each trace under `detect_witness_fixtures` runs one legal recipe of `quint/detect.qnt`, recorded by
 //! `quint/detect_witness_fixtures.py`, and replays through [`replay_detect`]. The driver checks the model
-//! digest and the recipe length, checks every recorded action against its declared recipe entry, and after
-//! every action compares the core's result (a heartbeat or a duplicate, the window reading, the nomination
-//! result, a retrack), the suspicion a dead reading names and the nominated flag with the model's state.
+//! digest and the recipe length, checks every recorded action against its declared recipe entry, requires `init`
+//! at the first state and at no later one, and after every action compares its result (`Alive` for `init`, a
+//! heartbeat or a duplicate, the window reading, a probe's vote, which is `Dead` only after a dead reading, the
+//! nomination result, a retrack), the suspicion a dead reading names, the nominated flag and the peer's stored
+//! suspicion kind, window health flag and declared count with the model's state.
 //!
 //! Together the traces take `init` and every choice of the model's `step`: an observed window, a gap, an
 //! exhausted window, a heartbeat, both probes, a nomination and a retrack. They end a nomination in the
@@ -325,6 +327,56 @@ fn an_altered_witness_trace_fails_at_the_action_it_changes() {
         replay_detect(&probed.to_string()).unwrap_err(),
         "result at 4: Dead != Alive",
         "a probe of a peer the detector reads dead records a DEAD vote"
+    );
+
+    // The model enables a probe only at a dead reading, so only an altered trace probes after another reading.
+    let mut unread = witness("Probe");
+    unread["#meta"]["cores"]["recipe"][2] = "closeWindow(true, true)".into();
+    event(&mut unread, 3)["exhausted"] = true.into();
+    event(&mut unread, 3)["res"] = "Unknown".into();
+    assert_eq!(
+        replay_detect(&unread.to_string()).unwrap_err(),
+        "result at 4: NotSuspect != Dead",
+        "a probe after an exhausted close, which reads Unknown, records no DEAD vote"
+    );
+
+    let mut heard = witness("Probe");
+    heard["#meta"]["cores"]["recipe"][2] = "closeWindow(false, false)".into();
+    event(&mut heard, 3)["observed"] = false.into();
+    event(&mut heard, 3)["res"] = "Alive".into();
+    heard["states"][3]["coreCase::detect::peer"]["kind"] = "Alive".into();
+    assert_eq!(
+        replay_detect(&heard.to_string()).unwrap_err(),
+        "result at 4: NotSuspect != Dead",
+        "a probe after a gap that leaves the empty count below the onset, which reads Alive, records no DEAD vote"
+    );
+
+    let mut first = witness("Probe");
+    event(&mut first, 0)["res"] = "Dead".into();
+    assert_eq!(
+        replay_detect(&first.to_string()).unwrap_err(),
+        "result at 0: Alive != Dead",
+        "the first state records the reading of a fresh peer"
+    );
+
+    let mut started = witness("Probe");
+    event(&mut started, 0)["act"] = "probe".into();
+    event(&mut started, 0)["res"] = "NotSuspect".into();
+    assert_eq!(
+        replay_detect(&started.to_string()).unwrap_err(),
+        "action 0: init",
+        "a trace starts at the model's init"
+    );
+
+    let mut restarted = witness("Probe");
+    restarted["#meta"]["cores"]["recipe"][3] = "init".into();
+    restarted["states"][4]["mbt::actionTaken"] = "init".into();
+    event(&mut restarted, 4)["act"] = "init".into();
+    event(&mut restarted, 4)["res"] = "Alive".into();
+    assert_eq!(
+        replay_detect(&restarted.to_string()).unwrap_err(),
+        "action 4: init",
+        "the model takes init at no state after the first"
     );
 
     let mut declined = witness("Quorum");

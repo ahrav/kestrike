@@ -67,7 +67,7 @@ fn revision(commit: &Text, suffix: &str) -> OsString {
 /// `holds` holds when `git cat-file -e` of `path` at `commit` passes; a lookup that runs and exits
 /// nonzero, for an object the clone lacks among other reasons, reads as `path` absent, and Git that cannot
 /// start or a recorded signal ends the plan.
-fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
+pub(super) fn holds(reads: Reads<'_>, commit: &Text, path: &str) -> Result<bool, Failure> {
     let spec = revision(commit, &format!(":{path}"));
     Ok(
         output(reads, &[OsString::from("cat-file"), "-e".into(), spec])?
@@ -86,8 +86,7 @@ pub(super) fn holds_check(reads: Reads<'_>, commit: &Text, check: Check) -> Resu
 }
 
 /// `comparison_base` returns the commit a tip's changes are read against: `remote` when this clone holds it
-/// as a commit, else the merge base of `origin/main` and `local`, and `None` when the clone has no
-/// `origin/main` or it shares no history with `local`.
+/// as a commit, else [`main_base`] of `local`.
 pub(super) fn comparison_base(
     reads: Reads<'_>,
     local: &Text,
@@ -106,6 +105,18 @@ pub(super) fn comparison_base(
             return Ok(Some(remote.clone()));
         }
     }
+    main_base(reads, local)
+}
+
+/// `main_base` returns the merge base of `refs/remotes/origin/main` and `local`, and `None` when
+/// `git for-each-ref` lists no ref under that name or the two commits share no history. The listing
+/// matches by prefix, and `git merge-base` is given the remote-tracking ref by its full name, which Git
+/// reads ahead of every other ref, so a local branch or tag named `origin/main` decides nothing. Where
+/// the listing holds no line equal to the full name, Git looks the name up as `refs/<name>`,
+/// `refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and `refs/remotes/<name>/HEAD`: with
+/// none of them the merge base is Git's error, and each answer Git still gives, a commit or no shared
+/// history, `main_base` refuses as [`Failure::Form`].
+fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     let listed = git(
         reads,
         &[
@@ -119,10 +130,47 @@ pub(super) fn comparison_base(
     }
     let base = library::merge_base(
         reads.environ,
-        OsString::from("origin/main"),
+        OsString::from("refs/remotes/origin/main"),
         argument(local),
     );
-    Ok(probed(reads, base)?.map(Text::from))
+    let base = probed(reads, base)?;
+    if !listed
+        .lines()
+        .any(|name| name == "refs/remotes/origin/main")
+    {
+        return Err(Failure::Form(
+            "no remote-tracking ref refs/remotes/origin/main is listed in this clone, and \
+             git merge-base still answered for that name"
+                .to_owned(),
+        ));
+    }
+    Ok(base.map(Text::from))
+}
+
+/// The admission's script, whose text at a tip decides whether its `admit` takes a base.
+const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
+
+/// The option's spelling between double quotes, as the script's parser declares it.
+const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
+
+/// `admission_base` returns the base the admission at `tip` names: [`main_base`] of `tip` where the tip's
+/// [`ADMISSION_SCRIPT`] is a blob that holds [`QUOTED_BASE_OPTION`], and `None` otherwise. Its three Git
+/// reads stop at the first that names no base, and each failed read is the plan's failure.
+pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
+    let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
+    let script = blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?
+        .into_iter()
+        .next()
+        .flatten();
+    let takes_base = script.is_some_and(|bytes| {
+        bytes
+            .windows(QUOTED_BASE_OPTION.len())
+            .any(|window| window == QUOTED_BASE_OPTION)
+    });
+    if !takes_base {
+        return Ok(None);
+    }
+    main_base(reads, tip)
 }
 
 /// `shown_file` returns the bytes `git show <commit>:<path>` prints, and `None` when it runs and exits
@@ -151,18 +199,13 @@ pub(super) fn sources(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>
     )
 }
 
-/// `links` returns the paths whose change needs the links check at `commit`. A commit that holds the check
-/// without the registry returns the registry alone, so a push that removes the registry runs the check,
-/// which refuses that tree; a commit with neither returns none. A registry `git show` cannot print reads as
-/// absent, and bytes [`link_inputs`] cannot iterate return `None`, on which the check runs and reports the
-/// defect.
+/// `links` returns the paths whose change needs the links check at `commit`. A commit without the registry
+/// returns the registry alone, so removing or renaming the registry at a tip selects the links check,
+/// which refuses that tree. A registry `git show` cannot print reads as absent, and bytes [`link_inputs`]
+/// cannot iterate return `None`, on which the check runs and reports the defect.
 pub(super) fn links(reads: Reads<'_>, commit: &Text) -> Result<Option<Members>, Failure> {
     let Some(bytes) = shown_file(reads, commit, LINKS_REGISTRY)? else {
-        return Ok(Some(if holds_check(reads, commit, Check::Links)? {
-            [LINKS_REGISTRY].into_iter().collect()
-        } else {
-            Members::default()
-        }));
+        return Ok(Some([LINKS_REGISTRY].into_iter().collect()));
     };
     Ok(link_inputs(&bytes))
 }

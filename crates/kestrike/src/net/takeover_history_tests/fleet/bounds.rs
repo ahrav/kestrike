@@ -81,7 +81,11 @@ impl Shape {
     /// `Shape::check` reports the first invalid `Shape` field in declaration order. Each zone needs at least two
     /// hosts for distinct owner and standby assignments and at most one partition per host. A fixed layout needs
     /// the counts it places, the census cap lies in `1..=shards`, the roles bound in `1..=LIMITS.roles` and the
-    /// recovery share in `1..=SHARE_BYTES`.
+    /// recovery share in `1..=SHARE_BYTES`. A share in that range can leave one owner's part below its recovery's
+    /// largest bulk charge plus the reserve. The owner count is the host's drawn roles, or `roles_max` in a reconciler
+    /// scenario, and the attach computes the charge; this check runs before any draw, so it passes that share and
+    /// storage's attach refuses it (`AttachError::RecoveryLimits`). [`Config::limited`](super::Config::limited)
+    /// states the floor.
     pub(crate) fn check(&self) -> Result<(), Refused> {
         let within = |count: u64, limit: u64| (1..=limit).contains(&count);
         if !within(u64::from(self.zones), u64::from(LIMITS.zones)) {

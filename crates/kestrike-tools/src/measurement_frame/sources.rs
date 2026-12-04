@@ -1,0 +1,335 @@
+//! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust or a
+//! Python file inside the checkout, and whether a ticket or a hand-off source matches the format
+//! required for its source kind.
+
+use std::path::PathBuf;
+
+use super::declarations::python_declarations;
+use super::gates::spelled_gates;
+use super::lister::rust_declarations;
+use super::patterns::{DECLARATION, TICKET, VARIANT};
+use super::records::spelled_path;
+use super::repository::{Sources, test_code};
+use super::spelled::components;
+use super::values::{text, texts};
+use super::vocabulary::{HANDOFF, LABELS, SOURCES};
+use crate::hit_gate::{Form, Kind, Refusal, read_file};
+use crate::json::{Object, Value};
+use crate::paths;
+use crate::text::{Text, text};
+
+/// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
+/// an invalid anchor or `Ok(None)` where the path resolves to a Rust or a Python file below the root
+/// of `sources` that declares the symbol. With `producer` set, `resolve` rejects test files and
+/// requires the Rust declaration to belong to the production build; a Rust producer is also test code
+/// where `spelled_gates` finds every line that declares its module gated out of a build without
+/// `test`. `resolve` prefixes a refusal of the lister, the Python child or `spelled_gates` with
+/// `source <path>`. The root of `sources` is an absolute, resolved path, since `resolve` compares the
+/// target's components with it.
+///
+/// Where the caller supplies no `target`, `resolve` resolves `path` with `spelled_path`. The text
+/// that names the target keeps the spelling of each component of `path` that survives the
+/// resolution, and holds a link's target as its bytes decode. The walk of `spelled_gates` and the
+/// `PosixPath(...)` inside a refused read of the source take that text, and the `source <path>`
+/// before them quotes `path` as given. A folder or a file name of that text that spells the UTF-8
+/// bytes of a character as surrogate escapes equals no tracked name. When the caller supplies
+/// `target`, `resolve` takes it as that text: the anchor's resolved path as the caller spells it.
+/// Supplied `content` holds the bytes the caller read from that file. With `content` set to `None`,
+/// `resolve` reads the file the text's bytes name and requires a regular file within the blob limit
+/// of `sources`; a text that encodes to no path is a problem of that read.
+///
+/// Judging an anchor can start the Python command, the build of the lister and the lister through
+/// `output_within`, and Git's listing of the tracked files through `command_within`, each under the
+/// limit of `sources` and under the conditions `output_within` states: the call is each child's only
+/// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
+///
+/// # Errors
+///
+/// `resolve` returns [`Refusal::fault`] if `source` is not an object. Once the path, the symbol and
+/// the suffix pass, it returns a fault where the text of `target` names the root, lies outside the
+/// root's text or holds a `..` component below it. A given `target` is the text of an absolute,
+/// resolved path, since the root check compares the leading slashes and the components of the two
+/// texts. `resolve` also propagates faults of the read, the lister, the Python child and
+/// `spelled_gates`.
+pub fn resolve(
+    sources: &mut Sources,
+    source: &Value,
+    producer: bool,
+    content: Option<&[u8]>,
+    target: Option<&Text>,
+) -> Result<Option<Text>, Refusal> {
+    let Value::Object(members) = source else {
+        return Err(Refusal::fault(Text::from(
+            "an anchor to resolve is no object",
+        )));
+    };
+    let (path, symbol) = match (members.get("path"), members.get("symbol")) {
+        (Some(Value::String(path)), Some(Value::String(symbol)))
+            if !path.is_empty() && !symbol.is_empty() =>
+        {
+            (path, symbol)
+        }
+        _ => return Ok(Some(Text::from("names no path and symbol"))),
+    };
+    let variant = VARIANT.fullmatch(symbol);
+    if !(DECLARATION.fullmatch(symbol) || variant) {
+        return Ok(Some(text!(
+            "symbol ",
+            symbol.repr(),
+            " is no declaration or enum variant"
+        )));
+    }
+    let (file, spelled) = match target {
+        Some(target) => (target.to_os().map(PathBuf::from), target.clone()),
+        None => match spelled_path(sources.root(), path) {
+            Ok((file, spelled)) => (Some(file), spelled),
+            Err(problem) => return Ok(Some(problem)),
+        },
+    };
+    let names: Vec<Text> = components(&spelled).collect();
+    let suffixed = |suffix: &str| {
+        names.last().is_some_and(|name| {
+            let name = name.as_bytes();
+            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
+        })
+    };
+    let python = if suffixed(".rs") {
+        false
+    } else if suffixed(".py") {
+        true
+    } else {
+        return Ok(Some(text!(
+            "source ",
+            path,
+            " is neither Rust nor Python, the sources this check reads"
+        )));
+    };
+    let root = Text::from_os(sources.root().as_os_str());
+    let above: Vec<Text> = components(&root).collect();
+    let rooted = |text: &Text| paths::root(text.as_bytes());
+    let parts = (rooted(&spelled) == rooted(&root) && names.starts_with(&above))
+        .then(|| &names[above.len()..])
+        .filter(|parts| !parts.is_empty() && parts.iter().all(|part| *part != ".."))
+        .ok_or_else(|| {
+            Refusal::fault(text!(
+                "the source ",
+                spelled.repr(),
+                " is not below the root"
+            ))
+        })?;
+    let tested = || text!("producer ", path, " is test code");
+    if producer && test_code(parts)? {
+        return Ok(Some(tested()));
+    }
+    let read;
+    let bytes = match content {
+        Some(content) => content,
+        None => {
+            let named = text!("source ", path);
+            let written = |text: &Text| text!(&named, " PosixPath(", text.repr(), ")");
+            let Some(file) = &file else {
+                return Ok(Some(text!(
+                    written(&spelled),
+                    " is unreadable: surrogates not allowed"
+                )));
+            };
+            match read_file(file, Form::Path, &named, Some(sources.blob_limit())) {
+                Ok(data) => {
+                    read = data;
+                    &read
+                }
+                Err(refusal) if refusal.kind() == Kind::Refused => {
+                    let decoded = written(&Text::from_os(file.as_os_str()));
+                    return Ok(Some(
+                        refusal.sentence().replace(&decoded, &written(&spelled)),
+                    ));
+                }
+                Err(fault) => return Err(fault),
+            }
+        }
+    };
+    let content = String::from_utf8_lossy(bytes);
+    let wrapped = |refusal: Refusal| match refusal.kind() {
+        Kind::Refused if python => Ok(Some(text!("source ", path, " ", refusal.sentence()))),
+        Kind::Refused => Ok(Some(text!("source ", path, ": ", refusal.sentence()))),
+        _ => Err(refusal),
+    };
+    let found = if python {
+        match python_declarations(sources, &content) {
+            Ok(declared) => declared.contains(symbol),
+            Err(refusal) => return wrapped(refusal),
+        }
+    } else {
+        let rows = match rust_declarations(sources, &content) {
+            Ok(rows) => rows,
+            Err(refusal) => return wrapped(refusal),
+        };
+        let declared = scoped(symbol.as_bytes());
+        let found = rows.iter().any(|row| {
+            (*row.kind() == "variant") == variant
+                && match declared {
+                    None => row.text() == symbol,
+                    Some(declared) => unscoped(row.text().as_bytes(), |_| true) == Some(declared),
+                }
+                && (*row.build() == "production" || !producer)
+        });
+        if producer {
+            match spelled_gates(sources, &spelled) {
+                Ok(true) => return Ok(Some(tested())),
+                Ok(false) => {}
+                Err(refusal) => return wrapped(refusal),
+            }
+        }
+        found
+    };
+    if found {
+        Ok(None)
+    } else {
+        Ok(Some(text!(
+            path,
+            " declares no ",
+            symbol.repr(),
+            " outside docstrings and test items"
+        )))
+    }
+}
+
+/// `scoped` returns `Some(suffix)` after `pub ` or `pub(scope) ` when the suffix is LF-free and any
+/// scope consists of one or more lowercase ASCII letters. Otherwise it returns `None`. A row matches
+/// a scoped symbol where the bytes after the row's own `pub ` or `pub(...) ` prefix equal the suffix,
+/// and an unscoped symbol where the row's text equals it.
+fn scoped(symbol: &[u8]) -> Option<&[u8]> {
+    unscoped(symbol, |scope| {
+        !scope.is_empty() && scope.iter().all(u8::is_ascii_lowercase)
+    })
+    .filter(|declared| !declared.contains(&b'\n'))
+}
+
+/// `unscoped` returns the bytes after `pub ` or after `pub(<scope>) `, where the scope ends at the
+/// first `)` and passes `allowed`.
+fn unscoped(text: &[u8], allowed: impl Fn(&[u8]) -> bool) -> Option<&[u8]> {
+    let rest = text.strip_prefix(b"pub")?;
+    let rest = match rest.strip_prefix(b"(") {
+        Some(inside) => {
+            let end = inside.iter().position(|&byte| byte == b')')?;
+            if !allowed(&inside[..end]) {
+                return None;
+            }
+            &inside[end + 1..]
+        }
+        None => rest,
+    };
+    rest.strip_prefix(b" ")
+}
+
+/// An object's keys are distinct, so equal counts and the presence of each of the distinct `keys`
+/// give the same keys.
+fn keyed(members: &Object, keys: &[&str]) -> bool {
+    members.iter().count() == keys.len() && keys.iter().all(|key| members.get(key).is_some())
+}
+
+/// `source_problem` returns the problem of one field source, or `None`: a producer names a production
+/// file and declaration, a campaign its computation and an optional anchor, a ticket its owner and
+/// draft text, and a hand-off the completion plan's report unit, labels of [`LABELS`] and draft text.
+///
+/// A producer and an anchored campaign go to [`resolve`], which can start children. Until the call
+/// returns, the caller keeps the conditions [`resolve`] states: the call is each child's only waiter
+/// until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
+///
+/// # Errors
+///
+/// `source_problem` propagates errors from [`resolve`] for producers and anchored campaigns.
+pub fn source_problem(sources: &mut Sources, source: &Value) -> Result<Option<Text>, Refusal> {
+    let problem = |sentence: &str| Ok(Some(Text::from(sentence)));
+    let kind = match source {
+        Value::Object(members) => match members.get("kind") {
+            Some(Value::String(kind)) if SOURCES.iter().any(|known| *kind == *known) => {
+                Some((members, kind))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((members, kind)) = kind else {
+        return problem("kind is not one of ('producer', 'campaign', 'ticket', 'handoff')");
+    };
+    if *kind == "producer" {
+        if !keyed(members, &["kind", "path", "symbol"]) {
+            return problem("a producer names other keys than a path and a symbol");
+        }
+        return resolve(sources, source, true, None, None);
+    }
+    if *kind == "campaign" {
+        let anchored = keyed(members, &["kind", "computation", "path", "symbol"]);
+        let shaped = keyed(members, &["kind", "computation"]) || anchored;
+        if !(shaped && members.get("computation").is_some_and(text)) {
+            return problem("a campaign source names no computation or more than one anchor");
+        }
+        return if anchored {
+            resolve(sources, source, false, None, None)
+        } else {
+            Ok(None)
+        };
+    }
+    let owner = match members.get("owner") {
+        Some(Value::String(owner))
+            if !owner.is_empty() && members.get("draft").is_some_and(text) =>
+        {
+            owner
+        }
+        _ => {
+            return Ok(Some(text!(
+                "a ",
+                kind,
+                " source names no owner or no draft text"
+            )));
+        }
+    };
+    if *kind == "ticket" {
+        let shaped = keyed(members, &["kind", "owner", "draft"]) && TICKET.fullmatch(owner);
+        return if shaped {
+            Ok(None)
+        } else {
+            problem("a ticket source names other keys or an owner that is not a #number")
+        };
+    }
+    if !keyed(members, &["kind", "owner", "draft", "labels"]) || *owner != HANDOFF {
+        return problem(
+            "an unowned gap hands off to another owner than completion-plan U5 or without labels",
+        );
+    }
+    if !labelled(members.get("labels")) {
+        return problem(
+            "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}",
+        );
+    }
+    Ok(None)
+}
+
+/// `labelled` accepts nonempty objects whose keys appear in [`LABELS`]. Each value must be a nonempty
+/// array of pairwise distinct strings allowed for its key.
+fn labelled(labels: Option<&Value>) -> bool {
+    let Some(Value::Object(labels)) = labels else {
+        return false;
+    };
+    !labels.is_empty()
+        && labels.iter().all(|(name, values)| {
+            let Some((_, allowed)) = LABELS.iter().find(|(key, _)| *name == *key) else {
+                return false;
+            };
+            let Value::Array(members) = values else {
+                return false;
+            };
+            members.len() <= allowed.len()
+                && texts(values)
+                && members.iter().all(|value| {
+                    matches!(value, Value::String(value) if allowed.iter().any(|known| *value == *known))
+                })
+        })
+}
+
+#[cfg(test)]
+#[path = "sources_tests.rs"]
+mod tests;

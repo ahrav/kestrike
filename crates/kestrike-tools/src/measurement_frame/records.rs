@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use super::spelled::{components, resolved};
 use super::values::is_ref;
 use super::vocabulary::{F, H, KINDS, PARENTS, RETIRED};
 use crate::hit_gate::{Form, Kind, Refusal, parse, read_file};
 use crate::json::{self, Object, Value};
-use crate::paths::resolve_strict;
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
@@ -37,7 +37,7 @@ pub struct Record {
 
 impl Record {
     #[cfg(test)]
-    pub(super) fn of(document: Value, sha256: String) -> Self {
+    pub(crate) fn of(document: Value, sha256: String) -> Self {
         Self { document, sha256 }
     }
 
@@ -56,7 +56,7 @@ pub struct Records([Record; 3]);
 
 impl Records {
     #[cfg(test)]
-    pub(super) fn of(records: [Record; 3]) -> Self {
+    pub(crate) fn of(records: [Record; 3]) -> Self {
         Self(records)
     }
 
@@ -290,8 +290,38 @@ fn policy(d: &mut Object) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// `spelled_path` returns the path of the file that `path` names and the text [`resolved`] gives
+/// for it: a component of `path` that survives the resolution keeps its spelling, and a link gives
+/// its target's decoded text. The target lies inside the repository when the components of that
+/// text start with the components of the root's text and hold at least one more. The caller supplies
+/// `root` as an absolute, resolved path.
+///
+/// # Errors
+///
+/// `spelled_path` reports `path <path> does not resolve: <reason>` on conversion or resolution
+/// failure. It reports `path <path> is outside the repository` when the target's text equals the
+/// root's or does not start with its components, as for an absolute `path` whose resolved text
+/// still spells the UTF-8 bytes of a character of the root as surrogate escapes.
+pub(crate) fn spelled_path(root: &Path, path: &Text) -> Result<(PathBuf, Text), Text> {
+    let unresolved = |reason: &str| text!("path ", path, " does not resolve: ", reason);
+    if path.to_os().is_none() {
+        return Err(unresolved(SURROGATE));
+    }
+    let target = resolved(root, path).map_err(|error| unresolved(&strerror(&error)))?;
+    let file = target.to_os().ok_or_else(|| unresolved(SURROGATE))?;
+    let root_text = Text::from_os(root.as_os_str());
+    let above: Vec<Text> = components(&root_text).collect();
+    let below: Vec<Text> = components(&target).collect();
+    if root.is_absolute() && below.len() > above.len() && below.starts_with(&above) {
+        Ok((PathBuf::from(file), target))
+    } else {
+        Err(text!("path ", path, " is outside the repository"))
+    }
+}
+
 /// `repository_path` returns the resolved target only if it is a strict descendant of `root`, which
-/// the caller must supply as an absolute, resolved path.
+/// the caller must supply as an absolute, resolved path. The test compares the components of the
+/// text returned by [`resolved`] with the components of `root`'s text.
 ///
 /// # Errors
 ///
@@ -299,14 +329,7 @@ fn policy(d: &mut Object) -> Result<(), Refusal> {
 /// failure. It reports `path <path> is outside the repository` when the target equals `root` or lies
 /// outside it.
 pub fn repository_path(root: &Path, path: &Text) -> Result<PathBuf, Text> {
-    let unresolved = |reason: &str| text!("path ", path, " does not resolve: ", reason);
-    let name = path.to_os().ok_or_else(|| unresolved(SURROGATE))?;
-    let target = resolve_strict(&root.join(name)).map_err(|error| unresolved(&strerror(&error)))?;
-    if root.is_absolute() && target != root && target.starts_with(root) {
-        Ok(target)
-    } else {
-        Err(text!("path ", path, " is outside the repository"))
-    }
+    spelled_path(root, path).map(|(file, _)| file)
 }
 
 /// `evidence_problem` returns the bytes of the file `reference` names, read once, when their SHA-256

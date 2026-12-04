@@ -92,8 +92,8 @@ pub(crate) struct Row {
     /// The versions an invalidation names; `None` names every label present
     /// at its linearization point.
     pub(crate) covers: Option<Cover>,
-    /// The retained cut an activation recovers from, a restore names, or a
-    /// capture belongs to.
+    /// The retained cut an activation recovers from, a restore names, a
+    /// capture belongs to, or a cut record names.
     pub(crate) cut: Option<CutId>,
     /// A captured entry's row unit and payload unit.
     pub(crate) captured_units: Option<(u32, u32)>,
@@ -261,7 +261,10 @@ impl Row {
         if self.cut.is_some()
             && !matches!(
                 self.kind,
-                ActionKind::Restart | ActionKind::Restore | ActionKind::Captured
+                ActionKind::Restart
+                    | ActionKind::Restore
+                    | ActionKind::Captured
+                    | ActionKind::CutRecorded
             )
         {
             return Some(Field::Cut);

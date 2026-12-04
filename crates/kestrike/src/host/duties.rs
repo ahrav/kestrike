@@ -53,7 +53,7 @@
 //! The reclaim step follows each poll that read the volume record ([`Owner::owner_reclaim`]): on a `Continue`
 //! verdict the serving authority past its fencing boundary submits at most one ended-key preempt and returns the
 //! ended pairs to drop. The duties keep each pair of a host the same View's shard record names owner or standby, and
-//! every pair when that shard read failed ([`droppable`]). While no drop job is outstanding, the duties submit one
+//! every pair when that shard read failed (`droppable`). While no drop job is outstanding, the duties submit one
 //! [`Job::Drop`] of the pairs left, an exact-version replace of the viewed volume record, after the turn's other
 //! submissions. After a failed version
 //! condition, an unknown outcome or a refused submit, the next poll uses a fresh read to determine which pairs to
@@ -81,11 +81,27 @@
 //! steps go out while it runs. After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
-//! [`Duties::roll_due`]. Duties built through [`Duties::rolling`] then roll the tenure once a record read names a
-//! standby and the duties' read names that record's checkpoint and cut: stop fills, publish a capture unless a capture start with no free checkpoint slot or a stage refused for
+//! [`Duties::roll_due`]. Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure
+//! once a record read names a standby and the duties' read names that record's checkpoint and cut: stop fills,
+//! publish a capture unless a capture start with no free checkpoint slot or a stage refused for
 //! placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for
 //! `Cause::Planned` and end with [`Rerun::Planned`]. Either placement condition suppresses the roll's Publish for the
 //! rest of the tenure. Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound.
+//!
+//! A bound roll starts only for duties built through both of those builders (ROLL-START in `duties_roll.rs`), and
+//! `roll_due`, once set, stays set for the rest of the tenure. A requested restart or transfer drains only under a
+//! capture policy and otherwise resumes `cut` before any drain stage (REQUEST-START), so duties with no capture
+//! policy complete no planned exit: at a suffix bound they set `roll_due` and serve hits, and the log refuses each
+//! mutation at the bound before its acknowledgment, until the tenure ends another way. A restart of such an owner
+//! clears the flag and keeps the bound: no Publish moved the record's floor, and once the reserved end stands at the
+//! capacity over that floor the next tenure's suffix reservation is refused. The refusal stops the open of duties
+//! with no capture policy, and a stopped open runs no step, so that tenure reports the flag unavailable while its
+//! log stays closed and refuses mutations. A Publish by a tenure with a capture policy moves the bound. While an
+//! owner's report reads the flag set, the deploy gate refuses the restart of its standby's host (`Reason::Roll` in
+//! `failover/rollout/gate.rs`). The builders accept any subset and check none of this, so the code that builds an
+//! owner's duties carries the requirement: duties of an owner whose standby's host the deploy gate restarts are built
+//! through both `capturing` and `rolling`. With either builder missing no bound roll starts, so `roll_due`, once set,
+//! holds that host's restart for the rest of the tenure.
 //!
 //! Duties built through [`Duties::requesting`] take each authenticated planned request the inbox delivers into the
 //! same machine: a transfer drains, publishes, certifies, withdraws and transfers the shard to the named standby
@@ -428,8 +444,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_at: u64,
     /// A suffix step holds the set on the lane.
     stepping: bool,
-    /// The signals of the last suffix step that sampled them, `None` until one did and after a step whose one try of
-    /// the capture mutex failed.
+    /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
+    /// step that fails to acquire the capture mutex on its single try, whose storage or opened log belongs to a
+    /// different pair than the set, or whose read the set does not hold under `own`. A Publish that commits after
+    /// that step clears the publication bit ([`Duties::publication_settled`]).
     due: Option<SuffixDue>,
     /// The refusal of the last step adopted, `None` once a step committed.
     #[cfg(test)]
@@ -561,6 +579,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) -> Option<Exit> {
+        if let Some(exit) = self.misbound(owner) {
+            self.open = Open::Stopped;
+            self.publish(owner, now, true);
+            return Some(exit);
+        }
         self.inbound(owner, now);
         self.intake(owner, now);
         self.acknowledged.clear();
@@ -617,6 +640,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let exit = self.roll(owner, now);
         self.publish(owner, now, exit.is_some());
         exit
+    }
+
+    fn misbound<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<Exit> {
+        let active = owner.tenure().active();
+        (owner.window_basis() == Some(crate::storage::Basis::Record)
+            && self.records.holder.volume != active)
+            .then(|| {
+                Exit::Fault(
+                    "duties: the holder names another volume than the bump committed".to_owned(),
+                )
+            })
     }
 
     /// Starts the open once the owner is `Live`, and stops an open under way once the owner closed to writes.
@@ -895,9 +932,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
         match &shard {
-            Some(_) if names => {
-                owner.authority_event(Event::Refresh { at: sent_at }, now);
-            }
+            // A view that ends the turn preserves the record window even when its shard leg names the tenure.
+            Some(read) if names => match read.naming(owner.tenure()).filter(|_| !ended) {
+                Some(naming) => {
+                    owner.authority_renewal(naming, now);
+                }
+                None => {
+                    owner.authority_event(Event::Refresh { at: sent_at }, now);
+                }
+            },
             Some(_) => {}
             None if !ended => {
                 owner.authority_event(Event::ReadFailed { sent_at }, now);
@@ -1139,6 +1182,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     };
                     owner.authority_event(Event::Withdraw(cause), now);
                 }
+                // `Verdict::Withdraw` ends a record-basis incarnation on the turn that produces the verdict.
+                if owner.window_basis() == Some(crate::storage::Basis::Record) {
+                    let exit = super::serve::ended(owner);
+                    return Some(exit.unwrap_or(Exit::Rerun(Rerun::Withdrawn)));
+                }
             }
         }
         let holder = matches!(owner.authority_state(), State::Withdrawn | State::Closed)
@@ -1305,7 +1353,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Adopts a step's completion. A store error may follow a request that committed, so the next view's read of
     /// this tenure replaces the duties' read; a tenure mismatch stops the duties' shard-record writes, as it stops the
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
-    /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`].
+    /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
+    /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1367,13 +1416,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     fn fulfilled(&mut self) {
+        self.publication_settled();
+        #[cfg(test)]
+        if let Some(capture) = self.capture.as_mut() {
+            capture.published += 1;
+            capture.refusal = None;
+        }
+    }
+
+    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag and the publication
+    /// bit of the last suffix step's signal: that step sampled the log before the Publish, and the next one samples
+    /// the floor the Publish raised. The handoff bit stays as sampled.
+    fn publication_settled(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
             capture.publish_due = false;
-            #[cfg(test)]
-            {
-                capture.published += 1;
-                capture.refusal = None;
-            }
+        }
+        if let Some(due) = self.due.as_mut() {
+            due.publication = false;
         }
     }
 
@@ -1391,15 +1450,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// A latched request to roll to a new tenure, set by a due handoff, a capture start refused with no free
-    /// checkpoint slot, a stage refused for placement, or, for duties with no capture policy, a due publication. The
-    /// tenure keeps serving hits; the log refuses a mutation only at its own bound. The roll that clears it starts a
-    /// new tenure.
+    /// Whether the tenure stands at a bound that asks for a planned same-host restart: latched by a due handoff, a
+    /// capture start refused with no free checkpoint slot, a stage refused for placement, or, for duties with no
+    /// capture policy, a due publication. The tenure keeps serving hits; the log refuses a mutation only at its own
+    /// bound. The flag stays set for the rest of the tenure. Duties built through [`Duties::capturing`] and
+    /// [`Duties::rolling`] start the roll that ends the tenure; duties of any other build serve at the bound until
+    /// the tenure ends another way.
     pub fn roll_due(&self) -> bool {
         self.roll_due
     }
 
-    /// The signals of the last suffix step, `None` until a step sampled them and for a step that sampled none.
+    /// The signals of the last suffix step, `None` until a step sampled them and for a step that sampled none. A
+    /// Publish that commits after that step clears the publication bit (`Duties::publication_settled`); the handoff
+    /// bit stays as sampled.
     pub fn suffix_due(&self) -> Option<SuffixDue> {
         self.due
     }

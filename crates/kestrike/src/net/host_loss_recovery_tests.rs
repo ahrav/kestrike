@@ -5,8 +5,8 @@
 //! Every run below is `cycles::run`: each cycle recovers the shard through the production `Restart::run` or
 //! `Takeover::run` over the store double, attaches the retained media through `ServingAuthority::restarted`, and
 //! reads every object the history knows in an opening sweep. The harness requires of each attach it expects warm
-//! that the device accepted no write before the sweep (`a warm attach writes nothing`), so a run that returns a
-//! report made every one of its attaches without a device write.
+//! that the device accepted no write before the sweep (it stops at `an attach from a named warm source wrote`), so
+//! a run that returns a report made every one of those attaches without a device write.
 //!
 //! `run` owns the fixtures, so assertions after the tenures end can inspect only the returned `Report`.
 

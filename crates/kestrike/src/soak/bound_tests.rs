@@ -1,4 +1,7 @@
 use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,7 +10,10 @@ use super::bound::{
     BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, storage,
     storage_config,
 };
-use super::{Closed, SMOKE, Soak, SoakConfig, SoakFailure};
+use super::store::session;
+use super::store::tests::{remove, state};
+use super::{Closed, SMOKE, STORE_DIR, Soak, SoakConfig, SoakFailure};
+use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
@@ -635,8 +641,15 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     )
 }
 
+/// The reservation bounds of the runs' scripted drivers, which `arena` also
+/// sizes its reservation pool for. The attach gate ends a Register left
+/// outstanding for more than the preempt timeout, which it counts in
+/// microseconds of the serving clock, and `drive` reads that clock from the
+/// host's boot time. No two readings differ by more than `u64::MAX`, so the
+/// deadline never ends the Register of a device that does not answer the
+/// gate, however long the host takes over a step of the run.
 fn reservation_limits() -> ReservationLimits {
-    ReservationLimits::new(3, 2, 10, 100).unwrap()
+    ReservationLimits::new(3, 2, 10, u64::MAX).unwrap()
 }
 
 /// Installs on the scripted driver the reservation limits and the attach
@@ -840,4 +853,208 @@ fn the_registration_is_still_held_when_the_controller_proves_its_stop() {
     );
     assert!(!scripted_attached(ADDRESS));
     assert_eq!(storage.phase(), Phase::Drained);
+}
+
+fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: "vol-0a".into(),
+        bdf: "0000:00:1f.0".into(),
+        nsid: 1,
+        sector_size: 4096,
+        capacity: 1 << 30,
+        original_driver: "nvme".into(),
+        original_override: None,
+        kind,
+        serial: serial.into(),
+        pci: (0x1d0f, device),
+    }
+}
+
+/// The name and bytes of each file in the state directory's soak store, in
+/// name order; `None` while the store directory is absent.
+///
+/// # Panics
+///
+/// `store_files` panics if the store path names a symlink or another
+/// non-directory entry, or if reading the metadata of an existing path, the
+/// listing or a file fails.
+fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
+    let dir = state.join(STORE_DIR);
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("{}: {error}", dir.display()),
+        Ok(meta) => assert!(meta.is_dir(), "{} is no directory", dir.display()),
+    }
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+#[test]
+fn the_store_listing_reads_none_for_an_absent_store_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let state = state("store-listing");
+    let store = state.join(STORE_DIR);
+    let absent = store_files(&state);
+    fs::create_dir(&store).unwrap();
+    let empty = store_files(&state);
+    fs::write(store.join("b"), b"two").unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    let held = store_files(&state);
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_file(store.join("b")).unwrap();
+    fs::remove_dir(&store).unwrap();
+    fs::write(&store, b"a file").unwrap();
+    let file = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    let beneath_a_file = std::panic::catch_unwind(|| store_files(&store)).is_err();
+    fs::remove_file(&store).unwrap();
+    let elsewhere = state.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("a"), b"one").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    let link = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    fs::remove_file(elsewhere.join("a")).unwrap();
+    fs::remove_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    let dangling = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::read_dir(&store).is_err();
+    let unlisted = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(store.join("b")).unwrap();
+    let unread = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_dir(store.join("b")).unwrap();
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_dir(&store).unwrap();
+    remove(&state);
+    assert_eq!(absent, None);
+    assert_eq!(empty, Some(Vec::new()));
+    assert_eq!(
+        held,
+        Some(vec![
+            (OsString::from("a"), b"one".to_vec()),
+            (OsString::from("b"), b"two".to_vec()),
+        ])
+    );
+    assert!(file, "a store path that is a file panics");
+    assert!(link, "a store path that is a symbolic link panics");
+    assert!(
+        dangling,
+        "a store path that is a symbolic link to an absent target panics"
+    );
+    let lenient: Vec<&str> = [
+        (
+            beneath_a_file,
+            "a metadata error other than not-found on the store path",
+        ),
+        (!denied || unlisted, "a store whose listing is denied"),
+        (unread, "an entry whose read fails beside a readable file"),
+    ]
+    .into_iter()
+    .filter_map(|(panicked, arm)| (!panicked).then_some(arm))
+    .collect();
+    assert_eq!(lenient, Vec::<&str>::new(), "each of these panics");
+}
+
+/// The soak store records the first session's `ebs` volume.
+#[test]
+fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let other = NvmeBinding {
+        volume: "vol-0b".into(),
+        serial: "vol0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
+    let other_by_volume_alone = NvmeBinding {
+        volume: "vol-0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
+    let state = state("second-ebs-volume");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    let malformed = NvmeBinding {
+        volume: "vol0a".into(),
+        ..ebs.clone()
+    };
+    let malformed_refused = session(&mut lock, &malformed).map(|session| session.epoch().get());
+    let no_store = store_files(&state);
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    let before = store_files(&state);
+    let refused = session(&mut lock, &other).map(|session| session.epoch().get());
+    let by_volume_alone =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
+    let after = store_files(&state);
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        malformed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "an ebs binding whose volume ID does not parse refuses"
+    );
+    assert_eq!(no_store, None, "the refused volume ID leaves no store");
+    for error in [refused.unwrap_err(), by_volume_alone.unwrap_err()] {
+        assert!(
+            error.contains("soak store: shard 1 names") && error.contains("not vol-0b"),
+            "{error}"
+        );
+    }
+    assert!(
+        (before.iter().flatten()).any(|(name, _)| name == "shard-1"),
+        "premise: the first session left its shard record: {before:?}"
+    );
+    assert_eq!(after, before);
+    assert_eq!((first, second), (2, 4));
+}
+
+/// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or
+/// `hdd` binding always refuses. A soak over one refuses before its session:
+/// a state directory without a soak store gains none, and a store an `ebs`
+/// run left keeps every byte, so the next `ebs` run takes the session that
+/// follows the first `ebs` run's.
+#[test]
+fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
+    const STATED: &str = "AWS1F2E3D4C5B6A7980";
+    let unattachable = [
+        binding(DeviceKind::Nvme, 0xcd01, STATED),
+        binding(DeviceKind::Hdd, 0xcd02, STATED),
+        binding(DeviceKind::Hdd, 0x8061, "vol0a"),
+    ];
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let state = state("unattachable-kind");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(store_files(&state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
+        let before = store_files(&state);
+        for nvme in &unattachable {
+            let refused = session(lock, nvme).map(|session| session.epoch().get());
+            let named = refused
+                .as_ref()
+                .is_err_and(|error| error.contains(&format!("kind {}", nvme.kind)));
+            if !named || store_files(&state) != before {
+                wrong.push(format!(
+                    "{stage}, {} on {:04x}: {refused:?}",
+                    nvme.kind, nvme.pci.1
+                ));
+            }
+        }
+    };
+    refuse_each(&mut lock, "no store");
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    refuse_each(&mut lock, "a store of one run");
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!((first, second), (2, 4));
 }

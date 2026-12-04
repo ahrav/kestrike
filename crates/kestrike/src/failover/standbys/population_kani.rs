@@ -42,14 +42,14 @@
 //!
 //! The record is any value of every other field (`failover::symbolic_kani`); the candidate's attachment and recovery
 //! gauges are each unavailable or any `used` and `limit`, its other gauges unavailable, and in the admission proofs
-//! its report lists no volume, so an admission asks its caller for no shard's record; the pending-count proof lists
-//! two volume entries, each under any shard in any recorded role on any of three volumes, gives the caller a record
-//! of each census shard, of any generation and any of those volumes, or none, and checks the standby-role credit of
-//! HEADROOM's pending count. Its two controls invert the standby predicate for each reported entry and credit a
-//! standby entry on the volume it names itself, the role-only rule; the first covers counts above and below the
-//! reference and the second a count below it. The last-free-slot proof runs an admission over a census of one entry
-//! that names the candidate under a listed shard, with one attachment slot free and one standby entry of that
-//! shard. With at most three entries the pending
+//! its report lists no volume, so no record the caller holds can credit a census entry, and those proofs answer every
+//! shard with no record (`|_| None`); the pending-count proof lists two volume entries, each under any shard in any
+//! recorded role on any of three volumes, gives the caller a record of each census shard, of any generation and any of
+//! those volumes, or none, and checks the standby-role credit of HEADROOM's pending count. Its two controls invert the
+//! standby predicate for each reported entry and credit a standby entry on the volume it names itself, the role-only
+//! rule; the first covers counts above and below the reference and the second a count below it. The last-free-slot
+//! proof runs an admission over a census of one entry that names the candidate under a listed shard, with one
+//! attachment slot free and one standby entry of that shard. With at most three entries the pending
 //! count reads one 64-row chunk and `cap`, any `usize`, always binds below `MAX_SLOTS`. The caller's loss and live-attach evidence is true at each of two symbolic
 //! hosts and false elsewhere; an admission and a release consult it at most once, and `need` at the standby and the
 //! owner. The census proofs unwind 30 iterations, which covers the 28-byte entry copy of the census splice and every
@@ -63,7 +63,7 @@ mod verification {
         ActiveVolume, Attach, CENSUS_ENTRY, CENSUS_FIXED, Census, Entry, MAX_SLOTS, Need,
         Population, Refusal, Zone, fields, need, room, row,
     };
-    use crate::failover::records::{ATTEMPTS_MAX, Host, ShardRecord, VolumeId};
+    use crate::failover::records::{ATTEMPTS_MAX, Host, Reach, ShardRecord, VolumeId};
     use crate::failover::report::{
         Backlog, BuildIdentity, Captures, Coverage, Detector, Enumeration, Gauge, Headroom,
         HostReport, HostState, Members, Pressure, RecordedRole, Recovery, RecoveryIo,
@@ -421,16 +421,17 @@ mod verification {
         }
     }
 
-    /// Over one call with any record and any loss evidence: `need` answers nothing at `E = 0` or with a standby the
-    /// evidence does not show lost, and otherwise `Fresh` when the evidence shows the owner lost and `Standby` when it
-    /// does not. Bounds: one call of the loop-free `need` at the default unwinding.
+    /// For any record and loss evidence, `need` returns `None` when `record.reach != Reach::Shared`, at `E = 0` or
+    /// with a standby the evidence does not show lost, and otherwise `Fresh` when the evidence shows the owner lost and
+    /// `Standby` when it does not. Bounds: one call of the loop-free `need` at the default unwinding.
     #[kani::proof]
     fn a_shard_needs_a_designation_only_without_a_live_standby() {
         let record = shard_record();
         let lost = Evidence::any();
         let needed = need(&record, |h| lost.holds(h));
         let live_standby = record.standby.is_some_and(|standby| !lost.holds(standby));
-        let reference = if record.attempts == 0 || live_standby {
+        let single = record.reach != Reach::Shared;
+        let reference = if single || record.attempts == 0 || live_standby {
             None
         } else if lost.holds(record.owner) {
             Some(Need::Fresh)
@@ -441,7 +442,8 @@ mod verification {
         kani::cover!(needed == Some(Need::Fresh) && record.standby.is_some());
         kani::cover!(needed == Some(Need::Standby) && record.standby.is_none());
         kani::cover!(needed == Some(Need::Standby) && record.standby.is_some());
-        kani::cover!(needed.is_none() && record.attempts > 0);
+        kani::cover!(needed.is_none() && !single && record.attempts > 0);
+        kani::cover!(needed.is_none() && single && record.attempts > 0 && record.standby.is_none());
     }
 
     /// Over admissions into an empty census of a record under any shard: the result is the reference refusal or
@@ -836,9 +838,10 @@ mod verification {
             })
         }
 
-        /// The generation the census row at `at` encodes.
+        /// The generation of the entry the census row at `at` encodes, read from the typed entry, so every value of
+        /// the reference count comes from the harness's typed inputs.
         fn row_generation(&self, at: usize) -> u64 {
-            row_at(&self.census, at).map_or(0, |(_, generation, ..)| u64::from(generation))
+            self.entries[at].target.generation.get()
         }
 
         /// Whether the entry at `at` is on the candidate's host under a shard other than the record's.

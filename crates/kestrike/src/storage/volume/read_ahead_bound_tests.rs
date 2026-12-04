@@ -1,5 +1,5 @@
 //! `VolumeConfig::read_ahead` counts the commands a read may hold ahead, up to `MAX_READ_AHEAD`
-//! (3), and attach refuses a larger value.
+//! (7), and attach refuses a larger value.
 //!
 //! Each run builds the default two-read test storage with one field changed,
 //! `VolumeConfig::read_ahead`, and attaches a test volume over it with the inputs every other
@@ -9,10 +9,10 @@
 //! The run records what attach returned: the `read_ahead` the attached volume carries, or the
 //! error, and the engine budget after the call.
 //!
-//! The values 0, 1, 2 and `MAX_READ_AHEAD` each attach and the volume carries the configured
+//! Every value from 0 through `MAX_READ_AHEAD` attaches and the volume carries the configured
 //! value. `MAX_READ_AHEAD + 1` and `u8::MAX` are each refused
 //! `AttachError::ReadAheadOutOfRange` naming the configured value, with the budget unchanged.
-//! The last test pins the bound itself at 3.
+//! The last test pins the bound itself at 7.
 
 use super::super::ledger::EngineBudget;
 use super::volume_tests::{DEPTH, TICK, arena, device, storage_changed};
@@ -83,6 +83,6 @@ fn attach_refuses_read_ahead_above_the_maximum_naming_the_value() {
 }
 
 #[test]
-fn the_maximum_read_ahead_is_three() {
-    assert_eq!(MAX_READ_AHEAD, 3, "MAX_READ_AHEAD is 3");
+fn the_maximum_read_ahead_is_seven() {
+    assert_eq!(MAX_READ_AHEAD, 7, "MAX_READ_AHEAD is 7");
 }

@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::python::say;
-use crate::text::{Text, escaped, is_space};
+use crate::text::{LONE_RETURN, Text, escaped, is_line_break, is_space, lone_return, newlines};
 
 fn text(codes: &[u32]) -> Text {
     Text::from_code_points(codes.iter().copied()).expect("each code point is at most U+10FFFF")
@@ -359,4 +359,228 @@ fn escaped_writes_each_scalar_value_as_repr_writes_it_inside_its_quotes() {
     }
     let printable = "a'b\"c\\'d";
     assert_eq!(escaped(printable), printable);
+}
+
+#[test]
+fn lone_return_gives_the_line_of_the_first_carriage_return_no_line_feed_follows() {
+    let rows: [(&str, Option<usize>); 14] = [
+        ("", None),
+        ("a\nb\n", None),
+        ("a\r\nb\r\n", None),
+        ("\r\n", None),
+        ("\r", Some(1)),
+        ("a\r", Some(1)),
+        ("a\nb\r", Some(2)),
+        ("a\rb\n", Some(1)),
+        ("a\r\nb\rc\n", Some(2)),
+        ("a\r\r\nb\n", Some(1)),
+        ("a\r\n\rb\n", Some(2)),
+        ("a\n\n// b\r/*\n", Some(3)),
+        ("a\r\nb\r\nc\rd\n\re\n", Some(3)),
+        ("\u{e9}\n\u{2028}\u{85}\r", Some(2)),
+    ];
+    for (text, line) in rows {
+        assert_eq!(lone_return(text), line, "{text:?}");
+        assert_eq!(
+            lone_return(&newlines(text.to_owned())),
+            None,
+            "{text:?} with its line ends read as line feeds"
+        );
+    }
+    assert_eq!(LONE_RETURN, "a carriage return with no line feed behind it");
+}
+
+#[test]
+fn partition_cuts_at_the_first_separator_as_python_partitions_a_string() {
+    let rows: [(&str, &str, u8, &str, &str); 9] = [
+        ("'a:b'.partition(':')", "a:b", b':', "a", "b"),
+        ("':ab'.partition(':')", ":ab", b':', "", "ab"),
+        ("'ab:'.partition(':')", "ab:", b':', "ab", ""),
+        ("'a:b:c'.partition(':')", "a:b:c", b':', "a", "b:c"),
+        ("'a::b'.partition(':')", "a::b", b':', "a", ":b"),
+        ("'abc'.partition(':')", "abc", b':', "abc", ""),
+        ("''.partition(':')", "", b':', "", ""),
+        (
+            "'\u{e9}:\u{fc}'.partition(':')",
+            "\u{e9}:\u{fc}",
+            b':',
+            "\u{e9}",
+            "\u{fc}",
+        ),
+        (
+            "'s_membership/recovery'.partition('/')",
+            "s_membership/recovery",
+            b'/',
+            "s_membership",
+            "recovery",
+        ),
+    ];
+    for (expression, whole, separator, before, behind) in rows {
+        let (head, tail) = Text::from(whole).partition(separator);
+        assert_eq!(
+            (head.to_str(), tail.to_str()),
+            (Some(before), Some(behind)),
+            "{expression}"
+        );
+    }
+    let cut = text(&[0x61, 0xdc80, 0x3a, 0xd800]).partition(b':');
+    assert_eq!(
+        cut,
+        (text(&[0x61, 0xdc80]), text(&[0xd800])),
+        "lone surrogates on both sides"
+    );
+    assert_eq!(
+        Text::from("a:b:c").rpartition(b':'),
+        (Text::from("a:b"), Text::from("c")),
+        "rpartition cuts at the last separator"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the separator is one ASCII byte")]
+fn partition_refuses_a_separator_that_is_no_ascii_byte() {
+    let _ = Text::from("\u{e9}").partition(0xc3);
+}
+
+/// The range cases cover all four encoded widths, including a lone surrogate, to check that
+/// `push_range` interprets its offsets as byte positions.
+#[cfg(target_os = "linux")]
+#[test]
+fn push_range_appends_the_code_points_between_its_two_offsets() {
+    let codes = [0x61, 0xe9, 0xd800, 0x1_f600, 0x62];
+    let whole = text(&codes);
+    for (range, held) in [
+        (0..11, &codes[..]),
+        (1..10, &codes[1..4]),
+        (3..6, &codes[2..3]),
+        (6..6, &codes[..0]),
+        (11..11, &codes[..0]),
+    ] {
+        let mut grown = Text::from("x");
+        grown.push_range(&whole, range.clone());
+        let mut expected = vec![0x78];
+        expected.extend(held);
+        assert_eq!(
+            grown.code_points().collect::<Vec<_>>(),
+            expected,
+            "{range:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "the range starts and ends between two code points")]
+fn push_range_refuses_a_range_that_starts_inside_a_code_point() {
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), 2..4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "the range starts and ends between two code points")]
+fn push_range_refuses_a_range_that_ends_inside_a_code_point() {
+    Text::new().push_range(&text(&[0x61, 0x1_f600, 0x62]), 0..3);
+}
+
+/// The text holds four bytes. The slice of the text's bytes panics for the range, whose two offsets
+/// are 1 (a code-point boundary) and 5 (one byte past the text's end).
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic]
+fn push_range_refuses_a_range_that_reaches_past_the_texts_end() {
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), 1..5);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic]
+fn push_range_refuses_a_range_that_starts_behind_its_own_end() {
+    let reversed = std::ops::Range { start: 3, end: 1 };
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), reversed);
+}
+
+fn lines_of(codes: &[u32]) -> Vec<Vec<u32>> {
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let mut at = 0;
+    while at < codes.len() {
+        if is_line_break(codes[at]) {
+            lines.push(std::mem::take(&mut line));
+            if codes[at] == 0xd && codes.get(at + 1) == Some(&0xa) {
+                at += 1;
+            }
+        } else {
+            line.push(codes[at]);
+        }
+        at += 1;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The alphabet holds every line break and covers all four encoded widths, so each ordered pair of
+/// breaks stands side by side in some text, and `lines_of` splits by code points alone.
+#[test]
+fn the_line_ranges_hold_the_lines_of_every_text_of_up_to_four_code_points() {
+    let mut alphabet = vec![0x61, 0xe9, 0xd800, 0x1_f600];
+    alphabet.extend((0..=0x10_ffff).filter(|&code| is_line_break(code)));
+    assert_eq!(alphabet.len(), 14);
+    for length in 0..=4 {
+        for number in 0..alphabet.len().pow(length) {
+            let codes: Vec<u32> = (0..length)
+                .map(|place| alphabet[number / alphabet.len().pow(place) % alphabet.len()])
+                .collect();
+            let whole = text(&codes);
+            let lines = whole.splitlines();
+            let found: Vec<Vec<u32>> = lines
+                .iter()
+                .map(|line| line.code_points().collect())
+                .collect();
+            assert_eq!(found, lines_of(&codes), "{whole:?}");
+            let ranges: Vec<&[u8]> = whole
+                .line_ranges()
+                .map(|line| &whole.as_bytes()[line])
+                .collect();
+            let bytes: Vec<&[u8]> = lines.iter().map(Text::as_bytes).collect();
+            assert_eq!(ranges, bytes, "{whole:?}");
+        }
+    }
+}
+
+/// Empty ranges select identical byte slices, so the case checks their offsets. `a`, `b`, `c` and
+/// `d` take one byte, U+00E9 and U+0085 two and U+2028 three; an empty line follows a line feed,
+/// CR LF, a lone carriage return and U+0085.
+#[test]
+fn each_line_range_stands_at_its_own_offsets() {
+    let ranges = |codes: &[u32]| text(codes).line_ranges().collect::<Vec<_>>();
+    let empty = |at: usize| at..at;
+    assert_eq!(ranges(&[0xa]), [empty(0)]);
+    assert_eq!(ranges(&[0xd, 0xa]), [empty(0)]);
+    assert_eq!(ranges(&[0xa, 0xa]), [0..0, 1..1]);
+    assert_eq!(ranges(&[0x61, 0xa, 0xa]), [0..1, 2..2]);
+    assert_eq!(
+        ranges(&[0x61, 0xd, 0xa, 0xd, 0xa, 0x62]),
+        [0..1, 3..3, 5..6]
+    );
+    assert_eq!(
+        ranges(&[
+            0x61, 0xa, 0xa, 0x62, 0xd, 0xa, 0xd, 0xa, 0xe9, 0xa, 0xa, 0x63, 0xd, 0xd, 0x85, 0x2028,
+            0x64
+        ]),
+        [
+            0..1,
+            2..2,
+            3..4,
+            6..6,
+            8..10,
+            11..11,
+            12..13,
+            14..14,
+            15..15,
+            17..17,
+            20..21
+        ]
+    );
 }

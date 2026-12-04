@@ -1,9 +1,15 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::campaign::tests::numbers;
-use super::draw;
-use super::test_support::{BUILD, CELL, MAIN, RATE, REQUESTS, SEED, document, filled};
+use super::judgment::formatted_id;
+use super::safety::tests::SAFETY;
+use super::test_support::{
+    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
+};
+use super::{Counts, ObligationIds, Refusal, draw, judge, schedule};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -122,10 +128,16 @@ pub(crate) fn printed_hits(observed: &mut Object, count: u64) {
 }
 
 pub(crate) fn body(weights: &[u64], latency: u64, shift: u64) -> String {
+    body_under(SEED, weights, latency, shift)
+}
+
+/// `body_under` draws each sample's record under `seed`, the seed of the campaign the samples
+/// belong to.
+fn body_under(seed: u64, weights: &[u64], latency: u64, shift: u64) -> String {
     let mut lines = String::new();
     for i in 0..REQUESTS {
         let t = i * 1_000_000 / RATE;
-        let record = draw(SEED, i, weights).expect("the weights draw");
+        let record = draw(seed, i, weights).expect("the weights draw");
         let end = t + latency + (i + shift) % 100;
         lines.push_str(&format!("[{t},{t},{t},{end},{record},\"hit\",0]\n"));
     }
@@ -479,4 +491,184 @@ pub(crate) fn assert_prefix(
         .expect("the gate's sentence holds the split");
     assert_eq!(found_head, gate_head, "{name}");
     assert_eq!(found, own, "{name}");
+}
+
+pub(crate) static IDS: LazyLock<ObligationIds> = LazyLock::new(ids);
+
+pub(crate) static WEIGHTS: LazyLock<Vec<u64>> =
+    LazyLock::new(|| weights(at(&document(), "qualification")));
+
+pub(crate) type Bodies = Mutex<HashMap<(u64, u64), Arc<String>>>;
+
+pub(crate) static BODIES: LazyLock<Bodies> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) const JUDGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+pub(crate) fn rows(latency: u64, shift: u64) -> Arc<String> {
+    let mut bodies = BODIES
+        .lock()
+        .expect("the bodies' lock is held by no panicked case");
+    bodies
+        .entry((latency, shift))
+        .or_insert_with(|| Arc::new(body(&WEIGHTS, latency, shift)))
+        .clone()
+}
+
+/// `rows_under` shares the cached bodies of [`SEED`] and builds a body of any other seed for its
+/// one caller.
+fn rows_under(seed: u64, latency: u64, shift: u64) -> Arc<String> {
+    if seed == SEED {
+        rows(latency, shift)
+    } else {
+        Arc::new(body_under(seed, &WEIGHTS, latency, shift))
+    }
+}
+
+pub(crate) fn judged_by(arranged: &Arranged, campaign: &Value) -> Result<Value, Refusal> {
+    judge(
+        &arranged.document,
+        &Text::from(DIGEST),
+        &IDS,
+        campaign,
+        &stand_in,
+        None,
+        &Text::from(JUDGE),
+    )
+}
+
+pub(crate) fn receipt_of(arranged: &Arranged, campaign: &Value) -> Value {
+    judged_by(arranged, campaign)
+        .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
+}
+
+pub(crate) fn q_of(arranged: &Arranged) -> &Object {
+    as_object(arranged.q())
+}
+
+pub(crate) fn counts(q: &Object) -> Counts {
+    let protocol = q.get("protocol").expect("a protocol");
+    let count = |key: &str| u32::try_from(number(at(protocol, key))).expect("a u32 count");
+    Counts {
+        null_blocks: count("null_blocks"),
+        blocks: count("blocks"),
+        repeats: count("repeats"),
+    }
+}
+
+pub(crate) fn positions(arranged: &Arranged) -> Vec<crate::hit_gate::Position> {
+    positions_under(arranged, SEED)
+}
+
+pub(crate) fn positions_under(arranged: &Arranged, seed: u64) -> Vec<crate::hit_gate::Position> {
+    let share = Text::from(CELL.2.to_string());
+    let cell = [&Text::from(CELL.0), &Text::from(CELL.1), &share];
+    schedule(&Text::from(seed.to_string()), cell, counts(q_of(arranged))).expect("a UTF-8 key")
+}
+
+pub(crate) fn episode(arranged: &Arranged, campaign: &str, coordinates: [u64; 3]) -> String {
+    let template = as_text(at(at(arranged.q(), "interface"), "run_identity"));
+    let cell = (Text::from(CELL.0), Text::from(CELL.1), CELL.2);
+    formatted_id(
+        &Text::from(template),
+        &Text::from(campaign),
+        &cell,
+        coordinates,
+    )
+    .unwrap_or_else(|refusal| panic!("the template formats a run's id: {refusal}"))
+    .to_string()
+}
+
+pub(crate) type Replace<'a> = &'a dyn Fn(&Arranged, usize, Value) -> Option<String>;
+
+pub(crate) fn campaign_with(
+    arranged: &Arranged,
+    b_us: u64,
+    unchained: Option<usize>,
+    replaced: Option<Replace<'_>>,
+) -> Value {
+    campaign_under(arranged, CANDIDATE, SEED, b_us, unchained, replaced)
+}
+
+/// `campaign_under` writes the runs of [`CELL`]'s schedule under `seed` into `arranged`'s scratch
+/// directory and returns their campaign, whose id is `seed`'s and whose candidate is `candidate`.
+/// `seed` is the seed [`super::campaign_seed`] gives for the manifest digest the campaign is
+/// judged under, [`MAIN`] and `candidate`. The samples `replaced` returns for a run stand as given.
+pub(crate) fn campaign_under(
+    arranged: &Arranged,
+    candidate: &str,
+    seed: u64,
+    b_us: u64,
+    unchained: Option<usize>,
+    replaced: Option<Replace<'_>>,
+) -> Value {
+    let q = arranged.q();
+    assert_eq!(
+        (
+            weights(q),
+            number(at(at(q, "protocol"), "requests")),
+            number(at(q, "offered_rate"))
+        ),
+        (WEIGHTS.clone(), REQUESTS, RATE),
+        "the campaign builder writes the samples of the committed weights, REQUESTS and RATE"
+    );
+    let id = super::campaign_id(seed);
+    let mut runs = Vec::new();
+    let mut previous = text("none");
+    for (index, position) in positions_under(arranged, seed).into_iter().enumerate() {
+        let main = position.null || position.arm == crate::hit_gate::Arm::A;
+        let written = replaced.and_then(|replace| replace(arranged, index, previous.clone()));
+        let written = written.unwrap_or_else(|| {
+            let latency = if main { 200 } else { b_us };
+            let named = if unchained == Some(index) {
+                text("none")
+            } else {
+                previous.clone()
+            };
+            let shift = u64::try_from(index).expect("an index fits a u64");
+            let lines = rows_under(seed, latency, shift);
+            let header = [("seed", integer_value(seed))];
+            arranged.samples_text(latency, named, Some(&lines), &header)
+        });
+        let coordinates = [
+            position.block,
+            u64::from(position.slot),
+            u64::from(position.repeat),
+        ];
+        let run_id = episode(arranged, &id, coordinates);
+        let revision = if main { MAIN } else { candidate };
+        let mut run = arranged.write_run(&run_id, revision, &written, REQUESTS, 1);
+        for (key, value) in ["block", "slot", "repeat"].into_iter().zip(coordinates) {
+            run.insert(key, integer_value(value));
+        }
+        runs.push(Value::Object(run));
+        previous = text(&python::hexdigest(written.as_bytes()));
+    }
+    campaign_named(runs, &id, candidate)
+}
+
+pub(crate) fn campaign_of(runs: Vec<Value>) -> Value {
+    campaign_named(runs, CAMPAIGN, CANDIDATE)
+}
+
+/// `campaign_named` returns a campaign object containing `runs`. Its safety manifest carries `id` in
+/// its dedicated tag and in each created resource's campaign tag.
+fn campaign_named(runs: Vec<Value>, id: &str, candidate: &str) -> Value {
+    let mut safety = SAFETY.clone();
+    as_object_mut(at_mut(&mut safety, "tag")).insert("value", text(id));
+    if let Value::Array(resources) = at_mut(&mut safety, "resources") {
+        for resource in resources {
+            as_object_mut(at_mut(resource, "tags")).insert("kestrike-campaign", text(id));
+        }
+    }
+    let mut campaign = Object::new();
+    campaign.insert("campaign", text(id));
+    campaign.insert("main", text(MAIN));
+    campaign.insert("candidate", text(candidate));
+    campaign.insert("safety", safety);
+    campaign.insert("runs", Value::Array(runs));
+    Value::Object(campaign)
+}
+
+pub(crate) fn campaign(arranged: &Arranged) -> Value {
+    campaign_with(arranged, 200, None, None)
 }

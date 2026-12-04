@@ -13,6 +13,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    fs::File,
+    io::Read,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    os::unix::process::ExitStatusExt,
+    process::ExitStatus,
+};
 
 use crate::environ::{Environ, first_of_each, remove, set};
 use crate::text::{Text, strip_str};
@@ -101,7 +109,8 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
     environ
 }
 
-/// The search path of a program whose environment holds no `PATH`: the C library's default.
+/// The search path of a program whose environment holds no `PATH`: the default in glibc's source. A
+/// distribution can build glibc with another list, and musl and Apple's C library hold other lists.
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 
 /// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
@@ -109,17 +118,26 @@ const DEFAULT_PATH: &str = "/bin:/usr/bin";
 ///
 /// The start searches the child's `PATH` for a nonempty `program` without a `/`:
 ///
-/// - If this process has exactly one `PATH` entry matching the child's, or both environments omit
-///   `PATH`, the standard library searches and starts `program`. On Linux its search ends at the first
-///   candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!`
-///   line: the start fails with `Exec format error`.
+/// - If this process's environment holds `PATH` exactly once, with the child's value, or both
+///   environments omit `PATH`, the standard library searches and starts `program`. On Linux its
+///   search ends at the first candidate the kernel refuses with `ENOEXEC`, as it refuses an
+///   executable text file with no `#!` line: the start fails with `Exec format error`.
 /// - Otherwise the command names the file [`resolved`] selects along the child's `PATH`, or along
 ///   [`DEFAULT_PATH`] if the child has none, by a path with a `/`, and passes `program` as `argv[0]`.
 ///   [`resolved`] interprets relative `PATH` entries against this process's working directory. On
 ///   Linux the kernel's `ENOEXEC` for the selected file also fails the start with `Exec format error`.
 ///
-/// A caller's `pre_exec` hook moves the start to `execvp`, which in glibc hands a file the kernel refuses
-/// with `ENOEXEC` to `/bin/sh`.
+/// When [`resolved`] searches `PATH`, it selects the file during command preparation, and the child
+/// attempts only the path [`resolved`] selected. If the selected script's interpreter is missing,
+/// startup fails with `ENOENT`, where a search by `execvp` goes on to the next entry. The standard
+/// library searches at startup when it handles `PATH` lookup.
+///
+/// The kernel's `ENOEXEC` is the start's error while the standard library starts through
+/// `posix_spawn`: on glibc 2.24 or later, and for a command with a working directory on glibc 2.29 or
+/// later, for a caller that adds arguments, standard streams and a working directory alone. A
+/// `pre_exec` hook, a user ID, a group ID, supplementary groups, a root directory, and a cleared
+/// environment or a set or removed `PATH` on a program without a `/` each move the start to `execvp`,
+/// which in glibc hands a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
 pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
     let own: Environ = std::env::vars_os().collect();
     prepared(environ, program.as_ref(), &own, || {
@@ -367,6 +385,193 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
         let written = writer.and_then(|handle| handle.join().expect("the writer thread returns"));
         written.and(output)
     })
+}
+
+/// `drained` reads the standard output and the standard error of `child`, started with both piped,
+/// and returns the status that `look` or the last wait gives with each stream's bytes. The caller
+/// passes [`Child::try_wait`] as `look`.
+///
+/// Each turn calls `look` while no status is known; an `ECHILD` from `look` marks the status lost,
+/// and no later turn calls `look`. The turn then polls the pipes still open, with a timeout of 50
+/// milliseconds while the status is pending and of zero once the status is known or lost, and reads
+/// each ready pipe once, up to 65,536 bytes; a read of no bytes closes that pipe, and a read that a
+/// signal interrupts or that finds the pipe empty takes no bytes and leaves it open. A poll that a
+/// signal interrupts ends the turn; the next turn calls `look` only while the status is pending, then
+/// polls again. Once the status is known or lost, the first turn that finds no pipe ready ends the
+/// read, whatever process still holds a pipe open. Where both pipes close while the status is pending,
+/// one [`Child::wait`] reads it, and an `ECHILD` from that wait marks it lost. The status is `None`
+/// where it is lost. The function takes both pipes from `child` and closes them on return. `drained`
+/// can run indefinitely: 50 milliseconds bounds one poll, and the final wait can block indefinitely.
+/// The returned vectors hold every byte read from both pipes.
+/// Where `look` or the wait reports a status that is neither an exit nor a signal's end, `drained`
+/// calls [`reaped`] and returns its error or that status with the bytes already read.
+/// The caller is the one waiter of `child` from its spawn until `drained` returns, and such a status
+/// from `look` is the report of a wait on `child` that left it unreaped.
+///
+/// # Errors
+///
+/// If either output pipe is missing, `drained` returns `InvalidInput` and leaves `child.stdout` and
+/// `child.stderr` unchanged. `drained` propagates other errors from `look`, the wait, `fcntl`,
+/// `poll`, or a read. On error, the caller terminates and reaps a child that still runs; after a look
+/// returned `ECHILD`, the child's pid can name another process, and the caller sends it no signal.
+/// The returned error is the same whether or not `look` returned `ECHILD` earlier, so a caller that
+/// sends a signal on error records that `ECHILD` in the `look` it passes.
+#[cfg(target_os = "linux")]
+pub(crate) fn drained(
+    child: &mut Child,
+    look: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+) -> io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
+    if child.stdout.is_none() || child.stderr.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        ));
+    }
+    let mut pipes = [
+        child
+            .stdout
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+        child
+            .stderr
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+    ];
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe.as_fd())?;
+    }
+    let mut held = [Vec::new(), Vec::new()];
+    // `None` while the status is pending, `Some(None)` once it is lost, `Some(Some(status))` once known.
+    let mut settled: Option<Option<ExitStatus>> = None;
+    let mut chunk = vec![0; 1 << 16];
+    let unended = |status: ExitStatus| status.code().is_none() && status.signal().is_none();
+    while pipes.iter().any(Option::is_some) {
+        if settled.is_none() {
+            match look(child) {
+                Ok(None) => {}
+                Ok(Some(status)) if unended(status) => {
+                    reaped(child)?;
+                    settled = Some(Some(status));
+                    break;
+                }
+                Ok(Some(status)) => settled = Some(Some(status)),
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => settled = Some(None),
+                Err(error) => return Err(error),
+            }
+        }
+        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let Some(found) = polled(&mut fds, if settled.is_some() { 0 } else { 50 })? else {
+            continue;
+        };
+        for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
+            if fd.revents == 0 {
+                continue;
+            }
+            let Some(file) = pipe.as_mut() else {
+                continue;
+            };
+            match file.read(&mut chunk) {
+                Ok(0) => *pipe = None,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if found == 0 && settled.is_some() {
+            break;
+        }
+    }
+    let status = match settled {
+        Some(status) => status,
+        None => match child.wait() {
+            Ok(waited) if unended(waited) => {
+                reaped(child)?;
+                Some(waited)
+            }
+            Ok(waited) => Some(waited),
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => None,
+            Err(error) => return Err(error),
+        },
+    };
+    let [stdout, stderr] = held;
+    Ok((status, stdout, stderr))
+}
+
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd` and keeps its other status
+/// flags.
+#[cfg(target_os = "linux")]
+fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: `fd` is open for the borrow's lifetime, and `F_GETFL` reads no third argument.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is open for the borrow's lifetime, and `F_SETFL` reads its third argument as an
+    // `int` of status flags.
+    let set = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if set == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `polled` calls `poll` once on the two entries of `fds` with `timeout` in milliseconds and returns
+/// the count of entries whose `revents` it set, or `None` where a signal interrupts the call. An entry
+/// whose descriptor is negative takes no part.
+#[cfg(target_os = "linux")]
+fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Option<usize>> {
+    // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for the
+    // call's duration.
+    let found = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    if let Ok(found) = usize::try_from(found) {
+        return Ok(Some(found));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::Interrupted {
+        return Ok(None);
+    }
+    Err(error)
+}
+
+/// `reaped` sends SIGKILL to `child`'s process id, then calls `waitpid` on that id until it reports an
+/// exit or a signal's end, retries it on `EINTR`, and returns `Ok(())` on `ECHILD`. An `ESRCH` from the
+/// kill returns `Ok(())` with no wait.
+#[cfg(target_os = "linux")]
+fn reaped(child: &Child) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+    // SAFETY: `kill` reads two integers and no memory. `drained` calls `reaped` only behind a wait of
+    // `child` that reported a status other than an exit or a signal's end, and its caller is the one
+    // waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
+    if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        return Err(error);
+    }
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        if unsafe { libc::waitpid(pid, &raw mut status, 0) } == -1 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ECHILD) => return Ok(()),
+                _ => return Err(error),
+            }
+        }
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            return Ok(());
+        }
+    }
 }
 
 /// `batch_texts` reads the reply of [`blob_texts`] for `specs`: a blob's text, and an empty text for a missing

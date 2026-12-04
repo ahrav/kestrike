@@ -18,11 +18,9 @@
 //! beside the held tokens of every other source.
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::oracle::guard_tests::{sources, tokens};
+use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 /// A detach call the rule admits under `failover/zone_loop/`: its file relative to the workspace root, the token
 /// before its `.`, the function whose body holds it, and whether that function takes `&StandbyGate`.
@@ -55,37 +53,6 @@ const RECLAIM: &str = "crates/kestrike/src/failover/zone_loop/reclaim.rs";
 
 /// A judged source: its path relative to the workspace root and its tokens.
 type Source<'a> = (&'a str, &'a [&'a str]);
-
-/// Every `.rs` file under each `crates/*/src` directory as its path relative to the workspace root and its text, in
-/// path order. The first call of a test process reads the files, and every call returns that one read.
-///
-/// # Panics
-///
-/// If a directory scan or file read fails.
-fn workspace() -> &'static [(String, String)] {
-    static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    FILES.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let mut found = Vec::new();
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
-            if src.is_dir() {
-                sources(&root, &src, &mut found);
-            }
-        }
-        found.sort();
-        found
-    })
-}
-
-fn test_source(path: &str) -> bool {
-    let mut parts = path.rsplit('/');
-    let name = parts.next().unwrap_or_default();
-    name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
-}
 
 /// Whether the rule reads the source at `path` holding `text`: a non-test source that holds `detach` or `Attacher`.
 fn judged(path: &str, text: &str) -> bool {

@@ -70,9 +70,14 @@ pub enum Failure {
     /// A system call failed.
     System(SystemError),
     /// A rule refuses what the step met: the lane's rules, the seconds
-    /// [`Deadlines::new`](super::Deadlines::new) takes, or a sleep or a call past the range of the
-    /// clock's sleep or of the call's timeout; the text says which.
+    /// [`Deadlines::new`](super::Deadlines::new) takes, an out-of-order step request, an
+    /// `--aws` command that does not split into words, or an effect window or a terminal window
+    /// whose whole seconds pass the largest float; the text says which.
     Refused(Text),
+    /// A length passes the range of the step that takes it: a sleep past the range of the clock's
+    /// sleep, a call limit above 2,147,483,647 ms when `starts` returns `true`, or a wait for the
+    /// case whose whole seconds pass the largest float; the text says which.
+    Overflow(Text),
     /// A reply, a file or a record the step reads has no shape the step takes; the text says which.
     Unreadable(Text),
     /// The signal record raised the signal.
@@ -83,7 +88,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::System(error) => error.fmt(f),
-            Self::Refused(text) | Self::Unreadable(text) => text.fmt(f),
+            Self::Refused(text) | Self::Overflow(text) | Self::Unreadable(text) => text.fmt(f),
             Self::Interrupted(signal) => write!(f, "{signal} arrived"),
         }
     }
@@ -92,10 +97,15 @@ impl fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 impl Failure {
+    /// `classed` returns `<class>: <text>`. The class is the `OSError` subclass of a system error's
+    /// number, `OSError` for a system error without a number, `Stop` for a refusal,
+    /// `OverflowError`, `Unreadable` or `KeyboardInterrupt`. The text keeps each code point of the
+    /// failure's text.
     pub fn classed(&self) -> Text {
         let class = match self {
             Self::System(error) => error.errno().map_or("OSError", os_error_class),
             Self::Refused(_) => "Stop",
+            Self::Overflow(_) => "OverflowError",
             Self::Unreadable(_) => "Unreadable",
             Self::Interrupted(_) => "KeyboardInterrupt",
         };
@@ -103,7 +113,9 @@ impl Failure {
         classed.push_str(": ");
         match self {
             Self::System(error) => classed.push_text(&error.text),
-            Self::Refused(text) | Self::Unreadable(text) => classed.push_text(text),
+            Self::Refused(text) | Self::Overflow(text) | Self::Unreadable(text) => {
+                classed.push_text(text);
+            }
             Self::Interrupted(_) => classed.push_str(&self.to_string()),
         }
         classed

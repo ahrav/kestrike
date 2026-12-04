@@ -1,8 +1,10 @@
-//! The producer keeps one [`RecoveryStatus`] per volume for the writer's boot, marks each recovery attempt's start
-//! and end on it, and copies [`RecoveryStatus::recovery`] into the entry's recovery part.
+//! The producer keeps one [`RecoveryStatus`] per volume for the writer's boot and copies
+//! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
+//! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
+//! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
 
 use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
-use crate::failover::{fresh, restart, takeover};
+use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
 use crate::storage::store::StoreError;
 
@@ -54,10 +56,12 @@ impl RecoveryStatus {
         });
     }
 
-    /// `lineage` marks a running restart attempt as the lineage arm's, keeping its count and start: the caller calls it
-    /// once the restart reached its fencing boundary through that arm ([`restart::Restarted::lineage`]), and
-    /// [`RecoveryStatus::refuse`] calls it for a refusal at the arm's Register, preempt or Report #2 command, before
-    /// any fencing boundary. It changes no other attempt.
+    /// `lineage` marks a running restart attempt as the lineage arm's, keeping its count and start: the host
+    /// composition calls it once the tenure of a restart that went through that arm
+    /// ([`restart::Restarted::lineage`]) is built, ahead of [`RecoveryStatus::complete`], and
+    /// [`RecoveryStatus::refuse`] calls it for a refusal at the arm's full-table check, its Register, its preempt, its
+    /// Report #2 command or a Report #2 the arm refused as unreadable, each before any fencing boundary. It changes no
+    /// other attempt.
     pub fn lineage(&mut self) {
         if let Some(attempt) = self.last.as_mut().filter(|attempt| {
             attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Restart
@@ -154,10 +158,12 @@ impl From<&restart::Refused> for RecoveryRefusal {
 }
 
 /// Whether `check` is the lineage arm's own hold: a device command of the arm that ended without success, the
-/// Register, the preempt or Report #2, a Report #2 whose bytes fail the parse included, since such a Report shows no
+/// Register, the preempt or Report #2, a Report #2 refused as unreadable
+/// ([`NotSole::Unreadable`](crate::failover::evidence::NotSole::Unreadable)) included, since such a Report shows no
 /// holder; or the full registrant table the arm refused to register into ([`restart::Lineage::Full`]), which lasts
 /// until a registration leaves the table, so it pages as the device holds do. A failed shard reread, a superseded
-/// tenure and a Report #2 refusal over parsed entries are no such hold.
+/// tenure and a Report #2 refused on what it shows
+/// ([`NotSole::observed`](crate::failover::evidence::NotSole::observed)) are no such hold.
 fn lineage_device(check: &restart::Check) -> bool {
     use crate::failover::evidence::NotSole;
     use restart::{Check, Lineage};
@@ -187,6 +193,51 @@ impl From<&takeover::Refused> for RecoveryRefusal {
             store: store.map(StoreClass::from),
             lineage: false,
         }
+    }
+}
+
+impl RecoveryRefusal {
+    pub(crate) fn of_single_reach(refused: &single_reach::Refused, next: RecoveryNext) -> Self {
+        let (check, store) = single_reach_check(&refused.check);
+        Self {
+            check,
+            next,
+            store: store.map(StoreClass::from),
+            lineage: false,
+        }
+    }
+}
+
+fn single_reach_check(
+    check: &single_reach::SingleReachCheck,
+) -> (RecoveryCheck, Option<&StoreError>) {
+    use RecoveryCheck as R;
+    use single_reach::SingleReachCheck as C;
+    match check {
+        C::Records(error) => (R::Records, Some(error)),
+        C::Deposed => (R::Deposed, None),
+        C::Reach(_) => (R::Records, None),
+        C::Fresh => (R::Fresh, None),
+        C::Restart => (R::Restart, None),
+        C::Volume(_) | C::AttachPending => (R::Volume, None),
+        C::Exhausted(_) => (R::Exhausted, None),
+        C::SuffixOnly => (R::SuffixOnly, None),
+        C::Origin => (R::Origin, None),
+        C::Local(_) => (R::Local, None),
+        C::EnrollRefused(_) => (R::EnrollRefused, None),
+        C::Superseded => (R::Superseded, None),
+        C::Persist(_) => (R::Persist, None),
+        C::EnrollWrite(error) => (R::EnrollWrite, Some(error)),
+        C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
+            (R::Driver, None)
+        }
+        C::Ready(_) | C::Mint => (R::Ready, None),
+        C::Bump(error) => (R::Bump, Some(error)),
+        C::Confirm(error) | C::Reread(error) => (R::Confirm, Some(error)),
+        C::Named | C::Unconfirmed => (R::Named, None),
+        C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+        C::Hold(_) => (R::Hold, None),
+        C::Release(_) => (R::Release, None),
     }
 }
 
@@ -237,6 +288,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
         C::Fresh => (R::Fresh, None),
+        C::Reach(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::SuffixOnly => (R::SuffixOnly, None),
@@ -292,6 +344,7 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Unobserved => (R::Unobserved, None),
         C::Deposed => (R::Deposed, None),
         C::Restart => (R::Restart, None),
+        C::Reach(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Origin => (R::Origin, None),
         C::Exhausted(_) => (R::Exhausted, None),

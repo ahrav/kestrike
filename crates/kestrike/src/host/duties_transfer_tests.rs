@@ -964,16 +964,13 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
 
 /// The entries of every status a linked tenure of the warm volume published, in order, after it received `request`
 /// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
-/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it.
+/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
+/// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
 fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::VolumeEntry> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
-    let entries = std::cell::RefCell::new(Vec::new());
-    let take = |status: Option<crate::host::link::Status>| {
-        entries
-            .borrow_mut()
-            .extend(status.and_then(|status| status.entry));
-    };
+    let statuses = std::cell::RefCell::new(Vec::new());
+    let take = || statuses.borrow_mut().extend(link.status.take());
     requested_with(
         (warm(), request, at_open),
         answer,
@@ -988,10 +985,20 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
             });
             *slot = Some(duties);
         },
-        |_| take(link.status.take()),
+        |_| take(),
     );
-    take(link.status.take());
-    entries.into_inner()
+    take();
+    // The serving loop ends a tenure whose duty unwinds as `Rerun(Unwound)`, so the statuses are judged here, after
+    // the tenure, where a failed assertion fails the test.
+    let mut entries = Vec::new();
+    for status in statuses.into_inner() {
+        assert!(
+            status.entry.is_some() || entries.is_empty(),
+            "a status after the first entry carries one"
+        );
+        entries.extend(status.entry);
+    }
+    entries
 }
 
 /// `exit-restarting`, its planned-exit labels: the statuses a tenure publishes after a transfer the store refuses,
@@ -2017,7 +2024,7 @@ fn an_accepted_restart_holds_elective_capture_starts() {
 }
 
 /// A start condition a requested restart meets at its first view after the acceptance. The duties accept each
-/// request over a capture pass under way.
+/// request over a capture pass under way, except under `Opening`, where the pass is idle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtStart {
     /// The view names a later tenure of the same owner.
@@ -2027,33 +2034,49 @@ enum AtStart {
     /// The duties hold no read at the start of each of the first 40 turns after the acceptance, as after a store
     /// refusal.
     NoRead,
+    /// The open stands at `Opening` with its read held and its next Open not yet due on each of the first 40 turns
+    /// after the acceptance, as after an Open that returned its read with the log still closed. The pass is idle, so
+    /// the first view after the acceptance meets every other start condition.
+    Opening,
 }
 
 /// What a restart request met under `case`: the requested tenure, whether a capture pass was under way on the turn
-/// it resumed, and whether its machine ran while the duties held no read.
+/// it resumed, and whether its machine started early: on a turn that began with no read and adopted no view, or on
+/// a turn that ran with the open at `Opening`.
 fn a_requested_restart_at(case: AtStart) -> (Requested, Option<bool>, bool) {
     let (mut accepted, mut held) = (false, 0_u32);
-    let (mut busy_at_resume, mut ran_unread) = (None, false);
+    let (mut busy_at_resume, mut early) = (None, false);
     let (mut last_seen, mut active, mut cleared) = (None, false, false);
+    let mut opening = false;
+    let pass = case != AtStart::Opening;
+    let deliver: Deliver = if pass { over_a_pass } else { at_open };
     let left = with_cell(&PASS_WALKS, false, || {
         with_cell(&STOP_AT, Some(600), || {
             requested_with(
-                (warm(), restart_request, over_a_pass),
+                (warm(), restart_request, deliver),
                 Answer::Commit,
                 Built::BOTH,
                 super::roll_tests::deadline(),
                 |_| {},
                 |slot| {
                     let duties = slot.as_mut().unwrap();
-                    walk_a_pass(duties);
+                    if pass {
+                        walk_a_pass(duties);
+                    }
                     if busy_at_resume.is_none() && super::roll_tests::resumed_reason().is_some() {
                         busy_at_resume = Some(!pass_idle(duties));
                     }
                     let seen =
                         (duties.rolling.as_ref()).and_then(|roll| roll.seen.map(|(_, view)| view));
+                    let started = duties.roll_active() && !active;
                     // A machine that starts on a turn that began with no read and adopted no view started unread.
-                    ran_unread |= cleared && seen == last_seen && duties.roll_active() && !active;
+                    early |= cleared && seen == last_seen && started;
+                    early |= opening && started;
                     (last_seen, active, cleared) = (seen, duties.roll_active(), false);
+                    // The last turn ran at `Opening` and left the open there; an open it stopped stays stopped.
+                    if std::mem::take(&mut opening) && duties.open == super::Open::Opening {
+                        (duties.open, duties.open_at) = (super::Open::Opened, 0);
+                    }
                     if !accepted && last_bound() == Some(Binding::Accept) {
                         accepted = true;
                         match case {
@@ -2061,14 +2084,22 @@ fn a_requested_restart_at(case: AtStart) -> (Requested, Option<bool>, bool) {
                             AtStart::CaptureHalted => {
                                 duties.capture.as_mut().unwrap().start_at = u64::MAX;
                             }
-                            AtStart::NoRead => held = 40,
+                            AtStart::NoRead | AtStart::Opening => held = 40,
                         }
                     }
                     if !accepted || duties.roll_active() {
                         return;
                     }
                     if held > 0 {
-                        (duties.read, cleared) = (None, true);
+                        match case {
+                            // A next Open due at `u64::MAX` submits no Open, so the turn keeps the read.
+                            AtStart::Opening if duties.open == super::Open::Opened => {
+                                (duties.open, duties.open_at) = (super::Open::Opening, u64::MAX);
+                                opening = true;
+                            }
+                            AtStart::Opening => {}
+                            _ => (duties.read, cleared) = (None, true),
+                        }
                         held -= 1;
                     }
                     let roll = duties.rolling.as_mut().unwrap();
@@ -2082,14 +2113,15 @@ fn a_requested_restart_at(case: AtStart) -> (Requested, Option<bool>, bool) {
         })
     });
     assert!(accepted, "{case:?}: the request was accepted");
-    (left, busy_at_resume, ran_unread)
+    (left, busy_at_resume, early)
 }
 
 /// The restart's wait for an idle pass and a reconciled read follows the machine's record check and the capture
 /// check: a view that names a later tenure resumes `store`, and a capture that refuses every later start resumes
 /// `cut`, each while the pass still walks, with no drain stage and `E` unchanged. Duties
-/// with no read keep the request accepted with fills open until a view restores the read, and the restart then
-/// withdraws and ends `Rerun(Planned)`.
+/// with no read keep the request accepted with fills open until a view restores the read, and duties whose open
+/// stands at `Opening` keep it so until the open reaches `Opened`; the restart then withdraws and ends
+/// `Rerun(Planned)`.
 #[test]
 fn a_requested_restart_resumes_or_waits_by_its_first_view() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -2112,13 +2144,19 @@ fn a_requested_restart_resumes_or_waits_by_its_first_view() {
             "{case:?}: the pass still walked"
         );
     }
-    let (left, _, ran_unread) = a_requested_restart_at(AtStart::NoRead);
-    assert!(
-        !ran_unread,
-        "the machine started while the duties held no read"
-    );
-    assert_eq!(left.resumed, None);
-    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    for (case, early_start) in [
+        (AtStart::NoRead, "the duties held no read"),
+        (AtStart::Opening, "the open stood at Opening"),
+    ] {
+        let (left, _, early) = a_requested_restart_at(case);
+        assert!(!early, "the machine started while {early_start}");
+        assert_eq!(left.resumed, None, "{case:?}");
+        assert_eq!(
+            left.exit,
+            Exit::Rerun(crate::host::Rerun::Planned),
+            "{case:?}"
+        );
+    }
 }
 
 /// Duties built through `requesting` alone start no roll at the tenure's bound, in either builder order the roll
@@ -3544,7 +3582,9 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         // DETACH-AFTER-DROP: C's attachment stays attached while its pair is recorded.
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
-            reclaim.detachable(volume.volume, c_host()).map(drop),
+            reclaim
+                .detachable(&record_of(&store), volume.volume, c_host())
+                .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"
         );
@@ -4261,9 +4301,10 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
         let clock = crate::storage::gate_fixture::Ticking::default();
         let recovery = restarted_over(
             owner,
-            releasing,
+            (releasing, crate::host::recover_tests::reached_over(&store)),
             (disk, &arena, &clock),
             Box::new(crate::storage::gate_fixture::ZeroClock),
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
         );
         let issued = crate::host::fencer_tests::commands(&left.registry)[commands..].to_vec();
         let restart_of = |identity: Identity| {

@@ -259,24 +259,24 @@ impl Capture {
         self.poisoned
     }
     /// Records that the close's drain ended a mapping, under the guard of the removal that ended it: every later
-    /// [`start`](Self::start) refuses `Drained`. A pass in flight is released by the same removal through
-    /// [`left`](Self::left).
+    /// [`start`](Self::start) refuses `Drained`. A pass in flight whose snapshot holds the mapping is released by the
+    /// same removal through [`left`](Self::left).
     pub(crate) fn drained(&mut self) {
         self.drained = true;
     }
     /// A planted defect: clears the mark of the close's drain, so the next [`start`](Self::start) is admitted.
+    /// Returns whether the mark stood.
     #[cfg(test)]
-    pub(crate) fn forget_drain(&mut self) {
-        self.drained = false;
+    pub(crate) fn forget_drain(&mut self) -> bool {
+        std::mem::replace(&mut self.drained, false)
     }
     /// A planted defect: clears the released mark of the pass in flight and the latch an unrecorded change set, so
-    /// the pass proves a cut that omits a member which joined after its `t0`.
+    /// the pass proves a cut that omits a member which joined after its `t0`. Returns whether a pass in flight held
+    /// the released mark.
     #[cfg(test)]
-    pub(crate) fn forget_join(&mut self) {
+    pub(crate) fn forget_join(&mut self) -> bool {
         self.raced = false;
-        if let Some(pass) = self.pass.as_mut() {
-            pass.released = false;
-        }
+        (self.pass.as_mut()).is_some_and(|pass| std::mem::replace(&mut pass.released, false))
     }
     /// The counter of the most recently started pass; `0` before the first.
     #[cfg(test)]

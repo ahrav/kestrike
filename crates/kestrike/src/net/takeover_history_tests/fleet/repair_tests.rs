@@ -76,6 +76,16 @@ fn blocked(report: &Report, shard: u32) -> Option<Blocker> {
         .and_then(|settled| settled.blocker)
 }
 
+/// The decisions of a host run less its runnable-actor decisions, of which the run recorded one for each round since
+/// its hosts started.
+fn beyond_actor_turns(report: &Report) -> u64 {
+    assert_eq!(
+        report.actor_turns, report.degraded.end,
+        "one runnable-actor decision a round since the hosts started"
+    );
+    report.decisions - report.actor_turns
+}
+
 /// With no fault, the loop's first survey after warm-up finds each named standby in the boot census, the settle phase
 /// finds every shard served with an enrolled standby the census lists, and the loop makes no store write and no
 /// mutating call from then on (LOOP-FIXPOINT).
@@ -128,6 +138,46 @@ fn a_store_write_of_a_settled_zone_fails_the_fixpoint_rule_and_the_quiet_sibling
         hosts::expected(&short),
         Verdict::Unrun(hosts::FIXPOINT_TICKS)
     );
+}
+
+/// Control: the slot move of `Config::slot_moved` leaves the profile's plant due. The move commits inside loop 0's
+/// first designation after the loss, ahead of the round on which every shard reads settled, so each settled plant
+/// falls due after it: the census write and the create request are each made once, counted by the loop actuation's
+/// fold, and fail LOOP-FIXPOINT by its rule text in a run whose slot moved.
+#[test]
+fn a_settled_write_and_a_settled_call_after_a_moved_slot_fail_the_fixpoint_rule() {
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let written = planted(Config::slot_moved(1), Plant::SettledWrite, 0);
+    assert!(written.recon.slot_moved.is_some(), "the slot moved");
+    let writes = written.recon.after_settle.map(|(writes, _)| writes);
+    assert_eq!(writes, Some(1), "the plant's census write");
+    assert_eq!(hosts::expected(&written).rule(), Some(fixpoint));
+    let called = planted(Config::slot_moved(1), Plant::SettledCall, 0);
+    assert!(called.recon.slot_moved.is_some(), "the slot moved");
+    assert_eq!(called.recon.after_settle, Some((0, 1)), "the plant's call");
+    assert_eq!(hosts::expected(&called).rule(), Some(fixpoint));
+}
+
+/// Control: the slot move of `Config::slot_moved` leaves the loss-evidence plant due. The plant waits until the
+/// takeover of its lost host's shard has swept, which falls after the move's commit inside loop 0's first designation
+/// after the loss. The zone double then lists s0's volume in state `error` with no volume lost by the injector, the
+/// production replacement makes one volume with one create call and flips s0 to it, and fleet oracle F2 fails by its
+/// host-loss rule at shard 1, which the summary line's credit names, in a run whose slot moved.
+#[test]
+fn a_host_loss_reported_as_volume_loss_after_a_moved_slot_fails_host_loss_keeps_volume() {
+    let rule = "a host loss changed a shard's generation or provisioned a volume";
+    let report = planted(Config::slot_moved(1), Plant::LossEvidence, 0);
+    assert!(report.recon.slot_moved.is_some(), "the slot moved");
+    let volumes = &report.volumes;
+    assert!(volumes.lost.is_empty(), "the injector lost no volume");
+    let replaced = (volumes.calls, volumes.made, volumes.flipped);
+    assert_eq!(replaced, (1, 1, 1), "the plant's replacement");
+    let failed = Verdict::Fail(rule, "shard 1".to_owned());
+    assert_eq!(report.verdicts.keeps_volume, failed);
+    let credit = format!("credit FAIL [{rule}] at shard 1");
+    assert!(report.summary().contains(&credit), "{}", report.summary());
+    let provisioned = Verdict::Fail(hosts::PROVISIONED, "1 create calls".to_owned());
+    assert_eq!(hosts::expected(&report), provisioned);
 }
 
 /// Control: every reconciler actor down once the fixpoint count started counts no tick, so the settle run ends with
@@ -252,8 +302,65 @@ fn the_standby_silence_verdict_fails_each_moved_record_and_reads_a_short_silence
     assert_eq!(short, Verdict::Unrun(hosts::SILENT_WINDOW));
 }
 
+/// A silent tick is a tick round on which a loop ran. While H5 is paused and the zone double lists its instance
+/// running with healthy checks, a tick round on which every running loop waits out a latency charge counts none,
+/// and the next tick round, on which the loop runs, counts one.
+#[test]
+fn a_tick_round_on_which_every_loop_is_deferred_counts_no_silent_tick() {
+    let config = Config::standby_silent(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut ran = false;
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        let mut rounds = 0;
+        while !(hosts::booted(fleet) && fleet.round.is_multiple_of(reconcile::TICK_ROUNDS)) {
+            assert!(rounds < 4 * hosts::TAIL_ROUNDS, "the fleet boots");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        let running = (fleet.reconcilers.iter())
+            .filter(|actor| actor.status == reconcile::Status::Running)
+            .count() as u32;
+        assert!(running > 0, "a running loop");
+        fleet.hosts[hosts::SILENT_MEMBER].up = hosts::Up::Paused;
+        let deferred = fleet.round;
+        for actor in &mut fleet.reconcilers {
+            actor.waits = deferred + 1;
+        }
+        let (silent, delayed) = (fleet.recon.paused_ticks, fleet.degraded.delayed);
+        fleet.turn(live);
+        assert_eq!(
+            fleet.degraded.delayed,
+            delayed + running,
+            "each loop waited"
+        );
+        assert_eq!(fleet.recon.paused_ticks, silent, "no loop ran");
+        for _ in 1..reconcile::TICK_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.round, deferred + reconcile::TICK_ROUNDS);
+        assert_eq!(fleet.recon.paused_ticks, silent, "no tick round since");
+        fleet.turn(live);
+        assert_eq!(fleet.degraded.delayed, delayed + running, "no loop waited");
+        assert_eq!(fleet.recon.paused_ticks, silent + 1, "a loop ran");
+        ran = true;
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert!(ran, "the fleet booted");
+}
+
 /// Control: H4 paused past the window beside a two-round pause of H5 counts no silent tick past H5's own pause, so
-/// H5's silence witness reads only H5.
+/// H5's silence witness reads only H5. Both pauses fire, and H5 reads paused at the loops' turn of two consecutive
+/// rounds, one of them a tick round: the count is that one tick.
 #[test]
 fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
     use super::faults::{Action, Episode, Trigger};
@@ -269,8 +376,10 @@ fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
     ];
     let config = Config::standby_silent(1);
     let report = super::host_tests::scripted_with(&config, script, false);
+    let fired = &report.hosts.fired;
+    assert!(matches!(fired[..], [Some(_), Some(_)]), "{fired:?}");
     let silent = u64::from(report.recon.paused_ticks) * reconcile::TICK_ROUNDS;
-    assert!(silent < reconcile::SILENT_ROUNDS, "{silent} silent rounds");
+    assert_eq!(silent, reconcile::TICK_ROUNDS, "H5's own pause alone");
 }
 
 /// H5 stands by for s2 and s4 and owns nothing. While its reports stop and its instance runs, its slots stay; its loss
@@ -462,7 +571,11 @@ fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_reco
 /// zone host hold on every tick, and reconciler 1's, on the tick after each of reconciler 0's, reports neither. The log
 /// keeps each reconciler's latest cap warning and hold count apart: reconciler 0 reads (5, 6) and one more held tick a
 /// round up to [`reconcile::RETIRE_TICKS`], reconciler 1 reads none and zero, and the longest hold of any reconciler
-/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`.
+/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`. Reconciler 1
+/// then reports both for three ticks: it reads the warning and three held ticks, and the longest hold stays
+/// reconciler 0's count, which a sum of the two counts exceeds. One tick of reconciler 0 that reports neither then
+/// removes its warning and returns its count to zero, while reconciler 1 keeps its warning and its three ticks, now
+/// the longest hold.
 #[test]
 fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() {
     use crate::failover::zone_loop::config::CapBelowShards;
@@ -513,11 +626,36 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
         .map(|round| 2 * round)
         .collect();
     assert_eq!(log.zone_held_rounds, rounds);
+
+    let later = 2 * u64::from(held);
+    for round in later..later + 3 {
+        log.cap_below_by(1, &warned);
+        log.held_by(1, &warned, round);
+    }
+    let counts = |log: &reconcile::ReconLog| {
+        let each = [log.held_ticks_of(0), log.held_ticks_of(1)];
+        (each, log.held_ticks())
+    };
+    assert_eq!(counts(&log), ([held, 3], held), "the longer of two holds");
+
+    log.cap_below_by(0, &quiet);
+    log.held_by(0, &quiet, later + 3);
+    let warnings = (log.cap_below_of(0), log.cap_below_of(1));
+    assert_eq!(warnings, (None, Some((5, 6))), "a warning that cleared");
+    assert_eq!(counts(&log), ([0, 3], 3), "a hold that ended");
 }
 
+/// The rounds since the hosts started past which [`stalled_on_reconciler_1`] stops its run of the exhausted-attach
+/// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
+/// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
+/// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
+/// the first round past this bound.
+const ALONE_HORIZON: u64 = 200;
+
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
-/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run stops stalled at its
-/// settle, and the report is the fleet's as the stall left it.
+/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
+/// stalled at its settle in the first round past [`ALONE_HORIZON`], and the report is the fleet's as the stall left
+/// it.
 fn stalled_on_reconciler_1(mut config: Config) -> Report {
     config.shape.reconcilers = 2;
     let mut draws = Draws::record(config.root);
@@ -526,15 +664,17 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
     let mut stalled = None;
     let report = fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.reconcilers[0].status = reconcile::Status::Down { until: u64::MAX };
+        fleet.horizon = ALONE_HORIZON;
         match fleet.run_hosts(live, slots) {
             Err(Stopped::Stalled(stall)) => {
-                stalled = Some(stall.waited);
+                stalled = Some((stall.waited, stall.round - fleet.host_start));
                 Ok(())
             }
             other => other,
         }
     });
-    assert_eq!(stalled, Some("the host scenario's settle"));
+    let past = ("the host scenario's settle", ALONE_HORIZON + 1);
+    assert_eq!(stalled, Some(past), "the stall and its round");
     report.expect("the stalled fleet's report")
 }
 
@@ -731,10 +871,17 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
             .ends_with("; profile hostile:foreign-registrant")
     );
     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    // The catalog's entry requires the flip-request failure and the retirement blocker of the same run: a copy
-    // whose log names no such blocker keeps the failure as its credit and does not meet the entry.
+    // The catalog's entry, whose configuration on this root is the run's, requires the flip-request failure and the
+    // retirement blocker of the same run: a copy whose log names no such blocker keeps the failure as its credit and
+    // does not meet the entry, and the entry's credit of the copy names the witness it missed. A copy whose credit
+    // fails by another rule names that credit.
     let entry = (super::catalog::catalog().into_iter()).find(|entry| entry.name == "foreign");
     let entry = entry.expect("the catalog's foreign entry");
+    assert_eq!(
+        entry.on(root),
+        Config::foreign(root),
+        "the shared run is of the entry's own configuration"
+    );
     assert_eq!(
         entry.required,
         super::catalog::Required::Fails(oracles::FLIP_REQUEST)
@@ -748,6 +895,23 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
         Verdict::Unrun(hosts::RETIREMENT)
     );
     assert!(!entry.met(&unrequested));
+    let missed = entry.credited(&unrequested, &Ok(unrequested.clone()));
+    assert_eq!(missed, Err(format!("unrun [{}]", hosts::RETIREMENT)));
+    let mut owned_twice = report.clone();
+    owned_twice.verdicts.one_owner = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    let other = entry.credited(&owned_twice, &Ok(owned_twice.clone()));
+    let credit = format!("FAIL [{}] at shard 1", oracles::TWO_OWNERS);
+    assert_eq!(other, Err(credit));
+    // A copy that fails a second rule behind the flip request keeps the flip request as its credit and does not
+    // meet the entry, and the entry's credit of the copy names the second failure.
+    let mut unserved = report.clone();
+    unserved.verdicts.retained = Verdict::Fail(oracles::UNSERVED, "shard 1".into());
+    assert_eq!(unserved.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert!(hosts::expected(&unserved).passed());
+    assert!(!entry.met(&unserved));
+    let second = entry.credited(&unserved, &Ok(unserved.clone()));
+    let failure = format!("FAIL [{}] at shard 1", oracles::UNSERVED);
+    assert_eq!(second, Err(failure));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();
@@ -786,6 +950,7 @@ fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     let mut fleet = seeded.expect("a recorded topology");
     knob(&mut fleet);
     fleet.alarms.scripted = true;
+    let _inline = Inline::set();
     fleet.play_script(draws).expect("a run inside the limits")
 }
 
@@ -827,20 +992,6 @@ fn a_retired_park_that_sent_its_statuses_fails_the_unpublished_park_check() {
     assert!(published.is_some_and(|rounds| rounds > 0), "{published:?}");
 }
 
-#[test]
-fn the_catalogs_foreign_entry_is_met_by_its_flip_request_failure_only_with_its_witness() {
-    let mut catalog = super::catalog::catalog().into_iter();
-    let entry = catalog.find(|entry| entry.name == "foreign");
-    let entry = entry.expect("the catalog's foreign entry");
-    let mut report = run(&entry.on(1)).expect("a run inside the limits");
-    assert!(entry.met(&report), "{}", report.summary());
-    let retirement = Blocker::RetirementRequested;
-    (report.recon.blockers).retain(|(_, _, blocker, _)| *blocker != retirement);
-    assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RETIREMENT));
-    assert!(!entry.met(&report), "{}", report.summary());
-}
-
 /// The catalog's zone-paused entry is met on root 1 by its required outcome, a legal pass with every witness reached.
 #[test]
 fn the_catalogs_zone_paused_entry_is_met_by_its_required_outcome() {
@@ -866,11 +1017,10 @@ fn two_reconcilers_over_one_census_converge_on_one_designation_per_need_on(root:
     let recon = &report.recon;
     assert!(recon.condition >= 1 && recon.stale() >= 1);
     assert!(recon.raced && recon.race_shard.is_some());
-    let unrepaired = passing(&Config::host_loss(root));
-    let unrepaired = unrepaired.decisions - unrepaired.actor_turns;
+    let unrepaired = beyond_actor_turns(&passing(&Config::host_loss(root)));
     assert!(recon.orders >= 1);
     assert_eq!(
-        report.decisions - report.actor_turns,
+        beyond_actor_turns(&report),
         unrepaired + u64::from(recon.orders)
     );
     let stale = (recon.refusals.iter())
@@ -1062,6 +1212,322 @@ fn a_reservation_arm_fires_only_on_its_shards_new_slot_in_its_zones_census() {
     );
     let other = listing(Zone(2), s1, entry(1, 2)).encode();
     assert!(!aimed(empty, other), "a census of another zone");
+}
+
+/// A loop incarnation's crash boundary aimed at `aim` with a passing arm, over an empty store of its own, and its
+/// effect state.
+fn crash_boundary(
+    aim: reconcile::Aim,
+) -> (
+    reconcile::Crashing,
+    std::rc::Rc<std::cell::RefCell<reconcile::Effected>>,
+) {
+    use crate::storage::store::sim::{Arm, Shared};
+    let effects = std::rc::Rc::new(std::cell::RefCell::new(reconcile::Effected {
+        aim: Some((aim, Arm::Pass)),
+        ..reconcile::Effected::default()
+    }));
+    let crashing = reconcile::Crashing {
+        store: reconcile::Counted {
+            inner: Shared::new(),
+            counts: std::rc::Rc::default(),
+        },
+        effects: effects.clone(),
+    };
+    (crashing, effects)
+}
+
+/// Whether a crash boundary aimed at `aim` fires its arm on one write of `value` to `key`: a write at the version of
+/// `seed`, which the store holds under the key, or a create where no seed is given.
+fn arm_fires(
+    aim: reconcile::Aim,
+    key: crate::storage::store::Key,
+    seed: Option<Vec<u8>>,
+    value: Vec<u8>,
+) -> bool {
+    use crate::storage::store::{Outcome, Store, Write};
+    let (mut crashing, effects) = crash_boundary(aim);
+    let write = match seed {
+        Some(seed) => {
+            let seeded = Store::write(
+                &mut crashing.store.inner.clone(),
+                &key,
+                &Write::Create(seed),
+            );
+            let Outcome::Committed(expect) = seeded else {
+                panic!("the seeded value: {seeded:?}");
+            };
+            Write::Exact { expect, value }
+        }
+        None => Write::Create(value),
+    };
+    crashing.write(&key, &write);
+    effects.borrow().dead
+}
+
+/// The record of volume `vol-0a` with the attach entry of H1's instance, and the record a write that adds the attach
+/// entry of H2's instance proposes.
+fn attach_records() -> (VolumeRecord, VolumeRecord) {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
+    use crate::failover::sim::{host, instance};
+    let mut before = crate::failover::poll_tests::volume(VolumeState::Active, host(1));
+    before.events[0].instance = Some(instance(1));
+    let mut after = before.clone();
+    after.events.push(AttachmentEvent {
+        seq: after.next,
+        kind: EventKind::Attach,
+        host: host(2),
+        era: ERA,
+        instance: Some(instance(2)),
+    });
+    after.next += 1;
+    (before, after)
+}
+
+/// An attach-record arm fires on a write of its volume's record that adds an attach entry, over the record the
+/// store holds or over no record, and on no other write: one that adds no entry, one over a prior value that decodes
+/// as no volume record, one over a prior record of another volume, and one whose record belongs to another volume
+/// each leave the arm aimed.
+#[test]
+fn an_attach_record_arm_fires_only_on_a_new_attach_entry_of_its_volumes_record() {
+    use crate::storage::store::Key;
+    let (before, after) = attach_records();
+    let volume = before.volume;
+    let other = crate::failover::records::VolumeId::new("vol-0b").expect("a volume id");
+    let of_other = |record: &VolumeRecord| VolumeRecord {
+        volume: other,
+        ..record.clone()
+    };
+    let fires = |seed: Option<Vec<u8>>, value: &VolumeRecord| {
+        let aim = reconcile::Aim::AttachRecord(volume);
+        arm_fires(aim, Key::Volume(volume), seed, value.encode())
+    };
+    let held = Some(before.encode());
+    assert!(fires(held.clone(), &after), "the volume's new attach entry");
+    assert!(fires(None, &after), "an attach entry of a created record");
+    assert!(!fires(held.clone(), &before), "a write that adds no entry");
+    assert!(
+        !fires(Some(b"no volume record".to_vec()), &after),
+        "a prior value that is no volume record"
+    );
+    assert!(
+        !fires(Some(of_other(&before).encode()), &after),
+        "a prior record of another volume"
+    );
+    assert!(!fires(held, &of_other(&after)), "another volume's record");
+}
+
+/// A designation arm fires on a write of its shard's record that names a standby the record does not name, over the
+/// record the store holds or over no record, and on no other write: one that keeps the standby, one over a prior
+/// value that decodes as no shard record, one over a prior record of another shard, and one whose record belongs to
+/// another shard each leave the arm aimed.
+#[test]
+fn a_designation_arm_fires_only_on_a_new_standby_of_its_shards_record() {
+    use crate::failover::standbys::tests::shard_record;
+    use crate::storage::store::Key;
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let (plain, named) = (shard_record(1, 11, None), shard_record(1, 11, Some(12)));
+    let fires = |seed: Option<Vec<u8>>, value: &ShardRecord| {
+        let aim = reconcile::Aim::Designation(shard);
+        arm_fires(aim, Key::Shard(shard), seed, value.encode())
+    };
+    let held = Some(plain.encode());
+    assert!(fires(held.clone(), &named), "the shard's new standby");
+    assert!(fires(None, &named), "a standby of a created record");
+    assert!(
+        !fires(Some(named.encode()), &named),
+        "a write that keeps the standby"
+    );
+    assert!(
+        !fires(Some(b"no shard record".to_vec()), &named),
+        "a prior value that is no shard record"
+    );
+    assert!(
+        !fires(Some(shard_record(2, 11, None).encode()), &named),
+        "a prior record of another shard"
+    );
+    assert!(
+        !fires(held, &shard_record(2, 11, Some(12))),
+        "another shard's record"
+    );
+}
+
+/// While an attach aim stands, the boundary lists the attach entry of a write that committed and of a write whose
+/// reply is unknown, which can still apply, and lists none for a write the store refused on its version condition.
+#[test]
+fn an_attach_aim_lists_the_attach_entry_of_no_write_the_store_refused() {
+    use crate::failover::sim::instance;
+    use crate::storage::store::sim::{Arm, Armed};
+    use crate::storage::store::{Key, Outcome, Refusal, Store, Write};
+    let (before, after) = attach_records();
+    let (volume, key) = (before.volume, Key::Volume(before.volume));
+    // The reply to a write of the record with the new entry at the first version, over a store that holds `seeds`
+    // versions of the record without it, under `arm`, and the entries the boundary lists after it.
+    let listed = |seeds: usize, arm: Option<Arm>| {
+        let (mut crashing, effects) = crash_boundary(reconcile::Aim::Attach(volume));
+        let mut store = crashing.store.inner.clone();
+        let first = Store::write(&mut store, &key, &Write::Create(before.encode()));
+        let Outcome::Committed(expect) = first else {
+            panic!("the seeded record: {first:?}");
+        };
+        let mut last = expect;
+        for _ in 1..seeds {
+            let value = before.encode();
+            let next = Store::write(
+                &mut store,
+                &key,
+                &Write::Exact {
+                    expect: last,
+                    value,
+                },
+            );
+            let Outcome::Committed(version) = next else {
+                panic!("the record's next version: {next:?}");
+            };
+            last = version;
+        }
+        if let Some(arm) = arm {
+            crashing.arm_next(arm);
+        }
+        let value = after.encode();
+        let reply = crashing.write(&key, &Write::Exact { expect, value });
+        let effects = effects.borrow();
+        assert!(effects.aim.is_some() && !effects.dead, "the aim stands");
+        (reply, effects.recorded.clone())
+    };
+    let entry = vec![(volume, instance(2))];
+    let (reply, recorded) = listed(1, None);
+    assert!(matches!(reply, Outcome::Committed(_)), "{reply:?}");
+    assert_eq!(recorded, entry, "a committed write");
+    let (reply, recorded) = listed(1, Some(Arm::Delay));
+    assert_eq!(reply, Outcome::Unknown);
+    assert_eq!(recorded, entry, "a write with an unknown reply");
+    let (reply, recorded) = listed(2, None);
+    assert_eq!(reply, Outcome::NotCommitted(Refusal::Condition));
+    assert_eq!(recorded, [], "a refused write");
+}
+
+/// The serving duties' drop list holds the pairs of each drop the store committed inside the drop's own call,
+/// whatever the reply. A drop that commits under an unknown reply lists its pair. A repeat of that drop at the
+/// version it replaced, a drop acknowledged at a version the store never committed, and a drop refused in a call
+/// that applied another writer's held write each list none. A drop the store held lists its pair once, in the call
+/// of the same write that applied it.
+#[test]
+fn a_duties_drop_lists_its_pairs_by_the_stores_commit_of_its_own_write() {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
+    use crate::failover::sim::{host, instance_of_host};
+    use crate::storage::store::Refusal;
+    use crate::storage::store::sim::{Arm, Armed};
+    let entry = |seq: u32, of: u64, kind| AttachmentEvent {
+        seq,
+        kind,
+        host: host(of),
+        era: ERA,
+        instance: Some(instance_of_host(host(of))),
+    };
+    let pinned = |of: u64, attach: u32| RecordedPair {
+        host: host(of),
+        pair: Pair {
+            exhid: crate::failover::identity::Exhid::new([of as u8; 16]).expect("an EXHID"),
+            key: crate::failover::records::attachment_key(attach).expect("the entry's key"),
+        },
+        attach,
+    };
+    let (first, second) = (pinned(2, 1), pinned(3, 2));
+    let record = VolumeRecord {
+        next: 3,
+        events: vec![
+            entry(0, 1, EventKind::Attach),
+            entry(1, 2, EventKind::Ended),
+            entry(2, 3, EventKind::Ended),
+        ],
+        pairs: vec![first, second],
+        ..crate::failover::poll_tests::volume(VolumeState::Active, host(1))
+    };
+    // The record with `pairs` alone and, when `attached`, H4's attach entry after its three.
+    let with = |pairs: &[RecordedPair], attached: bool| {
+        let mut record = VolumeRecord {
+            pairs: pairs.to_vec(),
+            ..record.clone()
+        };
+        if attached {
+            record.events.push(entry(record.next, 4, EventKind::Attach));
+            record.next += 1;
+        }
+        record.encode()
+    };
+    let shared = Shared::new();
+    let key = Key::Volume(record.volume);
+    let committed = |reply: Outcome| match reply {
+        Outcome::Committed(version) => version,
+        reply => panic!("{reply:?}"),
+    };
+    let seeded = committed(Store::write(
+        &mut shared.clone(),
+        &key,
+        &Write::Create(record.encode()),
+    ));
+    let mut duties = super::DutyCounted {
+        inner: shared.clone(),
+        counts: std::rc::Rc::default(),
+        drops: std::rc::Rc::default(),
+        unknowns: std::rc::Rc::default(),
+        stale: super::StaleRead::default(),
+        ends: std::rc::Rc::default(),
+        fault: std::rc::Rc::default(),
+        host: None,
+        cell: None,
+    };
+    let drops = duties.drops.clone();
+    let listed = || drops.borrow().get(&key).cloned().unwrap_or_default();
+    let current = || shared.0.borrow().current(&key).expect("the record").clone();
+    let exact = |expect, value: Vec<u8>| Write::Exact { expect, value };
+
+    duties.arm_next(Arm::Timeout { commit: true });
+    let drop_first = exact(seeded, with(&[second], false));
+    assert_eq!(duties.write(&key, &drop_first), Outcome::Unknown);
+    assert_eq!(
+        current().value,
+        with(&[second], false),
+        "the drop committed"
+    );
+    assert_eq!(
+        listed(),
+        (1, vec![first]),
+        "a commit under an unknown reply"
+    );
+
+    let refused = Outcome::NotCommitted(Refusal::Condition);
+    assert_eq!(duties.write(&key, &drop_first), refused);
+    assert_eq!(
+        listed(),
+        (2, vec![first]),
+        "a repeat at the replaced version"
+    );
+
+    let dropped = current().version;
+    duties.arm_next(Arm::LostWrite);
+    let reply = duties.write(&key, &exact(dropped, with(&[], false)));
+    assert!(matches!(reply, Outcome::Committed(_)), "{reply:?}");
+    assert_eq!(current().version, dropped, "the store committed nothing");
+    assert_eq!(listed(), (3, vec![first]), "a reply with no commit");
+
+    let mut other = shared.clone();
+    other.arm_next(Arm::Delay);
+    let attach = exact(dropped, with(&[second], true));
+    assert_eq!(Store::write(&mut other, &key, &attach), Outcome::Unknown);
+    let reply = duties.write(&key, &exact(dropped, with(&[], false)));
+    assert_eq!(reply, refused);
+    assert_eq!(current().value, with(&[second], true), "the held write");
+    assert_eq!(listed(), (4, vec![first]), "another writer's commit");
+
+    let drop_second = exact(current().version, with(&[], true));
+    duties.arm_next(Arm::Delay);
+    assert_eq!(duties.write(&key, &drop_second), Outcome::Unknown);
+    assert_eq!(listed(), (5, vec![first]), "a held drop");
+    assert_eq!(duties.write(&key, &drop_second), refused);
+    assert_eq!(current().value, with(&[], true), "the held drop committed");
+    assert_eq!(listed(), (6, vec![first, second]), "the held drop's pair");
 }
 
 /// `Crashing` and `DutyCounted` propagate an unavailable shard read and retain the stale-read aim for the next read
@@ -1267,7 +1733,7 @@ fn crash_cells_converge(call: reconcile::Call) {
 /// uncommitted. H3 is the host the cell enrolls: each armed timeout meets one enrollment write, which leaves H3
 /// unenrolled for the next scan, and the cell's own arm meets the write after them. So each episode delays the last
 /// designation after the loss by one scan, every episode's arm is taken, and the cell crashes once and converges each
-/// time.
+/// time: every run earns the scenario's credit, which judges the settle rule.
 #[test]
 fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolling_host() {
     use super::faults::{Action, Episode, Faults, Trigger};
@@ -1310,6 +1776,12 @@ fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolli
             report.verdicts.census,
             Some(Verdict::Pass),
             "{timeouts} timeouts"
+        );
+        assert_eq!(
+            report.credit(),
+            Verdict::Pass,
+            "{timeouts} timeouts: {}",
+            report.lines().join("\n")
         );
         // The last designation after the loss follows H3's enrollment; the run's end follows the reclaims as well.
         let designated = (report.recon.designations.iter()).filter(|d| d.after_loss);
@@ -1425,7 +1897,8 @@ pub(super) fn planted(config: Config, plant: Plant, at: u32) -> Report {
 /// Fast witnesses of the census and settle controls, each an altered copy of a passing root-1 report judged again
 /// by F4 and F5: a census version above the cap fails F4 by its first rule and an uncovered named standby by its
 /// second; s0 left with no standby and no blocker in the re-enrollment run, and s3 left so with its blockers removed
-/// in the full-census run, fail F5 by `UNSETTLED`; a `CensusFull` entered with no refusal fails F5 by `UNBACKED`.
+/// in the full-census run, which ends it under `CensusFull`, fail F5 by `UNSETTLED`; a `CensusFull` entered with no
+/// refusal fails F5 by `UNBACKED`.
 /// The scheduled case runs the live controls ([`census_and_settle_controls_on`]) on roots 1 and 2, and the stranded-s5
 /// control and the unplanted siblings ([`census_and_settle_siblings_on`]) on roots 1 and 2.
 #[test]
@@ -1443,6 +1916,7 @@ fn census_and_settle_controls_fail_f4_and_f5_by_name() {
     let stranded = rejudged(&reenrolled, |report| unsettle(report, 1));
     assert_eq!(stranded.1, Verdict::Fail(unsettled, "shard 1".into()));
 
+    assert_eq!(blocked(&full, 4), Some(Blocker::CensusFull));
     let silent = rejudged(&full, |report| {
         report.recon.blockers.retain(|(_, shard, ..)| *shard != 4);
         unsettle(report, 4);
@@ -1450,9 +1924,7 @@ fn census_and_settle_controls_fail_f4_and_f5_by_name() {
     assert_eq!(silent.1, Verdict::Fail(unsettled, "shard 4".into()));
 
     let unbacked_entry = rejudged(&full, |report| {
-        let seq = (report.recon.refusals.iter().map(|(seq, ..)| *seq)).max();
-        let seq = seq.unwrap_or(0) + 1;
-        (report.recon.blockers).push((seq, 1, Blocker::CensusFull, None));
+        report.recon.block(1, Blocker::CensusFull, None);
     });
     let at = "shard 1 CensusFull".to_owned();
     assert_eq!(unbacked_entry.1, Verdict::Fail(unbacked, at));
@@ -1555,6 +2027,12 @@ fn standby_need_dropped_on(root: u64) {
 /// happened.
 #[test]
 fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event_unrun() {
+    // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
+    // log.
+    let unfaulted = (
+        &super::volumes::VolumeLog::default(),
+        &oracles::EndFaults::default(),
+    );
     let over_cap = "a zone's census lists more shards than its cap";
     let uncovered_rule = "a shard record names a designated standby with no census entry";
     let unsettled_rule = "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound";
@@ -1609,27 +2087,27 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
     }];
     let mut log = ReconLog::default();
     assert_eq!(
-        oracles::settled(&served, &log),
+        oracles::settled(&served, &log, unfaulted),
         Verdict::Unrun(oracles::NO_SETTLE)
     );
     log.settle = Some(SettlePhase {
         started: 0,
         turns: Some(3),
     });
-    assert_eq!(oracles::settled(&served, &log), Verdict::Pass);
+    assert_eq!(oracles::settled(&served, &log, unfaulted), Verdict::Pass);
     let unsettled = Verdict::Fail(unsettled_rule, "shard 1".into());
-    assert_eq!(oracles::settled(&silent, &log), unsettled);
+    assert_eq!(oracles::settled(&silent, &log, unfaulted), unsettled);
     let full = Refused::row(Blocker::CensusFull);
     let mut backed = log.clone();
     backed.enter(1, full.clone(), Blocker::CensusFull);
-    assert_eq!(oracles::settled(&held, &backed), Verdict::Pass);
+    assert_eq!(oracles::settled(&held, &backed, unfaulted), Verdict::Pass);
     let mut unbacked = log.clone();
     unbacked.enter(
         1,
         Refused::row(Blocker::RetirementRequested),
         Blocker::CensusFull,
     );
-    let judged = oracles::settled(&held, &unbacked);
+    let judged = oracles::settled(&held, &unbacked, unfaulted);
     assert_eq!(
         judged,
         Verdict::Fail(unbacked_rule, "shard 1 CensusFull".into())
@@ -1640,18 +2118,18 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
     elsewhere
         .blockers
         .push((2, 1, Blocker::CensusFull, Some(1)));
-    let judged = oracles::settled(&held, &elsewhere);
+    let judged = oracles::settled(&held, &elsewhere, unfaulted);
     assert_eq!(judged, census_full, "another shard's refusal");
     let mut after = log.clone();
     after.blockers.push((1, 1, Blocker::CensusFull, Some(2)));
     after.refusals.push((2, 1, full.clone()));
-    let judged = oracles::settled(&held, &after);
+    let judged = oracles::settled(&held, &after, unfaulted);
     assert_eq!(judged, census_full, "a later refusal");
     let closed = [oracles::Settled {
         blocker: Some(Blocker::AttachClosed),
         ..held[0]
     }];
-    let judged = oracles::settled(&closed, &backed);
+    let judged = oracles::settled(&closed, &backed, unfaulted);
     let at = "shard 1 Some(AttachClosed)".to_owned();
     assert_eq!(judged, Verdict::Fail(unbacked_rule, at));
     let stale = [oracles::Settled {
@@ -1661,19 +2139,19 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
     let stale_rule = "a shard that serves with an enrolled standby carries a blocker";
     let at = "shard 1 Some(CensusFull)".to_owned();
     assert_eq!(
-        oracles::settled(&stale, &backed),
+        oracles::settled(&stale, &backed, unfaulted),
         Verdict::Fail(stale_rule, at)
     );
     // The settle phase samples `Settled::settled`; its per-shard result must agree with `oracles::settled` for a
     // single shard.
     for (state, log) in [(&served, &log), (&held, &backed)] {
         assert!(state[0].settled(), "{state:?}");
-        assert_eq!(oracles::settled(state, log), Verdict::Pass);
+        assert_eq!(oracles::settled(state, log, unfaulted), Verdict::Pass);
     }
     for state in [&silent, &stale] {
         assert!(!state[0].settled(), "{state:?}");
         assert!(matches!(
-            oracles::settled(state, &backed),
+            oracles::settled(state, &backed, unfaulted),
             Verdict::Fail(..)
         ));
     }
@@ -1683,12 +2161,12 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
         started: 0,
         turns: Some(bound),
     });
-    assert_eq!(oracles::settled(&served, &within), Verdict::Pass);
+    assert_eq!(oracles::settled(&served, &within, unfaulted), Verdict::Pass);
     for turns in [Some(bound + 1), None] {
         let mut late = log.clone();
         late.settle = Some(SettlePhase { started: 0, turns });
         assert_eq!(
-            oracles::settled(&served, &late).rule(),
+            oracles::settled(&served, &late, unfaulted).rule(),
             Some(unsettled_rule),
             "{turns:?}"
         );
@@ -1698,6 +2176,12 @@ fn the_census_and_settle_oracles_fail_each_rule_by_name_and_read_a_missing_event
 /// Each blocker entry names its own earlier refusal of its shard.
 #[test]
 fn each_blocker_names_a_refusal_of_its_own() {
+    // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
+    // log.
+    let unfaulted = (
+        &super::volumes::VolumeLog::default(),
+        &oracles::EndFaults::default(),
+    );
     use super::reconcile::{ReconLog, SettlePhase};
     use crate::failover::standbys::Refusal as P;
     let held = |blocker| {
@@ -1718,7 +2202,7 @@ fn each_blocker_names_a_refusal_of_its_own() {
     let mut once = log.clone();
     once.enter(1, reserve(P::Full), Blocker::CensusFull);
     assert_eq!(once.blockers, [(2, 1, Blocker::CensusFull, Some(1))]);
-    assert_eq!(oracles::settled(&full, &once), Verdict::Pass);
+    assert_eq!(oracles::settled(&full, &once, unfaulted), Verdict::Pass);
 
     for (refusal, case) in [
         (Some(1), "the first blocker's refusal"),
@@ -1727,16 +2211,24 @@ fn each_blocker_names_a_refusal_of_its_own() {
     ] {
         let mut again = once.clone();
         again.blockers.push((3, 1, Blocker::CensusFull, refusal));
-        assert_eq!(oracles::settled(&full, &again), unbacked, "{case}");
+        assert_eq!(
+            oracles::settled(&full, &again, unfaulted),
+            unbacked,
+            "{case}"
+        );
         // Only the matching refusal at the sequence number the blocker names can back that entry.
         again.refusals.push((3, 1, reserve(P::Full)));
         again.blockers[1].0 = 4;
-        assert_eq!(oracles::settled(&full, &again), unbacked, "{case}, spare");
+        assert_eq!(
+            oracles::settled(&full, &again, unfaulted),
+            unbacked,
+            "{case}, spare"
+        );
     }
     let mut twice = once.clone();
     twice.refusals.push((3, 1, reserve(P::Full)));
     twice.blockers.push((4, 1, Blocker::CensusFull, Some(3)));
-    assert_eq!(oracles::settled(&full, &twice), Verdict::Pass);
+    assert_eq!(oracles::settled(&full, &twice, unfaulted), Verdict::Pass);
 
     // A blocker can name an earlier matching refusal even when later entries exist for the same shard.
     let mut delayed = log.clone();
@@ -1750,32 +2242,51 @@ fn each_blocker_names_a_refusal_of_its_own() {
     delayed.refusals.push((5, 1, reserve(P::Headroom)));
     let closed = Blocker::AttachClosed;
     delayed.blockers.push((6, 1, closed, Some(2)));
-    assert_eq!(oracles::settled(&held(closed), &delayed), Verdict::Pass);
+    assert_eq!(
+        oracles::settled(&held(closed), &delayed, unfaulted),
+        Verdict::Pass
+    );
 
     let report = run_shared(&Config::census_full(1)).expect("a run inside the limits");
     let shards = &report.evidence.settled;
+    let faults = (&report.volumes, &report.end_faults());
     assert!(!report.recon.blockers.is_empty());
-    assert_eq!(oracles::settled(shards, &report.recon), Verdict::Pass);
+    assert_eq!(
+        oracles::settled(shards, &report.recon, faults),
+        Verdict::Pass
+    );
     for entry in 0..report.recon.blockers.len() {
         let mut edited = report.recon.clone();
         edited.blockers[entry].3 = None;
-        let judged = oracles::settled(shards, &edited);
+        let judged = oracles::settled(shards, &edited, faults);
         assert_eq!(judged.rule(), Some(unbacked_rule), "entry {entry}");
     }
 }
 
-/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED`. An unserved shard with `blocker: None` yields
-/// `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss report lacks prober quorum,
-/// `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over `Verdict::Unrun("premise prober-quorum missing")`,
-/// which takes precedence over `UNSETTLED`.
+/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED` from either of its sources: an unserved shard
+/// with `blocker: None`, and a settle count past the bound, which reads `None` where the phase's last sample found a
+/// shard unsettled and a count above the bound where the settled rounds began late. An unserved shard with
+/// `blocker: None` yields `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss
+/// report lacks prober quorum, `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over
+/// `Verdict::Unrun("premise prober-quorum missing")`, which takes precedence over `UNSETTLED`.
 #[test]
 fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
+    // Each unserved shard here ends under a blocker outside the two volume-side ones, so F5 reads an empty volume
+    // log.
+    let unfaulted = (
+        &super::volumes::VolumeLog::default(),
+        &oracles::EndFaults::default(),
+    );
     use super::reconcile::{ReconLog, SettlePhase};
     let shard = |n| crate::net::ownership::Shard::new(n).unwrap();
     let silent = oracles::Settled {
         shard: shard(1),
         served: false,
         blocker: None,
+    };
+    let serving = oracles::Settled {
+        served: true,
+        ..silent
     };
     let stale = oracles::Settled {
         shard: shard(2),
@@ -1802,35 +2313,46 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
     backed.enter(2, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
     let mut unbacked = log.clone();
     unbacked.blockers.push((1, 2, Blocker::CensusFull, None));
-    let mut late = backed.clone();
-    late.settle = Some(SettlePhase {
-        started: 0,
-        turns: None,
-    });
     let mut closed = backed.clone();
     closed.enter(
         2,
         Refused::row(Blocker::AttachClosed),
         Blocker::AttachClosed,
     );
+    // A copy of a log with its settle count past the bound, in the count's two forms: `None`, and a count one above
+    // the bound.
+    let past = |log: &ReconLog, turns| {
+        let mut late = log.clone();
+        late.settle = Some(SettlePhase { started: 0, turns });
+        late
+    };
+    let over = Some(reconcile::REPAIR_SETTLE_ROUNDS + 1);
+    let late = [past(&backed, None), past(&backed, over)];
+    let unbacked_late = [past(&unbacked, None), past(&unbacked, over)];
+    let closed_late = [past(&closed, None), past(&closed, over)];
+    let entry = "shard 2 CensusFull";
     let cases = [
         ([silent, stale], &backed, stale_rule, stale_at),
-        (
-            [silent, held],
-            &unbacked,
-            unbacked_rule,
-            "shard 2 CensusFull",
-        ),
+        ([silent, held], &unbacked, unbacked_rule, entry),
         ([silent, held], &closed, unbacked_rule, stale_at),
-        ([held, stale], &late, stale_rule, stale_at),
+        // No shard below ends unserved with no blocker, so the count past the bound is the one source of `UNSETTLED`
+        // left. Beside each form of it the stale row, the entry with no refusal and the final blocker that is not
+        // the last one entered each fail by their own rule.
+        ([serving, stale], &late[0], stale_rule, stale_at),
+        ([serving, stale], &late[1], stale_rule, stale_at),
+        ([serving, held], &unbacked_late[0], unbacked_rule, entry),
+        ([serving, held], &unbacked_late[1], unbacked_rule, entry),
+        ([serving, held], &closed_late[0], unbacked_rule, stale_at),
+        ([serving, held], &closed_late[1], unbacked_rule, stale_at),
     ];
-    for (shards, log, rule, at) in &cases {
-        let judged = oracles::settled(shards, log);
-        assert_eq!(judged, Verdict::Fail(rule, (*at).into()), "{shards:?}");
+    for (case, (shards, log, rule, at)) in cases.iter().enumerate() {
+        let judged = oracles::settled(shards, log, unfaulted);
+        let expected = Verdict::Fail(rule, (*at).into());
+        assert_eq!(judged, expected, "case {case}: {shards:?} {:?}", log.settle);
     }
     let mut entered = backed.clone();
     entered.enter(1, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
-    let judged = oracles::settled(&[silent, held], &entered);
+    let judged = oracles::settled(&[silent, held], &entered, unfaulted);
     assert_eq!(judged, Verdict::Fail(oracles::UNSETTLED, "shard 1".into()));
 
     let double = passing(&Config::double_loss(1));
@@ -1840,22 +2362,58 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
         report.recon.refusals = log.refusals.clone();
         report.recon.blockers = log.blockers.clone();
         report.recon.premise_failed = true;
-        report.evidence.settled = shards.to_vec();
-        report.verdicts.settles = oracles::settled(&report.evidence.settled, &report.recon);
+        // One settled row for each of the report's six shards, as the shard-row rule requires of a run whose
+        // reconcilers run: the case's rows of shards 1 and 2, then the run's own rows of the other four.
+        let kept = &double.evidence.settled[shards.len()..];
+        report.evidence.settled = [shards, kept].concat();
+        let rows = report.evidence.settled.iter().map(|row| row.shard);
+        let placed = report.shards.iter().map(|row| row.placement.shard);
+        assert!(rows.eq(placed), "{:?}", report.evidence.settled);
+        let faults = report.end_faults();
+        report.verdicts.settles = oracles::settled(
+            &report.evidence.settled,
+            &report.recon,
+            (&report.volumes, &faults),
+        );
         report.credit()
     };
-    for (shards, log, rule, at) in &cases {
-        assert_eq!(rejudged(shards, log), Verdict::Fail(rule, (*at).into()));
+    for (case, (shards, log, rule, at)) in cases.iter().enumerate() {
+        let expected = Verdict::Fail(rule, (*at).into());
+        assert_eq!(rejudged(shards, log), expected, "case {case}");
     }
     let premise = Verdict::Unrun("premise prober-quorum missing");
     assert_eq!(rejudged(&[silent, held], &backed), premise);
 }
 
 /// `backs` matches each blocker to a status row that names it and to the reservation step the census refused with
-/// the population refusal that names it, and to no other refusal.
+/// the population refusal that names it, and to no other refusal: the rows after the status rows are a discarded
+/// reservation, a reservation that waits on an unknown reply and an attach step under the census-full refusal, and
+/// they back no blocker.
 #[test]
 fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     use crate::failover::standbys::Refusal as P;
+    use crate::failover::zone_loop::actuate::Discard;
+    let Refused::Step(
+        step @ Step::Reserve {
+            shard,
+            host,
+            target,
+        },
+        full,
+    ) = reserve(P::Full)
+    else {
+        unreachable!("`reserve` builds the refusal of a reservation step");
+    };
+    let attach = Step::Attach {
+        shard,
+        host,
+        target,
+    };
+    let unbacking = [
+        Refused::Discarded(step, Discard::Superseded),
+        Refused::Step(step, StepVerdict::Wait(Reason::Unknown)),
+        Refused::Step(attach, full),
+    ];
     let refusals: Vec<Refused> = [
         reserve(P::Full),
         reserve(P::Closed),
@@ -1865,6 +2423,7 @@ fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     ]
     .into_iter()
     .chain(Blocker::ALL.into_iter().map(Refused::row))
+    .chain(unbacking)
     .collect();
     let populations = |blocker| match blocker {
         Blocker::CensusFull => vec![0],
@@ -1883,7 +2442,8 @@ fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     }
 }
 
-/// A repair run draws decisions beyond the host-loss run's, each round's runnable-actor decision left out of both
+/// A repair run of two reconcilers draws their order beyond the host-loss run's decisions, and a run of one
+/// reconciler draws as many decisions as the host-loss run, each round's runnable-actor decision left out of both
 /// counts, on root 1; the scheduled case replays both runs to equal reports and refuses a tape one byte short.
 #[test]
 fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions() {
@@ -1891,12 +2451,11 @@ fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions() {
 }
 
 fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions_on(root: u64) {
-    let unrepaired = passing(&Config::host_loss(root));
-    let unrepaired = unrepaired.decisions - unrepaired.actor_turns;
+    let unrepaired = beyond_actor_turns(&passing(&Config::host_loss(root)));
     for config in [Config::racing(root), Config::double_loss(root)] {
         let report = passing(&config);
         let reconcilers = config.shape.reconcilers;
-        let drawn_here = report.decisions - report.actor_turns;
+        let drawn_here = beyond_actor_turns(&report);
         assert_eq!(
             drawn_here > unrepaired,
             reconcilers > 1,
@@ -1926,7 +2485,11 @@ pub(super) fn a_repair_run_replays_its_recording_and_a_short_tape_is_refused_on(
 /// a standby-only loss, a fresh host designated without its prober quorum, whose `Unrun` the settle verdict's
 /// failure gives way to, and the missing witnesses of the double loss and the two-reconciler case.
 /// `Unrun(PROBER_PREMISE)` replaces only the settle verdict's `UNSETTLED` failure: an `UNBACKED` or `STALE_BLOCKER`
-/// failure of that verdict keeps the credit, because a missing quorum accounts only for `UNSETTLED`.
+/// failure of that verdict keeps the credit, because a missing quorum accounts only for `UNSETTLED`. A blocked
+/// takeover causes no failure of the scenario's outcomes either, so each of them fails a report with a failed
+/// premise by its own rule: an unmodeled wait exit, a displaced rerun, a second volume, a receipt's unprovided
+/// volume, a wave check, a create before the hold's release, a stranded volume, a write into a stopped zone and a
+/// boundary's transient count.
 #[test]
 fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
     let double = passing(&Config::double_loss(1));
@@ -1975,6 +2538,61 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
         report.hosts.rerun_displaced = 1;
     });
     assert_eq!(displaced.rule(), Some(hosts::RERUN_DISPLACED));
+    // So does each outcome below the health rule: the edit alone fails its rule, and beside a failed premise the
+    // same rule fails. Each case that reads the premise's `Unrun` in place of its rule is listed.
+    type Edit = fn(&mut Report);
+    let outranking: [(&str, Edit); 6] = [
+        (hosts::SECOND_VOLUME, |report| {
+            report.volumes.made = report.volumes.lost.len() + 1;
+        }),
+        (oracles::WAVE_UNRESTARTED, |report| {
+            report.waves.unrestarted.push((1, 1, 1, 1));
+        }),
+        (hosts::CREATE_BEFORE_RELEASE, |report| {
+            report.volumes.calls_at_release = Some(1);
+        }),
+        (hosts::STRANDED, |report| {
+            let volume = report.shards[0].placement.volume;
+            report.volumes.stranded.push(volume);
+        }),
+        (hosts::DOWN_ZONE_WRITE, |report| {
+            report.zones.down_writes = 1
+        }),
+        (oracles::CYCLE_TRANSIENT, |report| {
+            report.cycles.samples.push(super::cycles::Boundary {
+                round: 0,
+                shard: 1,
+                transients: Some([1, 0, 0, 0, 0, 0]),
+                tables: crate::net::observe::Tables::Conserved,
+            });
+        }),
+    ];
+    let beside_premise = |report: &Report, edit: Edit| {
+        let mut report = report.clone();
+        edit(&mut report);
+        report.recon.premise_failed = true;
+        hosts::expected(&report)
+    };
+    let mut masked = Vec::new();
+    for (outranks, edit) in outranking {
+        assert_eq!(rule(&double, edit).rule(), Some(outranks));
+        let judged = beside_premise(&double, edit);
+        if judged.rule() != Some(outranks) {
+            masked.push((outranks, judged));
+        }
+    }
+    // A receipt's volume the provider did not make, on the correlated loss, whose run holds a created receipt.
+    let correlated = passing(&Config::correlated(1));
+    let unprovided: Edit = |report| report.volumes.provided.clear();
+    assert_eq!(
+        rule(&correlated, unprovided).rule(),
+        Some(hosts::UNPROVIDED)
+    );
+    let judged = beside_premise(&correlated, unprovided);
+    if judged.rule() != Some(hosts::UNPROVIDED) {
+        masked.push((hosts::UNPROVIDED, judged));
+    }
+    assert_eq!(masked, []);
     let mut quorumless = double.clone();
     quorumless.recon.premise_failed = true;
     quorumless.verdicts.settles = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
@@ -2021,6 +2639,75 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
         stale,
         "a designation that waits on an unknown write is no stale-tenure refusal"
     );
+}
+
+/// Of the dependency-fault judgments, the prober premise's `Unrun` replaces the unrecovered shard and a judgment
+/// that reads `Unrun`, and no other failure: a blocked takeover leaves its shard unserved, and it sends no request
+/// and closes no window. On the store outage's run, a shard that ends unserved with no blocker fails `UNRECOVERED`,
+/// a judged tick whose plan holds a replacement step reads `Unrun(UNTABLED)`, and a window with no closing counts
+/// fails `UNCOUNTED`. Beside a failed premise the first two read `Unrun(PROBER_PREMISE)` and the third still fails
+/// `UNCOUNTED`.
+#[test]
+fn the_prober_premise_replaces_an_unrecovered_shard_and_no_other_dependency_fault_failure() {
+    use super::degraded::Kind;
+    use super::faults::Close;
+    let store = passing(&Config::store_outage(1));
+    assert_eq!(hosts::expected(&store), Verdict::Pass);
+    type Edit = fn(&mut Report);
+    let judged = |edit: Edit, premise_failed: bool| {
+        let mut report = store.clone();
+        edit(&mut report);
+        report.recon.premise_failed = premise_failed;
+        hosts::expected(&report)
+    };
+    let premise = Verdict::Unrun(hosts::PROBER_PREMISE);
+    let unserved: Edit = |report| {
+        let settled = &mut report.evidence.settled[0];
+        (settled.served, settled.blocker) = (false, None);
+    };
+    assert_eq!(judged(unserved, false).rule(), Some(oracles::UNRECOVERED));
+    assert_eq!(judged(unserved, true), premise);
+    let untabled: Edit = |report| {
+        let window = &report.degraded.windows[0];
+        let outage = window.fired..window.healed().expect("the heal");
+        let mut ticks = report.degraded.ticks.iter_mut();
+        let tick = ticks.find(|tick| outage.contains(&tick.round));
+        let tick = tick.expect("a tick inside the outage");
+        tick.steps.push((Kind::Replace, tick.shards[0]));
+    };
+    assert_eq!(judged(untabled, false), Verdict::Unrun(oracles::UNTABLED));
+    assert_eq!(judged(untabled, true), premise);
+    let uncounted: Edit = |report| report.degraded.windows[0].close = Close::Open;
+    assert_eq!(judged(uncounted, false).rule(), Some(oracles::UNCOUNTED));
+    assert_eq!(judged(uncounted, true).rule(), Some(oracles::UNCOUNTED));
+    // The unrecovered shard gives way alone. The judgment reads the shards that end unserved in their order and stops
+    // at the first failure, so an unrecovered shard stands ahead of a later shard whose blocker's fault is no longer
+    // in force. Beside a failed premise that later shard's `UNEXCUSED` fails the run, and two unrecovered shards
+    // read the premise. With no failed premise the report reads the first shard's `UNRECOVERED`.
+    let lapsed: Edit = |report| {
+        let settled = &mut report.evidence.settled;
+        (settled[0].served, settled[0].blocker) = (false, None);
+        (settled[1].served, settled[1].blocker) = (false, Some(Blocker::VolumeImpaired));
+    };
+    let later = store.evidence.settled[1].shard.get();
+    let unexcused = Verdict::Fail(oracles::UNEXCUSED, format!("shard {later} VolumeImpaired"));
+    assert_eq!(judged(lapsed, false).rule(), Some(oracles::UNRECOVERED));
+    assert_eq!(judged(lapsed, true), unexcused);
+    let both: Edit = |report| {
+        for settled in &mut report.evidence.settled[..2] {
+            (settled.served, settled.blocker) = (false, None);
+        }
+    };
+    assert_eq!(judged(both, false).rule(), Some(oracles::UNRECOVERED));
+    assert_eq!(judged(both, true), premise);
+    // A judgment that reads `Unrun` stands ahead of the shards that end unserved, with or without a failed premise:
+    // the lapsed blocker behind it is not read, and the premise replaces that `Unrun`.
+    let mut behind = store.clone();
+    untabled(&mut behind);
+    lapsed(&mut behind);
+    assert_eq!(hosts::expected(&behind), Verdict::Unrun(oracles::UNTABLED));
+    behind.recon.premise_failed = true;
+    assert_eq!(hosts::expected(&behind), premise);
 }
 
 /// Preflight: a shape the scenario cannot run is refused before any draw, by its tenure budget, its zone count, its
@@ -2137,15 +2824,18 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// retention, host-share and twin-start controls); the pinned runs of root 2; on root 1 the committed sibling of the
 /// takeover whose swap reply is unknown; the planned handoff and its ended-target form on root 2; on root 1 the
 /// unplanted siblings of three fast tests (the `EmitOnce` and role-read controls, and the actor decision's equal
-/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; and the two
-/// declared-hold cases with their controls on root 1. The reconciler's and the control plane's dependency faults:
+/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; on root 1
+/// the live `UnrefusedHold` control of the restart that succeeds with a kept command, under which the fleet keeps no
+/// hold and the run stalls at the settle; and the two declared-hold cases with their controls on root 1.
+/// The reconciler's and the control plane's dependency faults:
 /// root 2 of the control-plane outage, of the reconciler's store outage and of its store latency, whose fast-tier
 /// cases run root 1, the control of a call sent during the control-plane outage on root 1, and the stuck enrollment
 /// whose attach the loop ends and detaches, with its controls, on root 1. The serving phase under a store outage,
 /// latency and unknown replies of the serving duties on root 2, with the hit-read controls of latency and unknown
 /// replies and the plants past the last cell on root 1. The restart cells on root 2 (outage, latency, the unknown
 /// bump that committed, the kill arms) and the unknown bump that did not commit on roots 1 and 2; the reconciler's
-/// store outage and the control-plane outage that never heal, and the restart controls, on root 1. The takeover cells
+/// store outage and the control-plane outage that never heal, and the restart controls with the takeover cells'
+/// latency and unhealed controls (restart-controls), on root 1. The takeover cells
 /// on root 2 (outage, latency, the unknown swap that committed) and the unknown swap that did not commit on roots 1
 /// and 2; the live planted controls of the restart and the takeover cells on root 1. The five successive-owner cells
 /// on root 2 with their live planted controls on root 1, the deposed-stale-view cell on roots 1 and 2 with its
@@ -2460,9 +3150,9 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
-            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
-            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
             super::restarting_tests::rerun_and_retake_controls_on(root)
         }),
@@ -2549,7 +3239,7 @@ fn the_scheduled_row_lists_each_enrollment_crash_cell_the_fast_tier_leaves_out()
 
 /// F6 in a reconciler scenario divides each recovery share over the shape's static roles bound and compares it with
 /// each host's round-sampled peak of roles: the re-enrollment run passes, and its evidence altered to a share built over one
-/// owner on the standby that takes s3 over, and the double loss's altered so on the fresh host its reconciler
+/// owner on the standby that takes s0 and s1 over, and the double loss's altered so on the fresh host its reconciler
 /// designated and that took its shard over, fail by the roles rule. The scheduled case runs the live `WholeShare` controls ([`whole_share_on`]) on root 1.
 #[test]
 fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_roles() {
@@ -2557,8 +3247,11 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
     let report = passing(&Config::reenroll(1));
     assert_eq!(report.verdicts.within_share, Verdict::Pass);
     let whole = |report: &Report, at: usize| {
-        let recovered = report.shards[at].recoveries.last();
-        let host = recovered.expect("the shard's takeover").host;
+        let shard = &report.shards[at];
+        let recovered = shard.recoveries.last();
+        let host = recovered.expect("a recovery of the shard").host;
+        let took = (shard.placement.shard.get(), host.get());
+        assert!(taken(report).contains(&took), "no takeover {took:?}");
         let mut evidence = report.evidence.clone();
         assert_eq!(oracles::within_share(&evidence.host_use), Verdict::Pass);
         let used = (evidence.host_use.iter_mut()).find(|used| used.host == host);
@@ -2572,7 +3265,7 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
         assert!(location.starts_with(&named), "{location}");
         rule
     };
-    assert_eq!(whole(&report, 3), roles);
+    assert_eq!(whole(&report, 0), roles);
     let double = passing(&Config::double_loss(1));
     let fresh = (double.recon.designations.iter())
         .find(|d| d.after_loss && d.repair == Repair::Need(Need::Fresh))
@@ -2600,8 +3293,9 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
     assert_eq!(judged.rule(), Some(roles), "{judged:?}");
 }
 
-/// The live `WholeShare` controls on `root`: a share built over one owner fails by the roles rule on the standby
-/// that takes s3 over and on a fresh host that takes a shard over after a double loss.
+/// The live `WholeShare` controls on `root`: a share built over one owner fails by the roles rule on H3, the standby
+/// that takes s0 and s1 over, and on a fresh host that takes a shard over after a double loss. The plant's index
+/// names a host by member index.
 fn whole_share_on(root: u64) {
     let whole = planted(Config::reenroll(root), Plant::WholeShare, 3);
     assert_eq!(whole.verdicts.within_share.rule(), Some(oracles::ROLES));
@@ -2656,4 +3350,74 @@ fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_loss() {
     let host = unlisted.expect("a member of a zone with no double").host;
     assert!(!zones.is_empty(), "the fleet holds a zone double");
     fleet.lost(host);
+}
+
+/// `config`'s started fleet, which holds a zone double, less the double of its first member's zone.
+fn less_the_first_members_double(config: &Config) -> Fleet<'_> {
+    let mut draws = super::draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, super::WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    let removed = fleet.topology.members[0].zone;
+    fleet.zones.retain(|double| double.zone != removed);
+    assert!(!fleet.zones.is_empty(), "the fleet holds a zone double");
+    assert!(fleet.repairs(), "the fleet runs a loop");
+    fleet
+}
+
+/// A repairing fleet reads whether a member's instance is listed healthy from its zone's double: with no double for
+/// the member's zone in a fleet that holds a zone double, the read panics and reads no unlisted instance.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_healthy_listing() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    fleet.listed_healthy(0);
+}
+
+/// A repairing fleet reads the loop's requests into a zone at its double's index: with no double for the zone in a
+/// fleet that holds a zone double, the read panics and reads no zeros.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_zone_reads_no_zone_requests() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    fleet.zone_requests_of(fleet.topology.members[0].zone);
+}
+
+/// A repairing fleet reads a zone's logged requests from its double: with no double for the zone in a fleet that
+/// holds a zone double, the read panics and reads no empty log.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_zone_reads_no_zone_events() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    fleet.events(fleet.topology.members[0].zone);
+}
+
+/// A repairing fleet reads the volumes attached to a member's instance from its zone's double: with no double for the
+/// member's zone in a fleet that holds a zone double, the read panics and the headroom takes no unavailable count.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_unbound_attachment() {
+    let config = Config::zone_loss(1);
+    let fleet = less_the_first_members_double(&config);
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.attached_unbound(0, &live);
+}
+
+/// A fleet with no zone double, which runs no loop, reads no logged request of a zone and no request into it: the
+/// zone outage of a host run reads both beside its provider calls.
+#[test]
+fn a_fleet_with_no_zone_double_reads_no_zone_event_and_no_zone_request() {
+    let config = Config::host_loss(1);
+    let mut draws = super::draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, super::WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    assert!(fleet.zones.is_empty(), "a host run holds no zone double");
+    let zone = fleet.topology.members[0].zone;
+    assert!(fleet.events(zone).is_empty());
+    assert_eq!(fleet.zone_requests_of(zone), [0; 3]);
+    assert_eq!(fleet.zone_provider_calls(zone), 0);
 }

@@ -99,6 +99,8 @@ mod env_latch_tests;
 mod env_tests;
 mod mempool;
 #[cfg(test)]
+mod mempool_forget_tests;
+#[cfg(test)]
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
@@ -111,7 +113,7 @@ mod registration;
 pub(crate) mod registration_tests;
 mod watchdog;
 #[cfg(test)]
-mod watchdog_tests;
+pub(crate) mod watchdog_tests;
 mod wire;
 #[cfg(test)]
 mod wire_checksum_tests;

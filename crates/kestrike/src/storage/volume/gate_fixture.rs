@@ -12,6 +12,7 @@ use super::super::device::{
 };
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+use crate::failover::serving::{Event, Outcome, State, Token};
 
 /// A serving clock that advances one microsecond at every read, so a step that never completes reaches its
 /// deadline after as many polls as the deadline holds microseconds. A read past [`TICKS`] panics, so a wait that
@@ -85,6 +86,31 @@ pub(crate) fn bounds_with(
         clock_error,
     )
     .expect("a window above the Report period, the deadline and the clock error")
+}
+
+/// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
+/// the authority carries, the call the attach gate's pass makes, and returns the token the machine then holds.
+/// `None` when there is no value to cross on or the machine refuses the crossing.
+pub(crate) fn cross(
+    authority: &mut super::ServingAuthority,
+    fenced: Option<super::Fenced>,
+) -> Option<Token> {
+    let fenced = fenced.or_else(|| authority.pending_fence.take())?;
+    let crossed = authority.machine.cross_boundary(&fenced);
+    matches!(
+        crossed,
+        Outcome::Moved {
+            to: State::Recovering,
+            ..
+        }
+    )
+    .then(|| authority.machine.token())
+    .flatten()
+}
+
+/// Steps `authority`'s serving machine with `event`, as a volume's turn delivers it.
+pub(crate) fn deliver(authority: &mut super::ServingAuthority, event: Event) -> Outcome {
+    authority.machine.step(event)
 }
 
 pub(crate) struct ZeroClock;
@@ -278,6 +304,10 @@ pub(crate) struct Registry {
     /// Medium admissions the volume granted, each with the reservation commands logged when it came and whether a
     /// medium command had already been submitted.
     pub(crate) admissions: Vec<(usize, bool)>,
+    pub(crate) admission_panics: bool,
+    /// If `reach_at_report` is set, `pick_completions` consumes it on the next Report dequeue and calls
+    /// `control.state_single_reach(pair)`.
+    pub(crate) reach_at_report: Option<(super::super::device::sim::SimControl, Pair)>,
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
@@ -334,6 +364,8 @@ impl Default for Registry {
             fail_after: None,
             services: 0,
             admissions: Vec::new(),
+            admission_panics: false,
+            reach_at_report: None,
             medium: 0,
             report_check: None,
         }
@@ -376,7 +408,17 @@ impl Registry {
     }
 
     /// The Report commands the host double issuing as `issuer` submitted, answered or still pending.
+    ///
+    /// # Panics
+    ///
+    /// When `log` and `issuers` differ in length: the tally pairs the two index for index, and a command logged with
+    /// no issuer pairs each later command with the issuer of the command after it.
     pub(crate) fn reports_by(&self, issuer: Pair) -> usize {
+        assert_eq!(
+            self.log.len(),
+            self.issuers.len(),
+            "each logged command has its issuer"
+        );
         let logged = self.log.iter().zip(&self.issuers);
         (logged.filter(|(command, by)| command.is_report() && **by == issuer)).count()
     }
@@ -487,7 +529,7 @@ impl Registry {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
         self.inner.geometry()
@@ -520,10 +562,15 @@ unsafe impl Disk for Reserving {
         let logged = registry.log.len();
         let after_medium = registry.medium > 0;
         registry.admissions.push((logged, after_medium));
+        assert!(!registry.admission_panics, "the scripted admission panics");
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         Some(self.limits)
+    }
+
+    fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {
+        self.inner.single_reach()
     }
 
     fn check_reservation_report(
@@ -587,6 +634,12 @@ unsafe impl Disk for Reserving {
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
+                if matches!(command, ReservationCommand::Report { .. })
+                    && let Some((control, pair)) = registry.reach_at_report.take()
+                {
+                    control
+                        .state_single_reach(pair, crate::failover::single_reach::tests::instance());
+                }
                 let status = match registry.fail_after {
                     Some((0, status)) => {
                         registry.fail_after = None;
@@ -624,4 +677,14 @@ unsafe impl Disk for Reserving {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
     }
+}
+
+/// The Report tally by issuing pair refuses a table that logged a command with no issuer: counted over that table,
+/// each later command would pair with the issuer of the command after it.
+#[test]
+#[should_panic(expected = "each logged command has its issuer")]
+fn a_report_tally_by_issuer_refuses_a_command_logged_with_no_issuer() {
+    let mut table = Registry::default();
+    table.log.push(ReservationCommand::Report { not_before: 0 });
+    let _ = table.reports_by(own());
 }

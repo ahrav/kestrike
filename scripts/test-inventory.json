@@ -330,6 +330,23 @@
             "bind::metadata_tests::ib_metadata_envelope_slowly_drained_request_ends_at_the_deadline",
             "bind::metadata_tests::the_metadata_envelope_is_two_second_waits_six_second_requests_and_64_kib",
             "bind::tool_tests::the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap",
+            "bind::tool_tests::a_released_tool_fails_its_run_with_echild_and_its_drop_neither_signals_nor_waits",
+            "bind::tool_tests::a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid",
+            "bind::tool_tests::a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no_wait",
+            "bind::tool_tests::a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_wait",
+            "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_is_killed_by_pid_behind_a_wait_and_reaped",
+            "bind::tool_tests::a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_with_no_wait",
+            "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_and_whose_wait_fails_gets_no_kill_by_pid",
+            "bind::tool_tests::a_refused_confirming_wait_leaves_the_tool_unsettled_and_returns_its_error",
+            "bind::tool_tests::an_interrupted_wait_that_does_not_block_ends_the_run_and_the_stop_with_its_error",
+            "bind::tool_tests::a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wait_by_pid",
+            "bind::tool_tests::a_live_confirmed_tool_is_signalled_through_its_descriptor_alone_and_reaped",
+            "bind::tool_tests::a_released_tool_whose_descriptor_was_refused_gets_no_signal",
+            "bind::tool_tests::a_tool_whose_open_fails_with_esrch_is_settled_as_released_and_gets_no_signal",
+            "bind::tool_tests::a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait",
+            "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
+            "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
+            "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
             "bind::uptime_tests::ib_uptime_arithmetic_matches_the_widened_floor_at_every_edge",
@@ -389,6 +406,12 @@
             "net::world_tests::boundary::tests::a_one_command_turn_quota_holds_received_data_until_the_next_turn",
             "net::world_tests::boundary::tests::the_uploaders_get_is_admitted_inside_its_reserve_and_a_full_share_refuses_the_next",
             "net::world_tests::boundary::tests::a_shared_fingerprint_is_counted_once_and_answers_missing",
+            "net::world_tests::boundary::tests::a_false_positive_count_collides_only_by_one_rise_from_zero_to_one",
+            "net::world_tests::boundary::tests::control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule",
+            "net::world_tests::boundary::tests::a_root_outside_the_collision_table_earns_no_line",
+            "net::world_tests::boundary::tests::a_run_edited_out_of_the_collision_table_is_refused_by_the_state_it_left",
+            "net::world_tests::boundary::tests::a_run_edited_out_of_the_collision_turn_order_fails_the_witness",
+            "net::world_tests::boundary::tests::the_keys_apart_run_on_root_1_ends_the_16_root_lines_with_no_false_positive",
             "net::world_tests::boundary::tests::a_six_fragment_upload_crosses_its_source_slots_and_window",
             "net::world_tests::boundary::tests::begin_resends_count_to_their_limit_and_the_upload_ends_unknown",
             "net::world_tests::boundary::tests::boundary_frames_and_records_keep_reserved_fields_zero",
@@ -562,6 +585,7 @@
       },
       "targets": [
         "bind_cli",
+        "bind_kind",
         "doc:kestrike",
         "kestrike",
         "kestrike_bind",
@@ -967,6 +991,8 @@
             "zone wave-refused root 2",
             "zone wave-apart root 1",
             "zone wave-apart root 2",
+            "zone wave-retried root 1",
+            "zone wave-retried root 2",
             "zone control wave-order root 1",
             "zone planned-handoff root 2",
             "zone control planned-handoff-request-removed root 1",
@@ -1169,6 +1195,7 @@
             "alarms-wave-apart root 1",
             "alarms-wave-unenrolled root 1",
             "alarms-wave-refused root 1",
+            "alarms-wave-retried root 1",
             "alarms-planned-handoff root 1",
             "alarms-planned-handoff-ended root 1",
             "alarms-handoff-refused root 1",
@@ -1249,10 +1276,10 @@
           ],
           "witnesses": [
             "^fleet: scheduled volume: 12 checks and 21 crash cells passed$",
-            "^fleet: scheduled zone: 37 checks passed$",
+            "^fleet: scheduled zone: 39 checks passed$",
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 121 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
           ]
         }
       ]
@@ -1338,6 +1365,47 @@
             "^cycles: composed: restarts [1-9][0-9]* takeovers [1-9][0-9]* designated [1-9][0-9]* interrupted [1-9][0-9]* unknown [1-9][0-9]* after-preempt [1-9][0-9]* stale [1-9][0-9]* fresh-hosts 16 unauthorized [1-9][0-9]* damaged [1-9][0-9]* repaired [1-9][0-9]* landings [0-9]+ chain-full [1-9][0-9]* fills [1-9][0-9]* invalidations [1-9][0-9]* captures 512$",
             "^cycles: unscored: successor checkpoint publication and consolidation; duplicate extents; both roots affected; log-full and quarantine-full; missing REMOVE and REPLACE dependencies, covered by the directed suffix histories; a delayed old-tenure write after its successor's fence; a second fresh host; a GET racing a mutation, excluded by the drain before each mutation; every row unit of the checkpoint damaged, which the warm load refuses as a whole slot; an INVALIDATE or a flip of a FILL the cycles published$",
             "^cycles: discovery: 16 seeds of 32 cycles, unpowered; every run passed its four verdicts and its quiescent conservation, and no run is a confirmation$"
+          ]
+        },
+        {
+          "id": "torn-row-units",
+          "kind": "campaign",
+          "tests": [
+            "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11"
+          ],
+          "member": "^cycles: (seed [0-9]+) cycles 6: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; publish-aligned conservation inconclusive \\[no checkpoint or frontier publication follows a quiescent boundary\\]; plateau inconclusive \\[no accepted plateau band\\]; identity [0-9a-f]{16}$",
+          "members": [
+            "seed 1",
+            "seed 8",
+            "seed 11"
+          ],
+          "witnesses": [
+            "^cycles: torn: seed 1 tore one row unit before cycle 1; every later recovery counted 1 failed unit and exposed none of its 41 entries$",
+            "^cycles: torn: seed 8 tore one row unit before cycle 2; every later recovery counted 1 failed unit and exposed none of its 41 entries$",
+            "^cycles: torn: seed 11 tore one row unit before cycle 4; every later recovery counted 1 failed unit and exposed none of its 41 entries$",
+            "^cycles: torn: 3 seeds of 6 cycles; every run passed its four verdicts and its quiescent conservation$"
+          ]
+        },
+        {
+          "id": "warm-load-next-generation",
+          "kind": "campaign",
+          "tests": [
+            "histories::a_next_generation_load_is_refused_on_the_pinned_roots"
+          ],
+          "member": "^warm-loads: wl6: (root [0-9]+: wl6-[a-z0-9-]+) ended as declared$",
+          "members": [
+            "root 1: wl6-next-generation-load-refused",
+            "root 1: wl6-same-generation-probe-restored",
+            "root 1: wl6-next-generation-judged-restored",
+            "root 2: wl6-next-generation-load-refused",
+            "root 2: wl6-same-generation-probe-restored",
+            "root 2: wl6-next-generation-judged-restored",
+            "root 4302617955180736441: wl6-next-generation-load-refused",
+            "root 4302617955180736441: wl6-same-generation-probe-restored",
+            "root 4302617955180736441: wl6-next-generation-judged-restored"
+          ],
+          "witnesses": [
+            "^warm-loads: wl6: 3 histories on 3 roots, each as declared$"
           ]
         },
         {
@@ -3354,20 +3422,20 @@
             {"verdicts": ["one owner per tenure", "retained set", "host share"], "situations": 5, "scenarios": ["serving-outage", "serving-latency"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "situations": 4, "scenarios": ["unknown-confirm-committed", "unknown-confirm-lost", "unknown-reserve-committed", "unknown-reserve-lost", "unknown-page-committed", "unknown-page-lost"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 4, "scenarios": ["takeover-outage"]},
-            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 2, "scenarios": ["restart-latency", "takeover-latency", "takeover-cas-unknown-committed", "isolated-old-owner", "old-host-returns"]},
+            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 2, "scenarios": ["restart-latency", "takeover-latency", "takeover-cas-unknown-committed", "isolated-old-owner"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 5, "scenarios": ["restart-outage", "restart-unknown-committed"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 1, "scenarios": ["restart-record-read-fails", "successor-stopped-before-preempt", "successor-stopped-after-preempt", "deposed-stale-view"]},
-            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"], "situations": 1, "scenarios": ["third-host-recovery"]},
+            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "census cap"], "situations": 1, "scenarios": ["third-host-recovery"]},
             {"verdicts": ["one owner per tenure", "retained set", "host share"], "situations": 6, "scenarios": ["serving-unknown"]},
             {"verdicts": ["one owner per tenure", "retained set", "settle or blocker", "host share"], "situations": 4, "scenarios": ["handoff-ended"]},
-            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 3, "scenarios": ["restart-unknown-lost", "takeover-cas-unknown-lost"]}
+            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 3, "scenarios": ["restart-unknown-lost", "takeover-cas-unknown-lost", "old-host-returns"]}
           ],
           "hostile": {
-            "foreign": {"profile": "hostile:foreign-registrant", "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
-            "page-regressed": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 4},
-            "record-regressed": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 5},
-            "restart-lost-write": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 2},
-            "restart-stale-current-read": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 1}
+            "foreign": {"profile": "hostile:foreign-registrant", "verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"], "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
+            "page-regressed": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "credit": "unrun [a hostile profile earns no credit]", "situations": 4},
+            "record-regressed": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "credit": "unrun [a hostile profile earns no credit]", "situations": 5},
+            "restart-lost-write": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "credit": "unrun [a hostile profile earns no credit]", "situations": 2},
+            "restart-stale-current-read": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "credit": "unrun [a hostile profile earns no credit]", "situations": 1}
           },
           "witnesses": [
             "^fleet: scenarios: 1856 legal runs passed and 80 hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report$",
@@ -3561,6 +3629,35 @@
           ],
           "witnesses": [
             "^handoff: 16 seeds of 8 planned exits; transfers [1-9][0-9]*; restarts [1-9][0-9]*; fills [1-9][0-9]*; removals [1-9][0-9]*; checks 1728$"
+          ]
+        },
+        {
+          "id": "collision-roots",
+          "kind": "campaign",
+          "tests": [
+            "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16"
+          ],
+          "member": "^boundary: collision: (root [0-9]+): the read of the stranger key ended Missing with no byte; false positives 0 to 1$",
+          "members": [
+            "root 1",
+            "root 2",
+            "root 3",
+            "root 4",
+            "root 5",
+            "root 6",
+            "root 7",
+            "root 8",
+            "root 9",
+            "root 10",
+            "root 11",
+            "root 12",
+            "root 13",
+            "root 14",
+            "root 15",
+            "root 16"
+          ],
+          "witnesses": [
+            "^boundary: collision: 16 roots; root 1 with the keys apart ended Missing with no false positive$"
           ]
         },
         {

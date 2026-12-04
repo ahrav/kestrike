@@ -12,6 +12,21 @@
 //! reads without a check of its own and finds absent or of another kind is a rejection where it is
 //! read.
 //!
+//! [`entry`] reads the profiles file and the operator contract as UTF-8 alone, the profiles file
+//! with an optional byte-order mark. [`entry`] rejects UTF-16 and UTF-32 input. Each of the two
+//! reads takes 991 nested arrays and objects and ends the run at the 992nd. A custody marker is
+//! read under the JSON reader's own limit of 1,000, and a marker nested deeper reads as unreadable
+//! and holds the host.
+//! A failed write of standard error changes the exit for a refused command line, to 120, and for
+//! the close-out's lines `receipt: ` and `receipt unwritten: `, to the rejected input's 2. The
+//! controller preserves the run's exit status even if stderr rejects the uncaught-error line, the
+//! stdout-failure line, or `quarantine marker unwritten: `. The
+//! child of an `--aws` call and the child [`Aws::starts`] starts inherit each descriptor above 2
+//! that the controller's process holds open across exec.
+//!
+//! Once [`entry`] holds the host's reservation, it scans the custody directory by its path and
+//! rejects one whose status cannot be read, that is not a directory, or whose listing fails.
+//!
 //! [`check_operator`] admits the contract as an [`Operator`] and [`check_manifest`] the profiles file
 //! as a [`Manifest`]; the checks and bounds after them take those. A bound is a sum of seconds and
 //! starts no timer. [`Error::Overflow`] stands for a whole number of seconds that converts to a float
@@ -52,7 +67,9 @@
 //! The call and what a phase reads from it: [`Aws::call`] starts the `--aws` command as a child
 //! process, sends it SIGKILL at the call's limit and returns once it is reaped; [`paged`],
 //! [`acknowledged`], [`readable`], [`observed`] and [`listed`] check a reply's shape;
-//! [`mapped_volume`] reads the target volume from the mappings file the caller names;
+//! [`mapped_volume`] returns the first `nvme.volume` value from the caller's mappings file when the
+//! file records exactly one `nvme.kind` and one `nvme.pci` whose values form the pair `ebs` on
+//! `1d0f:8061` or `hdd` on `1d0f:8061`;
 //! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
 //! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.
@@ -85,9 +102,11 @@ mod aws;
 mod bounds;
 mod cleanup;
 mod close_out;
+mod command;
 mod constants;
 mod deadline;
 mod deletion;
+mod entry;
 mod episode;
 mod error;
 mod failure;
@@ -106,6 +125,7 @@ mod seam;
 mod seconds;
 mod section;
 mod stop;
+mod system;
 mod targets;
 mod template;
 mod watch;
@@ -117,6 +137,7 @@ pub use bounds::{
     check_grace, check_profiles, cleanup_bound, episode_bound, phase_bound, run_bound,
 };
 pub use close_out::episode;
+pub use command::{Command, HELP, TOOL, Word, read};
 pub use constants::{
     ATTACHMENT_MODES, CLEANUP_CALLS, CLEANUP_PATH_WINDOWS, CLEANUP_WINDOWS, CLOSE_OUT_SECONDS,
     DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, NAME_MAX, OBSERVER_OPERATIONS, OPERATOR_KEYS,
@@ -124,6 +145,7 @@ pub use constants::{
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
 pub use deletion::Experiments;
+pub use entry::{entry, run};
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
@@ -141,6 +163,7 @@ pub use replies::{
 };
 pub use seam::{Case, Launch, Seam};
 pub use section::{NVME_IO_TIMEOUT, Opening, Owned, Section, Status, Verdict, kernel_timeout};
+pub use system::Real;
 pub use targets::{Target, Targets, check_targets, least_latency};
 pub use template::{Binding, Template};
 pub use whole::{make_directory, write_file};

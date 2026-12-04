@@ -19,6 +19,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,6 +72,21 @@ pub fn newlines(text: String) -> String {
     } else {
         text
     }
+}
+
+/// Rust source readers report `LONE_RETURN` when [`lone_return`] returns `Some`.
+pub const LONE_RETURN: &str = "a carriage return with no line feed behind it";
+
+/// `lone_return` counts lines from 1 by LF and returns the line of the first CR whose next byte is not
+/// LF, a CR at the end of `text` included. Callers pass the text with the file's own line endings. Rust
+/// line comments extend across a lone CR, so treating that CR as a newline can expose text that Rust
+/// treats as part of the comment.
+pub fn lone_return(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let (at, _) = text
+        .match_indices('\r')
+        .find(|&(at, _)| bytes.get(at + 1) != Some(&b'\n'))?;
+    Some(1 + bytes[..at].iter().filter(|&&byte| byte == b'\n').count())
 }
 
 /// `strip_str` trims leading and trailing whitespace, including U+001C through U+001F.
@@ -189,6 +205,23 @@ impl Text {
         self.0.extend_from_slice(&text.0);
     }
 
+    /// `push_range` appends the bytes `range` of `text`, which holds whole code points.
+    ///
+    /// # Panics
+    ///
+    /// `push_range` panics in every build if `range` starts or ends inside a code point of `text`,
+    /// reaches past its end, or starts behind its own end. Each code point starts with an ASCII byte
+    /// or a multibyte leading byte.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn push_range(&mut self, text: &Text, range: Range<usize>) {
+        let between = |at: usize| text.0.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
+        assert!(
+            between(range.start) && between(range.end),
+            "the range starts and ends between two code points"
+        );
+        self.0.extend_from_slice(&text.0[range]);
+    }
+
     /// `from_os` decodes as Python's `os.fsdecode` does under a UTF-8 locale with `surrogateescape`: each
     /// valid UTF-8 sequence becomes its scalar value and each other byte the surrogate U+DC00 plus the byte.
     pub fn from_os(bytes: &OsStr) -> Self {
@@ -224,6 +257,21 @@ impl Text {
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// `partition` returns the text before the first `separator` and the text after it, or the whole text and
+    /// an empty text when `separator` is absent.
+    ///
+    /// # Panics
+    ///
+    /// `partition` panics if `separator` is not ASCII. A byte of 0x80 or more stands inside the encoding of a
+    /// code point, and an ASCII byte is a whole code point.
+    pub fn partition(&self, separator: u8) -> (Self, Self) {
+        assert!(separator.is_ascii(), "the separator is one ASCII byte");
+        match self.0.iter().position(|&byte| byte == separator) {
+            Some(at) => (self.slice(0, at), self.slice(at + 1, self.0.len())),
+            None => (self.clone(), Self::new()),
+        }
     }
 
     /// `rpartition` returns the text before the last `separator` and the text after it, or an empty text and
@@ -306,22 +354,32 @@ impl Text {
     /// `splitlines` follows Python's `str.splitlines()`: `\r\n` counts as one terminator, and
     /// `is_line_break` identifies the single-code-point terminators. Each line excludes its terminator.
     pub fn splitlines(&self) -> Vec<Self> {
-        let mut lines = Vec::new();
+        self.line_ranges()
+            .map(|line| self.slice(line.start, line.end))
+            .collect()
+    }
+
+    /// `line_ranges` yields the byte range of each line that [`Text::splitlines`] returns, in order.
+    pub(crate) fn line_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut codes = self.spans();
         let mut start = 0;
         let mut after_cr = false;
-        for (at, end, code) in self.spans() {
-            if after_cr && code == 0xa {
-                start = end;
-            } else if is_line_break(code) {
-                lines.push(self.slice(start, at));
-                start = end;
+        std::iter::from_fn(move || {
+            for (at, end, code) in codes.by_ref() {
+                let joined = after_cr && code == 0xa;
+                after_cr = code == 0xd;
+                if joined {
+                    start = end;
+                } else if is_line_break(code) {
+                    let line = start..at;
+                    start = end;
+                    return Some(line);
+                }
             }
-            after_cr = code == 0xd;
-        }
-        if start < self.0.len() {
-            lines.push(self.slice(start, self.0.len()));
-        }
-        lines
+            let last = start..self.0.len();
+            start = self.0.len();
+            (!last.is_empty()).then_some(last)
+        })
     }
 
     /// `join` writes `items` in order with `separator` between each two.

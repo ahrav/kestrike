@@ -312,10 +312,21 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     opened_at(parent, name.as_c_str(), flags)
 }
 
-fn opened_at(parent: BorrowedFd<'_>, path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+/// `opened_at` refuses flags that ask for a creation, `O_CREAT` or the whole of `O_TMPFILE`, with
+/// `ErrorKind::InvalidInput`; otherwise it adds `O_CLOEXEC` and returns the opened descriptor or
+/// propagates any error.
+pub(crate) fn opened_at(
+    parent: BorrowedFd<'_>,
+    path: &CStr,
+    flags: libc::c_int,
+) -> io::Result<OwnedFd> {
+    if flags & libc::O_CREAT != 0 || flags & libc::O_TMPFILE == libc::O_TMPFILE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let flags = flags | libc::O_CLOEXEC;
     // SAFETY: `path` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
-    // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
+    // The guard above refuses `O_CREAT` and `O_TMPFILE`, so the flags open an existing entry and
+    // `openat` takes only `dirfd`, `path` and `flags`.
     let opened = unsafe { libc::openat(parent.as_raw_fd(), path.as_ptr(), flags) };
     if opened < 0 {
         return Err(io::Error::last_os_error());

@@ -21,7 +21,7 @@ pub const JUDGE_WAIT: Duration = Duration::from_secs(600);
 pub enum Stopped {
     /// The signal recorded in the caller's `Interrupt`.
     Interrupted(Interrupted),
-    /// Why the scratch tree cannot be made, naming its parent, or removed, naming the tree.
+    /// A sentence that names the scratch parent or the scratch tree and says why the replay stopped there.
     Scratch(String),
 }
 
@@ -127,7 +127,7 @@ pub(super) fn unopened(scratch: &Path, unheld: &Unheld, interrupt: &Interrupt) -
     let sentence = match unheld {
         Unheld::Unopened(error) => {
             if fs::symlink_metadata(scratch).is_ok_and(|status| own(&status)) {
-                let _ = removed(scratch);
+                let _ = fs::remove_dir(scratch);
             }
             format!(
                 "the scratch tree {} cannot be read: {error}",

@@ -1,0 +1,462 @@
+//! The SPDK rig of the cell commands: each driver start and stop step returns its refusal as a value.
+
+use std::collections::VecDeque;
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::super::super::disk::SpdkDisk;
+use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
+use super::cap::Capped;
+use super::measure::{Untenured, marked};
+use super::owner::{BUFFER_BYTES, CellRig, Cpus, Cut, Refused, Shape, drawn_behind_zero, variant};
+use super::phases::{Bench, Runner, Stretch};
+use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::{
+    BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
+    ServingAuthority, Storage, Volume,
+};
+
+const DEPTH: u16 = 8;
+const HUGEPAGES: &str = "/dev/hugepages";
+const TEARDOWN: Duration = Duration::from_secs(30);
+
+fn limits() -> Result<ReservationLimits, Refused> {
+    ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
+}
+
+pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Value, Refused> {
+    Ok(serde_json::json!({
+        "table_depth": DEPTH,
+        "queue_depth_requested": CONFIG.queue_depth,
+        "read_ops": storage.read_ops,
+        "read_commands": storage.read_commands,
+        "read_ahead": storage.read_ahead,
+        "metadata_commands": storage.metadata_commands,
+        "reservation_commands": limits()?.commands(),
+        "buffer_bytes": BUFFER_BYTES,
+    }))
+}
+
+fn noted(step: &str, detail: &dyn std::fmt::Debug) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
+}
+
+pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {
+    for report in started.drain(..) {
+        noted("startup", &report);
+    }
+}
+
+pub(crate) fn no_iommu_allowed() -> bool {
+    allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU").ok().as_deref())
+}
+
+pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
+    let drawn = authorities(lock, 1).pop_front();
+    let drawn = drawn.unwrap_or_else(|| Err(Refused::new("store")))?;
+    Ok(drawn.session().get())
+}
+
+pub(crate) fn bound(
+    state: &Path,
+    binding: &Recorded,
+    boot: &str,
+    cpus: Option<Cpus>,
+) -> Result<(OwnerLock, Environment), Untenured> {
+    unmarked(
+        &Host::system(),
+        (state, boot),
+        binding,
+        marked,
+        started(cpus),
+    )
+}
+
+pub(crate) fn unmarked<E>(
+    host: &Host,
+    (state, boot): (&Path, &str),
+    binding: &Recorded,
+    read: impl FnOnce(&Path, &str) -> Result<(), String>,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> Result<(OwnerLock, E), Untenured> {
+    let refused = |refused: Refused| Untenured::refused(refused.code);
+    let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
+    read(state, boot).map_err(Untenured::marked)?;
+    let env = start(&nvme).map_err(refused)?;
+    Ok((lock, env))
+}
+
+pub(crate) fn started(
+    cpus: Option<Cpus>,
+) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+    move |nvme| {
+        let core = cpus.ok_or_else(|| Refused::new("recovery-cpus"))?.owner();
+        let allowed = [address(nvme.bdf())];
+        Environment::initialize(&EnvConfig {
+            core,
+            hugepage_dir: Path::new(HUGEPAGES),
+            allowed: &allowed,
+        })
+        .map_err(|_| Refused::new("environment"))
+    }
+}
+
+pub(crate) fn arena(
+    shape: &Shape,
+    platform: TestPlatform,
+) -> Result<BufferArena<TestPlatform>, Refused> {
+    (shape.try_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
+}
+
+pub(crate) fn allows_no_iommu(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// `attachable` holds the owner lock through host identification and volume admission, then transfers the lock to the caller on success.
+pub(crate) fn attachable(
+    host: &Host,
+    state: &Path,
+    binding: &Recorded,
+) -> Result<(OwnerLock, Recorded), Refused> {
+    let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
+    let (instance, boot) = host
+        .instance_and_boot()
+        .ok_or_else(|| Refused::new("host"))?;
+    let nvme = admitted_volume(&lock, (&instance, &boot), binding.serial(), Some(binding))?;
+    Ok((lock, nvme))
+}
+
+pub(crate) fn unbound(env: Environment) -> Result<(), String> {
+    let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable))
+        .map_err(|error| format!("watchdog {:?}", error.kind()))?;
+    env.finish(&watchdog)
+        .map(drop)
+        .inspect_err(|error| noted("environment", error))
+        .map_err(|_| "the environment stayed unfinished".to_owned())
+}
+
+/// Draws `count` fixture authorities in session order; a draw the store refuses unwinds inside `tenure_authority` and reads `Refused` with the code `store`.
+pub(crate) fn authorities(
+    lock: &mut OwnerLock,
+    count: usize,
+) -> VecDeque<Result<ServingAuthority, Refused>> {
+    (0..count)
+        .map(|_| {
+            catch_unwind(AssertUnwindSafe(|| {
+                crate::soak::tenure_authority(&mut lock.0)
+            }))
+            .map_err(|_| Refused::new("store"))
+        })
+        .collect()
+}
+
+/// The sessions of a run's opens, drawn from the soak store of `state` under the owner lock. A draw borrows the lock exclusively, so no driver holds a borrow of the lock while the draw runs.
+pub(crate) struct Sessions<'b> {
+    lock: &'b mut OwnerLock,
+    state: &'b Path,
+    pub(crate) drawn: VecDeque<Result<ServingAuthority, Refused>>,
+}
+
+impl<'b> Sessions<'b> {
+    pub(crate) fn new(lock: &'b mut OwnerLock, state: &'b Path) -> Self {
+        Self {
+            lock,
+            state,
+            drawn: VecDeque::new(),
+        }
+    }
+
+    /// Drops every session of an earlier draw, then draws two for each of `opens` opens: the one an open attaches under and the one its cold fallback takes behind a refused warm load. The caller draws directly behind a zeroing that ran to its end; a refused draw is recovered as [`drawn_behind_zero`] states.
+    pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        self.drawn.clear();
+        let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
+        let lock = &mut *self.lock;
+        self.drawn = drawn_behind_zero(self.state, || authorities(lock, count))?;
+        Ok(())
+    }
+}
+
+/// The bench of a measured run over the bound volume. Each stretch runs over a fresh [`Spdk`] whose drivers borrow the owner lock shared, and a draw borrows the lock exclusively between two stretches. `unstopped` is set once a stretch left a registration or an unproven driver stop behind; the bench then refuses every further stretch and draw.
+pub(crate) struct Bound<'a, 'b> {
+    pub(crate) sessions: Sessions<'b>,
+    pub(crate) env: &'a Environment,
+    pub(crate) arena: &'a BufferArena<TestPlatform>,
+    pub(crate) serial: String,
+    pub(crate) bytes: u64,
+    pub(crate) unstopped: bool,
+    pub(crate) io: Option<serde_json::Value>,
+    pub(crate) started: Vec<crate::native::DmaReport>,
+}
+
+impl Bound<'_, '_> {
+    fn stopped(&self) -> Result<(), Cut> {
+        match self.unstopped {
+            true => Err(Cut::unproven("a driver's stop is unproven")),
+            false => Ok(()),
+        }
+    }
+}
+
+impl<'a> Bench<'a> for Bound<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.stopped()?;
+        let mut rig = Spdk {
+            lock: &*self.sessions.lock,
+            host: Host::system(),
+            env: self.env,
+            arena: self.arena,
+            registration: None,
+            authorities: std::mem::take(&mut self.sessions.drawn),
+            serial: self.serial.clone(),
+            bytes: self.bytes,
+            unstopped: false,
+            io: None,
+            started: std::mem::take(&mut self.started),
+        };
+        let ended = run.stretch(&mut rig, stretch);
+        let Spdk {
+            registration,
+            authorities,
+            unstopped,
+            io,
+            started,
+            ..
+        } = rig;
+        self.unstopped = unstopped || registration.is_some();
+        self.io = io.or(self.io.take());
+        (self.sessions.drawn, self.started) = (authorities, started);
+        ended
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        self.stopped()?;
+        self.sessions.draw(opens)
+    }
+}
+
+/// Ends the environment, then releases the arena.
+pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
+    unbound(env)?;
+    match arena.release() {
+        Ok(crate::storage::Released::Complete) => Ok(()),
+        Ok(partial) => {
+            noted("arena", &partial);
+            Err("the arena stayed held".to_owned())
+        }
+        Err(blocked) => {
+            noted("arena", &blocked);
+            Err("the arena stayed held".to_owned())
+        }
+    }
+}
+
+/// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
+pub(crate) struct Spdk<'a, 'l> {
+    pub(crate) lock: &'l OwnerLock,
+    pub(crate) host: Host,
+    pub(crate) env: &'a Environment,
+    pub(crate) arena: &'a BufferArena<TestPlatform>,
+    pub(crate) registration: Option<ArenaRegistration<'a>>,
+    pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
+    pub(crate) serial: String,
+    pub(crate) bytes: u64,
+    pub(crate) unstopped: bool,
+    pub(crate) io: Option<serde_json::Value>,
+    pub(crate) started: Vec<crate::native::DmaReport>,
+}
+
+impl<'a, 'l> Spdk<'a, 'l> {
+    fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        let halted = self.halted(disk);
+        self.unstopped |= halted.is_err();
+        halted
+    }
+
+    fn halted(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        let start = Instant::now();
+        while disk.quiesce() != QuiesceStatus::Stopped {
+            if start.elapsed() >= PATIENCE {
+                return Err(Cut::new("driver-stop"));
+            }
+        }
+        let mut registration =
+            (self.registration.take()).ok_or_else(|| Cut::new("registration"))?;
+        let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
+        registration
+            .device_stopped(stopped)
+            .inspect_err(|error| noted("device-stopped", error))
+            .map_err(|_| Cut::new("device-stopped"))?;
+        let watchdog =
+            Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).map_err(|_| Cut::new("watchdog"))?;
+        let undone = registration
+            .unregister(&watchdog)
+            .inspect_err(|retained| noted("unregister", &retained.error))
+            .map_err(|_| Cut::new("unregister"))?;
+        disk.detach(&undone)
+            .then_some(())
+            .ok_or_else(|| Cut::new("detach"))
+    }
+
+    fn start(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        let policy = DmaPolicy {
+            allow_no_iommu: no_iommu_allowed(),
+        };
+        let limits = limits()?;
+        let pair = crate::failover::evidence::Pair {
+            exhid: crate::failover::identity::Exhid::new([1; 16])
+                .map_err(|_| Refused::new("pair"))?,
+            key: crate::failover::identity::Key::decode((1 << 32) | 1)
+                .map_err(|_| Refused::new("pair"))?,
+        };
+        let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
+            .inspect_err(|error| noted("register", error))
+            .map_err(|_| Refused::new("registration"))?;
+        let attached = attach(
+            &self.host,
+            self.lock,
+            &mut registration,
+            CONFIG,
+            pair,
+            limits,
+        );
+        let mut disk = match attached {
+            Ok(disk) => disk,
+            Err(error) => {
+                noted("attach", &error);
+                let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
+                    .and_then(|watchdog| registration.unregister(&watchdog).ok());
+                self.unstopped |= undone.is_none();
+                return Err(Refused::new(variant(&error)));
+            }
+        };
+        let mapped = (registration.map())
+            .inspect_err(|error| noted("map", error))
+            .map_err(|_| "registration");
+        let ready = mapped
+            .and_then(|()| {
+                (registration.verify())
+                    .inspect_err(|error| noted("verify", error))
+                    .map_err(|_| "registration")
+            })
+            .and_then(|report| {
+                self.started.push(report);
+                disk.enable_reservations(&registration)
+                    .inspect_err(|error| noted("reservations", error))
+                    .map_err(|_| "reservations")
+            })
+            .and_then(|()| {
+                let canary = (self.arena.acquire(PoolKind::ReadResponse))
+                    .inspect_err(|error| noted("canary", error))
+                    .map_err(|_| "canary")?;
+                disk.canary(&registration, canary, Duration::from_secs(5))
+                    .map(drop)
+                    .inspect_err(|error| noted("canary", error))
+                    .map_err(|_| "canary")
+            });
+        self.registration = Some(registration);
+        let refusal = match ready {
+            Ok(()) => match Capped::new(disk, self.bytes) {
+                Ok(capped) => return Ok(capped),
+                Err((error, inner)) => {
+                    disk = inner;
+                    variant(&error)
+                }
+            },
+            Err(word) => word.to_owned(),
+        };
+        let _ = self.halt(disk);
+        Err(Refused::new(refusal))
+    }
+}
+
+impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
+    type Disk = Capped<SpdkDisk<'l>>;
+
+    const PATIENCE: Patience = Patience::Wall(PATIENCE);
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.try_attach(storage, authority).expect("attach")
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        let _ = volume.poll_storage(0, out);
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
+        self.close(volume);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        super::owner::shut(self, volume).expect("the driver stops");
+    }
+}
+
+impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.arena
+    }
+
+    fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    fn cap(&self) -> u64 {
+        self.bytes
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let disk = self.start()?;
+        self.io = io_shape(storage).ok();
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        let mut budget = EngineBudget::new(1 << 28);
+        match Volume::attach(
+            storage,
+            self.arena,
+            disk,
+            clock,
+            authority,
+            DEPTH,
+            TICK,
+            &mut budget,
+        ) {
+            Ok(volume) => Ok(volume),
+            Err((error, disk)) => {
+                let _ = self.stop_driver(disk);
+                Err(Refused::new(variant(&error)))
+            }
+        }
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.start()
+    }
+
+    fn service(&mut self) {}
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.halt(disk.into_inner())
+    }
+}

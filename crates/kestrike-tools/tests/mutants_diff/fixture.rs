@@ -83,8 +83,7 @@ fn prepare_host() -> PathBuf {
         if !fraction.is_ok_and(|status| status.success()) {
             return Err("the stand-ins need a `sleep` that takes a fractional second".to_owned());
         }
-        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
+        let scratch = crate::scratch_support::scratch_root();
         let shared = shared_directories(scratch).map_err(|error| error.to_string())?;
         if !shared.is_empty() {
             return Err(format!(
@@ -545,6 +544,7 @@ struct Launch {
     ignore_hangup: bool,
     blocked: bool,
     file_limit: Option<u64>,
+    file_size_ignored: Option<bool>,
 }
 
 /// `start_tool` starts the binary as `kestrike-tools <top> mutants-diff ARGS` in `cwd` with `env`.
@@ -553,6 +553,7 @@ fn start_tool(args: &[OsString], cwd: &Path, env: &Env, launch: Launch, state: &
         ignore_hangup,
         blocked,
         file_limit,
+        file_size_ignored,
     } = launch;
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(BINARY);
@@ -579,6 +580,14 @@ fn start_tool(args: &[OsString], cwd: &Path, env: &Env, launch: Launch, state: &
             }
             if ignore_hangup {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            }
+            if let Some(ignored) = file_size_ignored {
+                let disposition = if ignored {
+                    libc::SIG_IGN
+                } else {
+                    libc::SIG_DFL
+                };
+                libc::signal(libc::SIGXFSZ, disposition);
             }
             let how = if blocked {
                 libc::SIG_BLOCK
@@ -616,6 +625,7 @@ pub struct Start<'a> {
     ignore_hangup: bool,
     blocked: bool,
     file_limit: Option<u64>,
+    file_size_ignored: Option<bool>,
 }
 
 impl Start<'_> {
@@ -673,6 +683,11 @@ impl Start<'_> {
         self
     }
 
+    pub fn file_size_ignored(mut self, ignored: bool) -> Self {
+        self.file_size_ignored = Some(ignored);
+        self
+    }
+
     fn argv(&self) -> Vec<OsString> {
         if self.raw {
             return self.args.clone();
@@ -709,6 +724,7 @@ impl Start<'_> {
             ignore_hangup: self.ignore_hangup,
             blocked: self.blocked,
             file_limit: self.file_limit,
+            file_size_ignored: self.file_size_ignored,
         };
         start_tool(&self.argv(), &cwd, &env, launch, &fixture.state)
     }
@@ -813,10 +829,9 @@ impl Fixture {
     /// whose head adds `two`, an untracked `Cargo.lock`, and the `cargo` stand-in.
     pub fn new(name: &str) -> Self {
         let real_git = prepare_host();
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mutants-diff");
-        fs::create_dir_all(&parent).expect("the scratch parent is made");
-        let prefix = format!("{name}-");
-        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, &parent)
+        let prefix = format!("mutants-diff-{name}-");
+        let root = crate::scratch_support::scratch_root();
+        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, root)
             .expect("the state directory is made");
         let cargo = state.join("cargo");
         executable(&cargo, CARGO);
@@ -832,12 +847,15 @@ impl Fixture {
             })
             .collect();
         let gitconfig = state.join("gitconfig");
+        let xdg = state.join("xdg");
         env = with(
             &env,
             &[
                 ("FAKE_STATE", state.as_os_str()),
                 ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
                 ("GIT_CONFIG_GLOBAL", gitconfig.as_os_str()),
+                ("GIT_ATTR_NOSYSTEM", OsStr::new("1")),
+                ("XDG_CONFIG_HOME", xdg.as_os_str()),
                 ("GIT_AUTHOR_NAME", OsStr::new("t")),
                 ("GIT_AUTHOR_EMAIL", OsStr::new("t@t")),
                 ("GIT_COMMITTER_NAME", OsStr::new("t")),
@@ -931,6 +949,7 @@ impl Fixture {
             ignore_hangup: false,
             blocked: false,
             file_limit: None,
+            file_size_ignored: None,
         }
     }
 
@@ -958,6 +977,10 @@ impl Fixture {
             &self.env,
             &[("PATH", &joined), ("FAKE_GIT_MODE", OsStr::new(mode))],
         )
+    }
+
+    pub fn real_git(&self) -> &Path {
+        &self.real_git
     }
 
     pub fn snapshot(&self) -> Snapshot {

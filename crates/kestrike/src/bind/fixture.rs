@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -125,6 +125,17 @@ pub(crate) fn output_quiet(command: &mut Command) -> io::Result<Output> {
     child?.wait_with_output()
 }
 
+/// Runs `command` to its end with the standard streams it names, this
+/// process's own where it names none, and returns its exit status. The child
+/// starts through [`spawn_quiet`], as [`output_quiet`]'s does. The guard
+/// ends once the child has executed, so a long run holds off no fixture.
+pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
+    let quiet = spawn_quiet();
+    let child = command.spawn();
+    drop(quiet);
+    child?.wait()
+}
+
 /// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
 /// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
@@ -170,7 +181,7 @@ impl Fixture {
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
     pub(super) fn under(base: &Path, sector: u32) -> Self {
-        let root = crate::scratch::own_dir(base, "bind-fixture", 0o777);
+        let root = crate::scratch::own_dir(base, "bind-fixture", 0o700);
         let host = host_at(&root);
         let fixture = Self {
             root,
@@ -204,6 +215,7 @@ impl Fixture {
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
         fixture.file("proc/swaps", "Filename Type Size Used Priority\n");
         fixture.file("proc/uptime", "100.00 400.00\n");
+        fixture.file("proc/stat", "processes 1\n");
         fixture.file("proc/self/status", &format!("Name:\ttest\n{TRACER}"));
         fixture.file("sys/kernel/uevent_seqnum", "7065\n");
         // procfs links `thread-self` to the calling thread's directory; a

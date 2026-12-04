@@ -16,7 +16,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -38,7 +37,8 @@ use crate::restart::{
 };
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-/// The variable that names the stand-in's state directory and puts this test in its role.
+/// The stand-in reads the environment variable named by `ROLE` to locate the state directory where it
+/// claims its start token.
 const ROLE: &str = "HOST_STOP_AWS_ROLE";
 /// The variable that names this test executable to the stand-in, which starts it by that path.
 const EXE: &str = "HOST_STOP_AWS_EXE";
@@ -174,10 +174,7 @@ impl Started {
             shell_token(ROLE),
             case_id(module_path!(), "stand_in_aws")
         );
-        let path = self.bin.join("aws");
-        fs::write(&path, text).expect("the stand-in is written");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
-            .expect("the stand-in is made executable");
+        crate::restart::executable(&self.bin.join("aws"), &text);
     }
 
     /// Plants the alarm `name` in state `ALARM`.

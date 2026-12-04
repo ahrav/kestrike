@@ -288,7 +288,7 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
         assert!(
             error
                 .to_string()
-                .starts_with(&format!("git merge-base origin/main {head}: ")),
+                .starts_with(&format!("git merge-base refs/remotes/origin/main {head}: ")),
             "{error}"
         );
         return;
@@ -519,6 +519,11 @@ fn a_null_local_id_of_either_width_is_a_deletion() {
             assert_eq!(traced(), started, "{null}: a deletion starts a Git read");
             assert_eq!((checks(&plan), scans(&plan)), (vec![], vec![]), "{null}");
             assert_eq!(plan.guard().expect("the guard reads"), Vec::<String>::new());
+            assert_eq!(
+                traced(),
+                started,
+                "{null}: a deletion's guard starts a Git read"
+            );
         }
         plan.line(&line(&head, &held), |_| panic!("a based line has no note"))
             .expect("a line of two commits reads");
@@ -563,9 +568,10 @@ fn a_null_remote_id_of_either_width_is_a_new_ref() {
     nulls(&test);
 }
 
-/// The probe for `origin/main` lists refs under that name and the merge base resolves the short name: a
-/// local branch named `origin/main` at the tip makes the tip its own base, and a clone that holds only a
-/// ref under `refs/remotes/origin/main/` ends with the merge base's error.
+/// The probe for `origin/main` lists refs under `refs/remotes/origin/main` and the merge base names that
+/// ref in full: a local branch named `origin/main` at the tip leaves the remote-tracking ref's merge base
+/// as the base, and a clone that holds only a ref under `refs/remotes/origin/main/` ends with the merge
+/// base's error.
 #[test]
 fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
     if let Some(row) = child() {
@@ -574,7 +580,10 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
             let plan = planned(&[line(&head, ZERO)]);
             assert_eq!(
                 (checks(&plan), scans(&plan)),
-                (vec![], vec![(head.clone(), head)])
+                (
+                    vec![(head.clone(), vec![Check::Reconcile])],
+                    vec![(row.get("BASE"), head)]
+                )
             );
         } else {
             let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
@@ -582,7 +591,9 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
                 .line(&line(&head, ZERO), |_| {})
                 .expect_err("the merge base fails");
             assert!(
-                error.to_string().starts_with("git merge-base origin/main "),
+                error
+                    .to_string()
+                    .starts_with("git merge-base refs/remotes/origin/main "),
                 "{error}"
             );
         }
@@ -592,10 +603,13 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
         module_path!(),
         "the_origin_main_probe_and_the_merge_base_read_the_name_differently",
     );
-    let (branch, _) = fixture("origin-main-branch");
+    let (branch, base) = fixture("origin-main-branch");
     let head = branch.commit(&[("crates/v.rs", "edited\n")]);
     branch.git(&["branch", "origin/main", &head]);
-    branch.in_child(&test, &[("CASE", "branch"), ("HEAD", &head)]);
+    branch.in_child(
+        &test,
+        &[("CASE", "branch"), ("HEAD", &head), ("BASE", &base)],
+    );
     let (nested, base) = fixture("origin-main-nested");
     let head = nested.commit(&[("crates/v.rs", "edited\n")]);
     nested.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -603,9 +617,6 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
     nested.in_child(&test, &[("CASE", "nested"), ("HEAD", &head)]);
 }
 
-/// The presence of a self-test or of the host stop controller's cases is read only where an input of it
-/// changed and none of its own files did: an unrelated edit at a tip that holds both asks Git for the
-/// replay and for neither.
 #[test]
 fn an_unrelated_edit_reads_no_self_test_presence() {
     if let Some(row) = child() {
@@ -641,18 +652,82 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
         .filter(|line| line.contains("cat-file") && line.contains(" -e "))
         .collect();
     assert!(
-        lookups
-            .iter()
-            .any(|line| line.contains("chaos/ledger.json")),
+        lookups.iter().any(|line| line.contains("^{commit}")),
         "{traced}"
     );
     assert!(
         !lookups
             .iter()
             .any(|line| line.contains("tests/host_stop_controller/mod.rs")
-                || line.contains("tests/gameday_judge.rs")),
+                || line.contains("tests/gameday_judge.rs")
+                || line.contains("src/tools/model_links/mod.rs")
+                || line.contains("tests/model_links/mod.rs")),
         "{traced}"
     );
+}
+
+#[test]
+fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts() {
+    if let Some(row) = child() {
+        let plan = planned(&[line(&row.get("HEAD"), &row.get("REMOTE"))]);
+        let planned: Vec<Check> = checks(&plan)
+            .into_iter()
+            .flat_map(|(_, checks)| checks)
+            .collect();
+        let both = row.get("BOTH") == "yes";
+        assert_eq!(
+            (
+                planned.contains(&Check::Contract),
+                planned.contains(&Check::Replay)
+            ),
+            (both, both),
+            "{planned:?}"
+        );
+        return;
+    }
+    for (name, edited, based, reads) in [
+        ("unrelated", "crates/plain.rs", true, 0),
+        ("chaos", "chaos/READINESS.md", true, 1),
+        ("unbased", "crates/plain.rs", false, 1),
+    ] {
+        let (repository, _) = fixture(&format!("ledger-reads-{name}"));
+        let base = repository.commit(&[("chaos/ledger.json", "{}\n")]);
+        let head = repository.commit(&[(edited, "edited\n")]);
+        if !based {
+            repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }
+        let trace = repository.top.join("../trace");
+        repository.in_child_with(
+            &repository.top,
+            &id(
+                module_path!(),
+                "a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts",
+            ),
+            &[
+                ("HEAD", &head),
+                ("REMOTE", if based { &base } else { ZERO }),
+                ("BOTH", if reads == 0 { "no" } else { "yes" }),
+            ],
+            &[("GIT_TRACE", trace.as_os_str())],
+        );
+        let traced = std::fs::read_to_string(&trace).expect("the trace reads");
+        let lookups: Vec<&str> = traced
+            .lines()
+            .filter(|line| line.contains("trace: built-in: git cat-file -e"))
+            .collect();
+        assert!(
+            !lookups.is_empty(),
+            "{name}: the trace records the plan's presence reads: {traced}"
+        );
+        assert_eq!(
+            lookups
+                .iter()
+                .filter(|line| line.contains("chaos/ledger.json"))
+                .count(),
+            reads,
+            "{name}: {lookups:#?}"
+        );
+    }
 }
 
 /// A ref line's local and remote fields are full object ids of 40 or 64 hexadecimal digits. A line with
@@ -871,11 +946,12 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 /// A probe that reports `Err` once any read of a plan returns ends the plan as [`Failure::Cancelled`]
 /// with its code and starts no later Git read, for the reads this fixture's plan makes: a line with no
 /// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
-/// file whose ignore spans are read in a batch, and the guard's batch read of a chaos record the pushed
-/// tip holds. In the plan with no failing call, each probe call finds one more Git command in the trace
-/// than the call before it, but for the call that follows the skipped-scan note, which finds the same
-/// count, and no Git command follows the last call. A Git read of this plan that the trace logs and no
-/// probe follows therefore fails the row, and the loop over the calls reaches each of those reads.
+/// file whose ignore spans are read in a batch, each line's batch read of the admission's script, and the
+/// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
+/// call finds one more Git command in the trace than the call before it, but for the call that follows the
+/// skipped-scan note, which finds the same count, and no Git command follows the last call. A Git read of
+/// this plan that the trace logs and no probe follows therefore fails the row, and the loop over the calls
+/// reaches each of those reads.
 #[test]
 fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read() {
     use std::sync::atomic::Ordering;
@@ -897,8 +973,8 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
                 .filter(|line| line.contains("trace: built-in: git cat-file --batch"))
                 .count();
         assert_eq!(
-            batches, 2,
-            "the ignore spans and the guard each read a batch"
+            batches, 4,
+            "the ignore spans, each line's admission script and the guard each read a batch"
         );
         assert_eq!(NOTES.load(Ordering::SeqCst), 1, "the unbased line is noted");
         assert_eq!(

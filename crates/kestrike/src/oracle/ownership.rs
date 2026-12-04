@@ -59,10 +59,15 @@
 //!   recorded after a fence that carried the cut and before that tenure's
 //!   first lookup is legal under `O-RESTART`, and the monitor fails a cold
 //!   recovery of that tenure through O3. Both O3 failures are harness results.
-//!   In the recorded histories, each volume loss precedes its fence, no cold
-//!   start follows a second fence after one loss, and no fence reads a shard
-//!   record that names no checkpoint, so only step lists reach a `Fenced` step
-//!   with no cut and no recorded loss.
+//!   In the recorded histories, each volume loss precedes its fence and no
+//!   cold start follows a second fence after one loss. Three recorded
+//!   histories reach a `Fenced` step with no cut and no recorded loss, each
+//!   through a fence that reads a shard record naming no checkpoint: the
+//!   single-shard takeover of a record whose checkpoint a writer outside the
+//!   hosts cleared, and the boot restarts of the fleet world's earlier-format
+//!   cell and of its damaged-root control when the seeded record names none.
+//!   In each, the attach refuses before its first device write and its
+//!   `Recovered` step names no cut, which passes O3.
 //! - A command accepted after the withdrawal inside the same owner poll counts
 //!   as accepted before the withdrawal. A takeover that refuses after its
 //!   preempt leaves its predecessor's floor unset. The harness reads successes
@@ -74,8 +79,19 @@
 //!   device has yet to execute completes with Reservation Conflict. On
 //!   recorded histories O1 fails only through that script, O2 only through a
 //!   step list, and O3 compares the harness's `Recovered` cut with its own
-//!   `Fenced.durable` cut. The O1 control skips the script to inject a
-//!   post-fence success that triggers O1, and the fleet world's
+//!   `Fenced.durable` cut. The `Recovered` cut of an attach that wrote no
+//!   device unit is the cut of the checkpoint the tenure's warm source
+//!   carried into the attach, the value its restart or takeover built from
+//!   its last read of the shard record; an attach that wrote names no cut.
+//!   `Fenced.durable` is the cut of the checkpoint the record names when the
+//!   harness emits the fence, and unset where the harness recorded a
+//!   whole-volume loss since the volume's previous fence. The harness gives a
+//!   checkpoint one cut, at its first naming. So with no such loss the two
+//!   cuts are equal while the record names one checkpoint at both reads,
+//!   whether or not the history has observed that checkpoint's capture at the
+//!   fence, and behind such a loss a `Recovered` step that names a cut fails
+//!   O3. The O1 control skips the script to
+//!   inject a post-fence success that triggers O1, and the fleet world's
 //!   `StaleDeviceEffect` plant on its isolated-old-owner cell drops the script
 //!   for a deposed tenure's FILL write, which fails O1. An O1 failure in these
 //!   histories is a harness result until its replay traces the failure to

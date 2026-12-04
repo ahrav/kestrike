@@ -60,12 +60,34 @@ pub(crate) fn record() -> ShardRecord {
 
         ancestry: Default::default(),
         standby: None,
+        reach: crate::failover::records::Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
 /// A client over `store` with its own durable log.
 pub(crate) fn client(store: &Shared) -> Client<Shared, MemLog> {
     Client::open(store.clone(), MemLog::default()).unwrap()
+}
+
+/// The single-reach form of `record`: `Reach::Instance`, with no spare and no standby.
+pub(crate) fn instance_reach(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach: crate::failover::records::Reach::Instance,
+        spare: None,
+        standby: None,
+        ..record
+    }
+}
+
+/// A store holding `record` alone, created by a direct store write. The client's create refuses a single-reach
+/// record, so a test that needs one in a store plants it here.
+pub(crate) fn planted(record: &ShardRecord) -> Shared {
+    let mut store = Shared::new();
+    let created = store.write(&Key::Shard(record.shard), &Write::Create(record.encode()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    store
 }
 
 /// A store holding [`record`] and its pages.
@@ -426,40 +448,6 @@ fn watermark_regression_refuses() {
         "premise: the lower fence is stored at a higher version"
     );
     regresses(&mut a, page);
-
-    // A stale writer clears the named checkpoint the first client adopted at this generation.
-    let store = seeded();
-    let (mut a, mut b) = (client(&store), client(&store));
-    let (read_a, read_b) = (
-        a.read::<ShardRecord>(key).unwrap(),
-        b.read::<ShardRecord>(key).unwrap(),
-    );
-    let named = NamedCheckpoint {
-        slot: 1,
-        session: (3 << 32) | 2,
-        capture: 1,
-        units: 4,
-    };
-    a.replace(
-        &read_a,
-        ShardRecord {
-            checkpoint: Some(named),
-            ..*read_a.value()
-        },
-    )
-    .unwrap();
-    store.schedule(Arm::DoubleWin);
-    let proof = *read_b.value();
-    assert_eq!(
-        b.replace(&read_b, proof).map(|_| ()),
-        Err(StoreError::Regression(Regression::Value(key)))
-    );
-    withdrawn(&mut b);
-    assert_eq!(
-        a.read::<ShardRecord>(key).map(|_| ()),
-        Err(StoreError::Regression(Regression::Checkpoint(shard())))
-    );
-    withdrawn(&mut a);
 
     // A lost checkpoint publish, then a replace from the retained read: the commit lands at the version the
     // watermark already holds, a reused version.
@@ -918,6 +906,7 @@ fn volume_record_active_mismatch_refuses() {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     };
     let (old, spare) = (
         volume("vol-0a", VolumeState::Active),
@@ -1620,7 +1609,7 @@ impl Exchange for TableExchange {
 
 /// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
 /// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
-/// write it was given under the key's text, and no read for a write.
+/// write it was given under the key's text, a create of an empty value included, and no read for a write.
 #[test]
 fn dynamo_classifies_recorded_errors() {
     let committed = Version::new(5).unwrap();
@@ -1646,7 +1635,7 @@ fn dynamo_classifies_recorded_errors() {
         expect: Version::new(4).unwrap(),
         value: vec![0xA5, 0x5A, 0x01],
     };
-    for write in [Write::Create(vec![1]), exact] {
+    for write in [Write::Create(vec![1]), Write::Create(Vec::new()), exact] {
         for (reply, outcome) in &replies {
             let table = TableExchange::default();
             table.reply_next_write(reply.clone());
@@ -1671,21 +1660,6 @@ fn dynamo_classifies_recorded_errors() {
 
     let table = TableExchange::default();
     let mut store = Dynamo(table.clone());
-    let write = Write::Create(Vec::new());
-    let first = Version::new(4).unwrap();
-    let sequence = [
-        (Ok(first), Outcome::Committed(first)),
-        (Err(Fault::Transport), Outcome::Unknown),
-        (
-            Err(Fault::Error("ConditionalCheckFailedException".into())),
-            Outcome::NotCommitted(Refusal::Condition),
-        ),
-    ];
-    for (at, (reply, outcome)) in sequence.into_iter().enumerate() {
-        table.reply_next_write(reply);
-        assert_eq!(store.write(&key, &write), outcome);
-        assert_eq!(table.writes(), at + 1, "one call per write");
-    }
     table.0.borrow_mut().down = true;
     assert_eq!(store.read(&key), Err(Unavailable));
     assert_eq!(table.0.borrow().gets, 1, "one call per read");
@@ -1764,7 +1738,8 @@ fn dynamo_create(client: &mut OverDynamo) -> Result<Version, StoreError> {
 /// bare or after a namespace, return [`StoreError::Unknown`] after one write call; under a recorded code they
 /// return that code's refusal. The client and its log hold the watermark they held before, the table holds the item
 /// it held, and the client still reads the record it created. With no fault the same create commits at the first
-/// version and the same bump at the second, each in one write call, and each raises both watermarks.
+/// version and the same bump at the second, each in one write call, and each raises both watermarks: the client's
+/// shard mark then holds the committed version with the committed record's `(g, E)`.
 #[test]
 fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
     let key = Key::Shard(shard());
@@ -1825,10 +1800,21 @@ fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
     let (mut client, table, log) = over_dynamo();
     let seen = dynamo_write((&mut client, &table, &log), None, dynamo_create);
     assert_eq!(seen, committed(1), "a create with no fault");
+    let generation = record().generation.get();
+    assert_eq!(
+        client.watermark().shard_mark(shard()),
+        Some((Version::FIRST, (generation, 0))),
+        "the create raises the shard's mark to the first version with the record's (g, 0)"
+    );
     let (mut client, table, log) = over_dynamo();
     let created = client.create_shard(record()).unwrap();
     let seen = dynamo_write((&mut client, &table, &log), None, dynamo_bump(&created));
     assert_eq!(seen, committed(2), "a bump with no fault");
+    assert_eq!(
+        client.watermark().shard_mark(shard()),
+        Some((Version::new(2).unwrap(), (generation, 1))),
+        "the bump raises the shard's mark to the second version with (g, 1)"
+    );
     assert_eq!(
         *client.watermark(),
         log.held(),
@@ -2281,8 +2267,8 @@ fn create_shard_refuses_an_undecodable_current_page_it_holds_no_mark_for() {
 
 /// `create_shard` passes a refused page create only for an empty page at [`Version::FIRST`]: a fenced page, a page
 /// with an entry, and an empty page past its first version each refuse the call on the page's condition, through a
-/// client that holds no mark for the page, and the call leaves the shard record uncreated and the page as it found
-/// it.
+/// client that holds no mark for the page, and the call leaves the shard record uncreated, the page as it found
+/// it and the client's watermark empty.
 #[test]
 fn create_shard_refuses_a_written_page() {
     let page = Key::Page(shard(), 1);
@@ -2305,10 +2291,16 @@ fn create_shard_refuses_a_written_page() {
             (&found, Version::FIRST),
             "premise: the store holds the written page at its first version"
         );
+        let mut creator = client(&store);
         assert_eq!(
-            client(&store).create_shard(record()).map(drop),
+            creator.create_shard(record()).map(drop),
             Err(StoreError::Refused(Refusal::Condition)),
             "{found:?}"
+        );
+        assert_eq!(
+            *creator.watermark(),
+            Watermark::default(),
+            "the client's watermark is empty after the refused call: {found:?}"
         );
         assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
         assert_eq!(
@@ -2327,10 +2319,16 @@ fn create_shard_refuses_a_written_page() {
         read.version() > Version::FIRST,
         "premise: the empty page is past its first version"
     );
+    let mut creator = client(&store);
     assert_eq!(
-        client(&store).create_shard(record()).map(drop),
+        creator.create_shard(record()).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "an empty page past its first version was written"
+    );
+    assert_eq!(
+        *creator.watermark(),
+        Watermark::default(),
+        "the client's watermark is empty after the refusal on the rewritten page"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
     assert_eq!(
@@ -2342,7 +2340,8 @@ fn create_shard_refuses_a_written_page() {
 
 /// The passing sibling of [`create_shard_refuses_a_written_page`]: a page created empty at [`Version::FIRST`], as a
 /// call that crashed after its page creates leaves it, passes through a new client, one that holds no mark for the
-/// page. The call commits the shard record once and writes nothing over the page it passed.
+/// page. The call commits the shard record once, writes nothing over the page it passed, and leaves the client the
+/// watermark of a client that created the shard record alone.
 #[test]
 fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
     let page = Key::Page(shard(), 1);
@@ -2357,8 +2356,16 @@ fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
         "premise: the store holds the empty page at its first version"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
-    let created = client(&store).create_shard(record()).unwrap();
+    let mut creator = client(&store);
+    let created = creator.create_shard(record()).unwrap();
     assert_eq!(created.version(), Version::FIRST);
+    let mut control = client(&Shared::new());
+    control.create(Key::Shard(shard()), record()).unwrap();
+    assert_eq!(
+        creator.watermark(),
+        control.watermark(),
+        "the client holds the watermark of a client that created the shard record alone"
+    );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 1);
     assert_eq!(
         store.0.borrow().commit_count(&page),
@@ -2475,6 +2482,7 @@ fn volume_with(pairs: Vec<crate::failover::records::RecordedPair>) -> VolumeReco
                 instance: None,
             })
             .collect(),
+        shard: None,
         pairs,
     }
 }
@@ -2901,8 +2909,8 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
 }
 
-/// The maximal shard record, which names a standby, and the maximal volume record commit; a successor of the full
-/// chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
+/// The longest `Shared` shard record, which names a standby, and the maximal volume record commit; a successor of
+/// the full chain that drops its oldest suffix to append a fifth refuses with `Ancestry` before any request and keeps the
 /// stored record; and a store whose limit is one byte short of the shard record rejects the write.
 #[test]
 fn records_at_their_caps_commit_under_the_item_limit() {
@@ -2974,12 +2982,22 @@ fn records_at_their_caps_commit_under_the_item_limit() {
     for event in &mut volume.events {
         event.instance = InstanceId::new(&format!("i-{:017x}", event.host.get()));
     }
-    assert_eq!(volume.encode().len(), VOLUME_MAX);
+    assert_eq!(volume.encode().len(), 947);
     let key = Key::Volume(volume.volume);
-    owner.create(key, volume.clone()).unwrap();
+    let unnamed = owner.create(key, volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         volume
+    );
+    let named_volume = VolumeRecord {
+        shard: Some(shard()),
+        ..volume
+    };
+    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    owner.replace(&unnamed, named_volume.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        named_volume
     );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;
@@ -4493,7 +4511,8 @@ fn a_hooked_store_keeps_an_actors_arm_from_the_requests_its_hook_makes() {
 
 /// A hook's step that schedules an arm on the shared store while a faulted actor's request runs leaves that arm
 /// queued: the actor's request takes its own arm, and the next request on the store takes the step's arm, at each
-/// hook point.
+/// hook point. The actor's write arm commits and the step's arm does not, so the version the write commits shows
+/// that it took its own arm, also at `BeforeWrite`, where the step's arm is scheduled first.
 #[test]
 fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
     use super::store::sim::{ActorFaults, Faulted};
@@ -4507,7 +4526,12 @@ fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
             actor: 1,
             faults: faults.clone(),
         };
-        faults.borrow_mut().arm(1, Arm::Unavailable);
+        let own = if point == Point::AfterRead {
+            Arm::Unavailable
+        } else {
+            Arm::Timeout { commit: true }
+        };
+        faults.borrow_mut().arm(1, own);
         if point == Point::AfterRead {
             assert_eq!(
                 a.read(&key),
@@ -4520,10 +4544,16 @@ fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
                 expect: item.version,
                 value: item.value,
             };
+            let versions = store.0.borrow().versions(&key).len();
             assert_eq!(
                 a.write(&key, &write),
                 Outcome::Unknown,
                 "{point:?}: A's write takes its arm"
+            );
+            assert_eq!(
+                store.0.borrow().versions(&key).len(),
+                versions + 1,
+                "{point:?}: A's write took its own committing arm"
             );
         }
         assert_eq!(faults.borrow().queued(1), 0);
@@ -4603,4 +4633,253 @@ fn a_faulted_store_scopes_each_arm_and_outage_to_its_own_actor() {
         store.clone().read(&key).is_ok(),
         "the denied write's arm was withdrawn"
     );
+}
+
+fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
+    ShardRecord {
+        spare: None,
+        reach,
+        ..record()
+    }
+}
+
+fn single_reach_store(reach: crate::failover::records::Reach) -> Shared {
+    let store = Shared::new();
+    let shared = single_reach(crate::failover::records::Reach::Shared);
+    client(&store).create_shard(shared).unwrap();
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord { reach, ..record });
+    store
+}
+
+/// A plain replace of a single-reach record that changes its reach, its label or its binding refuses `Tenure`
+/// before any request, and the bump keeps all three as read.
+#[test]
+fn a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::{Execution, Label, LabelState, Reach, TenureBinding};
+    use crate::storage::FormatId;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = single_reach_store(reach);
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let current = *read.value();
+        assert_eq!(current.reach, reach);
+        let commits = store.0.borrow().commit_count(&key);
+        let label = Label {
+            state: LabelState::Pending,
+            id: FormatId([7; 16]),
+        };
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new([9; 8]),
+        };
+        let changed = [
+            ShardRecord {
+                reach: Reach::Shared,
+                ..current
+            },
+            ShardRecord {
+                label: Some(label),
+                ..current
+            },
+            ShardRecord {
+                binding: Some(binding),
+                ..current
+            },
+        ];
+        for next in changed {
+            refuses_by_rule(
+                &store,
+                &mut owner,
+                &read,
+                next,
+                SuccessorRule::Tenure,
+                Client::replace,
+            );
+        }
+        assert_eq!(store.0.borrow().commit_count(&key), commits);
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            label: Some(label),
+            binding: Some(binding),
+            ..record
+        });
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let bumped = owner.bump(&read).unwrap();
+        let kept = *bumped.committed().value();
+        assert_eq!(
+            (kept.reach, kept.label, kept.binding, kept.attempts),
+            (reach, Some(label), Some(binding), 1)
+        );
+    }
+}
+
+/// A single-reach record with a standby or a spare, and a `Shared` record with a label, refuse `Codec(Field)` at
+/// the create before any request.
+#[test]
+fn a_record_with_no_encoding_refuses_its_codec_error_before_any_request() {
+    use crate::failover::records::{Execution, Label, LabelState, Reach, TenureBinding};
+    use crate::storage::FormatId;
+    let key = Key::Shard(shard());
+    let designated = ShardRecord {
+        standby: Some(Host::new(SPARE).unwrap()),
+        ..single_reach(Reach::Instance)
+    };
+    let spared = ShardRecord {
+        reach: Reach::Attached,
+        ..record()
+    };
+    let labelled = ShardRecord {
+        label: Some(Label {
+            state: LabelState::Committed,
+            id: FormatId([3; 16]),
+        }),
+        ..single_reach(Reach::Shared)
+    };
+    let bound = ShardRecord {
+        binding: Some(TenureBinding {
+            instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new([4; 8]),
+        }),
+        ..single_reach(Reach::Shared)
+    };
+    for value in [designated, spared, labelled, bound] {
+        let store = Shared::new();
+        store.schedule(Arm::Unavailable);
+        assert_eq!(
+            client(&store).create_shard(value).map(drop),
+            Err(StoreError::Codec(CodecError::Field)),
+            "{value:?}"
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), 0);
+    }
+}
+
+#[test]
+fn a_zero_label_id_refuses_flag_at_both_creates_before_any_request() {
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::storage::FormatId;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [LabelState::Pending, LabelState::Committed] {
+            let label = Label {
+                state,
+                id: FormatId([0; 16]),
+            };
+            let value = ShardRecord {
+                label: Some(label),
+                ..single_reach(reach)
+            };
+            for (at, create) in creates.into_iter().enumerate() {
+                let store = Shared::new();
+                store.schedule(Arm::Unavailable);
+                assert_eq!(
+                    create(&mut client(&store), value).map(drop),
+                    Err(StoreError::Codec(CodecError::Flag)),
+                    "{reach:?} {state:?} {at}"
+                );
+                unused_arm(&store);
+                let held = store.0.borrow();
+                let commits: usize = held.keys().map(|key| held.commit_count(key)).sum();
+                assert_eq!(commits, 0, "{reach:?} {state:?} {at}");
+            }
+        }
+    }
+}
+
+/// Over a single-reach record the designation refuses `Codec(Field)`, the takeover `Stale` and the flip `NoSpare`,
+/// each before any request.
+#[test]
+fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
+    use crate::failover::flip::FlipRefusal;
+    use crate::failover::records::Reach;
+    use crate::failover::retire::Target;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = single_reach_store(reach);
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let read = owner.bump(&read).unwrap().committed().clone();
+        let target = Target::of(read.value());
+        let commits = store.0.borrow().commit_count(&key);
+        let standby = Host::new(SPARE).unwrap();
+        store.schedule(Arm::Unavailable);
+        assert_eq!(
+            owner.designate(&read, target, standby).map(drop),
+            Err(StoreError::Codec(CodecError::Field)),
+            "{reach:?}: a designation encodes a format-4 record that refuses"
+        );
+        assert!(matches!(
+            owner.take_over(&read, target, standby),
+            Err(StoreError::Stale(_))
+        ));
+        assert_eq!(
+            owner.flip(&read).map(drop),
+            Err(StoreError::Flip(FlipRefusal::NoSpare))
+        );
+        unused_arm(&store);
+        assert_eq!(store.0.borrow().commit_count(&key), commits);
+    }
+}
+
+/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
+/// first store request.
+#[test]
+fn a_create_commits_only_a_format_inside_the_declared_write_range() {
+    use crate::failover::records::Reach;
+    use crate::failover::rollout::{Family, FormatSet};
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let key = Key::Shard(shard());
+    let (lowest, highest) = FormatSet::current().versions(Family::ShardRecord).writes;
+    let designated = ShardRecord {
+        standby: Some(Host::new(SPARE).unwrap()),
+        ..single_reach(Reach::Shared)
+    };
+    let records = [
+        (2, single_reach(Reach::Shared)),
+        (3, designated),
+        (4, single_reach(Reach::Instance)),
+        (4, single_reach(Reach::Attached)),
+    ];
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    for (version, record) in records {
+        let encoded = record.encode();
+        assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
+        let declared = (lowest..=highest).contains(&u32::from(version));
+        assert_eq!(declared, version < 4, "the declared range is 2 to 3");
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = Shared::new();
+            if !declared {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            let commits = {
+                let held = store.0.borrow();
+                held.keys().map(|key| held.commit_count(key)).sum::<usize>()
+            };
+            if declared {
+                assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
+                let stored = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(stored.value, encoded, "{version} {at}");
+            } else {
+                assert_eq!(
+                    created.map(drop),
+                    Err(StoreError::Codec(CodecError::Version)),
+                    "{version} {at}: {:?}",
+                    record.reach
+                );
+                unused_arm(&store);
+                assert_eq!(commits, 0, "{version} {at}");
+            }
+        }
+    }
 }

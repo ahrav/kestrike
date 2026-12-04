@@ -19,11 +19,11 @@ use super::actuate::{After, Cell, Faults, Hook, reconciler_client, shard, stored
 use super::observe::{S, condition, error, in_use, volume};
 use super::world::{AttachFault, Provisioner};
 
-fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
+pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Warning)
 }
 
-fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
+pub(super) fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
     let key = Key::Replacement(shard(number));
     let item = cell.store().0.borrow().current(&key).cloned();
     item.map(|item| Receipt::decode(&item.value).unwrap())
@@ -182,13 +182,13 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
 fn a_crash_at_every_replacement_effect_with_a_second_loop_flips_once() {
     let prepared = || {
         let (cell, lost) = lost_zone();
-        cell.faults.borrow_mut().effects = 0;
+        cell.faults.borrow_mut().sites.clear();
         (cell, lost)
     };
     let (mut baseline, lost) = prepared();
     baseline.run_until(60, |cell| flipped(cell, &lost));
     replaced_once(&baseline, &lost, false).unwrap();
-    let effects = baseline.faults.borrow().effects;
+    let effects = baseline.faults.borrow().effects();
     assert!(effects >= 8, "{effects} effects");
     let arms = [
         Arm::Pass,
@@ -239,6 +239,9 @@ fn a_crash_at_every_replacement_effect_with_a_second_loop_flips_once() {
             }
             if result.is_ok() && !(cell.breaks.is_empty() && cell.fixture.world.breaks.is_empty()) {
                 result = Err(format!("{:?} {:?}", cell.breaks, cell.fixture.world.breaks));
+            }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
             }
             if let Err(why) = result {
                 failures.push(format!(
@@ -345,7 +348,7 @@ fn own_spare_of(cell: &Cell) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision(spare, layout).unwrap();
+    reconciler.provision_for(shard(1), spare, layout).unwrap();
     let host = crate::failover::sim::host(3);
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
@@ -724,7 +727,7 @@ fn two_loops_replacing_one_shard_flip_it_once() {
         cell.tick();
     }
     replaced_once(&cell, &lost, false).unwrap();
-    assert!(cell.breaks.is_empty() && cell.fixture.world.breaks.is_empty());
+    cell.clean();
 }
 
 /// Every phase of the tick feeds the status's events, the enrollment and attach steps and the
@@ -1851,7 +1854,7 @@ fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
     let arm = move || {
         let mut faults = faults.borrow_mut();
         faults.survives = true;
-        faults.at = Some((faults.effects, Arm::Timeout { commit: false }));
+        faults.at = Some((faults.effects(), Arm::Timeout { commit: false }));
     };
     let armed: Option<(Key, Box<dyn FnOnce()>)> = Some((key, Box::new(arm)));
     *cell.hook.borrow_mut() = None;
@@ -1967,6 +1970,59 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         assert_eq!((state, kept, written), expected, "flips {flips}");
         assert_eq!(flipped(&cell, &lost), flips, "flips {flips}");
     }
+}
+
+/// RETIRE-DISPLACED takes the tick's write ahead of the release of a census entry outside the view. At one write
+/// per tick, shard 1 flips and the retirement of its displaced volume fails, and the next directory lists no
+/// shard. Shard 2's record names its standby, so the census keeps its slot and every tick asks for its release,
+/// which waits. The loop retires the displaced volume, and the kept slot stays.
+#[test]
+fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volumes_retirement() {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let lost = cell.shard(1);
+    let first = lost.active;
+    cell.fixture.world.volume(first, error());
+    for _ in 0..400 {
+        if flipped(&cell, &lost) {
+            break;
+        }
+        if cell.shard(1).spare.is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
+        cell.tick();
+    }
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, first).state, VolumeState::Active);
+    assert!(cell.zone.displaced.contains(&(shard(1), first)));
+    *cell.hook.borrow_mut() = None;
+    *cell.after.borrow_mut() = None;
+    cell.faults.borrow_mut().at = None;
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.shards.clear();
+    listing.version += 1;
+    cell.fixture.listing = Some(listing);
+    let kept = super::actuate::census_of(cell.store())
+        .unwrap()
+        .slot(shard(2));
+    assert_eq!(kept.map(|slot| slot.host), cell.shard(2).standby);
+    let mut waited = 0;
+    for _ in 0..8 {
+        let outcomes = cell.tick().1;
+        waited += (outcomes.iter())
+            .filter(|outcome| {
+                matches!(outcome.step, Step::Release { shard: held, .. } if held == shard(2))
+                    && outcome.verdict == Verdict::Wait(Reason::Moved)
+            })
+            .count();
+    }
+    assert_eq!(record_of(&cell, first).state, VolumeState::Retired);
+    assert!(!cell.zone.displaced.contains(&(shard(1), first)));
+    assert!(waited > 0, "shard 2's kept slot takes its release");
+    let census = super::actuate::census_of(cell.store()).unwrap();
+    assert_eq!(census.slot(shard(2)), kept);
 }
 
 /// A rejection whose write failed waits while the directory omits its shard: the plan holds no step for the shard,

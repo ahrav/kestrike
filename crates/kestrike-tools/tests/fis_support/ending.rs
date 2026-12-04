@@ -226,7 +226,7 @@ impl Scene {
         let lane = self.lane_profile();
         let observer = Observer::new(
             self.path("observer").as_os_str(),
-            EPISODE.as_ref(),
+            self.episode.as_ref(),
             Text::from(lane.as_str()),
             Text::from("owner"),
             Duration::from_secs(1),

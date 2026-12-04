@@ -683,6 +683,7 @@ impl Replay<'_> {
             fence: 0,
             pairs: Vec::new(),
             events: Vec::new(),
+            shard: None,
         };
         for &h in live {
             let seq = held.push(EventKind::Attach, host(h), ERA).ok_or("attach")?;
@@ -1372,8 +1373,9 @@ impl Replay<'_> {
             log: Rc::clone(&log),
             keep: self.driver == Driver::EndStaysEnded,
         }));
+        let tenure = self.shard_record(s)?;
         let witness = reconciler
-            .detachable(volume, host(h))
+            .detachable(&tenure, volume, host(h))
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1389,6 +1391,7 @@ impl Replay<'_> {
             reconciler
                 .release_attach(
                     &StandbyGate::qualified(),
+                    &tenure,
                     &witness,
                     &listings,
                     Settle {

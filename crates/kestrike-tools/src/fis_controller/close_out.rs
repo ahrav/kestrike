@@ -1,3 +1,29 @@
+//! [`episode`] runs one FIS episode to its exit code: the run and its completion under an armed
+//! signal record, cleanup under a disarmed record, then the custody marker's step, the receipt and
+//! the verdict's two lines.
+//!
+//! `episode` reads signals from the [`Delivered`] store alone. The caller installs the handlers
+//! that deliver SIGTERM and SIGINT into that store before the call. `episode` takes a stored
+//! signal during the run, before and after cleanup, after the marker's step and after each successful receipt
+//! write short of the third. A signal that the store still holds when `episode` returns is the
+//! caller's to act on.
+//!
+//! A signal taken during the run ends the run, and cleanup follows. The section keeps its first
+//! failure, so a failure that a cleanup step recorded before `episode` took a signal stays
+//! `first_failure` and the interruption sets the status and the exit code alone.
+//!
+//! The exit code is 4 while the host stays held: the case exited 4, the section holds
+//! `custody_unknown`, or the marker could not be written or removed. Otherwise the code is 5 for an
+//! interrupted episode, and otherwise 0 for the verdict `HELD`, 1 for `DISPROVEN` or
+//! `INCONCLUSIVE` and 2 for any other verdict.
+//!
+//! A section that holds `nan` or an infinity has no JSON form. `episode` then attempts to remove
+//! the receipt's file and names the failure on `err`. A failed removal can leave a receipt that an
+//! earlier write of the same call installed. When the write to `err` fails, `episode` returns that
+//! error. Otherwise the failure becomes `first_failure` if the section holds none, and `episode`
+//! returns the section's exit code. An error from writing the verdict's lines can follow a
+//! written receipt.
+
 use std::any::Any;
 use std::fs;
 use std::io::{self, Write};
@@ -97,7 +123,11 @@ impl<C: Case> Closing<'_, '_, C> {
         }
     }
 
-    fn ended(&mut self, record: &mut Record<'_>, result: Result<(), Halt>) -> Result<bool, Error> {
+    fn ended(
+        &mut self,
+        record: &mut Record<'_>,
+        result: Result<(), Halt>,
+    ) -> Result<bool, Stopped> {
         let stored = record.read().err();
         if let Some(Interrupted(signal)) = stored {
             self.interruption(signal, "");
@@ -105,8 +135,12 @@ impl<C: Case> Closing<'_, '_, C> {
         let section = &mut self.episode.section;
         match result {
             Ok(()) => return Ok(stored.is_none()),
-            Err(Halt::Bound(error)) if stored.is_none() => return Err(error),
+            Err(Halt::Bound(error)) if stored.is_none() => return Err(Stopped::Bound(error)),
             Err(Halt::Bound(_)) => {}
+            Err(Halt::Escaped(failure)) if stored.is_none() => {
+                return Err(Stopped::Failed(failure));
+            }
+            Err(Halt::Escaped(_)) => {}
             Err(Halt::Interrupted(signal)) => self.interruption(signal, ""),
             Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
             Err(Halt::Fault(fault)) => {
@@ -133,7 +167,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Stopped> {
         record.arm();
         let episode = &mut *self.episode;
         let ran = halted(caught(record, |record| episode.run(seam, files, record)));
@@ -153,7 +187,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) {
+    ) -> Result<(), Stopped> {
         self.late(record);
         debug_assert!(!record.is_armed());
         let interrupted = self.interrupted;
@@ -163,8 +197,13 @@ impl<C: Case> Closing<'_, '_, C> {
         })
         .and_then(|result| result.map_err(Fault::Failed));
         self.late(record);
-        if let Err(fault) = cleaned {
-            self.escaped(&fault);
+        let Err(fault) = cleaned else {
+            return Ok(());
+        };
+        self.escaped(&fault);
+        match fault {
+            Fault::Failed(failure @ Failure::Overflow(_)) => Err(Stopped::Failed(failure)),
+            _ => Ok(()),
         }
     }
 
@@ -172,43 +211,122 @@ impl<C: Case> Closing<'_, '_, C> {
         let episode = &mut *self.episode;
         let progress = episode.progress();
         unconfirmed(&mut episode.section, &progress, fault.classed());
-        if matches!(fault, Fault::Panicked(_)) && progress.lost_creation.is_some() {
+        // A panic or an overflow left cleanup with steps unrun, so behind the arming the fault's
+        // end is unconfirmed whatever the steps that ran recorded.
+        let cut = matches!(
+            fault,
+            Fault::Panicked(_) | Fault::Failed(Failure::Overflow(_))
+        );
+        if cut && progress.lost_creation.is_some() {
             episode.insert("fault_end_unconfirmed", Value::Bool(true));
         }
-        let running = episode.case.as_mut().is_some_and(running);
-        if running {
-            let reason = "cleanup failed before the case ended; it may still hold the devices";
-            episode.insert("custody_unknown", Value::String(Text::from(reason)));
+        let settled =
+            episode.section.contains("case_exit") || episode.section.contains("custody_unknown");
+        let reason = match episode.case.as_mut().map(look) {
+            None => None,
+            Some(None) => Some(Text::from(
+                "cleanup failed before the case ended; it may still hold the devices",
+            )),
+            Some(Some(_)) if settled => None,
+            Some(Some(code)) if code < 0 => Some(text!(
+                "cleanup failed and the lane's supervisor died by signal ",
+                Text::from(code.unsigned_abs().to_string()),
+                "; its case group may still hold the devices"
+            )),
+            Some(Some(code)) if code == i32::from(HELD) => {
+                Some(Text::from("cleanup failed and the case left custody held"))
+            }
+            Some(Some(_)) => None,
+        };
+        if let Some(reason) = reason {
+            episode.insert("custody_unknown", Value::String(reason));
+        }
+    }
+
+    /// Whether the section holds a doubt that the final marker names: a fault whose end is
+    /// unconfirmed, or a case whose custody is unknown.
+    fn doubt(&self) -> bool {
+        let section = &self.episode.section;
+        section.get("fault_end_unconfirmed").is_some_and(truthy)
+            || section.contains("custody_unknown")
+    }
+
+    fn mark(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<(), Failure> {
+        let episode = &mut *self.episode;
+        let progress = episode.progress();
+        let note = "after the episode";
+        let section = &mut episode.section;
+        episode
+            .marker
+            .write(files, record, section, &progress, note, None, Moment::Final)
+    }
+
+    /// `hold` handles the final marker when an error ends the episode before its receipt. `hold`
+    /// attempts the write when `fault_end_unconfirmed` is truthy or when `custody_unknown` is
+    /// present and `lstat` reports `NotFound`. With no
+    /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
+    /// `err`, the one record of it on this path.
+    ///
+    /// The step leaves a marker at least as strong as the arming marker whose write returned. An
+    /// overflow that leaves cleanup behind the arming has recorded the fault's end as unconfirmed,
+    /// so the final marker is durable, as the arming marker was, and names the template while its
+    /// deletion is unconfirmed. When `fault_end_unconfirmed` is truthy, `hold` attempts the final
+    /// marker's write.
+    ///
+    /// When the section contains `custody_unknown` and `fault_end_unconfirmed` is falsy, `hold`
+    /// checks the marker path with `lstat` before the write. If `lstat` reports `NotFound`, `hold`
+    /// attempts to write the final marker. If an entry stands at the path and
+    /// `progress().lost_creation` is set, `hold` keeps that entry, which the run wrote as its
+    /// arming marker. If an entry stands and `progress().lost_creation` is `None`, `hold` leaves
+    /// the entry unchanged and names it on `err`. If `lstat` fails with another error, `hold`
+    /// names the error on `err` and returns before the marker write.
+    fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
+        debug_assert!(!record.is_armed());
+        if !self.doubt() {
+            return;
+        }
+        let section = &self.episode.section;
+        let fault = section.get("fault_end_unconfirmed").is_some_and(truthy);
+        let armed = self.episode.progress().lost_creation.is_some();
+        let marker = &self.episode.marker;
+        let shown = marker.shown().clone();
+        if !fault {
+            let kept = match files.lstat(marker.path()) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => Some(SystemError::of(&error, &[marker.path()]).to_string()),
+                Ok(_) if armed => return,
+                Ok(_) => Some("an entry stands at the marker's name".to_owned()),
+            };
+            if let Some(reason) = kept {
+                let _ = writeln!(err, "quarantine marker unwritten: {shown}: {reason}");
+                return;
+            }
+        }
+        if let Err(failure) = self.mark(files, record) {
+            let _ = writeln!(err, "quarantine marker unwritten: {shown}: {failure}");
         }
     }
 
     fn settle(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<bool, Stopped> {
         debug_assert!(!record.is_armed());
-        let episode = &mut *self.episode;
-        let section = &episode.section;
-        let doubt = section.get("fault_end_unconfirmed").is_some_and(truthy)
-            || section.contains("custody_unknown");
         let mut quarantined = true;
-        if doubt {
-            let progress = episode.progress();
-            let note = "after the episode";
-            let section = &mut episode.section;
-            match episode
-                .marker
-                .write(files, record, section, &progress, note, None, Moment::Final)
-            {
+        if self.doubt() {
+            match self.mark(files, record) {
                 Ok(()) => {}
                 Err(Failure::System(error)) => {
                     let unwritten = text!("unwritten: ", error.to_string());
-                    episode.insert("quarantine", Value::String(unwritten));
+                    self.episode.insert("quarantine", Value::String(unwritten));
                     quarantined = false;
                 }
                 Err(
-                    other
-                    @ (Failure::Unreadable(_) | Failure::Refused(_) | Failure::Interrupted(_)),
+                    other @ (Failure::Unreadable(_)
+                    | Failure::Refused(_)
+                    | Failure::Overflow(_)
+                    | Failure::Interrupted(_)),
                 ) => return Err(Stopped::Failed(other)),
             }
         } else {
+            let episode = &mut *self.episode;
             match episode.marker.remove(files, &mut episode.section) {
                 Ok(()) => {}
                 Err(Unremoved::Removal(error)) => {
@@ -337,17 +455,22 @@ impl<C: Case> Closing<'_, '_, C> {
     }
 }
 
-fn running<C: Case>(case: &mut C) -> bool {
-    match catch_unwind(AssertUnwindSafe(|| !matches!(case.ended(), Ok(Some(_))))) {
-        Ok(running) => running,
+/// `look` returns `Some(code)` when `Case::ended` reports an exit code. It returns `None` when the
+/// case is running or `Case::ended` returns an error or panics.
+fn look<C: Case>(case: &mut C) -> Option<i32> {
+    match catch_unwind(AssertUnwindSafe(|| case.ended().ok().flatten())) {
+        Ok(code) => code,
         Err(payload) => {
             panicked(payload);
-            true
+            None
         }
     }
 }
 
-fn encoded(line: &Text) -> Vec<u8> {
+/// `encoded` appends a line feed. It encodes each code point representing a byte outside UTF-8
+/// as that byte unless `line` contains another surrogate, in which case it uses `Display` for the
+/// entire line.
+pub(super) fn encoded(line: &Text) -> Vec<u8> {
     let mut bytes = match line.to_os() {
         Some(raw) => raw.into_encoded_bytes(),
         None => line.to_string().into_bytes(),
@@ -386,6 +509,7 @@ fn unconfirmed(section: &mut Section, progress: &Progress, classed: Text) {
 enum Halt {
     Rejected(Text),
     Bound(Error),
+    Escaped(Failure),
     Interrupted(Signal),
     Fault(Fault),
 }
@@ -404,11 +528,33 @@ impl From<Failure> for Halt {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Interrupted(Interrupted(signal)) => Self::Interrupted(signal),
+            overflow @ Failure::Overflow(_) => Self::Escaped(overflow),
             other => Self::Fault(Fault::Failed(other)),
         }
     }
 }
 
+/// `episode` runs one episode of the profile `name`: the run, then cleanup, then the marker's
+/// step, the receipt and the verdict's lines. It returns the episode's exit code and its section.
+///
+/// The caller holds the host's reservation from before
+/// [`held_custody`](crate::hardware_host::held_custody) returned an empty result until `episode`
+/// returns, and assigns each episode under that reservation a distinct name. The
+/// arming step writes `<custody>/fis-<episode>.json`, and `settle` attempts to replace or
+/// remove the entry at that name.
+///
+/// `episode` reads signals from `delivered`, which the caller's handlers fill. A signal the store
+/// still holds at the return is the caller's to act on. The exit code is 4 for a held host, then 5
+/// for an interrupted episode, then the verdict's 0, 1 or 2.
+///
+/// # Errors
+///
+/// `episode` propagates construction errors. A bound's error or an overflow that escapes the run
+/// or cleanup reaches the caller after `hold` runs. A cleanup error takes precedence. `episode`
+/// records other failures from the run and cleanup in the returned section. `episode` propagates
+/// `settle` errors and converts `receipt` and `lines` I/O errors to [`Stopped`]. An error from
+/// `lines` can follow a written receipt. A failed removal after a failed rewrite can leave an
+/// earlier receipt in place.
 #[allow(clippy::too_many_arguments)]
 pub fn episode<S: Seam>(
     seam: &mut S,
@@ -429,8 +575,11 @@ pub fn episode<S: Seam>(
         interrupted: false,
     };
     let ran = closing.run(seam, files, &mut record);
-    closing.clean(seam, files, &mut record);
-    ran.map_err(Stopped::Bound)?;
+    let cleaned = closing.clean(seam, files, &mut record);
+    if let Err(stopped) = cleaned.and(ran) {
+        closing.hold(files, &mut record, err);
+        return Err(stopped);
+    }
     let quarantined = closing.settle(files, &mut record)?;
     let written = closing.receipt(files, &mut record, err).map_err(lined)?;
     closing.lines(name, written, out, err).map_err(lined)?;

@@ -1108,6 +1108,46 @@ class Files(unittest.TestCase):
                 self.assertRaisesRegex(gate.Refusal, "is not a regular file"):
             gate.read_file(temp, "file")
 
+    def test_a_read_closes_its_descriptor_once_whatever_ends_it(self):
+        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
+            path = Path(temp) / "f"
+            path.write_bytes(b"x" * 64)
+            opened = len(os.listdir("/proc/self/fd"))
+            # An interrupt that ends `os.fdopen` once its handle is made, as a signal's does when it arrives before the
+            # handle is returned, closes that handle with it. The handle's close leaves the descriptor open, which
+            # fstat shows, so the one close that follows succeeds and the interrupt reaches the caller.
+            fdopen, close = os.fdopen, os.close
+
+            def dropped(descriptor, *args, **kwargs):
+                fdopen(descriptor, *args, **kwargs).close()
+                os.fstat(descriptor)
+                raise KeyboardInterrupt
+
+            with mock.patch.object(gate.os, "fdopen", side_effect=dropped), self.assertRaises(KeyboardInterrupt):
+                gate.read_file(path, "file")
+            self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
+
+            # A close that fails once the bytes are read changes no outcome.
+            def failed(descriptor):
+                close(descriptor)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+            with mock.patch.object(gate.os, "close", side_effect=failed):
+                self.assertEqual(gate.read_file(path, "file"), b"x" * 64)
+                # Nor does it take the place of a refusal: a file over its limit is refused by name under that close,
+                # and the descriptor handed over is closed, so fstat refuses it as EBADF.
+                with self.subTest(read="over the limit"):
+                    descriptor = os.open(path, os.O_RDONLY)
+                    with self.assertRaisesRegex(gate.Refusal, "exceeds 63 bytes"):
+                        gate.read_open(descriptor, path, "file", 63)
+                    with self.assertRaises(OSError, msg="the descriptor was left open") as probe:
+                        os.fstat(descriptor)
+                    self.assertEqual(probe.exception.errno, errno.EBADF)
+            for refused in (Path(temp), path):
+                with self.assertRaises(gate.Refusal):
+                    gate.read_file(refused, "file", 63)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
+
     def test_a_receipt_whose_path_holds_a_parent_step_is_refused_before_anything_is_created(self):
         """`alias/..` names `actual`, the parent of the link's target, where the kernel walks the path, and `tree`
         where the text is folded. A path with a `..` step is refused with or without a link in it, by an absolute

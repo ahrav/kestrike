@@ -30,17 +30,33 @@
 //! judgment.
 //! `k1-publish-failed-write` starts from the oracle's rule for a publication
 //! before every write of its attempt delivered success: it holds the owner's
-//! write commands, fails the fill's first held write at the device with an
-//! I/O error that moves no byte, releases the writes and, once the device
-//! delivered the terminal of every one of the fill's writes, publishes the
-//! fill. The publication is refused and the incumbent stays exact; a lease
-//! fails the run with the oracle's rule. `k1-publish-after-held-writes` runs
+//! write commands and fills a replacement longer than one write buffer,
+//! which submits two or more write commands. It fails the fill's first held
+//! write at the device with an I/O error that moves no byte, releases that
+//! write alone and, once its terminal applied, the others, so a write that
+//! succeeds ends after the failed one. Once the device delivered the
+//! terminal of every one of the fill's writes, its event log must hold no
+//! byte moved for the faulted write, bytes moved for each other write, and
+//! the faulted write's terminal ahead of each of theirs. The history reads
+//! this premise from the device and not from the fill's write progress,
+//! which the publication consults, and then publishes the
+//! fill. The publication is refused `Incomplete` and the incumbent stays
+//! exact; a lease fails the run with the oracle's rule, and another refusal
+//! ends it unsuccessful. `k1-publish-after-held-writes` runs
 //! the same hold and release with no fault: the fill publishes and is read
 //! exactly. Each history's judgment has a control that runs the other
 //! history's steps under it: `k1-publish-held-writes-judged-failed` judges
 //! the unfaulted fill's publication as one after a failed write, and
 //! `k1-publish-failed-write-judged-published` judges the faulted fill's
 //! refused publication as one that must publish.
+//! `k1-publish-closed-judged-failed-write` closes the owner ahead of the
+//! faulted fill's publication, which the closed owner refuses `Closed`: the
+//! refusal is not the failed write's, so the judgment's premise stays
+//! unformed and the run ends unsuccessful.
+//! `k1-publish-one-held-write-judged-several` runs the faulted history's
+//! steps over the short replacement, whose fill submits one write command:
+//! the premise that the fill held two or more stays unformed, and the run
+//! ends unsuccessful ahead of the fault.
 //!
 //! K2 starts from the eviction commit's rule (`storage::evict`
 //! documentation: a victim whose fingerprint has a current, undeparted
@@ -60,7 +76,17 @@
 //! `k3-second-fill-in-progress` begins a second fill of the key while the
 //! first is current, which is refused `InProgress`, and the first publishes.
 //! `k3-second-fill-after-publication` begins it after the first published,
-//! which is granted.
+//! which is granted. `k3-second-fill-beside-written-fill` begins the second
+//! fill twice beside one fill, as the script's next step after the fill's
+//! grant, where the fill's write may or may not have completed, and again
+//! once its write completed with the fill still unpublished: each is
+//! refused `InProgress`, and the first fill then publishes and is read
+//! exactly. `k3-second-fill-at-publication` runs the same steps with the
+//! later begin's fault removed: the fill publishes once its write
+//! completed and ahead of that begin, in one step, and the begin is
+//! granted. `k3-second-fill-written-judged-late` is the control of the
+//! later begin: it publishes ahead of the begin as the sibling does, and
+//! the granted begin is judged as one beside a written fill.
 //!
 //! K4 starts from REUSE (`storage` module documentation; obligation record
 //! `mc-event-derived-return-oracle`): an extent returns to the allocator only
@@ -84,7 +110,16 @@
 //! key and a lookup on a reader registered before the close are each refused
 //! `Closed`; close service then returns every slot and frees every fill
 //! record. `k5-open-admits` runs the same three operations with admission
-//! open, and each is admitted. `k5-closed-receives-nothing` starts from the
+//! open, and each is admitted. `k5-closed-admits-nothing` judges its three
+//! answers in turn, so its control ends at the first of them, the
+//! publication's rule. `k5-lookup-after-close` judges the lookup alone: it
+//! closes admission with no fill begun, and a lookup of the resident key on
+//! a reader registered before the close is refused `Closed`; close service
+//! then returns every slot. `k5-lookup-open-leased` runs the same steps
+//! with the close skipped: the open storage leases the lookup.
+//! `k5-lookup-judged-open` is the control: it skips the close as the
+//! sibling does, and the check of the closed storage's answer fails the
+//! lease through the lookup's rule. `k5-closed-receives-nothing` starts from the
 //! refusals of `WritableFill::receive` (`ReceiveError` documentation: each
 //! copies no byte of the input; the oracle's rule for a receive after the
 //! cache closed): it closes admission once a current fill holds the first
@@ -186,6 +221,8 @@
 //! the GET served one tick below the deadline as one past it,
 //! `k10-get-bytes-judged-missed-past-deadline` judges that GET's bytes as
 //! those of a GET past the deadline that ended `Missing`,
+//! `k10-get-ending-judged-past-deadline` judges that GET's `Complete`
+//! ending as that of a GET past the deadline that delivered no byte,
 //! `k10-lookup-at-judged-below-deadline` judges the lookup at the deadline
 //! as one below it, and `k10-lookup-below-judged-after-invalidation`
 //! judges the lookup one tick below the deadline after an acknowledged
@@ -196,7 +233,8 @@
 //! rule: an invalidation skipped, a live deadline, a publication after the
 //! write's terminal, an eviction after the fill ended, a second fill begun
 //! after the first published, a reservation made while a slot is free, a
-//! publication with admission open, a receive with admission open, a
+//! publication with admission open, a lookup with admission open, a
+//! receive with admission open, a
 //! lookup with one right free, an invalidation the open owner
 //! acknowledges, a search and a GET of a published version that stays
 //! the key's mapping, a kept placement the open owner grants, a
@@ -229,14 +267,19 @@ const PARTIAL_IDLE: &str = "the fill held fewer bytes than its length and no out
 const PARTIAL_REFUSED: &str = "the partial fill's publication refused Incomplete";
 const WRITES_ARMED: &str = "owner write commands held";
 const WRITES_HELD: &str = "the fill's write commands held at the device";
+const SEVERAL_HELD: &str = "the fill held two or more writes";
 const WRITE_FAULTED: &str = "the device accepted an I/O error for the fill's write";
+const FIRST_RELEASED: &str = "the fill's first held write released alone";
 const WRITES_RELEASED: &str = "the held writes released";
 const TERMINALS_DELIVERED: &str = "the device delivered the terminal of every fill write";
+const FAILED_AHEAD: &str =
+    "the device delivered the failed write's terminal ahead of the written ones";
 const FAILED_REFUSED: &str = "the failed fill's publication refused";
 const EVICTION_REFUSED: &str = "the eviction refused the current fill's incumbent";
 const WRITTEN_REFUSED: &str = "the eviction refused the written fill's incumbent";
 const EVICTION_REMOVED: &str = "the eviction removed the unleased resident";
 const SECOND_REFUSED: &str = "the second fill was refused in progress";
+const SECOND_WRITTEN_REFUSED: &str = "the second fill beside the written fill was refused";
 const LATER_GRANTED: &str = "a fill after the publication was granted";
 const SPACE_REFUSED: &str = "the reservation beside the held slots was refused";
 const ROOM_GRANTED: &str = "a reservation beside one held slot was granted";
@@ -247,6 +290,8 @@ const RIGHTS_LEASED: &str = "the resident's rights were leased";
 const LIMIT_REFUSED: &str = "the lookup at the right limit was refused";
 const BELOW_LEASED: &str = "a lookup below the right limit was leased";
 const CLOSED_REFUSED: &str = "the closed storage refused a publication, a fill and a lookup";
+const LOOKUP_REFUSED: &str = "the closed storage refused the lookup";
+const LOOKUP_LEASED: &str = "the open storage leased the lookup";
 const OPEN_ADMITTED: &str = "the open storage admitted a publication, a fill and a lookup";
 const HALF_RECEIVED: &str = "the fill took the first half of its payload";
 const RECEIVE_REFUSED: &str = "the closed storage's receive took no byte and answered Closed";
@@ -276,12 +321,14 @@ const OWNER_SAMPLED_PAST: &str = "an owner turn took its last sample a second pa
 const OWNER_SAMPLED_BELOW: &str = "an owner turn took its last sample one tick below the deadline";
 
 /// The obligation each key-operation check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 25] = [
+pub(super) const CHECKS: [(&str, Obligation); 28] = [
     (INVALIDATE_REFUSED, Obligation::History),
     (INVALIDATE_ACKNOWLEDGED, Obligation::History),
     (LIMIT_REFUSED, Obligation::History),
     (BELOW_LEASED, Obligation::History),
     (CLOSED_REFUSED, Obligation::History),
+    (LOOKUP_REFUSED, Obligation::History),
+    (LOOKUP_LEASED, Obligation::History),
     (OPEN_ADMITTED, Obligation::History),
     (NO_LEASE_AT, Obligation::History),
     (NO_LEASE_PAST, Obligation::History),
@@ -298,6 +345,7 @@ pub(super) const CHECKS: [(&str, Obligation); 25] = [
     (WRITTEN_REFUSED, Obligation::History),
     (EVICTION_REMOVED, Obligation::History),
     (SECOND_REFUSED, Obligation::History),
+    (SECOND_WRITTEN_REFUSED, Obligation::History),
     (LATER_GRANTED, Obligation::History),
     (NOTHING_LEASED, Obligation::History),
     (PLACEMENT_REFUSED, Obligation::History),
@@ -673,9 +721,18 @@ fn hold_writes(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, WRITES_ARMED)
 }
 
-/// Starts the fill of the replacement after noting how many writes the
-/// history held before it, so the writes held from here on are the fill's.
+/// Starts the fill of the long replacement, which spans more than one
+/// write buffer and so submits several write commands, after noting how
+/// many writes the history held before it, so the writes held from here on
+/// are the fill's.
 fn fill_under_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.supplied_at = world.history.writes.len();
+    fill_long(world, now)
+}
+
+/// The fill of the history that holds one write: the short replacement,
+/// which fits one write buffer and submits one write command.
+fn fill_short_under_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.supplied_at = world.history.writes.len();
     fill_b(world, now)
 }
@@ -711,11 +768,22 @@ fn held_exactly(world: &Mixed<'_, '_, '_>) -> bool {
         && tokens.iter().all(|&token| control.try_hold(token).is_ok())
 }
 
-/// Fails the fill's first held write at the device: it moves no byte and
-/// reports an I/O error.
-fn fault_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+/// The premises of the fault, and the whole step in the fault's place:
+/// the device holds exactly the fill's outstanding write commands, and they
+/// are two or more, so the set has a write beside the one the fault fails.
+fn held_several(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let held = held_exactly(world);
     if premised(world, held, WRITES_HELD) == 0 {
+        return 0;
+    }
+    let several = fill_writes(world).len() >= 2;
+    premised(world, several, SEVERAL_HELD)
+}
+
+/// Fails the fill's first held write at the device: it moves no byte and
+/// reports an I/O error.
+fn fault_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if held_several(world, now) == 0 {
         return 0;
     }
     let token = fill_writes(world)[0];
@@ -724,10 +792,21 @@ fn fault_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, faulted, WRITE_FAULTED)
 }
 
-/// The step in the fault's place: the same premise, no fault.
-fn keep_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let held = held_exactly(world);
-    premised(world, held, WRITES_HELD)
+/// Releases the fill's first held write alone, the one the faulted history
+/// failed, and keeps the hold on the rest.
+fn release_first_write(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let first = fill_writes(world)[0];
+    world.scene.control.release(first);
+    mark(world, FIRST_RELEASED)
+}
+
+/// The fill's write set counts fewer outstanding commands than the history
+/// held for it: the terminal of the write released alone has applied, and
+/// the device still holds the others, so each of their terminals applies
+/// after it.
+fn first_write_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    progress(world)
+        .is_some_and(|progress| (progress.outstanding_commands as usize) < fill_writes(world).len())
 }
 
 /// Ends the hold. The history keeps the tokens to read their terminals from
@@ -758,35 +837,80 @@ fn terminals_delivered(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, delivered, TERMINALS_DELIVERED)
 }
 
-/// Publishes the kept fill through the owner and returns whether the
-/// publication returned a lease. The lease ends here: the judgment needs
-/// only whether one was returned.
-fn published_after_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
+/// A device log that holds a failed write ahead of written ones: the
+/// device moved no byte for the first of `tokens`, moved bytes for each
+/// other one, of which there is at least one, and delivered the first
+/// one's terminal ahead of each of theirs.
+fn failed_ahead_of_written(events: &[DiskEvent], tokens: &[CommandToken]) -> bool {
+    let moved = |token| {
+        events.iter().any(|event| {
+            matches!(*event, DiskEvent::Executed { token: done, len, .. } if done == token && len > 0)
+        })
+    };
+    let delivered = |token| {
+        events
+            .iter()
+            .position(|event| *event == DiskEvent::Delivered(token))
+    };
+    let Some((&failed, written)) = tokens.split_first() else {
+        return false;
+    };
+    let Some(first) = delivered(failed) else {
+        return false;
+    };
+    !written.is_empty()
+        && !moved(failed)
+        && written
+            .iter()
+            .all(|&token| moved(token) && delivered(token).is_some_and(|later| later > first))
+}
+
+/// The premise of the faulted fill's publication: the device failed the
+/// fill's first held write, wrote the others and delivered the failed
+/// terminal first. The premise is read from the device's event log and
+/// not from the fill's progress: the publication refuses from that
+/// progress, so a defect in the terminal's accounting must reach the
+/// judged publication and not end the run here.
+fn failed_write_ahead(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let events = world.scene.control.events();
+    let ahead = failed_ahead_of_written(&events, fill_writes(world));
+    premised(world, ahead, FAILED_AHEAD)
+}
+
+/// Publishes the kept fill through the owner and returns the publication's
+/// answer with its lease dropped: the judgments need whether one was
+/// returned and, for a refusal, which. The step calls the owner directly
+/// and sets no maintenance rest, which the family's later steps do not
+/// wait on.
+fn published_after_hold(world: &mut Mixed<'_, '_, '_>, now: u64) -> Result<(), FillPublishError> {
     let fill = world.history.fill.take().expect("a kept fill");
     let published = world
         .scene
         .owner
         .publish_fill(fill, live_deadline(now), 2, &mut budget())
-        .is_ok();
+        .map(drop);
     world.owner_due = now;
     published
 }
 
-/// A fill whose write the device failed returns no lease.
+/// Judges the kept fill's publication as one after a write the device
+/// failed: `Incomplete` marks the refusal, a lease is the violation, and
+/// another refusal leaves the premise behind the mark unformed.
 fn publish_failed_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if published_after_hold(world, now) {
-        return fail(
+    match published_after_hold(world, now) {
+        Err(FillPublishError::Incomplete) => mark(world, FAILED_REFUSED),
+        Ok(()) => fail(
             world,
             Obligation::History,
             "a publication before every write of its attempt delivered success",
-        );
+        ),
+        Err(_) => unformed(world, FAILED_REFUSED),
     }
-    mark(world, FAILED_REFUSED)
 }
 
 /// A fill whose every write delivered success publishes.
 fn publish_after_held_writes(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if !published_after_hold(world, now) {
+    if published_after_hold(world, now).is_err() {
         return fail(
             world,
             Obligation::Progress,
@@ -801,14 +925,22 @@ fn incumbent_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &version_a())
 }
 
-/// One write of the fill fails at the device; the publication is refused and
-/// the incumbent stays.
-const K1_FAILED_WRITE: [Step; 9] = [
+/// The GET after the long replacement's publication reads it exactly.
+fn long_replacement_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &long_b())
+}
+
+/// One of the fill's several writes fails at the device and its terminal
+/// applies ahead of the others, which succeed; the publication is refused
+/// and the incumbent stays.
+const K1_FAILED_WRITE: [Step; 11] = [
     step("hold-writes", always, hold_writes),
     step("fill-replacement", always, fill_under_hold),
     step("fault-write", writes_held, fault_write),
-    step("release-writes", always, release_writes),
+    step("release-first-write", always, release_first_write),
+    step("release-writes", first_write_ended, release_writes),
     step("write-terminals", writes_ended, terminals_delivered),
+    step("failed-ahead", always, failed_write_ahead),
     step("publish-failed-write", always, publish_failed_write),
     step("qualified-get", active_put, fresh_get),
     step("incumbent-read", fresh_decided, incumbent_exact),
@@ -817,11 +949,12 @@ const K1_FAILED_WRITE: [Step; 9] = [
 
 /// The same hold, release and publication with no fault; the replacement
 /// publishes and is read.
-const K1_AFTER_HELD_WRITES: [Step; 9] = [
+const K1_AFTER_HELD_WRITES: [Step; 10] = [
     step("hold-writes", always, hold_writes),
     step("fill-replacement", always, fill_under_hold),
-    step("keep-write", writes_held, keep_write),
-    step("release-writes", always, release_writes),
+    step("keep-write", writes_held, held_several),
+    step("release-first-write", always, release_first_write),
+    step("release-writes", first_write_ended, release_writes),
     step("write-terminals", writes_ended, terminals_delivered),
     step(
         "publish-after-held-writes",
@@ -829,13 +962,13 @@ const K1_AFTER_HELD_WRITES: [Step; 9] = [
         publish_after_held_writes,
     ),
     step("qualified-get", active_put, fresh_get),
-    step("replacement-read", fresh_decided, fresh_exact_b),
+    step("replacement-read", fresh_decided, long_replacement_exact),
     JUDGE,
 ];
 
 /// A control: every write of the fill delivered success, and its
 /// publication is judged as one after a failed write.
-const K1_HELD_WRITES_JUDGED_FAILED: [Step; 9] = replaced(
+const K1_HELD_WRITES_JUDGED_FAILED: [Step; 10] = replaced(
     K1_AFTER_HELD_WRITES,
     "publish-after-held-writes",
     step("publish-judged-failed", always, publish_failed_write),
@@ -843,13 +976,45 @@ const K1_HELD_WRITES_JUDGED_FAILED: [Step; 9] = replaced(
 
 /// A control: the device failed one write of the fill, and its refused
 /// publication is judged as one that must publish.
-const K1_FAILED_WRITE_JUDGED_PUBLISHED: [Step; 9] = replaced(
+const K1_FAILED_WRITE_JUDGED_PUBLISHED: [Step; 11] = replaced(
     K1_FAILED_WRITE,
     "publish-failed-write",
     step(
         "publish-judged-published",
         always,
         publish_after_held_writes,
+    ),
+);
+
+/// The faulted history's steps over a fill of one write command: the
+/// premise that the fill held two or more stays unformed, and the run ends
+/// unsuccessful.
+const K1_ONE_HELD_WRITE: [Step; 11] = replaced(
+    K1_FAILED_WRITE,
+    "fill-replacement",
+    step("fill-short-replacement", always, fill_short_under_hold),
+);
+
+/// The owner closes ahead of the faulted fill's publication, so the owner
+/// refuses it `Closed`, and the judgment of a publication after a failed
+/// write leaves the premise behind its mark unformed.
+fn publish_closed_as_failed_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if close_admission(world, now) == 0 {
+        return 0;
+    }
+    publish_failed_write(world, now)
+}
+
+/// The faulted history's steps with the owner closed ahead of the
+/// publication: the refusal is not the failed write's, and the run ends
+/// unsuccessful.
+const K1_CLOSED_JUDGED_FAILED_WRITE: [Step; 11] = replaced(
+    K1_FAILED_WRITE,
+    "publish-failed-write",
+    step(
+        "publish-closed-judged-failed-write",
+        always,
+        publish_closed_as_failed_write,
     ),
 );
 
@@ -952,14 +1117,15 @@ const K2_WRITTEN_AFTER_ABORT: [Step; 9] = replaced(
 const K2_ALONE: [Step; 6] = joined([step("evict-alone", always, evict_alone)], K1_ADMITTED);
 
 /// Begins a second fill of key 1 on the owner's storage and judges it
-/// beside the kept fill: `InProgress` marks the refusal, a grant is the
-/// violation, and any other refusal leaves the premise unformed.
-fn second_fill_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+/// beside the kept fill: `InProgress` marks `refused`, a grant is the
+/// violation, and any other refusal leaves the premise behind `refused`
+/// unformed.
+fn judge_second_fill(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u64 {
     match world
         .storage()
         .begin_fill(&key(1), CacheVersion(0), 2, &mut budget())
     {
-        Err(BeginError::InProgress) => mark(world, SECOND_REFUSED),
+        Err(BeginError::InProgress) => mark(world, refused),
         Ok(attempt) => {
             attempt.abort();
             fail(
@@ -968,8 +1134,29 @@ fn second_fill_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
                 "a key was granted a second fill beside its current attempt",
             )
         }
-        Err(_) => unformed(world, SECOND_REFUSED),
+        Err(_) => unformed(world, refused),
     }
+}
+
+/// The second begin the script runs next after the first fill's grant; the
+/// first fill's write may or may not have completed by then.
+fn second_fill_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_second_fill(world, SECOND_REFUSED)
+}
+
+/// The second begin once the kept fill's write completed, the fill still
+/// unpublished and so as current as when it began.
+fn second_fill_beside_written(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_second_fill(world, SECOND_WRITTEN_REFUSED)
+}
+
+/// A control: the fill publishes once its write completed and before the
+/// second begin, which is judged as one beside a written fill.
+fn second_fill_written_judged_late(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if publish_fill(world, now) == 0 {
+        return 0;
+    }
+    judge_second_fill(world, SECOND_WRITTEN_REFUSED)
 }
 
 /// Begins a fill of key 1 once the first published: the publication ended
@@ -985,6 +1172,16 @@ fn later_fill_granted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         }
         Err(_) => unformed(world, LATER_GRANTED),
     }
+}
+
+/// The later begin with its fault removed: the fill publishes once its
+/// write completed and, in the same step, a fill of the key is begun and
+/// judged as one after the publication.
+fn later_fill_at_publication(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if publish_fill(world, now) == 0 {
+        return 0;
+    }
+    later_fill_granted(world, now)
 }
 
 const K3_IN_PROGRESS: [Step; 6] = [
@@ -1009,6 +1206,44 @@ const K3_JUDGED_LATE: [Step; 6] = replaced(
     K3_AFTER_PUBLICATION,
     "later-fill",
     step("second-fill-judged-late", always, second_fill_refused),
+);
+
+const K3_BESIDE_WRITTEN: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("second-fill", always, second_fill_refused),
+    step(
+        "second-fill-beside-written-fill",
+        fill_written,
+        second_fill_beside_written,
+    ),
+    step("publish-replacement", fill_written, publish_fill),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, fresh_exact_b),
+    JUDGE,
+];
+
+const K3_WRITTEN_JUDGED_LATE: [Step; 7] = replaced(
+    K3_BESIDE_WRITTEN,
+    "second-fill-beside-written-fill",
+    step(
+        "second-fill-written-judged-late",
+        fill_written,
+        second_fill_written_judged_late,
+    ),
+);
+
+const K3_AT_PUBLICATION: [Step; 7] = replaced(
+    replaced(
+        K3_BESIDE_WRITTEN,
+        "second-fill-beside-written-fill",
+        step(
+            "later-fill-at-publication",
+            fill_written,
+            later_fill_at_publication,
+        ),
+    ),
+    "publish-replacement",
+    step("publish-skipped", always, removed_step),
 );
 
 /// What a reservation for a second key answered.
@@ -1196,14 +1431,36 @@ fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         }
         Err(_) => return unformed(world, CLOSED_REFUSED),
     }
+    judge_closed_lookup(world, CLOSED_REFUSED)
+}
+
+/// Looks key 1 up on the history's reader and judges the answer as one a
+/// closed storage gives: `Closed` marks `refused`, a lease is the
+/// violation, and any other answer leaves the premise behind `refused`
+/// unformed.
+fn judge_closed_lookup(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u64 {
     match looked_up(world) {
-        Some(Err(LookupError::Closed)) => mark(world, CLOSED_REFUSED),
+        Some(Err(LookupError::Closed)) => mark(world, refused),
         Some(Ok(())) => fail(
             world,
             Obligation::History,
             "a lookup answered after the cache closed",
         ),
-        _ => unformed(world, CLOSED_REFUSED),
+        _ => unformed(world, refused),
+    }
+}
+
+/// The lookup alone, with no fill begun and no publication ahead of it.
+fn lookup_after_close(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_closed_lookup(world, LOOKUP_REFUSED)
+}
+
+/// The same lookup with admission open: a lease marks the check, and any
+/// other answer leaves the premise behind it unformed.
+fn lookup_open(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match looked_up(world) {
+        Some(Ok(())) => mark(world, LOOKUP_LEASED),
+        _ => unformed(world, LOOKUP_LEASED),
     }
 }
 
@@ -1278,6 +1535,30 @@ const K5_OPEN: [Step; 6] = replaced(
     step("drain-skipped", always, removed_step),
 );
 
+const K5_LOOKUP_CLOSED: [Step; 5] = [
+    step("register-reader", always, register_reader),
+    step("close-storage", always, close_storage),
+    step("lookup-after-close", always, lookup_after_close),
+    step("drain-closed", always, drain_closed),
+    JUDGE,
+];
+
+const K5_LOOKUP_JUDGED_OPEN: [Step; 5] = replaced(
+    K5_LOOKUP_CLOSED,
+    "close-storage",
+    step("close-skipped", always, removed_step),
+);
+
+const K5_LOOKUP_OPEN: [Step; 5] = replaced(
+    replaced(
+        K5_LOOKUP_JUDGED_OPEN,
+        "lookup-after-close",
+        step("lookup-open", always, lookup_open),
+    ),
+    "drain-closed",
+    step("drain-skipped", always, removed_step),
+);
+
 /// The bytes of the replacement's first half.
 fn half() -> usize {
     VERSION_B_LEN / 2
@@ -1298,9 +1579,22 @@ fn offer(
     Some((answer, moved))
 }
 
+/// Whether a later turn of the world ends the cause of a refused receive:
+/// `PoolExhausted` and `TableFull` name a write buffer, or a place in the
+/// command table or the device queue, that a turn frees. The receive steps
+/// repeat on these two and end the run on any other refusal.
+fn lifts(refusal: &ReceiveError) -> bool {
+    matches!(
+        refusal,
+        ReceiveError::PoolExhausted | ReceiveError::TableFull
+    )
+}
+
 /// Begins the fill of key 1 with the replacement's length and receives the
-/// first half of its payload. The step repeats while the reservation or a
-/// receive is refused, and marks once exactly half is received.
+/// first half of its payload. The step repeats while the reservation is
+/// refused or a receive is refused for a buffer or a busy table, and marks
+/// once exactly half is received. Any other answer of a receive ends the
+/// run unsuccessful.
 fn receive_first_half(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = version_b();
     if world.history.fill.is_none() {
@@ -1324,7 +1618,8 @@ fn receive_first_half(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         }
         match offer(world, &object[received..half()]) {
             Some((Ok(count), _)) if count > 0 => {}
-            _ => return STAY,
+            Some((Err(refusal), _)) if lifts(&refusal) => return STAY,
+            _ => return unformed(world, HALF_RECEIVED),
         }
     }
 }
@@ -1364,9 +1659,13 @@ fn abort_and_drain(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     drain_closed(world, now)
 }
 
-/// Offers the rest of the payload to the fill of the open storage. The
-/// step repeats while a receive is refused for a buffer or a busy table,
-/// and marks once the whole payload is received.
+/// Offers the rest of the payload to the fill of the open storage, and
+/// marks once the fill has submitted every unit. A receive that takes the
+/// last byte returns `Ok` and leaves a segment staged when a submit it made
+/// was refused, so the step then offers an empty input, which retries the
+/// submit, and reads the fill's progress on its next run. The step repeats
+/// while a receive is refused for a buffer or a busy table. Any other
+/// answer ends the run unsuccessful.
 fn receive_rest(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = version_b();
     loop {
@@ -1378,14 +1677,21 @@ fn receive_rest(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         else {
             return unformed(world, REST_RECEIVED);
         };
-        if received == object.len() {
+        if received < object.len() {
+            match offer(world, &object[received..]) {
+                Some((Ok(count), _)) if count > 0 => continue,
+                Some((Err(refusal), _)) if lifts(&refusal) => return STAY,
+                _ => return unformed(world, REST_RECEIVED),
+            }
+        }
+        if progress(world).is_some_and(|fill| fill.submitted_units == fill.len_units) {
             return mark(world, REST_RECEIVED);
         }
-        match offer(world, &object[received..]) {
-            Some((Ok(count), _)) if count > 0 => {}
-            Some((Err(ReceiveError::PoolExhausted | ReceiveError::TableFull), _)) => return STAY,
-            _ => return unformed(world, REST_RECEIVED),
-        }
+        return match offer(world, &[]) {
+            Some((Ok(_), _)) => STAY,
+            Some((Err(refusal), _)) if lifts(&refusal) => STAY,
+            _ => unformed(world, REST_RECEIVED),
+        };
     }
 }
 
@@ -1433,6 +1739,13 @@ const CLOSED_WITNESSES: &[&str] = &[
     CLOSED_REFUSED,
     CLOSED_DRAINED,
 ];
+const LOOKUP_CLOSED_WITNESSES: &[&str] = &[
+    READER_REGISTERED,
+    STORAGE_CLOSED,
+    LOOKUP_REFUSED,
+    CLOSED_DRAINED,
+];
+const LOOKUP_OPEN_WITNESSES: &[&str] = &[READER_REGISTERED, LOOKUP_LEASED];
 
 /// The rule for an owner that, once closed, acknowledged an invalidation
 /// or removed a mapping while refusing one.
@@ -2252,20 +2565,49 @@ fn below_read_judged_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     missed_under(world, held, OWNER_SAMPLED_BELOW)
 }
 
+/// The premise of the two controls that each judge one part of the live
+/// GET's result: the GET served one tick below the deadline completed
+/// with bytes. Returns those bytes, or `None` once the unformed premise
+/// has ended the run unsuccessful.
+fn live_get_delivered(world: &mut Mixed<'_, '_, '_>) -> Option<Vec<u8>> {
+    let (outcome, bytes) = fresh_result(world);
+    if outcome != Some(Outcome::Complete) || bytes.is_empty() {
+        unformed(world, LIVE_GET_DELIVERED);
+        return None;
+    }
+    mark(world, LIVE_GET_DELIVERED);
+    Some(bytes)
+}
+
 /// A control: the bytes the GET served one tick below the deadline
 /// delivered are judged as those of a GET past the deadline that ended
 /// `Missing`, so the delivered bytes alone fail the check.
 fn bytes_judged_missed_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let (outcome, bytes) = fresh_result(world);
-    if outcome != Some(Outcome::Complete) || bytes.is_empty() {
-        return unformed(world, LIVE_GET_DELIVERED);
-    }
-    mark(world, LIVE_GET_DELIVERED);
+    let Some(bytes) = live_get_delivered(world) else {
+        return 0;
+    };
     let missing = Some(Outcome::Missing);
     missed(
         world,
         missing,
         &bytes,
+        "a hit at or past the deadline",
+        PAST_GET_ENDED,
+    )
+}
+
+/// A control: the `Complete` ending of the GET served one tick below the
+/// deadline is judged as that of a GET past the deadline that delivered no
+/// byte, so the complete ending alone fails the check.
+fn ending_judged_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if live_get_delivered(world).is_none() {
+        return 0;
+    }
+    let complete = Some(Outcome::Complete);
+    missed(
+        world,
+        complete,
+        &[],
         "a hit at or past the deadline",
         PAST_GET_ENDED,
     )
@@ -2378,6 +2720,19 @@ const K10_BELOW_BYTES_JUDGED_MISSED: [Step; 7] = replaced(
     ),
 );
 
+/// A control: the `Complete` ending of the sibling's GET takes the check
+/// of a GET past the deadline with no delivered byte, which fails it
+/// through the rule.
+const K10_BELOW_ENDING_JUDGED_PAST: [Step; 7] = replaced(
+    K10_BELOW_DEADLINE,
+    "below-deadline-read",
+    step(
+        "below-deadline-ending-judged-past",
+        fresh_decided,
+        ending_judged_past,
+    ),
+);
+
 /// A control: the lookup at the deadline takes the check of a lookup below
 /// it, which fails the `Expired` answer through its rule.
 const K10_AT_JUDGED_BELOW: [Step; 7] = replaced(
@@ -2482,27 +2837,35 @@ const PARTIAL_PREMISE: &[&str] = &[PREFIX_TAKEN, PARTIAL_IDLE];
 const FAILED_WRITE_WITNESSES: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
+    SEVERAL_HELD,
     WRITE_FAULTED,
+    FIRST_RELEASED,
     WRITES_RELEASED,
     TERMINALS_DELIVERED,
+    FAILED_AHEAD,
     FAILED_REFUSED,
     "qualified exact read",
 ];
 const FAILED_WRITE_PREMISE: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
+    SEVERAL_HELD,
     WRITE_FAULTED,
     TERMINALS_DELIVERED,
+    FAILED_AHEAD,
 ];
 const AFTER_HELD_WRITES_WITNESSES: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
+    SEVERAL_HELD,
+    FIRST_RELEASED,
     WRITES_RELEASED,
     TERMINALS_DELIVERED,
     "replacement published",
     "qualified exact read",
 ];
-const AFTER_HELD_WRITES_PREMISE: &[&str] = &[WRITES_ARMED, WRITES_HELD, TERMINALS_DELIVERED];
+const AFTER_HELD_WRITES_PREMISE: &[&str] =
+    &[WRITES_ARMED, WRITES_HELD, SEVERAL_HELD, TERMINALS_DELIVERED];
 const BESIDE_WITNESSES: &[&str] = &[
     "replacement filled",
     EVICTION_REFUSED,
@@ -2530,6 +2893,20 @@ const IN_PROGRESS_WITNESSES: &[&str] = &[
     "replacement published",
     "qualified exact read",
 ];
+const SECOND_WRITTEN_WITNESSES: &[&str] = &[
+    "replacement filled",
+    SECOND_REFUSED,
+    SECOND_WRITTEN_REFUSED,
+    "replacement published",
+    "qualified exact read",
+];
+const AT_PUBLICATION_WITNESSES: &[&str] = &[
+    "replacement filled",
+    SECOND_REFUSED,
+    "replacement published",
+    LATER_GRANTED,
+    "qualified exact read",
+];
 const AFTER_PUBLICATION_WITNESSES: &[&str] = &[
     "replacement filled",
     "replacement published",
@@ -2555,7 +2932,21 @@ const fn keyed(
     witnesses: &'static [&'static str],
     expect: Expect,
 ) -> History {
-    getting(history(name, script, witnesses, KEYED, expect), [0, 0])
+    keyed_with(name, script, witnesses, KEYED, expect)
+}
+
+/// `keyed` for a history that declares `obligations` in place of `KEYED`.
+const fn keyed_with(
+    name: &'static str,
+    script: &'static [Step],
+    witnesses: &'static [&'static str],
+    obligations: &'static [Obligation],
+    expect: Expect,
+) -> History {
+    getting(
+        history(name, script, witnesses, obligations, expect),
+        [0, 0],
+    )
 }
 
 /// `history` over the two-slot storage, whose checks also judge custody.
@@ -2568,7 +2959,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 57] = [
+pub(super) const KEYOPS: [History; 66] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -2626,19 +3017,17 @@ pub(super) const KEYOPS: [History; 57] = [
         ),
         FILLED,
     ),
-    history(
+    keyed(
         "k1-publish-partial",
         &K1_PARTIAL,
         PARTIAL_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-partial-judged-leased",
             &K1_PARTIAL_LEASED,
             PARTIAL_WITNESSES,
-            KEYED,
             Expect::Violation(
                 Obligation::History,
                 "a publication before its writes completed",
@@ -2647,31 +3036,28 @@ pub(super) const KEYOPS: [History; 57] = [
         PARTIAL_PREMISE,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-failed-write",
             &K1_FAILED_WRITE,
             FAILED_WRITE_WITNESSES,
-            KEYED,
             Expect::Pass,
         ),
         FAILED_WRITE_PREMISE,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-after-held-writes",
             &K1_AFTER_HELD_WRITES,
             AFTER_HELD_WRITES_WITNESSES,
-            KEYED,
             Expect::Pass,
         ),
         AFTER_HELD_WRITES_PREMISE,
     ),
     control(
-        history(
+        keyed(
             "k1-publish-held-writes-judged-failed",
             &K1_HELD_WRITES_JUDGED_FAILED,
             AFTER_HELD_WRITES_WITNESSES,
-            KEYED,
             Expect::Violation(
                 Obligation::History,
                 "a publication before every write of its attempt delivered success",
@@ -2680,7 +3066,7 @@ pub(super) const KEYOPS: [History; 57] = [
         AFTER_HELD_WRITES_PREMISE,
     ),
     control(
-        history(
+        keyed_with(
             "k1-publish-failed-write-judged-published",
             &K1_FAILED_WRITE_JUDGED_PUBLISHED,
             FAILED_WRITE_WITNESSES,
@@ -2688,6 +3074,18 @@ pub(super) const KEYOPS: [History; 57] = [
             Expect::Violation(Obligation::Progress, "the replacement never published"),
         ),
         FAILED_WRITE_PREMISE,
+    ),
+    keyed(
+        "k1-publish-closed-judged-failed-write",
+        &K1_CLOSED_JUDGED_FAILED_WRITE,
+        FAILED_WRITE_WITNESSES,
+        Expect::Unsuccessful(FAILED_REFUSED),
+    ),
+    keyed(
+        "k1-publish-one-held-write-judged-several",
+        &K1_ONE_HELD_WRITE,
+        FAILED_WRITE_WITNESSES,
+        Expect::Unsuccessful(SEVERAL_HELD),
     ),
     keyed(
         "k2-evict-beside-fill",
@@ -2744,6 +3142,30 @@ pub(super) const KEYOPS: [History; 57] = [
         ),
         PUBLISHED,
     ),
+    keyed(
+        "k3-second-fill-beside-written-fill",
+        &K3_BESIDE_WRITTEN,
+        SECOND_WRITTEN_WITNESSES,
+        Expect::Pass,
+    ),
+    keyed(
+        "k3-second-fill-at-publication",
+        &K3_AT_PUBLICATION,
+        AT_PUBLICATION_WITNESSES,
+        Expect::Pass,
+    ),
+    control(
+        keyed(
+            "k3-second-fill-written-judged-late",
+            &K3_WRITTEN_JUDGED_LATE,
+            SECOND_WRITTEN_WITNESSES,
+            Expect::Violation(
+                Obligation::History,
+                "a key was granted a second fill beside its current attempt",
+            ),
+        ),
+        &[SECOND_REFUSED, "replacement published"],
+    ),
     cramped(keyed(
         "k4-reserve-beside-held-slots",
         &K4_BESIDE,
@@ -2783,6 +3205,30 @@ pub(super) const KEYOPS: [History; 57] = [
             Expect::Violation(Obligation::History, "a publication after the cache closed"),
         ),
         FILLED,
+    ),
+    keyed(
+        "k5-lookup-after-close",
+        &K5_LOOKUP_CLOSED,
+        LOOKUP_CLOSED_WITNESSES,
+        Expect::Pass,
+    ),
+    keyed(
+        "k5-lookup-open-leased",
+        &K5_LOOKUP_OPEN,
+        LOOKUP_OPEN_WITNESSES,
+        Expect::Pass,
+    ),
+    control(
+        keyed(
+            "k5-lookup-judged-open",
+            &K5_LOOKUP_JUDGED_OPEN,
+            LOOKUP_CLOSED_WITNESSES,
+            Expect::Violation(
+                Obligation::History,
+                "a lookup answered after the cache closed",
+            ),
+        ),
+        &[READER_REGISTERED],
     ),
     keyed(
         "k5-closed-receives-nothing",
@@ -2829,26 +3275,23 @@ pub(super) const KEYOPS: [History; 57] = [
         ),
         &[RIGHTS_LEASED],
     ),
-    history(
+    keyed(
         "k7-invalidate-after-close",
         &K7_AFTER_CLOSE,
         AFTER_CLOSE_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
-    history(
+    keyed(
         "k7-invalidate-before-close",
         &K7_BEFORE_CLOSE,
         BEFORE_CLOSE_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
     control(
-        history(
+        keyed(
             "k7-invalidate-judged-open",
             &K7_JUDGED_OPEN,
             AFTER_CLOSE_WITNESSES,
-            KEYED,
             Expect::Violation(Obligation::History, INVALIDATED_CLOSED),
         ),
         &[KEY_RESIDENT],
@@ -2955,14 +3398,13 @@ pub(super) const KEYOPS: [History; 57] = [
         ),
         &[OWNER_OPEN],
     )),
-    history(
+    keyed(
         "k10-lookup-at-deadline",
         &K10_AT_DEADLINE,
         AT_DEADLINE_WITNESSES,
-        KEYED,
         Expect::Pass,
     ),
-    history(
+    keyed_with(
         "k10-lookup-below-deadline",
         &K10_BELOW_DEADLINE,
         BELOW_DEADLINE_WITNESSES,
@@ -2970,7 +3412,7 @@ pub(super) const KEYOPS: [History; 57] = [
         Expect::Pass,
     ),
     control(
-        history(
+        keyed_with(
             "k10-lookup-below-judged-at-deadline",
             &K10_BELOW_JUDGED_AT,
             BELOW_DEADLINE_WITNESSES,
@@ -2980,7 +3422,7 @@ pub(super) const KEYOPS: [History; 57] = [
         &[EXPIRING_PUBLISHED, LEASED_BEFORE],
     ),
     control(
-        history(
+        keyed_with(
             "k10-get-below-judged-past-deadline",
             &K10_BELOW_READ_JUDGED_PAST,
             BELOW_DEADLINE_WITNESSES,
@@ -2995,7 +3437,7 @@ pub(super) const KEYOPS: [History; 57] = [
         ],
     ),
     control(
-        history(
+        keyed_with(
             "k10-get-bytes-judged-missed-past-deadline",
             &K10_BELOW_BYTES_JUDGED_MISSED,
             BELOW_DEADLINE_WITNESSES,
@@ -3010,7 +3452,22 @@ pub(super) const KEYOPS: [History; 57] = [
         ],
     ),
     control(
-        history(
+        keyed_with(
+            "k10-get-ending-judged-past-deadline",
+            &K10_BELOW_ENDING_JUDGED_PAST,
+            BELOW_DEADLINE_WITNESSES,
+            KEYED_LIVE,
+            Expect::Violation(Obligation::History, "a hit at or past the deadline"),
+        ),
+        &[
+            EXPIRING_PUBLISHED,
+            LEASED_BEFORE,
+            LEASED_ONE_BELOW,
+            LIVE_GET_DELIVERED,
+        ],
+    ),
+    control(
+        keyed_with(
             "k10-lookup-at-judged-below-deadline",
             &K10_AT_JUDGED_BELOW,
             AT_DEADLINE_WITNESSES,
@@ -3023,7 +3480,7 @@ pub(super) const KEYOPS: [History; 57] = [
         &[EXPIRING_PUBLISHED, LEASED_BEFORE],
     ),
     control(
-        history(
+        keyed_with(
             "k10-lookup-below-judged-after-invalidation",
             &K10_BELOW_REMOVED,
             BELOW_DEADLINE_WITNESSES,
@@ -3148,9 +3605,19 @@ mod tests {
                 "a key was granted a second fill beside its current attempt",
             ),
             (
+                "k3-second-fill-written-judged-late",
+                History,
+                "a key was granted a second fill beside its current attempt",
+            ),
+            (
                 "k5-open-judged-closed",
                 History,
                 "a publication after the cache closed",
+            ),
+            (
+                "k5-lookup-judged-open",
+                History,
+                "a lookup answered after the cache closed",
             ),
             (
                 "k5-open-receive-judged-closed",
@@ -3214,6 +3681,11 @@ mod tests {
             ),
             (
                 "k10-get-bytes-judged-missed-past-deadline",
+                History,
+                "a hit at or past the deadline",
+            ),
+            (
+                "k10-get-ending-judged-past-deadline",
                 History,
                 "a hit at or past the deadline",
             ),
@@ -3366,6 +3838,74 @@ mod tests {
         }
     }
 
+    /// Each key-operation history budgets as many GETs as its steps spend
+    /// of the plan, which is none: a GET of these scripts is the uploading
+    /// client's own. The budget enters the scenario's configuration record
+    /// whether or not a step spends it.
+    #[test]
+    fn every_key_operation_history_budgets_no_get() {
+        for history in &KEYOPS {
+            assert_eq!(history.gets, [0, 0], "{}", history.name);
+        }
+    }
+
+    /// Under three pinned roots, the history that begins a second fill at
+    /// both ages of the first and its sibling, whose later begin follows
+    /// the publication, record no failure, and the control of the later
+    /// begin records the grant's rule. Each recorded bundle ends as
+    /// declared and replays equal.
+    #[test]
+    fn the_second_fill_beside_a_written_fill_ends_as_declared_under_pinned_roots() {
+        let granted = Expect::Violation(
+            Obligation::History,
+            "a key was granted a second fill beside its current attempt",
+        );
+        for (name, expect) in [
+            ("k3-second-fill-beside-written-fill", Expect::Pass),
+            ("k3-second-fill-at-publication", Expect::Pass),
+            ("k3-second-fill-written-judged-late", granted),
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(declared.expect, expect, "{name}");
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
+    /// Under three pinned roots, the lookup after the close and its sibling
+    /// on the open storage record no failure, and the control records the
+    /// lookup's rule. Each recorded bundle ends as declared and replays
+    /// equal.
+    #[test]
+    fn the_lookup_after_the_close_ends_as_declared_under_pinned_roots() {
+        let leased = Expect::Violation(
+            Obligation::History,
+            "a lookup answered after the cache closed",
+        );
+        for (name, expect) in [
+            ("k5-lookup-after-close", Expect::Pass),
+            ("k5-lookup-open-leased", Expect::Pass),
+            ("k5-lookup-judged-open", leased),
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(declared.expect, expect, "{name}");
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
     /// Under three pinned roots, each history of the placement family
     /// records the first failure it declares: the controls their rule,
     /// the falsifiers their unformed premise, the pin and the siblings
@@ -3390,6 +3930,34 @@ mod tests {
         }
     }
 
+    /// Under three pinned roots, each history of the failed-write family
+    /// records the first failure it declares: the faulted history and its
+    /// sibling none, the two controls their rule, and the history whose
+    /// owner closed ahead of the publication and the history over a fill of
+    /// one write command each their unformed premise. Each recorded bundle
+    /// ends as declared and replays equal.
+    #[test]
+    fn the_failed_write_family_ends_as_declared_under_pinned_roots() {
+        for name in [
+            "k1-publish-failed-write",
+            "k1-publish-after-held-writes",
+            "k1-publish-held-writes-judged-failed",
+            "k1-publish-failed-write-judged-published",
+            "k1-publish-closed-judged-failed-write",
+            "k1-publish-one-held-write-judged-several",
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    declared.expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
     /// Under three pinned roots, each history of the deadline family
     /// records the first failure it declares: the controls their rule, the
     /// two passing histories none. Each recorded bundle ends as declared
@@ -3400,7 +3968,7 @@ mod tests {
             .iter()
             .filter(|history| history.name.starts_with("k10-"))
             .collect();
-        assert_eq!(family.len(), 7);
+        assert_eq!(family.len(), 8);
         for declared in family {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 assert_eq!(
@@ -3412,6 +3980,344 @@ mod tests {
                 super::super::tests::ends_as_declared_at(declared, root);
             }
         }
+    }
+
+    /// `receive_first_half` and `receive_rest` under refused receives. Each
+    /// script runs outside the listing, so the listed histories keep their
+    /// steps: a step of the script forms the refusal and its premise, and the
+    /// step under test follows it.
+    mod refused_receives {
+        use crate::storage::device::sim::Origin;
+        use crate::storage::{PoolKind, ReceiveError};
+
+        use super::super::super::tests::{ends_as_it_declares, refuse_next};
+        use super::super::*;
+
+        const STARVED: &str = "a receive with no write buffer free took no byte";
+        const STAGED: &str = "the receive of the last byte left its segment staged";
+        const RETRY_REFUSED: &str = "the device refused the staged segment's retry";
+
+        /// Takes every receive-write buffer, runs `receive_first_half`
+        /// under the empty pool and returns the buffers. The premise: the
+        /// step began the fill, and a receive under the empty pool answers
+        /// `PoolExhausted` with no byte taken. The run's ending judges what
+        /// the step made of that answer.
+        fn first_half_starved(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            let arena = world.scene.buffers.expect("the owner's arena");
+            while let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
+                world.history.pool.push(buffer);
+            }
+            receive_first_half(world, now);
+            let object = version_b();
+            let answer = offer(world, &object[..half()]);
+            world.history.pool.clear();
+            let starved = matches!(answer, Some((Err(ReceiveError::PoolExhausted), 0)));
+            premised(world, starved, STARVED)
+        }
+
+        /// Refuses the device's next submit and offers the rest of the
+        /// payload. The premise: the fill then holds its whole payload and
+        /// has submitted no unit of its one-segment record.
+        fn stage_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+            refuse_next(world);
+            let object = version_b();
+            offer(world, &object[half()..]);
+            let received = world.history.fill.as_ref().map(|kept| kept.received());
+            let submitted = progress(world).map(|fill| fill.submitted_units);
+            let staged = (received, submitted) == (Some(object.len() as u64), Some(0));
+            premised(world, staged, STAGED)
+        }
+
+        /// Refuses the device's next submit again and runs `receive_rest`.
+        /// The premise: the device counts a second scripted refusal, the
+        /// one the step's retry of the staged segment met. The run's ending
+        /// judges what the step made of it.
+        fn retry_refused(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            refuse_next(world);
+            receive_rest(world, now);
+            let refused = world.scene.control.refused(Origin::Script) == 2;
+            premised(world, refused, RETRY_REFUSED)
+        }
+
+        const STARVED_FIRST: [Step; 7] = [
+            step("first-half-starved", always, first_half_starved),
+            step("fill-first-half", always, receive_first_half),
+            step("receive-rest", always, receive_rest),
+            step("publish-replacement", fill_written, publish_fill),
+            step("qualified-get", active_put, fresh_get),
+            step("qualified-read", fresh_decided, fresh_exact_b),
+            JUDGE,
+        ];
+
+        const CLOSED_FIRST: [Step; 4] = [
+            step("first-half-starved", always, first_half_starved),
+            step("close-storage", always, close_storage),
+            step("fill-first-half", always, receive_first_half),
+            JUDGE,
+        ];
+
+        const REFUSED_ONCE: [Step; 7] = [
+            step("fill-first-half", always, receive_first_half),
+            step("stage-refused", always, stage_refused),
+            step("receive-rest", always, receive_rest),
+            step("publish-replacement", fill_written, publish_fill),
+            step("qualified-get", active_put, fresh_get),
+            step("qualified-read", fresh_decided, fresh_exact_b),
+            JUDGE,
+        ];
+
+        const REFUSED_TWICE: [Step; 8] = [
+            step("fill-first-half", always, receive_first_half),
+            step("stage-refused", always, stage_refused),
+            step("retry-refused", always, retry_refused),
+            step("receive-rest", always, receive_rest),
+            step("publish-replacement", fill_written, publish_fill),
+            step("qualified-get", active_put, fresh_get),
+            step("qualified-read", fresh_decided, fresh_exact_b),
+            JUDGE,
+        ];
+
+        /// Refuses the device's next submit and runs `fill_b`, whose receive
+        /// takes the whole payload and leaves its one segment staged. The
+        /// run's ending judges what the step made of the kept fill.
+        fn fill_refused(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            refuse_next(world);
+            fill_b(world, now)
+        }
+
+        /// Takes every receive-write buffer, runs `fill_b` under the empty
+        /// pool, whose receive takes no byte, and returns the buffers.
+        fn fill_starved(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+            let arena = world.scene.buffers.expect("the owner's arena");
+            while let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
+                world.history.pool.push(buffer);
+            }
+            let filled = fill_b(world, now);
+            world.history.pool.clear();
+            filled
+        }
+
+        const FILL_REFUSED: [Step; 3] = [
+            step("fill-replacement", always, fill_refused),
+            step("publish-replacement", fill_written, publish_fill),
+            JUDGE,
+        ];
+
+        const FILL_STARVED: [Step; 3] = [
+            step("fill-replacement", always, fill_starved),
+            step("publish-replacement", fill_written, publish_fill),
+            JUDGE,
+        ];
+
+        const CLOSED_STAGED: [Step; 5] = [
+            step("fill-first-half", always, receive_first_half),
+            step("stage-refused", always, stage_refused),
+            step("close-storage", always, close_storage),
+            step("receive-rest", always, receive_rest),
+            JUDGE,
+        ];
+
+        static STARVED_THEN_FILLED: History = keyed(
+            "k5-open-receives-after-an-empty-pool",
+            &STARVED_FIRST,
+            &[
+                STARVED,
+                HALF_RECEIVED,
+                REST_RECEIVED,
+                "replacement published",
+                "qualified exact read",
+            ],
+            Expect::Pass,
+        );
+
+        static CLOSED_UNDER_A_BEGUN_FILL: History = keyed(
+            "k5-first-half-refused-closed",
+            &CLOSED_FIRST,
+            &[STARVED, STORAGE_CLOSED, HALF_RECEIVED],
+            Expect::Unsuccessful(HALF_RECEIVED),
+        );
+
+        static SUBMIT_REFUSED_ONCE: History = keyed(
+            "k5-open-receives-a-submit-refused",
+            &REFUSED_ONCE,
+            &[
+                HALF_RECEIVED,
+                STAGED,
+                REST_RECEIVED,
+                "replacement published",
+                "qualified exact read",
+            ],
+            Expect::Pass,
+        );
+
+        static SUBMIT_REFUSED_TWICE: History = keyed(
+            "k5-open-receives-a-retry-refused",
+            &REFUSED_TWICE,
+            &[
+                HALF_RECEIVED,
+                STAGED,
+                RETRY_REFUSED,
+                REST_RECEIVED,
+                "replacement published",
+                "qualified exact read",
+            ],
+            Expect::Pass,
+        );
+
+        static CLOSED_OVER_A_STAGED_SEGMENT: History = keyed(
+            "k5-rest-refused-closed",
+            &CLOSED_STAGED,
+            &[HALF_RECEIVED, STAGED, STORAGE_CLOSED, REST_RECEIVED],
+            Expect::Unsuccessful(REST_RECEIVED),
+        );
+
+        static FILL_OVER_A_STAGED_SEGMENT: History = keyed(
+            "k1-fill-a-submit-refused",
+            &FILL_REFUSED,
+            FILLED,
+            Expect::Unsuccessful("replacement filled"),
+        );
+
+        static FILL_UNDER_AN_EMPTY_POOL: History = keyed(
+            "k1-fill-under-an-empty-pool",
+            &FILL_STARVED,
+            FILLED,
+            Expect::Unsuccessful("replacement filled"),
+        );
+
+        /// A first receive refused for an empty buffer pool repeats the
+        /// step, and the fill completes once the pool has a buffer.
+        #[test]
+        fn a_first_half_refused_for_a_buffer_is_offered_again() {
+            ends_as_it_declares(&STARVED_THEN_FILLED);
+        }
+
+        /// A first receive the closed storage refuses ends the run
+        /// unsuccessful under the step's witness: the storage refuses every
+        /// later offer too.
+        #[test]
+        fn a_first_half_refused_for_good_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&CLOSED_UNDER_A_BEGUN_FILL);
+        }
+
+        /// A submit refused inside the receive that takes the last byte
+        /// leaves a segment staged; the step submits it with an empty input
+        /// before it marks, so the fill's write completes and it publishes.
+        #[test]
+        fn a_segment_staged_by_the_last_receive_is_submitted_before_the_step_marks() {
+            ends_as_it_declares(&SUBMIT_REFUSED_ONCE);
+        }
+
+        /// A retry of the staged segment that the device refuses for a full
+        /// queue repeats the step.
+        #[test]
+        fn a_refused_retry_of_the_staged_segment_is_offered_again() {
+            ends_as_it_declares(&SUBMIT_REFUSED_TWICE);
+        }
+
+        /// A retry the closed storage refuses ends the run unsuccessful
+        /// under the step's witness.
+        #[test]
+        fn a_retry_refused_for_good_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&CLOSED_OVER_A_STAGED_SEGMENT);
+        }
+
+        /// The one-step fill ends the run unsuccessful under its witness
+        /// when a refused submit left its segment staged: no later step of a
+        /// history offers that fill an input, so its write would never
+        /// complete and the run would wait to a limit.
+        #[test]
+        fn a_fill_step_that_left_a_segment_staged_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&FILL_OVER_A_STAGED_SEGMENT);
+        }
+
+        /// The one-step fill ends the run unsuccessful under its witness
+        /// when a refused receive left part of the payload untaken.
+        #[test]
+        fn a_fill_step_that_took_part_of_its_payload_ends_the_run_unsuccessful() {
+            ends_as_it_declares(&FILL_UNDER_AN_EMPTY_POOL);
+        }
+
+        /// `lifts` holds for `PoolExhausted` and `TableFull`, and for no
+        /// other refusal of a receive.
+        #[test]
+        fn a_refusal_lifts_only_for_a_buffer_or_a_busy_table() {
+            assert!(lifts(&ReceiveError::PoolExhausted));
+            assert!(lifts(&ReceiveError::TableFull));
+            for refusal in [
+                ReceiveError::LengthExceeded,
+                ReceiveError::Closed,
+                ReceiveError::Bootstrapping,
+                ReceiveError::Lost,
+                ReceiveError::Revoked,
+                ReceiveError::ForeignVolume,
+                ReceiveError::Refused(crate::storage::device::Refusal::Stopped),
+                ReceiveError::Budget(crate::storage::BudgetShort {
+                    dimension: crate::storage::BudgetDimension::Operations,
+                }),
+            ] {
+                assert!(!lifts(&refusal), "{refusal:?}");
+            }
+        }
+    }
+
+    /// A device log holds a failed write ahead of written ones only when
+    /// the device moved no byte for the first write, moved bytes for each
+    /// other write, of which there is one or more, and delivered the first
+    /// write's terminal ahead of each of theirs: each clause alone refuses
+    /// one log.
+    #[test]
+    fn a_device_log_holds_a_failed_write_ahead_of_the_written_ones() {
+        use super::{CommandToken, DiskEvent, failed_ahead_of_written};
+        let [failed, written, last] = [1, 2, 3].map(CommandToken::from_raw);
+        let moved = |token, len| DiskEvent::Executed {
+            token,
+            offset: 0,
+            len,
+        };
+        let ahead = [
+            DiskEvent::Delivered(failed),
+            moved(written, 4096),
+            DiskEvent::Delivered(written),
+            moved(last, 512),
+            DiskEvent::Delivered(last),
+        ];
+        assert!(failed_ahead_of_written(&ahead, &[failed, written, last]));
+        assert!(failed_ahead_of_written(&ahead[..3], &[failed, written]));
+        assert!(
+            !failed_ahead_of_written(&ahead[..1], &[failed]),
+            "a fill of one write read as holding a written write"
+        );
+        assert!(
+            !failed_ahead_of_written(&ahead, &[]),
+            "a fill of no write read as holding a failed write"
+        );
+        let mut executed = vec![moved(failed, 4096)];
+        executed.extend(ahead);
+        assert!(
+            !failed_ahead_of_written(&executed, &[failed, written, last]),
+            "a first write whose bytes moved read as failed"
+        );
+        let mut unmoved = ahead;
+        unmoved[3] = moved(last, 0);
+        assert!(
+            !failed_ahead_of_written(&unmoved, &[failed, written, last]),
+            "a write that moved no byte read as written"
+        );
+        assert!(
+            !failed_ahead_of_written(&ahead[1..], &[failed, written, last]),
+            "a first write with no terminal delivered read as failed ahead"
+        );
+        assert!(
+            !failed_ahead_of_written(&ahead[..4], &[failed, written, last]),
+            "a written write with no terminal delivered read as delivered"
+        );
+        let mut behind = ahead;
+        behind.swap(0, 2);
+        assert!(
+            !failed_ahead_of_written(&behind, &[failed, written, last]),
+            "a failed terminal behind a written one read as ahead of it"
+        );
     }
 
     #[test]

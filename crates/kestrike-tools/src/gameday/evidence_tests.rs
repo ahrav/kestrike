@@ -396,20 +396,28 @@ fn the_seal_names_each_mark_that_stands_but_a_restoration_after_observation() {
         "\"time\": 420,",
         "\"time\": 390,",
     );
-    let refused: [(&[Op], &str); 2] = [
+    let stop_at_111 = Op::Replace("injection/stop.json", "\"time\": 110,", "\"time\": 111,");
+    let (stop, restoration) = (
+        Op::Unseal("injection/stop.json"),
+        Op::Unseal("injection/restoration.json"),
+    );
+    let unsealed_stop = "injection/stop.json stands unsealed, and only a restoration may: the seal \
+                         names each mark that stands when it is written";
+    let unsealed_restoration = "injection/restoration.json stands unsealed and dates 390, less than \
+                                the clock error after the run window's end 400, so the seal must \
+                                name it";
+    let refused: [(&[Op], bool, &str); 4] = [
+        (&[stop], true, unsealed_stop),
+        (&[ends, restoration], true, unsealed_restoration),
+        (&[ends, stop, restoration], true, unsealed_stop),
         (
-            &[Op::Unseal("injection/stop.json")],
-            "injection/stop.json stands unsealed, and only a restoration may: the seal names each \
-             mark that stands when it is written",
-        ),
-        (
-            &[ends, Op::Unseal("injection/restoration.json")],
-            "injection/restoration.json stands unsealed and dates 390, less than the clock error \
-             after the run window's end 400, so it may end observation",
+            &[ends, stop_at_111, restoration],
+            false,
+            unsealed_restoration,
         ),
     ];
-    for (ops, expected) in refused {
-        assert_eq!(refusal(ops, true), expected, "{ops:?}");
+    for (ops, sealed, expected) in refused {
+        assert_eq!(refusal(ops, sealed), expected, "{ops:?}");
     }
     let after = load(&[Op::Unseal("injection/restoration.json")], true);
     assert!(
@@ -552,11 +560,9 @@ fn an_entry_whose_type_cannot_be_read_is_refused() {
         fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).expect("the mode is set");
         let _mode = Mode(&at);
         if fs::symlink_metadata(at.join(first)).is_ok() {
-            std::io::Write::write_all(
-                &mut std::io::stderr(),
-                b"skipped: this process reads an entry of a directory without search permission\n",
-            )
-            .expect("the notice writes");
+            eprintln!(
+                "skipped: this process reads an entry of a directory without search permission"
+            );
             return;
         }
         match read_evidence(&scratch.0, FILE_LIMIT, &bounds()) {

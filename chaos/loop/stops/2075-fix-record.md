@@ -1,11 +1,14 @@
 # Stop: the fix of #298 has no run under the contract's declared identity
 
 Fix of #298, pull request #2326, under the freeze
-`71df2c967b1ab3e6cb99e1c3295db0bd35370600`. Request: a question for the owner, and two
-texts of the contract that are wrong after the fix. Found by the review of pull request
-#2326 at `a44555e73`. Each text named below is frozen, so the pull request changes none
-of them: `chaos/project.yaml` is a frozen path, and the freeze check lets a ledger row
-change only in its status.
+`71df2c967b1ab3e6cb99e1c3295db0bd35370600`. Request: a question for the owner, and four
+texts of the contract that are wrong after the fix. The review of pull request #2326 at
+`a44555e73` found the first two, which item 2 names. A review of the merged pull request,
+read on `main` at `4929e5ad90f5`, found the other two, which item 3 names. This note was
+written again on 2026-11-30 to name them, and commit `82f99ca0b` holds its first text.
+Each text named below is frozen, so no pull request changes one before the next freeze:
+`chaos/project.yaml` is a frozen path, and the freeze check lets a ledger row change only
+in its status.
 
 ## The finding
 
@@ -41,6 +44,31 @@ profiles (`chaos/judges/core/common.py`, the minimum of `validity`), as option 1
 `chaos/loop/stops/2075-fix.md` states. The row's fields need no change; the two
 sentences describe the build before the fix.
 
+**3. A second `trusted_base` item quotes a sentence the tree no longer holds, and the
+witness of the invariant row describes the history as declaring its violation.** The
+`trusted_base` item of `chaos/project.yaml` that states the ruling on OQ-12 quotes the
+`storage::readiness` invariant ALLOCATION-READY as "Fills and builders admitted earlier
+keep their reservations or escrowed extents in every state." and says that it "reads the
+other way". The fix replaced that sentence. The module documentation of
+`crates/kestrike/src/storage/readiness.rs` reads "Fills and builders admitted earlier
+keep the reservations, escrowed charge and placed extents they hold until they end, and
+claim nothing more under a hold whose read of the word refuses", and
+`verification/intake/disagreement-fill-after-close.json` records the disagreement as
+corrected by the fix's pull request. The ruling stands as made; the
+item's quote and its "reads the other way" describe the module's text of 25 November
+2026. `chaos/READINESS.md` prints the item with the rest of the trusted base.
+
+The second text is `witness.check` of `ks-no-fill-admitted-after-close` in
+`chaos/ledger.json`: "a run of a scenario whose history declares this violation: the
+history reaches the defect of #298 with no plant, so a live run of the unfixed cache is
+broken through the row's rule". With the fix the history expects a pass, so a live run of
+`ks-escape-2075` on the fixed build witnesses the row by holding it, and the caught runs
+under the row's rule come from the control `k9-placement-judged-open` alone. A search of
+`chaos/judges/` and `chaos/harness/` finds no read of `witness.check`: the core invariant
+judge takes `witness.obligation` and `control.expect` from the row, and the validator
+asks only that the field hold text. The field belongs to the row's digest all the same,
+which each receipt that names the row records.
+
 ## Options
 
 1. **A run of record under the declared identity.** A session of the workstream that
@@ -56,9 +84,20 @@ sentences describe the build before the fix.
    it stale, so the runs of record are made again, as "When the receipts of record are
    made again" of `docs/agents/chaos.md` states. Undo: restore the texts and the earlier
    runs.
-3. **With either, at the next freeze:** word the `text` of `ks-escape-2075` and the
-   `trusted_base` item for a history that expects a pass, 500 passes of each profile.
-   Undo: restore the two sentences.
+3. **With either, at the next freeze:** word the four texts for a history that expects a
+   pass. The `text` of `ks-escape-2075` and the `trusted_base` item on its counts state
+   500 passes of each profile. The `trusted_base` item on OQ-12 states the ruling on the
+   sentence as it read on 25 November 2026, beside the sentence the fixed tree holds.
+   `witness.check` of `ks-no-fill-admitted-after-close` names a live run that holds the
+   row over a history that expects a pass, with the row's caught runs from the control
+   `k9-placement-judged-open`. The two ledger texts are fields of their rows' digests. In
+   a scratch copy of `main` at `4929e5ad90f5`, the contract check with either one changed
+   exits 1 and prints `stale-receipt` for `record-escape-live-1125b`,
+   `record-loop-1-1125b` and `record-escape-judged-open-1125b`, so those three runs of
+   record are made again with the change, as "When the receipts of record are made
+   again" of `docs/agents/chaos.md` states. With one `trusted_base` item changed, the
+   check prints `stale-claim` alone, and a new render of the claim clears it.
+   Undo: restore the four texts and the earlier runs.
 
 ## Recommendation
 

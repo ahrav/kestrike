@@ -2,12 +2,56 @@
 //! input returns 0. [`released`] sends the requested signal, if any, before detaching to resume the tool.
 
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::push::{BINARY, Fixture, Run, Tool, ZERO, finished};
 
 const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
+
+/// [`validating`] sets one deadline before `spawn` and compares the clock with it at each empty poll
+/// and at each stop through the stop it returns. A blocked `spawn` can outlast the deadline. The
+/// traced children lead process groups of their own, apart from the group a terminal signals.
+const TRACED: Duration = Duration::from_secs(60);
+
+/// `untraceable` starts a child whose hook between `fork` and `execve` asks to be traced by this
+/// process. If the request succeeds, the hook returns `ECANCELED` before `execve`. `untraceable`
+/// returns the error of a request the kernel refused with `EPERM`, `EACCES` or `ENOSYS`, as under a
+/// tracer of this process's children, the Yama scope 3, a security module's policy or a system call
+/// filter, and `None` where the request passed. The probe uses anonymous pipes for all three
+/// standard streams.
+///
+/// # Panics
+///
+/// The child's start fails with another error.
+fn untraceable() -> Option<io::Error> {
+    let mut probe = Command::new("/bin/sh");
+    probe
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
+    // async-signal-safe, and builds its error from an error number.
+    unsafe {
+        probe.pre_exec(|| {
+            crate::restart::try_trace_me()?;
+            Err(io::Error::from_raw_os_error(libc::ECANCELED))
+        });
+    }
+    let error = probe
+        .spawn()
+        .map(|child| Traced(Some(child)))
+        .err()
+        .expect("the probe's hook fails its start");
+    match error.raw_os_error() {
+        Some(libc::ECANCELED) => None,
+        Some(libc::EPERM | libc::EACCES | libc::ENOSYS) => Some(error),
+        _ => panic!("the probe of the trace request: {error}"),
+    }
+}
 
 fn validating(fx: &Fixture, input: &str) -> (Traced, u64) {
     let lines = fx.temp.join("lines");
@@ -16,29 +60,29 @@ fn validating(fx: &Fixture, input: &str) -> (Traced, u64) {
     command
         .arg(&fx.top)
         .args(["pre-push-checks", "origin", "url"])
+        .process_group(0)
         .stdin(File::open(&lines).expect("the ref lines open"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: the hook makes one `PTRACE_TRACEME` request, a single system call in glibc that takes
-    // no lock and allocates nothing, and reads `errno`.
+    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
+    // async-signal-safe.
     unsafe {
-        command.pre_exec(|| {
-            let none = std::ptr::null_mut::<libc::c_void>();
-            if libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        command.pre_exec(crate::restart::try_trace_me);
     }
+    let until = Instant::now() + TRACED;
     let mut tool = Traced(Some(command.spawn().expect("the tool starts")));
     let pid = tool.id();
-    assert_eq!(stop(&mut tool), libc::SIGTRAP, "the tool stops at its exec");
+    assert_eq!(
+        stop(&mut tool, until),
+        libc::SIGTRAP,
+        "the tool stops at its exec"
+    );
     let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL;
     trace(libc::PTRACE_SETOPTIONS, pid, options as usize);
     let (mut deliver, mut reading, mut ended) = (0, false, false);
     loop {
         trace(libc::PTRACE_SYSCALL, pid, deliver as usize);
-        let signal = stop(&mut tool);
+        let signal = stop(&mut tool, until);
         if signal != SYSCALL_STOP {
             deliver = if signal == libc::SIGTRAP { 0 } else { signal };
             continue;
@@ -121,18 +165,45 @@ impl Drop for Traced {
     }
 }
 
-fn stop(tool: &mut Traced) -> libc::c_int {
+/// `stop` waits for the tool's next stop and returns the stop's signal. It polls the tool's state
+/// with `WNOHANG`: it yields the processor between its first thousand polls and sleeps 1 ms between
+/// later ones.
+///
+/// # Panics
+///
+/// The clock reads `until` or later at an empty poll or at a stop, or the tool ended.
+fn stop(tool: &mut Traced, until: Instant) -> libc::c_int {
     let pid = tool.id();
     let mut status = 0;
-    // SAFETY: `waitpid` writes the status of this process's own child into `status`, which outlives
-    // the call.
-    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
-    assert_eq!(waited, pid, "{}", std::io::Error::last_os_error());
+    let mut polls = 0_u32;
+    loop {
+        // SAFETY: `waitpid` writes the status of this process's own child into `status`, which
+        // outlives the call.
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if waited == pid {
+            break;
+        }
+        assert_eq!(waited, 0, "{}", io::Error::last_os_error());
+        assert!(
+            Instant::now() < until,
+            "the tool reached no stop within {TRACED:?} of its start"
+        );
+        if polls < 1000 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        polls = polls.saturating_add(1);
+    }
     if !libc::WIFSTOPPED(status) {
         // The wait reaped the tool, so its id may name another process: the guard lets go of it.
         drop(tool.0.take());
         panic!("the tool ended while its system calls were followed: status {status:#x}");
     }
+    assert!(
+        Instant::now() < until,
+        "the tool's stops ran past {TRACED:?} of its start"
+    );
     libc::WSTOPSIG(status)
 }
 
@@ -154,6 +225,13 @@ fn system_call(pid: libc::pid_t) -> libc::ptrace_syscall_info {
 
 #[test]
 fn a_signal_while_the_ref_lines_are_checked_ends_the_push_before_git_starts_or_a_line_is_refused() {
+    if let Some(refusal) = untraceable() {
+        println!(
+            "skipped: this host refuses a child's request to be traced by its parent ({refusal}), \
+             and the case stops the tool by that trace"
+        );
+        return;
+    }
     let fx = Fixture::new();
     fx.wrap_git_around(r#"printf '%s\n' "$1" >> "$STUB_LOG.git""#);
     let deletion = format!("refs/heads/x {ZERO} refs/heads/x {}\n", "1".repeat(40));

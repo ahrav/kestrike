@@ -11,6 +11,7 @@ use crate::storage::record::{Crc32c, HeaderMismatch};
 use crate::storage::seeded::SplitMix64;
 
 pub(crate) const SESSION: u64 = (3 << 32) | 4;
+const ATOMIC: crate::storage::device::BlockWrite = crate::storage::device::BlockWrite::Atomic;
 
 pub(crate) fn shard() -> Shard {
     Shard::new(7).unwrap()
@@ -81,6 +82,44 @@ pub(crate) fn packed_at<'a>(
     while let Some(payload) = packer.sealed.pop_front() {
         let lsn = first.lsn + units.len() as u64;
         units.push(seal(crc, Block { lsn, ..first }, &payload));
+    }
+    units
+}
+
+pub(crate) fn packed_sectored(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
+    packed_sectored_from(first, 0, records)
+}
+
+pub(crate) fn packed_sectored_from(
+    first: u64,
+    seq: u64,
+    records: &[Record],
+) -> Vec<Box<[u8; UNIT_LEN]>> {
+    packed_sectored_at(block(first), seq, records)
+}
+
+pub(crate) fn packed_sectored_at(
+    first: Block,
+    seq: u64,
+    records: &[Record],
+) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let crc = Crc32c::detect();
+    let sealed = crate::storage::device::BlockWrite::Sealed;
+    let mut packer = Packer::under(sealed);
+    for (seq, record) in (seq..).zip(records) {
+        let (kind, body) = record.body().unwrap();
+        push(&mut packer, seq, (kind, &body));
+    }
+    packer.seal();
+    let mut units = Vec::new();
+    while let Some(payload) = packer.sealed.pop_front() {
+        let block = Block {
+            lsn: first.lsn + units.len() as u64,
+            ..first
+        };
+        let mut unit = Box::new([0; UNIT_LEN]);
+        seal_under(crc, sealed, block, &payload, &mut unit);
+        units.push(unit);
     }
     units
 }
@@ -192,9 +231,9 @@ fn a_record_wider_than_a_block_spans_consecutive_blocks_and_its_placement_names_
     let mut packer = Packer::default();
     let short = Record::Insert(wide(0, 0, 1));
     let (short_kind, short_body) = short.body().unwrap();
-    assert_eq!(Packer::plan(0, short_body.len()), Some((0, 1)));
+    assert_eq!(Packer::plan(ATOMIC, 0, short_body.len()), Some((0, 1)));
     push(&mut packer, 0, (short_kind, &short_body));
-    let placed = Packer::plan(packer.open.len(), body.len()).unwrap();
+    let placed = Packer::plan(ATOMIC, packer.open.len(), body.len()).unwrap();
     assert!(placed.0 >= 4 && placed.1 >= 5);
     push(&mut packer, 1, (kind, &body));
     packer.seal();
@@ -449,5 +488,70 @@ fn a_part_that_continues_no_open_record_is_dropped_and_a_cut_record_never_comple
         completed,
         vec![records[1].clone()],
         "only the whole record completes"
+    );
+}
+
+#[test]
+fn seal_under_encodes_a_payload_of_its_room_and_panics_one_byte_past_it() {
+    use crate::storage::device::BlockWrite;
+    let crc = Crc32c::detect();
+    let start = UNIT_LEN - room();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let limit = room_under(write);
+        let mut payload = vec![0u8; limit + 1];
+        payload[limit - 1] = 0xA5;
+        let mut unit = Box::new([0; UNIT_LEN]);
+        seal_under(crc, write, block(9), &payload[..limit], &mut unit);
+        let opened = open(crc, write, block(9), SESSION, &mut unit[..], Vec::new()).map(|_| ());
+        assert_eq!(opened, Err(BlockHole::Content), "{write:?}");
+        assert_eq!(unit[start..start + limit], payload[..limit], "{write:?}");
+        let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut unit = Box::new([0; UNIT_LEN]);
+            seal_under(crc, write, block(9), &payload, &mut unit);
+        }));
+        assert!(over.is_err(), "{write:?}: a payload one byte past the room");
+    }
+}
+
+#[test]
+fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
+    use crate::storage::device::BlockWrite;
+    let crc = Crc32c::detect();
+    let mut unit = Box::new([0; UNIT_LEN]);
+    seal_under(crc, BlockWrite::Sealed, block(9), &[], &mut unit);
+    let read = |bytes: &mut [u8]| {
+        open(
+            crc,
+            BlockWrite::Sealed,
+            block(9),
+            SESSION,
+            bytes,
+            Vec::new(),
+        )
+        .map(|_| ())
+    };
+    let mut longer = unit.to_vec();
+    longer.push(0);
+    assert_eq!(
+        read(&mut longer),
+        Err(BlockHole::Unread),
+        "a unit and one byte"
+    );
+    let mut double = unit.to_vec();
+    double.extend_from_slice(&unit[..]);
+    assert_eq!(
+        read(&mut double),
+        Err(BlockHole::Unread),
+        "two whole units, the first as sealed"
+    );
+    assert_eq!(
+        read(&mut unit[..UNIT_LEN - 1]),
+        Err(BlockHole::Unread),
+        "a unit less one byte"
+    );
+    assert_eq!(
+        read(&mut unit[..]),
+        Err(BlockHole::Content),
+        "a whole unit that holds no part"
     );
 }

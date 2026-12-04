@@ -302,11 +302,21 @@ fn a_tenure_whose_report_shows_a_foreign_holder_withdraws_and_requests_a_flip() 
         "1 requests".into(),
     );
     assert_eq!(report.verdicts.keeps_volume, flip);
-    let withdrawn = Verdict::Fail(
-        "a tenure that no fault deposed stopped serving",
-        format!("{shard} 1 tenures"),
+    // The tenure's duties named `Retire`, so its close counts no withdrawal, as the close at a restart run's end
+    // counts none: its listed exit fails the credit's first rule, and the settle check reads the shard, which no
+    // owner serves and no blocker names, silent.
+    let retired: Vec<u32> = (report.duties.exits.iter())
+        .filter(|(.., exit, _)| matches!(exit, crate::host::Exit::Retire(_)))
+        .map(|(of, ..)| *of)
+        .collect();
+    assert_eq!(retired, [2]);
+    assert_eq!(report.evidence.settle[1].withdrawals, 0);
+    assert_eq!(
+        hosts::unscripted_exit(&report).and_then(|failed| failed.rule()),
+        Some(hosts::DUTY_EXIT)
     );
-    assert_eq!(report.verdicts.settles, withdrawn);
+    let silent = Verdict::Fail(oracles::SILENT, shard);
+    assert_eq!(report.verdicts.settles, silent);
 }
 
 type Fault = fn(&mut Driven<'_, '_>);
@@ -768,6 +778,45 @@ fn an_acknowledged_invalidate_takes_no_store_request_beyond_its_duties() {
     );
 }
 
+/// A drawn span's background workload leaves the store's request counts on its shards' records as they were. Across
+/// one `Fleet::background` call of span 0 on the `large` layout, the count the untouched-shard rule samples
+/// (`Fleet::hosts_requests`) stays equal on every cell whose tenure held an INVALIDATE: the workload keys the held
+/// INVALIDATE's coverage page with `Cell::page_key`, from the cell's seeded page count. The serving duties take
+/// their turns outside the call, so a rise of the count across it is the workload's own request.
+#[test]
+fn a_spans_background_hold_takes_no_store_request_beyond_its_duties() {
+    use super::cycles::{FIRST_ROUND, WORK_ROUND};
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut rises = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        // Span 0's workload runs at its work round once boundary 0 is sampled.
+        fleet.round = fleet.host_start + FIRST_ROUND + WORK_ROUND;
+        fleet.cycles.sampled = 1;
+        let cells = 0..fleet.cells.len();
+        let before: Vec<u64> = cells.map(|at| fleet.hosts_requests(at)).collect();
+        fleet.background(live);
+        assert_eq!(fleet.cycles.work.held as usize, fleet.cycles.holds.len());
+        let held = fleet.cycles.holds.iter().map(|hold| hold.0);
+        rises = held
+            .map(|at| (at, fleet.hosts_requests(at) - before[at]))
+            .collect();
+        // The run ends here: its report would judge a workload the test ran out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert!(!rises.is_empty(), "span 0 holds an INVALIDATE");
+    let none: Vec<(usize, u64)> = rises.iter().map(|&(at, _)| (at, 0)).collect();
+    assert_eq!(rises, none, "each holding cell and its requests' rise");
+}
+
 /// A torn-down tenure's device is sampled once its drain ends. The tenure is torn down with a GET's medium read on
 /// its device, which the drain executes: the tenure's last `Commands` step then counts every command the device
 /// accepted, and a capture that passed its bound during the drain marks the shard's step list overflowed, which the
@@ -813,6 +862,50 @@ fn a_teardown_samples_the_tenures_device_after_its_drain() {
             assert!(steps.overflowed, "the drain's capture overflow");
         },
     );
+}
+
+/// The cell's close counts a withdrawal for a tenure that a caller counts, whose authority left `Serving` and whose
+/// duties named no exit, and for no other. `Fleet::crash` closes each tenure it drops counted. s0's tenure withdrew
+/// and named no exit: its crash counts one. s1's withdrew and named `Rerun(Withdrawn)`: its crash counts none, as
+/// its exit judges it. s2's serves: its crash counts none. s3's withdrew, named no exit and closes uncounted: none.
+/// The report's settle verdict fails by the withdrawn rule for s0 alone, and its duty exits list s1's.
+#[test]
+fn a_crash_counts_a_withdrawal_only_for_a_tenure_that_withdrew_and_named_no_exit() {
+    use crate::failover::serving::{Cause, Event};
+    let (counts, report) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            for at in [0, 1, 3] {
+                let serving = fleet.live[at].as_mut().expect("a live tenure");
+                let now = serving.turn * ROUND_US;
+                (serving.owner).authority_event(Event::Withdraw(Cause::Unheld), now);
+                assert_eq!(serving.owner.authority_report().state, State::Withdrawn);
+            }
+            let named = fleet.live[1].as_mut().expect("a live tenure");
+            named.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+            for at in [0, 1, 2] {
+                let crashed = fleet.fleet.crash(&mut fleet.live, at, &mut fleet.draws);
+                assert!(crashed.expect("a recorded episode").dropped, "s{at}");
+            }
+            let uncounted = fleet.live[3].take().expect("a live tenure");
+            fleet.fleet.cells[3].close(&uncounted, false);
+            let cells = fleet.fleet.cells.iter();
+            let counts: Vec<usize> = cells.map(|cell| cell.withdrawals).collect();
+            (counts, fleet.judged())
+        },
+    );
+    assert_eq!(counts, [1, 0, 0, 0, 0, 0]);
+    let withdrawn = Verdict::Fail(
+        "a tenure that no fault deposed stopped serving",
+        "shard 1 1 tenures".into(),
+    );
+    assert_eq!(report.verdicts.settles, withdrawn);
+    let exits: Vec<u32> = (report.duties.exits.iter())
+        .map(|(shard, ..)| *shard)
+        .collect();
+    assert_eq!(exits, [2]);
 }
 
 /// A turn whose duties withdrew the tenure gives the ownership monitor the count at the withdrawal. The duties read
@@ -928,10 +1021,14 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
 /// is when the World observes the publication. s0's boot tenure runs its duties under a capture policy, with no
 /// observation after its turns, until the shard record names a checkpoint the history holds no capture of. An
 /// INVALIDATE's hold then removes object 1 from the resident set, and the observation that follows records the
-/// checkpoint's members, object 1 among them, each on its own payload unit.
+/// checkpoint's members, object 1 among them, each under its first label on its own payload unit: no object has a
+/// later label at the observation. Before the observation the history names two other checkpoints and reads the
+/// record's cut as a successor's fence reads it, and the observation's rows carry the cut of that read, which is
+/// neither the next cut after the captures the history holds nor the next after the checkpoints it has named.
 #[test]
 fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_changed() {
-    use super::super::{CUT, Event, hold};
+    use super::super::{CUT, Event, first, hold};
+    use crate::oracle::Label;
     use crate::storage::warm_sim::row_unit;
     driven(
         &Config::host_loss(1),
@@ -941,17 +1038,13 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             let world = &mut fleet.fleet.cells[0].world;
             assert!(duties_opened(serving), "the duties' open");
-            let unrecorded = |world: &super::super::World| {
-                let named = world.checkpoint_named();
-                named.filter(|named| world.cuts.iter().all(|(of, _)| of != named))
-            };
             for _ in 0..4 * OPEN_ROUNDS {
-                if unrecorded(world).is_some() {
+                if unobserved(world).is_some() {
                     break;
                 }
                 assert_eq!(actors::duties(serving), None);
             }
-            let named = unrecorded(world).expect("the duties published a checkpoint");
+            let named = unobserved(world).expect("the duties published a checkpoint");
             // The members before the hold, read from the tenure's slots and not through the checkpoint's decode.
             let members: Vec<(u8, (u32, u32))> = (serving.resident().into_iter().enumerate())
                 .map(|(index, (fingerprint, unit))| {
@@ -963,20 +1056,742 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
             objects.sort_unstable();
             assert_eq!(objects, [1, 2, 3, 4, 5, 6, 7, 8], "the seeded objects");
             assert_eq!(hold(serving, 1), Ok(true), "the hold removed object 1");
+            for ahead in 1..=2 {
+                let other = crate::failover::records::NamedCheckpoint {
+                    capture: named.capture.wrapping_add(ahead),
+                    ..named
+                };
+                assert_ne!(world.cut_of(other), CUT, "another checkpoint's cut");
+            }
+            let cut = world.cut_named().expect("the record names a checkpoint");
             let before = world.events.len();
             note_capture(world, serving);
-            let cut = world.cut_named().expect("the record names a checkpoint");
+            assert_eq!(
+                world.cut_named(),
+                Some(cut),
+                "the observation keeps the cut"
+            );
             assert_ne!(cut, CUT, "the published checkpoint has a cut of its own");
-            let captured: Vec<(u8, (u32, u32))> = (world.events[before..].iter())
+            let captured: Vec<(u8, Label, (u32, u32))> = (world.events[before..].iter())
                 .filter_map(|event| match event {
                     Event::Captured {
-                        n, units, cut: of, ..
-                    } if *of == cut => Some((*n, *units)),
+                        n,
+                        label,
+                        units,
+                        cut: of,
+                    } if *of == cut => Some((*n, *label, *units)),
                     _ => None,
                 })
                 .collect();
-            assert_eq!(captured, members, "checkpoint {named:?}");
+            let labelled: Vec<(u8, Label, (u32, u32))> = (members.iter())
+                .map(|&(n, units)| (n, first(n), units))
+                .collect();
+            assert_eq!(captured, labelled, "checkpoint {named:?}");
         },
+    );
+}
+
+/// The checkpoint the shard record names when `world` holds no capture of it: a Publish the World has yet to
+/// observe. A checkpoint has its cut from its first naming, so the cut does not tell an observed capture from an
+/// unobserved one.
+fn unobserved(world: &super::super::World) -> Option<crate::failover::records::NamedCheckpoint> {
+    let named = world.checkpoint_named();
+    named.filter(|named| world.cuts.iter().all(|(of, _)| of != named))
+}
+
+/// Turns `serving`'s duties, with no observation after a turn, until the shard record names a checkpoint `world`
+/// holds no capture of: a Publish the World has yet to observe.
+fn publish_unobserved(world: &super::super::World, serving: &mut super::super::Serving<'_>) {
+    assert!(duties_opened(serving), "the duties' open");
+    for _ in 0..4 * OPEN_ROUNDS {
+        if unobserved(world).is_some() {
+            return;
+        }
+        assert_eq!(actors::duties(serving), None);
+    }
+    panic!("the duties published no checkpoint");
+}
+
+/// `Fleet::acknowledge` leaves no Publish of its tenure unobserved, whatever its hold returned. s0's boot tenure
+/// runs its duties under a capture policy, with no observation after its turns, until the shard record names a
+/// checkpoint the history holds no capture of. The tenure then runs the workload's step with an INVALIDATE of an
+/// object it never held: the FILL publishes, the hold removes no entry, and no acknowledgement turn runs. When the
+/// step returns, the history holds the capture of the record's checkpoint under a cut of its own, so a successor
+/// that loads it activates a cut whose capture is recorded.
+#[test]
+fn a_workload_step_whose_hold_removes_no_entry_still_records_a_published_capture() {
+    use super::super::CUT;
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            publish_unobserved(&fleet.fleet.cells[0].world, serving);
+            let fill = fleet.fleet.config.shape.objects + 1;
+            let absent = fill + 1;
+            let acknowledged = fleet.fleet.acknowledge(&mut fleet.live, 0, (fill, absent));
+            assert!(!acknowledged, "an INVALIDATE of an object never held");
+            let cell = &fleet.fleet.cells[0];
+            let published = (cell.world.objects.iter()).any(|object| object.n == fill);
+            assert!(published, "the FILL published");
+            assert!(
+                cell.invalidated.is_empty() && cell.unsettled.is_empty(),
+                "the hold removed no entry, so no acknowledgement turn ran"
+            );
+            let world = &cell.world;
+            let cut = world.cut_named().expect("the record names a checkpoint");
+            assert_eq!(
+                unobserved(world),
+                None,
+                "the step observed the published checkpoint"
+            );
+            assert_ne!(cut, CUT, "the published checkpoint has a cut of its own");
+        },
+    );
+}
+
+/// s0's boot tenure under a capture policy, deposed after a Publish the World has not observed. Its duties run with
+/// no observation after their turns until the shard record names a checkpoint the history holds no capture of. The
+/// record then gains a later attempt, which the duties' next view of it reads as a later tenure, and the duties
+/// take `turns` more turns, or with `None` as many as name their exit, again unobserved. `then` takes the cell's
+/// World and the tenure as those turns left them. Returns the turns taken after the later attempt.
+fn deposed_after_an_unobserved_publish(
+    turns: Option<u32>,
+    then: impl FnOnce(&mut super::super::World, &mut super::super::Serving<'_>),
+) -> u32 {
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            publish_unobserved(&fleet.fleet.cells[0].world, serving);
+            fleet.record_later_attempt(0);
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            let world = &mut fleet.fleet.cells[0].world;
+            let mut taken = 0;
+            while turns.map_or(serving.duty_exit.is_none(), |turns| taken < turns) {
+                assert!(taken < 4 * OPEN_ROUNDS, "the duties named no exit");
+                let _ = actors::duties(serving);
+                taken += 1;
+            }
+            assert!(unobserved(world).is_some(), "no turn was observed");
+            then(world, serving);
+            taken
+        },
+    )
+}
+
+/// The acknowledgement loop observes a published capture when the tenure's duties named their exit before the loop
+/// started. The loop takes no turn and acknowledges nothing, and the history holds the capture of the record's
+/// checkpoint, under a cut of its own, when it returns.
+#[test]
+fn an_acknowledgement_loop_entered_after_an_exit_still_records_a_published_capture() {
+    use super::super::CUT;
+    use crate::host::Exit;
+    deposed_after_an_unobserved_publish(None, |world, serving| {
+        assert_eq!(serving.duty_exit, Some(Exit::Deposed));
+        let round = serving.turn;
+        assert!(!duties_acknowledged(world, serving, 1, actors::duties));
+        assert_eq!(serving.turn, round, "an ended tenure takes no turn");
+        let cut = world.cut_named().expect("the record names a checkpoint");
+        assert_eq!(
+            unobserved(world),
+            None,
+            "the loop observed the published checkpoint"
+        );
+        assert_ne!(cut, CUT, "the published checkpoint has a cut of its own");
+    });
+}
+
+/// The acknowledgement loop observes a published capture in the round whose turn names the exit. The fleet is a
+/// function of its configuration, so a second tenure driven one turn short of the first one's exit names that exit
+/// in the loop's first turn. The loop acknowledges nothing, and the history holds the capture of the record's
+/// checkpoint, under a cut of its own, when it returns.
+#[test]
+fn an_acknowledgement_turn_that_names_an_exit_still_records_a_published_capture() {
+    use super::super::CUT;
+    use crate::host::Exit;
+    let exit = deposed_after_an_unobserved_publish(None, |_, serving| {
+        assert_eq!(serving.duty_exit, Some(Exit::Deposed));
+    });
+    assert!(exit > 0, "the later attempt ended the duties");
+    deposed_after_an_unobserved_publish(Some(exit - 1), |world, serving| {
+        assert_eq!(serving.duty_exit, None, "one turn short of the exit");
+        let round = serving.turn;
+        assert!(!duties_acknowledged(world, serving, 1, actors::duties));
+        assert_eq!(serving.duty_exit, Some(Exit::Deposed));
+        assert_eq!(serving.turn, round + 1, "the loop's first turn ended it");
+        let cut = world.cut_named().expect("the record names a checkpoint");
+        assert_eq!(
+            unobserved(world),
+            None,
+            "the loop observed the published checkpoint"
+        );
+        assert_ne!(cut, CUT, "the published checkpoint has a cut of its own");
+    });
+}
+
+/// A takeover from a checkpoint the duties published after the workload's FILL sweeps the filled object. On the
+/// host-loss layout s0's duties run under a capture policy, and H0 is lost at the first round that finds a capture
+/// of the filled object in s0's World: a pass that walked after the FILL has published. H3's takeover activates
+/// that checkpoint's cut and restores its members, the seven seeded objects outside the INVALIDATE and the filled
+/// one. Its sweep counts those eight eligible and receives all of them, the history oracle's account of the
+/// activation holds the same eight, and the run's retention passes.
+#[test]
+fn a_takeover_from_a_checkpoint_published_after_the_fill_sweeps_the_filled_object() {
+    use super::super::Event;
+    use super::faults::{Action, Episode, Faults, Trigger};
+    const CAPTURING: usize = 0;
+    const H3: u64 = 1004;
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.capturing = vec![CAPTURING];
+    let lost = Episode {
+        trigger: Trigger::When(|fleet| {
+            let fill = fleet.config.shape.objects + 1;
+            let captured = |event: &Event| matches!(event, Event::Captured { n, .. } if *n == fill);
+            fleet.cells[CAPTURING].world.events.iter().any(captured)
+        }),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+    };
+    fleet.faults = Faults::new(vec![lost], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _agent = super::AgentPlant::set(&config);
+    let _inline = Inline::set();
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let recoveries = &report.shards[CAPTURING].recoveries;
+    let (boot, last) = (recoveries[0], recoveries.last().expect("a takeover"));
+    let (_, versions) = &report.evidence.histories[CAPTURING];
+    let h3 = Host::new(H3).unwrap();
+    let taken = versions.iter().find(|version| version.owner == h3);
+    let named = taken.expect("H3's takeover").checkpoint;
+    let session = named.expect("a named checkpoint").session;
+    assert_eq!(
+        tenure_of(session),
+        boot.tenure,
+        "H3 took over a checkpoint of the boot tenure"
+    );
+    assert_eq!(
+        (last.host, last.sweep),
+        (h3, Some((8, 8))),
+        "the sweep counts the filled object: {}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
+
+/// The objects cut `cut`'s `Captured` rows name in `world`, in ascending order.
+fn rows_of(world: &super::super::World, cut: crate::oracle::CutId) -> Vec<u8> {
+    use super::super::Event;
+    let rows = world.events.iter().filter_map(|event| match event {
+        Event::Captured { n, cut: of, .. } if *of == cut => Some(*n),
+        _ => None,
+    });
+    let mut rows: Vec<u8> = rows.collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// What a shard's World holds, read from its events: the tenure of its last activation and the cut that activation
+/// named, the objects that cut's `Captured` rows name, the objects the seeded cut's rows name, and every object the
+/// history knows, each list in ascending order.
+struct Loaded {
+    tenure: Tenure,
+    cut: Option<crate::oracle::CutId>,
+    rows: Vec<u8>,
+    seeded: Vec<u8>,
+    known: Vec<u8>,
+}
+
+impl Loaded {
+    fn of(world: &super::super::World) -> Self {
+        use super::super::{CUT, Event};
+        let activated = world.events.iter().rev().find_map(|event| match event {
+            Event::Activate { tenure, cut } => Some((*tenure, *cut)),
+            _ => None,
+        });
+        let (tenure, cut) = activated.expect("an activation");
+        let mut known: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        known.sort_unstable();
+        Self {
+            tenure,
+            cut,
+            rows: cut.map(|cut| rows_of(world, cut)).unwrap_or_default(),
+            seeded: rows_of(world, CUT),
+            known,
+        }
+    }
+}
+
+/// The host-loss layout with s0's duties under a capture policy and `prepare`'s further INVALIDATEs in s0's boot
+/// workload ([`Fleet::also_invalidated`]). H0 is lost at the first round that finds every INVALIDATE of that
+/// workload acknowledged and the shard record naming a checkpoint, other than the seeded one, whose recorded
+/// capture holds none of the invalidated objects: a pass that walked after the INVALIDATEs has published. When
+/// the host loop ends, `then` takes s0's World before the report judges it. Returns the report and what `then`
+/// returned.
+fn lost_after_a_capture_of_the_invalidated_set<R>(
+    prepare: impl FnOnce(&mut Fleet<'_>),
+    then: impl FnOnce(&mut super::super::World) -> R,
+) -> (Report, R) {
+    use super::super::{CUT, Event};
+    use super::faults::{Action, Episode, Faults, Trigger};
+    const CAPTURING: usize = 0;
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.capturing = vec![CAPTURING];
+    prepare(&mut fleet);
+    let lost = Episode {
+        trigger: Trigger::When(|fleet| {
+            let cell = &fleet.cells[CAPTURING];
+            let world = &cell.world;
+            let gone = |n: &u8| *n == BOOT_INVALIDATE || fleet.also_invalidated.contains(n);
+            let recorded = (world.checkpoint_named())
+                .and_then(|named| world.cuts.iter().find(|(of, _)| *of == named))
+                .map(|&(_, cut)| cut);
+            let holds = |cut| {
+                let row = |event: &Event| matches!(event, Event::Captured { n, cut: of, .. } if *of == cut && gone(n));
+                world.events.iter().any(row)
+            };
+            cell.invalidated.contains(&BOOT_INVALIDATE)
+                && (fleet.also_invalidated.iter()).all(|n| cell.invalidated.contains(n))
+                && recorded.is_some_and(|cut| cut != CUT && !holds(cut))
+        }),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+    };
+    fleet.faults = Faults::new(vec![lost], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _agent = super::AgentPlant::set(&config);
+    let _inline = Inline::set();
+    let mut read = None;
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        read = Some(then(&mut fleet.cells[CAPTURING].world));
+        Ok(())
+    });
+    let report = played.expect("a run inside the limits");
+    (report, read.expect("the host loop ended"))
+}
+
+/// The objects of the group the history oracle judges s0's first checkpoint object in, read from the seeded World:
+/// the objects stand in the seeded checkpoint's entry order, and each group holds `MAX_KEYS` of them.
+fn boot_group(fleet: &Fleet<'_>) -> Vec<u8> {
+    let objects = &fleet.cells[0].world.objects;
+    let numbers: Vec<u8> = objects.iter().map(|object| object.n).collect();
+    let mut groups = numbers.chunks(crate::oracle::MAX_KEYS);
+    let group = groups.find(|group| group.contains(&BOOT_INVALIDATE));
+    group
+        .expect("the group of the first checkpoint object")
+        .to_vec()
+}
+
+/// F3 over a takeover from a published cut that holds no key of one group the oracle judges. s0's boot tenure
+/// acknowledges an INVALIDATE of both objects of one group, the workload's own and the other object of its group,
+/// and a capture pass that walked after them publishes; H0 is then lost and H3 takes s0 over from that checkpoint.
+/// The premise is read from the World's events: the cut H3 activated is not the seeded one and holds a `Captured`
+/// row of every object the history knows but the two of the group, each of which the seeded cut captured. The
+/// retained cut is the cut the store named (`RootNamedByStore`), so the group's history, which holds the
+/// activation, the cut's record and no entry of the cut, judges the activation against that cut and not as a cold
+/// start: H3's sweep counts and receives the seven other objects, the workload's FILL among them, and the run's
+/// retention passes.
+#[test]
+fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention() {
+    const H3: u64 = 1004;
+    let mut group = Vec::new();
+    let (report, loaded) = lost_after_a_capture_of_the_invalidated_set(
+        |fleet| {
+            group = boot_group(fleet);
+            let other = |n: &u8| *n != BOOT_INVALIDATE;
+            fleet.also_invalidated = group.iter().copied().filter(other).collect();
+        },
+        |world| Loaded::of(world),
+    );
+    let shard = &report.shards[0];
+    let last = shard.recoveries.last().expect("a takeover");
+    assert_eq!(last.tenure, loaded.tenure, "the last activation is H3's");
+    assert_eq!(group.len(), crate::oracle::MAX_KEYS, "a whole group");
+    assert!(
+        group.iter().all(|n| loaded.seeded.contains(n)),
+        "the seeded cut captured both objects of {group:?}"
+    );
+    let published = loaded.cut.filter(|cut| *cut != super::super::CUT);
+    assert!(published.is_some(), "a published cut: {:?}", loaded.cut);
+    let outside: Vec<u8> = (loaded.known.iter().copied())
+        .filter(|n| !group.contains(n))
+        .collect();
+    assert_eq!(
+        loaded.rows, outside,
+        "the loaded cut holds every object but those of {group:?}"
+    );
+    assert_eq!(shard.invalidated, group.iter().copied().collect());
+    assert_eq!(
+        (last.host, last.sweep),
+        (Host::new(H3).unwrap(), Some((7, 7))),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
+
+/// F3 over a takeover from a published checkpoint of no entry. s0's boot tenure acknowledges an INVALIDATE of every
+/// object it holds, the eight seeded ones and its workload's FILL, and a capture pass that walked after them
+/// publishes; H0 is then lost and H3 takes s0 over from that checkpoint. The premise is read from the World's
+/// events: the cut H3 activated is not the seeded one and holds no `Captured` row, and the seeded cut captured
+/// the eight seeded objects. The recovery is warm: H3's activation names that cut, which a cold attach does not.
+/// A capture pass publishes whatever its walk found, so a cut of no entry is the cut the store named
+/// (`RootNamedByStore`) and no cold start: H3's sweep counts no object eligible, and the run's retention passes.
+#[test]
+fn a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention() {
+    const H3: u64 = 1004;
+    let (report, loaded) = lost_after_a_capture_of_the_invalidated_set(
+        |fleet| {
+            let fill = fleet.config.shape.objects + 1;
+            fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+        },
+        |world| Loaded::of(world),
+    );
+    let shard = &report.shards[0];
+    let last = shard.recoveries.last().expect("a takeover");
+    assert_eq!(last.tenure, loaded.tenure, "the last activation is H3's");
+    let seeded: Vec<u8> = (1..=report.config.shape.objects).collect();
+    let fill = report.config.shape.objects + 1;
+    assert_eq!(loaded.seeded, seeded, "the seeded cut's entries");
+    let published = loaded.cut.filter(|cut| *cut != super::super::CUT);
+    assert!(published.is_some(), "a published cut: {:?}", loaded.cut);
+    assert!(
+        loaded.rows.is_empty(),
+        "the loaded cut holds no entry: {:?}",
+        loaded.rows
+    );
+    assert_eq!(shard.invalidated, (1..=fill).collect());
+    assert_eq!(
+        (last.host, last.sweep),
+        (Host::new(H3).unwrap(), Some((0, 0))),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
+
+/// The control "the published cut's record removed", over both takeovers above: the one from a published cut that
+/// holds no key of a group and the one from a published checkpoint of no entry. Each run reaches its takeover as its
+/// case does. When the host loop ends, the cut record of the cut H3 activated is taken out of s0's events, so the
+/// report judges an activation of a cut the history does not record after the seeded captures, and retention fails
+/// "host loss activated a cut no capture recorded" at shard 1.
+#[test]
+fn control_a_takeover_from_a_published_cut_the_history_does_not_record_fails_retention() {
+    use super::super::{CUT, Event};
+    let unrecorded = "host loss activated a cut no capture recorded";
+    let a_group: fn(&mut Fleet<'_>) = |fleet| {
+        let other = |n: &u8| *n != BOOT_INVALIDATE;
+        fleet.also_invalidated = boot_group(fleet).into_iter().filter(other).collect();
+    };
+    let every_object: fn(&mut Fleet<'_>) = |fleet| {
+        let fill = fleet.config.shape.objects + 1;
+        fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+    };
+    for (case, prepare) in [("a group", a_group), ("every object", every_object)] {
+        let (report, records) = lost_after_a_capture_of_the_invalidated_set(prepare, |world| {
+            let activated = Loaded::of(world).cut.filter(|cut| *cut != CUT);
+            let before = world.events.len();
+            (world.events)
+                .retain(|event| !matches!(event, Event::Cut { cut } if Some(*cut) == activated));
+            before - world.events.len()
+        });
+        assert_eq!(records, 1, "{case}: the activated cut's one record");
+        assert_eq!(
+            report.verdicts.retained,
+            Verdict::Fail(unrecorded, "shard 1".into()),
+            "{case}: {}",
+            report.summary()
+        );
+    }
+}
+
+/// A capture counts for the tenure whose activation named its cut, and for no other tenure of the cell. s0's boot
+/// tenure activates the seeded cut, which holds no capture of the workload's FILL. Its duties, under a capture
+/// policy, publish a checkpoint that a pass walked after the FILL, and s0's owner then crashes and restarts from
+/// that checkpoint. The restart's tenure counts the filled object, and its sweep receives eight of eight; the boot
+/// tenure, whose cut the same World still holds, does not count it.
+#[test]
+fn a_capture_counts_for_the_tenure_whose_activation_named_its_cut() {
+    use super::super::Event;
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[0]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let fill = fleet.fleet.config.shape.objects + 1;
+            let acknowledged = fleet.fleet.acknowledge(&mut fleet.live, 0, (fill, 1));
+            assert!(acknowledged, "the FILL and the INVALIDATE");
+            let captured = |fleet: &Fleet<'_>| {
+                let row = |event: &Event| matches!(event, Event::Captured { n, .. } if *n == fill);
+                fleet.cells[0].world.events.iter().any(row)
+            };
+            for _ in 0..64 * OPEN_ROUNDS {
+                if captured(&fleet.fleet) {
+                    break;
+                }
+                fleet.turns(1);
+            }
+            assert!(captured(&fleet.fleet), "a pass after the FILL published");
+            fleet.crash(0);
+            let cell = &fleet.fleet.cells[0];
+            let (boot, again) = (cell.recoveries[0], cell.recoveries[1]);
+            assert_ne!(boot.tenure, again.tenure);
+            assert!(cell.activated_capture(again.tenure, fill));
+            assert_eq!(again.sweep, Some((8, 8)), "the restart's sweep");
+            assert!(
+                !cell.activated_capture(boot.tenure, fill),
+                "the boot tenure activated the seeded cut"
+            );
+        },
+    );
+}
+
+/// Turns the fleet until s0's shard record names a checkpoint whose capture s0's World recorded as one of its
+/// cuts from index `from` on and whose `Captured` rows name exactly `rows`. Returns that cut.
+fn turned_until_a_cut_of(
+    fleet: &mut Driven<'_, '_>,
+    from: usize,
+    rows: &[u8],
+) -> crate::oracle::CutId {
+    let published = |fleet: &Fleet<'_>| {
+        let world = &fleet.cells[0].world;
+        let named = world.checkpoint_named()?;
+        let at = world.cuts.iter().position(|(of, _)| *of == named)?;
+        let cut = (at >= from).then(|| world.cuts[at].1)?;
+        (rows_of(world, cut) == rows).then_some(cut)
+    };
+    for _ in 0..64 * OPEN_ROUNDS {
+        if published(&fleet.fleet).is_some() {
+            break;
+        }
+        fleet.turns(1);
+    }
+    published(&fleet.fleet).unwrap_or_else(|| panic!("no pass published a cut of {rows:?}"))
+}
+
+/// F3 over a restart from a published cut that leaves out both objects of one group while the history holds them
+/// live. Every shard boots, s0 last, and s0's boot tenure runs its duties under a capture policy. The tenure
+/// publishes two FILLs, which the history oracle judges in one group of their own, and the duties turn until the
+/// shard record names a checkpoint whose recorded capture holds both. Both objects then leave the tenure's index
+/// with no INVALIDATE, so the history holds no row of their removal, and the duties turn until the shard record
+/// names a later checkpoint whose recorded capture holds neither: a pass that walked after the removals has
+/// published. s0's owner crashes and restarts from that checkpoint. The premise is read from the World's events:
+/// the two objects are one whole group, no INVALIDATE of either is recorded, an earlier cut holds a `Captured` row
+/// of both, and the cut the restart activated holds a row of each seeded object and of neither FILL. The
+/// restart's sweep counts the eight seeded objects eligible and receives them, and the history oracle passes the
+/// rows: the group's history holds the cut's record, so it judges the restart against a retained set of no
+/// entry. A cut that leaves out an entry the history holds live is no retained cut of that history, so the run's
+/// retention fails at shard 1 by the rule of a published cut and its walk ([`oracles::OFF_WALK`]): the World
+/// observed the earlier cut one look or more after the FILLs, so the later cut's pass walked the tenure's index
+/// when the history held both objects in it.
+#[test]
+fn a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention() {
+    use super::super::{CUT, Event};
+    use crate::oracle::MAX_KEYS;
+    let (report, group) = driven(
+        &Config::host_loss(1),
+        (&[1, 2, 3, 4, 5, 0], &[0]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let seeded: Vec<u8> = (1..=fleet.fleet.config.shape.objects).collect();
+            let group = [seeded.len() as u8 + 1, seeded.len() as u8 + 2];
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            let world = &mut fleet.fleet.cells[0].world;
+            assert!(duties_opened(serving), "the duties' open");
+            for n in group {
+                assert!(
+                    filled(world, serving, n),
+                    "the FILL of object {n} published"
+                );
+            }
+            let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+            let judged = numbers
+                .chunks(MAX_KEYS)
+                .find(|judged| judged.contains(&group[0]));
+            assert_eq!(judged, Some(&group[..]), "the FILLs are one whole group");
+            let every: Vec<u8> = seeded.iter().copied().chain(group).collect();
+            let earlier = turned_until_a_cut_of(&mut fleet, 1, &every);
+            let recorded = fleet.fleet.cells[0].world.cuts.len();
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            for n in group {
+                assert!(drop_from_ram(serving, n), "object {n} left the index");
+            }
+            let cut = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
+            assert!(cut != earlier && cut != CUT, "a later published cut");
+            fleet.crash(0);
+            let cell = &fleet.fleet.cells[0];
+            let again = cell.recoveries[1];
+            let loaded = Loaded::of(&cell.world);
+            assert_eq!((loaded.tenure, loaded.cut), (again.tenure, Some(cut)));
+            assert_eq!(again.sweep, Some((8, 8)), "the restart's sweep");
+            let removal =
+                |event: &Event| matches!(event, Event::Invalidate { n, .. } if group.contains(n));
+            let events = &cell.world.events;
+            assert!(
+                !events.iter().any(removal),
+                "the history holds {group:?} live"
+            );
+            (fleet.judged(), group)
+        },
+    );
+    let off_walk = "a published cut's entries are not the entries live at its walk";
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(off_walk, "shard 1".into()),
+        "a cut that leaves out {group:?}: {}",
+        report.summary()
+    );
+}
+
+/// A published checkpoint of no entry passes F3 only where its tenure held no entry at its walk. Every shard
+/// boots, s0 last, and s0's boot tenure runs its duties under a capture policy. The tenure runs the workload's
+/// step, a FILL and an acknowledged INVALIDATE of its first checkpoint object, and acknowledges an INVALIDATE of
+/// every other seeded object ([`Fleet::invalidate_each`]). The FILL's object then leaves the tenure's index with
+/// no INVALIDATE, and the duties turn until the shard record names a later checkpoint whose recorded capture holds
+/// no entry. s0's owner crashes and restarts from that checkpoint. The premise is read from the World's events and
+/// the cell: the eight seeded objects are invalidated, no INVALIDATE of the FILL's object is recorded, and the cut
+/// the restart activated has no `Captured` row. The restart's load is warm and its sweep counts no object
+/// eligible, as in the takeover from a checkpoint of no entry whose tenure invalidated its FILL too
+/// ([`a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention`]), and the history oracle passes the
+/// rows. The history holds the FILL's object live from its publication on, so the tenure held an entry at every
+/// point the pass can have walked, and the run's retention fails at shard 1 by [`oracles::OFF_WALK`].
+#[test]
+fn control_a_restart_from_a_checkpoint_of_no_entry_fails_retention_where_an_entry_was_live() {
+    use super::super::{CUT, Event};
+    let report = driven(
+        &Config::host_loss(1),
+        (&[1, 2, 3, 4, 5, 0], &[0]),
+        |fleet| {
+            fleet.capturing = vec![0];
+            let seeded = 1..=fleet.config.shape.objects;
+            fleet.also_invalidated = seeded.filter(|n| *n != BOOT_INVALIDATE).collect();
+        },
+        |mut fleet| {
+            let seeded = 1..=fleet.fleet.config.shape.objects;
+            let fill = seeded.end() + 1;
+            let step = (fill, BOOT_INVALIDATE);
+            let acknowledged = fleet.fleet.acknowledge(&mut fleet.live, 0, step);
+            assert!(acknowledged, "the FILL and the INVALIDATE");
+            fleet.fleet.invalidate_each(&mut fleet.live, 0);
+            assert_eq!(fleet.fleet.cells[0].invalidated, seeded.collect());
+            let recorded = fleet.fleet.cells[0].world.cuts.len();
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            assert!(drop_from_ram(serving, fill), "the FILL left the index");
+            let cut = turned_until_a_cut_of(&mut fleet, recorded, &[]);
+            assert_ne!(cut, CUT, "a published cut");
+            fleet.crash(0);
+            let cell = &fleet.fleet.cells[0];
+            let again = cell.recoveries[1];
+            let loaded = Loaded::of(&cell.world);
+            assert_eq!((loaded.tenure, loaded.cut), (again.tenure, Some(cut)));
+            assert_eq!(again.sweep, Some((0, 0)), "a warm restart's sweep");
+            let removal =
+                |event: &Event| matches!(event, Event::Invalidate { n, .. } if *n == fill);
+            let events = &cell.world.events;
+            assert!(
+                !events.iter().any(removal),
+                "the history holds the FILL live"
+            );
+            fleet.judged()
+        },
+    );
+    let off_walk = "a published cut's entries are not the entries live at its walk";
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(off_walk, "shard 1".into()),
+        "{}",
+        report.summary()
+    );
+}
+
+/// A published cut that holds an entry the history holds removed fails F3. Every shard boots, s0 last, and s0's
+/// boot tenure runs its duties under a capture policy. Once the World holds the capture of a checkpoint of that
+/// tenure, the first checkpoint object leaves the tenure's entries in the World's record with no hold on the
+/// owner, as the hold of an INVALIDATE that removes the entry records it, so the index keeps an entry the history
+/// holds removed. The duties turn through two more published checkpoints, each of which captures the eight seeded
+/// objects. The first of them passes: the World observes it after the removal, and its pass can have walked
+/// before it. The second cannot: its pass started after the first one's Publish, which the World's look before
+/// that observation bounds, and that look followed the removal. The World holds no cut off its walk after the
+/// boot tenure's first cut and after the first further one, and the second further one alone after it; the
+/// run's retention fails at shard 1 by [`oracles::OFF_WALK`].
+#[test]
+fn control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retention() {
+    let report = driven(
+        &Config::host_loss(1),
+        (&[1, 2, 3, 4, 5, 0], &[]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let seeded: Vec<u8> = (1..=fleet.fleet.config.shape.objects).collect();
+            let boot = turned_until_a_cut_of(&mut fleet, 1, &seeded);
+            let tenure = fleet.live[0].as_ref().expect("a live tenure").tenure;
+            let world = &fleet.fleet.cells[0].world;
+            (world.members.borrow_mut()).set(tenure, BOOT_INVALIDATE, false);
+            assert!(world.off_walk.is_empty(), "the boot tenure's first cut");
+            let recorded = world.cuts.len();
+            let next = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
+            let world = &fleet.fleet.cells[0].world;
+            assert!(
+                world.off_walk.is_empty(),
+                "a pass that can have walked first"
+            );
+            let recorded = world.cuts.len();
+            let last = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
+            assert!(boot != next && next != last, "three published cuts");
+            assert_eq!(fleet.fleet.cells[0].world.off_walk, [last]);
+            fleet.judged()
+        },
+    );
+    let off_walk = "a published cut's entries are not the entries live at its walk";
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(off_walk, "shard 1".into()),
+        "{}",
+        report.summary()
     );
 }
 
@@ -1008,6 +1823,100 @@ fn a_hold_after_a_recovery_that_served_counts_both_attempts() {
                 let (_, held, _) = fleet.holds(&live, member).next().expect("the hold");
                 assert_eq!(held.status().recovery(0).attempts, Some(attempts));
             }
+        },
+    );
+}
+
+/// A host's crash ends its attempt counts on its volumes. s0's owner recovers s0 at boot and serves, and its next
+/// incarnation holds on a bump whose reply is unknown: two attempts. The host then crashes, and a hold of its next
+/// boot reads one attempt, that boot's own.
+#[test]
+fn a_hold_after_its_hosts_crash_counts_from_one() {
+    use crate::failover::report::RecoveryRefusal;
+    use crate::failover::restart::{Check, Refused};
+    use crate::storage::store::StoreError;
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[]),
+        |_| {},
+        |mut fleet| {
+            let Driven { fleet, live, .. } = &mut fleet;
+            fleet.start_hosts();
+            let member = fleet.cells[0].holder;
+            let target = crate::failover::retire::Target::of(&fleet.record_now(0));
+            let refusal = RecoveryRefusal::from(&Refused {
+                check: Check::Bump(StoreError::Unknown),
+                flip: None,
+                recovery: Some(target),
+            });
+            let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+            let held = |fleet: &mut Fleet<'_>| {
+                fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
+                let (_, held, _) = fleet.holds(&idle, member).next().expect("the hold");
+                held.status().recovery(0).attempts
+            };
+            assert_eq!(held(fleet), Some(2), "the boot recovery and the hold");
+            let lost = fleet.lose_host(live, member, hosts::Up::Down);
+            let lost = lost.expect("a crash that stops on no wait");
+            assert!(lost.contains(&0), "the crash took s0's tenure");
+            assert_eq!(held(fleet), Some(1), "the crash ended the host's count");
+        },
+    );
+}
+
+/// ONE-ROUTE once a tenure left its cell's slot. On the wave's fleet the tenures of s0 and s1 serve with their
+/// duties built, and the sink hands each a restart request addressed to its host. s0's tenure then leaves its slot
+/// with the cell's close alone, as a host crash drops it, and s1's slot holds a tenure with no duties, as a tenure
+/// in its bring-up does. After the next turn the sink answers an unknown delivery for either shard on the same
+/// host and hands nothing: neither cell holds a tenure that takes requests.
+#[test]
+fn the_sink_hands_no_request_to_a_cell_whose_slot_holds_no_tenure_with_duties() {
+    use crate::failover::planned::{Kind, PlannedRequest, RequestKey, Sequence, encode};
+    use crate::failover::zone_loop::sources::{Delivery, RequestSink};
+    driven(
+        &Config::wave(1),
+        (&[0, 1], &[]),
+        |_| {},
+        |mut fleet| {
+            let deliver = |fleet: &Fleet<'_>, at: usize, sequence: u32| {
+                let record = fleet.record_now(at);
+                let request = PlannedRequest {
+                    kind: Kind::Restart,
+                    operation: crate::failover::report::ExitOperation::new([9; 16]).unwrap(),
+                    sequence: Sequence::of(0, sequence),
+                    shard: record.shard,
+                    generation: record.generation,
+                    attempts: record.attempts,
+                    owner: record.owner,
+                    deadline_us: std::num::NonZeroU32::new(waves::DEADLINE_US).unwrap(),
+                };
+                let key = RequestKey::derive(&hosts::host_key(record.owner));
+                let mut sink = fleet.sink().expect("a wave scenario's sink");
+                sink.deliver(record.owner, &encode(&request, &key))
+            };
+            fleet.turns(1);
+            let served = [deliver(&fleet.fleet, 0, 1), deliver(&fleet.fleet, 1, 2)];
+            assert_eq!(served, [Delivery::Delivered; 2]);
+            let dropped = fleet.live[0].take().expect("a live tenure");
+            fleet.fleet.cells[0].close(&dropped, true);
+            let unbuilt = fleet.live[1].as_mut().expect("a live tenure");
+            assert!(unbuilt.duties.take().is_some(), "the tenure ran duties");
+            fleet.turns(1);
+            let unserved = [deliver(&fleet.fleet, 0, 3), deliver(&fleet.fleet, 1, 4)];
+            assert_eq!(unserved, [Delivery::Unknown; 2]);
+            let host = fleet.fleet.record_now(0).owner.get();
+            let handed: Vec<(u64, u32, bool)> = (fleet.fleet.waves.log().handed.iter())
+                .map(|handed| (handed.host, handed.shard, handed.taken))
+                .collect();
+            assert_eq!(
+                handed,
+                [
+                    (host, 1, true),
+                    (host, 2, true),
+                    (host, 1, false),
+                    (host, 2, false)
+                ]
+            );
         },
     );
 }

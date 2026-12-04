@@ -18,7 +18,11 @@ use super::draws::{self, Draws, Refusal, Tag};
 /// on a host's roles, owned shards and census entries together: it divides the host's recovery share in a
 /// reconciler scenario and sets the zone directory's `host_roles_max`.
 /// `share_bytes` is each host's recovery device bytes per share interval (`HostShare::bytes`), which the host's
-/// owners divide: [`SHARE_BYTES`](super::SHARE_BYTES) in every layout but the limited one.
+/// owners divide: [`SHARE_BYTES`](super::SHARE_BYTES) except under [`Config::limited`](super::Config::limited).
+/// The host-share check (`oracles::within_share`) compares twice `share_bytes` with `HostUse::peak_bytes`: the sum,
+/// over the shards with a load on the host, of each shard's largest load there. A correct run passes the check only
+/// while that sum is at most twice `share_bytes` on each host. Under `Config::limited` H3 loads three shards once
+/// each and its sum is 65,536 bytes, exactly twice its 32,768, and no host's sum is larger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) zones: u16,
@@ -69,9 +73,9 @@ pub(crate) enum Placing {
 }
 
 impl Placing {
-    /// Whether the fixed layout holds two zones: `az` and `large`.
+    /// Whether the fixed layout places more than one zone.
     pub(crate) fn zoned(self) -> bool {
-        matches!(self, Self::Az | Self::Large)
+        self.counts().is_some_and(|(zones, ..)| zones > 1)
     }
 
     /// The `small` layout's partition of each host, and its placements as owner and standby host indices.
@@ -161,7 +165,15 @@ impl Placing {
 impl Shape {
     /// The placement a fixed layout gives shard `i`, as [`Topology::draw`] builds it: the shard's number and volume
     /// by its index, and the zone and members the layout seeds as its owner and standby. `None` for a drawn layout
-    /// and past the shape's last shard.
+    /// and past the shape's last shard. The shape is one `Shape::check` admits: a fixed layout places its own count
+    /// of shards, so a shape that names more reads past the layout's last shard, and one of other host counts gives
+    /// the layout's members other hosts ([`Shape::host_of`]).
+    ///
+    /// # Panics
+    ///
+    /// On `small`, `tiny`, `az` or `trio`, whose tables hold one row a shard, when the shape names more shards than
+    /// the layout places, at an index past the layout's last. `large` reads its table of eight rows once a zone and
+    /// does not panic there: such an index gets a placement in a zone past the layout's two.
     pub(crate) fn seeded(&self, i: usize) -> Option<Placement> {
         self.placing.counts()?;
         if i >= self.shards as usize {

@@ -516,7 +516,7 @@ fn float(value: f64) -> Value {
     Value::Float(value)
 }
 
-fn string(text: &str) -> Value {
+pub(super) fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 

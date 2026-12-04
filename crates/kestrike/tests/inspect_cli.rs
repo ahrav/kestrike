@@ -23,7 +23,7 @@ const UNIT: usize = 4096;
 mod scratch;
 
 fn scratch(name: &str) -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), &format!("inspect-cli-{name}"), 0o777)
+    scratch::own_dir(&std::env::temp_dir(), &format!("inspect-cli-{name}"), 0o700)
 }
 
 /// A one-record image: the fixture padded to a whole unit.

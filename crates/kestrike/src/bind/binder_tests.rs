@@ -20,6 +20,7 @@ use super::fixture::{
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
+use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script};
@@ -45,7 +46,7 @@ fn bind_volume(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&binder.host);
     let request = BindRequest {
-        volume: Some(volume),
+        device: Some(DeviceRequest::ebs(volume)),
         eni: None,
         posture,
         wc: &manifest,
@@ -602,7 +603,7 @@ pub(super) fn bind_eni(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&binder.host);
     let request = BindRequest {
-        volume,
+        device: volume.map(DeviceRequest::ebs),
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -725,8 +726,8 @@ fn refusals_before_the_record_touch_nothing() {
         peers,
         metadata: &metadata,
     };
-    let request = |volume, eni| BindRequest {
-        volume,
+    let request = |volume: Option<&'static str>, eni| BindRequest {
+        device: volume.map(DeviceRequest::ebs),
         eni,
         posture: ALLOWLISTED,
         wc: &manifest,
@@ -739,7 +740,7 @@ fn refusals_before_the_record_touch_nothing() {
         .map(|at| Ipv4Addr::from(0x0a00_0000 + at))
         .collect();
     let refused = BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &crowded,
@@ -839,7 +840,7 @@ fn every_failed_eni_step_restores_the_moved_devices() {
     }
     let shifting = Shifting(&metadata, std::sync::atomic::AtomicU32::new(0));
     let request = BindRequest {
-        volume: Some(VOLUME),
+        device: Some(DeviceRequest::ebs(VOLUME)),
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -877,7 +878,7 @@ fn every_failed_eni_step_restores_the_moved_devices() {
     let reload = Reload(&reloading, root);
     let manifest = Fixture::manifest_of(&fixture.host);
     let request = BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -1021,7 +1022,7 @@ fn the_write_combining_check_gates_the_bind() {
     unapproved.modules[0].sha256 = "00".repeat(32);
     assert!(matches!(
         binder.bind(&BindRequest {
-            volume: Some(VOLUME),
+            device: Some(DeviceRequest::ebs(VOLUME)),
             eni: None,
             posture: ALLOWLISTED,
             wc: &unapproved,
@@ -1205,7 +1206,7 @@ fn two_owner_directories_bind_and_release_independently() {
     let manifest = Fixture::manifest_of(&fixture.host);
     let peers = [PEERS[0]];
     let request = |volume| BindRequest {
-        volume: Some(volume),
+        device: Some(DeviceRequest::ebs(volume)),
         eni: Some(EniRequest {
             id: "eni-0bbbbbbbbbbbbbbbb",
             peers: &peers,
@@ -1297,7 +1298,7 @@ fn a_device_another_owner_records_refuses() {
     {
         use std::io::Write;
         let mut file = fs::File::create(mappings_path(&oversized)).unwrap();
-        file.write_all(b"format=3\n").unwrap();
+        file.write_all(b"format=4\n").unwrap();
         let line = format!("nvme.bdf={BDF}\n");
         let lines = usize::try_from(MAPPINGS_BYTES).unwrap() / line.len() + 1;
         for _ in 0..lines {
@@ -1324,7 +1325,7 @@ fn a_device_another_owner_records_refuses() {
     ];
     for (volume, eni, others, recorded) in cases {
         let refused = binder.bind(&BindRequest {
-            volume,
+            device: volume.map(DeviceRequest::ebs),
             eni,
             posture: ALLOWLISTED,
             wc: &manifest,
@@ -1340,7 +1341,7 @@ fn a_device_another_owner_records_refuses() {
         assert!(!mappings_path(&fixture.state_dir()).exists());
     }
     let refused = binder.bind(&BindRequest {
-        volume: Some(VOLUME),
+        device: Some(DeviceRequest::ebs(VOLUME)),
         eni: None,
         posture: ALLOWLISTED,
         wc: &manifest,
@@ -1451,7 +1452,7 @@ fn request<'r>(
     others: &'r [std::path::PathBuf],
 ) -> BindRequest<'r> {
     BindRequest {
-        volume: volume.then_some(VOLUME),
+        device: volume.then_some(DeviceRequest::ebs(VOLUME)),
         eni: eni.then_some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -2460,7 +2461,7 @@ fn bind_eni_through(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&binder.host);
     binder.bind(&BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,
@@ -2681,7 +2682,7 @@ fn the_eni_s_sole_metadata_address_must_be_on_its_device_and_subnet() {
         let manifest = Fixture::manifest_of(&binder.host);
         let refused = binder
             .bind(&BindRequest {
-                volume,
+                device: volume.map(DeviceRequest::ebs),
                 eni: Some(EniRequest {
                     id: ENI,
                     peers: &PEERS,
@@ -2742,7 +2743,7 @@ fn a_combined_bind_refused_by_the_eni_restores_the_controller() {
         }
         let manifest = Fixture::manifest_of(&binder.host);
         let refused = binder.bind(&BindRequest {
-            volume: Some(VOLUME),
+            device: Some(DeviceRequest::ebs(VOLUME)),
             eni: Some(EniRequest {
                 id: ENI,
                 peers: &PEERS,
@@ -2819,11 +2820,20 @@ pub(super) fn guest_binder(
 #[test]
 fn a_test_identity_binds_and_releases_the_controller_the_default_identity_refuses() {
     let fixture = guest_fixture();
-    assert_eq!(fixture.host.resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some(GUEST.model.to_owned())
+        })
+    );
     let default = new_binder(&fixture);
     assert!(matches!(
         bind_volume(&default, VOLUME, ALLOWLISTED),
-        Err(BindError::Identity(IdentityError::NotEbs))
+        Err(BindError::Identity(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            ..
+        }))
     ));
     assert!(untouched(&default));
 
@@ -2872,20 +2882,35 @@ fn the_test_identity_refuses_a_wrong_model_pci_identity_or_serial() {
     let host = |fixture: &Fixture| fixture.host.clone().expecting(GUEST);
     let model = guest_fixture();
     model.file("sys/class/nvme/nvme1/model", "QEMU NVMe Ctrl 2\n");
-    assert_eq!(host(&model).resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        host(&model).resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some("QEMU NVMe Ctrl 2".to_owned())
+        })
+    );
     let vendor = guest_fixture();
     vendor.file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0f\n");
-    assert_eq!(host(&vendor).resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        host(&vendor).resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindPci {
+            kind: DeviceKind::Ebs,
+            read: Some((0x1d0f, GUEST.pci.1))
+        })
+    );
     let serial = guest_fixture();
     assert_eq!(
-        host(&serial).resolve("vol-0123456789abcdef1"),
+        host(&serial).resolve(&DeviceRequest::ebs("vol-0123456789abcdef1")),
         Err(IdentityError::NotFound)
     );
-    assert!(host(&serial).resolve(VOLUME).is_ok());
+    assert!(host(&serial).resolve(&DeviceRequest::ebs(VOLUME)).is_ok());
     let ebs = Fixture::new(4096);
     assert_eq!(
-        host(&ebs).resolve(VOLUME),
-        Err(IdentityError::NotEbs),
+        host(&ebs).resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some(ControllerIdentity::EBS.model.to_owned())
+        }),
         "the test identity replaces the EBS identity"
     );
 }
@@ -3110,6 +3135,78 @@ fn bind_does_not_unbind_a_device_moved_onto_a_third_driver_before_its_unbind() {
     );
 }
 
+/// A failed bind's rollback refuses a device whose driver it cannot read as
+/// it refuses one on a third driver it can name: it writes the recorded
+/// override back over the `vfio-pci` override the bind wrote, and nothing
+/// else. Here another actor puts the controller on a driver whose name is
+/// outside UTF-8 before the bind's override write. The kernel refuses the
+/// bind's unbind, and the rollback's first read cannot name the driver.
+#[test]
+fn bind_takes_its_override_back_from_a_device_whose_driver_its_rollback_cannot_read() {
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(BDF, "0000:00:1f.0");
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    assert_eq!(
+        observed(&fixture, BDF),
+        (Some("nvme".into()), None),
+        "premise: the controller starts on its kernel driver with no override"
+    );
+    let link = fixture.host.pci(BDF).join("driver");
+    let third = fixture
+        .host
+        .sys
+        .join("bus/pci/drivers")
+        .join(std::ffi::OsStr::from_bytes(b"stub\xff"));
+    let (from, to) = (link.clone(), third.clone());
+    binder.kernel.before_write.replace(Some((
+        "0000:00:1f.0/driver_override",
+        Box::new(move || {
+            fs::create_dir_all(&to).unwrap();
+            fs::remove_file(&from).unwrap();
+            symlink(&to, &from).unwrap();
+        }),
+    )));
+    let bound = bind_volume(&binder, VOLUME, ALLOWLISTED);
+    let Err(BindError::Unrestored(causes)) = bound else {
+        panic!("a bind that cannot restore the device is unrestored: {bound:?}");
+    };
+    assert!(
+        matches!(
+            *causes,
+            (BindError::Step { step: "unbind", .. }, BindError::Changed)
+        ),
+        "{causes:?}"
+    );
+    assert_eq!(
+        (fs::read_link(&link).unwrap(), fixture.host.driver_link(BDF)),
+        (third, None),
+        "the device stays on the driver the rollback cannot read"
+    );
+    assert_eq!(
+        fixture.host.driver_override(BDF),
+        Some(None),
+        "the override the bind wrote stayed on a device it did not move"
+    );
+    let writes = binder.kernel.writes.borrow();
+    let unbind = writes
+        .iter()
+        .position(|(path, _)| path.ends_with("nvme/unbind"))
+        .expect("premise: the bind wrote its unbind");
+    assert_eq!(
+        writes[unbind + 1..],
+        [(
+            format!("bus/pci/devices/{BDF}/driver_override"),
+            "\n".to_owned()
+        )],
+        "the rollback writes the recorded override and nothing else"
+    );
+    assert!(
+        mappings_path(&fixture.state_dir()).exists(),
+        "an unrestored bind keeps its record"
+    );
+}
+
 /// Moves `bdf` onto `driver` as another actor would, through a kernel of its
 /// own: an unbind from its current driver, an override naming `driver`, and
 /// a bind.
@@ -3131,7 +3228,8 @@ fn rebind(host: &Host, bdf: &str, driver: &str) {
 /// reaches through the link `n1`, for a detour that steps out of the root
 /// after a missing level. Both sit in a fresh directory below the home
 /// directory, since the preparation refuses a shared temporary directory
-/// above them.
+/// above them. The fresh directory has mode `0o700`, which no umask widens,
+/// so the shared directory is the one level the preparation refuses.
 fn detour_tree(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let base = std::env::var_os("HOME")
@@ -3142,7 +3240,7 @@ fn detour_tree(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         .join(".tmp/kestrike-binder-tests");
     // SAFETY: reads the effective user ID.
     prepare_state_dir(&base, unsafe { libc::geteuid() }).unwrap();
-    let scratch = fs::canonicalize(crate::scratch::own_dir(&base, tag, 0o777)).unwrap();
+    let scratch = fs::canonicalize(crate::scratch::own_dir(&base, tag, 0o700)).unwrap();
     let shared = scratch.join("shared");
     fs::create_dir(&shared).unwrap();
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
@@ -3204,6 +3302,27 @@ fn a_link_in_a_shared_directory_cannot_steer_a_detours_creation() {
     assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     assert!(refused.to_string().contains("shared"), "{refused}");
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+/// Under umask `0o002` the fresh directory [`detour_tree`] makes keeps its
+/// group and other write bits clear, so the private root and every level
+/// above it pass the check and a refusal below the root names the shared
+/// directory.
+#[test]
+fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
+    crate::exact_child::run(
+        "bind::binder_tests::a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private",
+        std::time::Duration::from_secs(60),
+        || {
+            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
+            unsafe { libc::umask(0o002) };
+            let (root, _) = detour_tree("umask");
+            // SAFETY: reads the effective user ID.
+            let private = private_state_dir(&root, unsafe { libc::geteuid() });
+            fs::remove_dir_all(root.parent().unwrap()).unwrap();
+            assert_eq!(private, Ok(()), "a level at or above the root is shared");
+        },
+    );
 }
 
 /// Replaces `path` with a pipe whose reads return `first`, then `vfio-pci` on every later read. Each read is one

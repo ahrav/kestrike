@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::{
@@ -8,7 +9,7 @@ use crate::genmc::case::tests::{
     DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, packaged, root,
     violation, violation_graph,
 };
-use crate::genmc::read_source;
+use crate::genmc::read_decoded;
 use crate::json::{Integer, Text, Value};
 use crate::orderings::sources::tests::loom_site;
 use crate::paths::tests::Scratch;
@@ -345,7 +346,7 @@ fn a_loom_kill_needs_the_named_assertion_at_its_location() {
     }
     assert_eq!(verdict(&failed(&at, named), None), Verdict::NoVerdict);
     let top = root();
-    let read = |path: &str| read_source(&top, path);
+    let read = |path: &str| read_decoded(&top, path);
     assert_eq!(
         loom_site(RUN_TEST, RUN_FAILURE, &read),
         Some((FILL_MODEL.to_owned(), 333))
@@ -423,6 +424,7 @@ fn an_exit_file_reads_as_an_integer_or_none() {
         ("+0_42", Some("42")),
         ("x\n", None),
         ("", None),
+        ("42\n0\n", None),
         ("\u{660}", Some("0")),
         ("-\u{663}", Some("-3")),
         ("\u{10d30}", Some("0")),
@@ -444,16 +446,8 @@ fn an_exit_file_reads_as_an_integer_or_none() {
     }
     // Python 3.9.25's `int` reads 650 code points as one digit, the decimal digits of Unicode 13.0, in
     // 65 runs of ten from zero to nine, and refuses the 110 of the crate's tables that Unicode assigned
-    // later. Each run's zero below is the code point `c` for which Python gives `int(chr(c)) == 0`.
-    #[rustfmt::skip]
-    let zeros: [u32; 65] = [
-        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
-        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
-        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
-        0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
-        0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16b50,
-        0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
-    ];
+    // later.
+    let zeros = crate::python::tests::ZEROS;
     let (mut read, mut refused) = (0, 0);
     for code in 0..=0x10_ffff_u32 {
         let Some(digit) = char::from_u32(code).filter(|&c| crate::classes::is_digit(c)) else {
@@ -887,14 +881,24 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
     }
 }
 
-/// A row of the roots case: its name, the lane, the declaration, a file removed, whether the outcome
-/// carries roots, and the start of its reason.
+/// A row of the roots case: its name, the lane, the declaration, a file removed, whether the command
+/// check gives roots, and the start of its reason.
 type RootsRow<'l, 'd> = (&'l str, Lane<'l>, &'d Value, Option<&'l str>, bool, &'l str);
 
-/// A case whose command check passed carries its command's roots whatever its outcome: a verdict, no
-/// rebuild, no exit code and the judge's reasons. A case whose command check refused it carries none,
-/// and neither does a case the lane left no output for; each of those differs from the first row in the
-/// one input it names.
+/// The reason of the roots' refusal for `CASE`.
+fn moved_reason() -> String {
+    format!(
+        "the lane's build or command is not the declared one: {CASE} ran under another evidence \
+         directory or checkout than the cases before it"
+    )
+}
+
+/// A case whose command check passed carries its command's roots to the predicate whatever its outcome:
+/// a verdict, no rebuild, no exit code and the judge's reasons. Each such row asks the predicate once
+/// with the roots of the command check, and a predicate that refuses them turns the outcome into the
+/// roots' refusal with no executions. A case whose command check refused it leaves the predicate
+/// unasked, and so does a case the lane left no output for: its outcome is the same under a predicate
+/// that would refuse. Each of those rows differs from the first in the one input it names.
 #[test]
 fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
     let declared = declaration();
@@ -922,17 +926,25 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
             fs::remove_file(scratch.0.join(removed)).expect("the file is removed");
         }
         let code = case_exit(&scratch.0, CASE);
-        let outcome = genmc_result(
-            &root(),
-            declared,
-            CASE,
-            None,
-            &scratch.0,
-            true,
-            code.as_ref(),
-            |_| true,
-        )
-        .expect("the evidence is judged");
+        let judge = |admitted: bool| {
+            let mut asked = Vec::new();
+            let outcome = genmc_result(
+                &root(),
+                declared,
+                CASE,
+                None,
+                &scratch.0,
+                true,
+                code.as_ref(),
+                |roots| {
+                    asked.push(roots.clone());
+                    admitted
+                },
+            )
+            .expect("the evidence is judged");
+            (outcome, asked)
+        };
+        let (outcome, asked) = judge(true);
         assert!(
             outcome.reason().starts_with(reason),
             "{row}: {}",
@@ -941,51 +953,53 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
         let wanted = carries.then(|| {
             checked_command(&root(), declared, CASE, &scratch.0).expect("the command check passes")
         });
-        assert_eq!(outcome.roots(), wanted.as_ref(), "{row}");
-        let held = outcome.roots().cloned();
-        let moved = outcome.moved(CASE);
+        assert_eq!(asked, wanted.as_slice(), "{row}: the predicate's calls");
+        let (refused, asked) = judge(false);
         assert_eq!(
-            (moved.verdict(), moved.executions(), moved.roots()),
-            (Verdict::NoVerdict, None, held.as_ref()),
-            "{row}: moved"
+            asked,
+            wanted.as_slice(),
+            "{row}: the refusing predicate's calls"
         );
-        assert_eq!(
-            moved.reason(),
-            format!(
-                "the lane's build or command is not the declared one: {CASE} ran under another \
-                 evidence directory or checkout than the cases before it"
-            ),
-            "{row}: moved"
-        );
+        if carries {
+            assert_eq!(
+                (refused.verdict(), refused.reason(), refused.executions()),
+                (Verdict::NoVerdict, moved_reason().as_str(), None),
+                "{row}: moved"
+            );
+        } else {
+            assert_eq!(refused, outcome, "{row}: an unasked predicate");
+        }
     }
 }
 
 /// The predicate on the roots is asked once, with the roots of the passed command check, ahead of every
-/// read of the judgment: a case whose intrinsics file is no UTF-8 and whose roots the predicate refuses
-/// gets the outcome of [`Outcome::moved`] with its roots and no executions. The control arm differs in
-/// the predicate alone: the same evidence under a predicate that admits its roots ends with the
-/// judgment's value error.
+/// read of the judgment. The admitted controls establish that the roots' refusal takes precedence over
+/// an observable failure of the judgment. The read-error control requires a failed probe, because root
+/// can read the file despite its mode.
 #[test]
 fn a_case_whose_roots_the_predicate_refuses_gets_the_moved_outcome_ahead_of_its_judgment() {
     let declared = declaration();
-    let scratch = Scratch::new("genmc-admit");
-    Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write(&scratch.0, &declared);
-    fs::write(
-        scratch.0.join("genmc-join-production.intrinsics"),
-        b"\xff\n",
-    )
-    .expect("the intrinsics write");
-    let code = case_exit(&scratch.0, CASE);
-    let roots =
-        checked_command(&root(), &declared, CASE, &scratch.0).expect("the command check passes");
-    let judge = |admitted: bool| {
+    let unread = Scratch::new("genmc-admit");
+    Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write(&unread.0, &declared);
+    fs::write(unread.0.join("genmc-join-production.intrinsics"), b"\xff\n")
+        .expect("the intrinsics write");
+    let unbuilt = Scratch::new("genmc-admit-unbuilt");
+    let lane = Lane {
+        check: false,
+        ..Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+    };
+    lane.write(&unbuilt.0, &declared);
+    let judge = |evidence: &Path, admitted: bool| {
+        let code = case_exit(evidence, CASE);
+        let roots =
+            checked_command(&root(), &declared, CASE, evidence).expect("the command check passes");
         let mut asked = Vec::new();
         let result = genmc_result(
             &root(),
             &declared,
             CASE,
             Some((&Value::String(DEPARTURE.into()), KERNEL)),
-            &scratch.0,
+            evidence,
             true,
             code.as_ref(),
             |held| {
@@ -993,28 +1007,46 @@ fn a_case_whose_roots_the_predicate_refuses_gets_the_moved_outcome_ahead_of_its_
                 admitted
             },
         );
-        (result, asked)
+        assert_eq!(asked, [roots], "the predicate's calls");
+        result
     };
-    let (refused, asked) = judge(false);
-    let refused = refused.expect("the refused case is judged");
-    assert_eq!(asked, std::slice::from_ref(&roots));
-    assert_eq!(
-        (refused.verdict(), refused.executions(), refused.roots()),
-        (Verdict::NoVerdict, None, Some(&roots))
-    );
-    assert_eq!(
-        refused.reason(),
-        format!(
-            "the lane's build or command is not the declared one: {CASE} ran under another \
-             evidence directory or checkout than the cases before it"
-        )
-    );
-    let (admitted, asked) = judge(true);
-    assert_eq!(asked, std::slice::from_ref(&roots));
+    for evidence in [&unread.0, &unbuilt.0] {
+        let refused = judge(evidence, false).expect("the refused case is judged");
+        assert_eq!(
+            (refused.verdict(), refused.reason(), refused.executions()),
+            (Verdict::NoVerdict, moved_reason().as_str(), None)
+        );
+    }
+    let admitted = judge(&unread.0, true);
     assert!(
         matches!(admitted, Err(crate::genmc::refusal::Error::Value(_))),
         "{admitted:?}"
     );
+    let admitted = judge(&unbuilt.0, true).expect("the admitted case is judged");
+    assert_eq!(
+        (admitted.verdict(), admitted.reason(), admitted.executions()),
+        (
+            Verdict::NoVerdict,
+            "no evidence that the kernel rebuilt",
+            None
+        )
+    );
+    let denied = Scratch::new("genmc-admit-denied");
+    Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write(&denied.0, &declared);
+    let output = denied.0.join("genmc-join-production.txt");
+    fs::set_permissions(&output, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    if fs::read(&output).is_err() {
+        let refused = judge(&denied.0, false).expect("the refused case is judged");
+        assert_eq!(
+            (refused.verdict(), refused.reason(), refused.executions()),
+            (Verdict::NoVerdict, moved_reason().as_str(), None)
+        );
+        let admitted = judge(&denied.0, true);
+        assert!(
+            matches!(admitted, Err(crate::genmc::refusal::Error::Os(_))),
+            "{admitted:?}"
+        );
+    }
 }
 
 /// The loom rules read the whole output: a summary counts without a `running` line, the first
@@ -1173,7 +1205,8 @@ fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
 /// The exit file is opened by its name and read to its end, so a FIFO at its path holds the read until
 /// a writer has opened and closed it: after a second with no writer the read still waits, it still
 /// waits while a writer that has written `42` holds the FIFO open, and it gives 42 once that writer
-/// closes. The empty text of a writer that writes nothing is no exit code.
+/// closes. The empty text of a writer that writes nothing is no exit code, and neither is a text of
+/// two lines, `42` and then `0`: the whole text is read as one integer.
 #[test]
 fn an_exit_file_that_is_a_fifo_is_read_once_a_writer_closes_it() {
     use crate::red_green::evidence::tests::mkfifo;
@@ -1202,7 +1235,7 @@ fn an_exit_file_that_is_a_fifo_is_read_once_a_writer_closes_it() {
             }
         }
     };
-    for (written, wanted) in [("42\n", Some("42")), ("", None)] {
+    for (written, wanted) in [("42\n", Some("42")), ("", None), ("42\n0\n", None)] {
         let (sender, receiver) = channel();
         let evidence = scratch.0.clone();
         std::thread::spawn(move || {
@@ -1424,8 +1457,8 @@ fn a_graph_argument_under_a_double_slash_root_gives_no_verdict() {
     .expect("the evidence is judged");
     let reason = format!(
         "the lane's build or command is not the declared one: join-production ran \
-         ['/genmc/build/bin/genmc', '-rc11', '--disable-estimation', '--dump-error-graph={}/bridge', ",
-        evidence.display()
+         ['/genmc/build/bin/genmc', '-rc11', '--disable-estimation', {}, ",
+        Text::from(format!("--dump-error-graph={}/bridge", evidence.display())).repr()
     );
     assert_eq!(outcome.verdict(), Verdict::NoVerdict);
     assert!(

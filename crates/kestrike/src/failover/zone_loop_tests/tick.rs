@@ -19,13 +19,19 @@ use crate::storage::store_tests::record;
 
 use super::config::config_of;
 use super::observe::{Fixture, S, START, ZONE, entry, volume};
-use super::survey::{designate_all, roomy_fixture, warm};
+use super::survey::{designate_all, designate_unenrolled, roomy_fixture, warm};
 use super::world::Event;
 use crate::failover::report::VolumeEntry;
 
 fn class(part: &ZonePart, class: Class) -> u32 {
     let at = CLASSES.iter().position(|listed| *listed == class).unwrap();
     part.classes[at]
+}
+
+/// The part's four source flags: reports, instances, volumes, store.
+fn sources(part: &ZonePart) -> [bool; 4] {
+    let flags = part.flags;
+    [flags.reports, flags.instances, flags.volumes, flags.store]
 }
 
 fn tick(fixture: &mut Fixture, now_us: u64) -> Tick {
@@ -109,7 +115,9 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
 /// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
 /// enrollment would open an attach reads `enrolling` when the plan reserves its candidate, and under the operator's
 /// zone hold, where the plan leaves it `Enrolling` in phase `Unreserved` and issues no `Reserve`, it reads by its
-/// exposure, `within`, with an exception row of that reading.
+/// exposure, `within`, with an exception row of that reading. The reading is each shard's own: of two such shards
+/// under no hold, with a start window that admits one attach start, the plan reserves a candidate for shard 1 alone,
+/// so shard 1 reads `enrolling` and shard 2 reads `within`.
 #[test]
 fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
     use crate::failover::zone_loop::plan::Step;
@@ -144,6 +152,32 @@ fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
         (true, [0, 1, 0, 0, 0], vec![Standby::Enrolling])
     );
     assert_eq!(part(true), (false, [0, 0, 1, 0, 0], vec![Standby::Within]));
+    let mut fixture = roomy_fixture(4, 2);
+    fixture.zone.bounds = bounds_with(|config| config.attach_starts_per_window = 1);
+    warm(&mut fixture, 12);
+    let tick = tick(&mut fixture, START + 200 * S);
+    assert!(!tick.survey.plan.holds.operator);
+    let phases: Vec<_> = (tick.survey.status.shards.iter())
+        .map(|row| match row.state {
+            ShardState::Enrolling { phase, .. } => (row.shard.get(), Some(phase)),
+            _ => (row.shard.get(), None),
+        })
+        .collect();
+    let unreserved = Some(EnrollPhase::Unreserved);
+    assert_eq!(phases, [(1, unreserved), (2, unreserved)]);
+    let reserved: Vec<_> = (tick.survey.plan.steps.iter())
+        .filter_map(|step| match step {
+            Step::Reserve { shard, .. } => Some(shard.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reserved, [1], "the start window admits one attach start");
+    assert_eq!(tick.part.standby, [0, 1, 1, 0, 0]);
+    let mut rows: Vec<_> = (tick.part.rows.iter())
+        .map(|row| (row.shard.get(), row.standby))
+        .collect();
+    rows.sort_by_key(|row| row.0);
+    assert_eq!(rows, [(1, Standby::Enrolling), (2, Standby::Within)]);
 }
 
 /// A shard with no candidate reads `within` while its exposure is inside the standby target and `past` beyond it.
@@ -671,10 +705,6 @@ fn a_tick_without_its_directory_reads_each_shard_silent_with_no_blocker() {
 fn a_loop_that_starts_without_its_directory_reads_no_source() {
     use crate::failover::report::status::BLOCKERS;
     use crate::failover::zone_loop::sources::Unreachable;
-    let sources = |part: &ZonePart| {
-        let flags = part.flags;
-        [flags.reports, flags.instances, flags.volumes, flags.store]
-    };
     let mut unread = Fixture::new(3, 2);
     let mut read = Fixture::new(3, 2);
     let listed = tick(&mut read, START).part;
@@ -691,6 +721,36 @@ fn a_loop_that_starts_without_its_directory_reads_no_source() {
         };
         assert_eq!(twin, controls::sources_unread(), "tick {at}");
     }
+}
+
+/// `instances-unread`: a tick whose instance listing fails while its reports, volumes and store read gives the zone
+/// part's instance flag false and its other three source flags true, and the same tick of a loop whose listing
+/// answers gives the instance flag true. Over the row's window of statuses the row fires once on the parts of the
+/// failed listing and stays silent on the others.
+#[test]
+fn a_failed_instance_listing_reads_the_instance_flag_alone_false() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let mut unread = Fixture::new(3, 2);
+    let mut read = Fixture::new(3, 2);
+    warm(&mut unread, 12);
+    warm(&mut read, 12);
+    unread.world.faults.instances = true;
+    let (mut failed, mut listed) = (Vec::new(), Vec::new());
+    for at in 0..window_of("instances-unread") as u64 {
+        let now_us = START + (200 + at * 10) * S;
+        let fault = tick(&mut unread, now_us).part;
+        let clean = tick(&mut read, now_us).part;
+        let twin = Twin {
+            fault: fault.flags.instances,
+            clean: clean.flags.instances,
+        };
+        assert_eq!(twin, controls::instances_unread(), "tick {at}");
+        assert_eq!(sources(&fault), [true, false, true, true], "tick {at}");
+        failed.push(fault);
+        listed.push(clean);
+    }
+    assert_eq!(fired_on_parts("instances-unread", &failed), 1);
+    assert_eq!(fired_on_parts("instances-unread", &listed), 0);
 }
 
 /// A forged report left in place counts once however many ticks poll it, and a different forged report of the same
@@ -1087,7 +1147,8 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
 
 /// Every store read of a tick can answer while a shard stays unread: a listed shard with a census slot and no shard
 /// record reads silent, its standby unknown and one store-unavailable blocker beside a store flag that reads true. Its
-/// twin with no census slot reads fresh and needs no standby.
+/// twin with no census slot reads fresh and needs no standby: the part's standby counts hold shard 1's enrollment and
+/// nothing else.
 #[test]
 fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
     let part = |slot: bool| {
@@ -1147,6 +1208,221 @@ fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
     assert_eq!(row.state, ShardState::Initial);
     assert!(initial.flags.store);
     assert_eq!(initial.blockers.iter().sum::<u32>(), 0);
-    assert_eq!(initial.standby[4], 0);
+    assert_eq!(initial.standby, [0, 1, 0, 0, 0]);
     assert_eq!(class(&initial, Class::Fresh), 1);
+}
+
+/// The catalog row that counts a shard whose enrollment has stood past the stuck bound.
+const ENROLLING_PAST: &str = "enrolling-past-stuck-bound";
+
+/// The loop time of the first status tick of the enrollment tests, after the fixture's warm-up surveys. No status is
+/// built before it, so a shard that reads `enrolling` on it starts its enrollment run there.
+const ENROLLING_FROM: u64 = START + 200 * S;
+
+/// The count `enrolling-past-stuck-bound` reads from `part`, sealed and accepted as one status.
+fn enrolling_past(part: &ZonePart) -> u64 {
+    let signal = crate::failover::report::alarm_tests::signal_on_part(ENROLLING_PAST, part);
+    signal.as_u64().expect("a count")
+}
+
+/// A warmed roomy zone of four hosts whose store holds `shards` shards and whose directory lists shard 1 alone,
+/// with the loop's `attach_stuck_us`. Shard 1's record names host 3 standby, with a live attach of the active
+/// volume, no enrolled pair and no census entry, so the standby is the one host the shard reserves. Its exposure
+/// clock opens at `START`, the first survey. No tick's plan is actuated here: each tick's plan admits the standby's
+/// reservation again, and no enrollment lands unless the test writes it.
+fn unenrolled_named(shards: u32) -> (Fixture, u64) {
+    let mut fixture = roomy_fixture(4, shards);
+    designate_unenrolled(&fixture, 1, host(3));
+    let mut listing = fixture.listing.clone().unwrap();
+    listing.shards.truncate(1);
+    fixture.listing = Some(listing);
+    warm(&mut fixture, 12);
+    let stuck_us = fixture.zone.bounds.config().attach_stuck_us;
+    (fixture, stuck_us)
+}
+
+/// The exposure of shard `number`'s row in `tick` when the row reads `Enrolling` for a standby need; the row
+/// otherwise.
+fn enrolling_exposure(tick: &Tick, number: u32) -> Result<u64, String> {
+    let rows = &tick.survey.status.shards;
+    let row = rows.iter().find(|row| row.shard.get() == number);
+    let row = row.ok_or_else(|| format!("no row of shard {number}: {rows:?}"))?;
+    let enrolling = matches!(
+        row.state,
+        ShardState::Enrolling {
+            need: crate::failover::standbys::Need::Standby,
+            ..
+        }
+    );
+    match (enrolling, row.exposure_us) {
+        (true, Some(exposure_us)) => Ok(exposure_us),
+        _ => Err(format!("{row:?}")),
+    }
+}
+
+/// A shard with no census entry whose named standby holds a stuck unenrolled attach reads `enrolling` from the
+/// reservation each tick's plan admits for that standby. Once it has read so for longer than `attach_stuck_us` the
+/// part counts it among the shards enrolling past the stuck bound and `enrolling-past-stuck-bound` fires on that
+/// status, while `no-standby-past-target`, which counts a shard that reads `past`, stays silent on it.
+#[test]
+fn a_named_standby_s_enrollment_past_the_stuck_bound_fires_its_row() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::zone_loop::plan::Step;
+    use crate::failover::zone_loop::status::EnrollPhase;
+    let (mut fixture, stuck_us) = unenrolled_named(1);
+    let first = tick(&mut fixture, ENROLLING_FROM).part;
+    assert_eq!(first.standby, [0, 1, 0, 0, 0]);
+    assert_eq!(enrolling_past(&first), 0);
+    let now_us = ENROLLING_FROM + stuck_us + 10 * S;
+    let past = tick(&mut fixture, now_us);
+    let row = past.survey.status.shards[0];
+    let reserved = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: host(3),
+    };
+    assert_eq!(row.state, reserved);
+    let reserves =
+        |step: &Step| matches!(step, Step::Reserve { host: named, .. } if *named == host(3));
+    assert!(past.survey.plan.steps.iter().any(reserves));
+    let entry = Client::open(fixture.store.clone(), MemLog::default())
+        .unwrap()
+        .read::<VolumeRecord>(Key::Volume(volume(1)))
+        .unwrap();
+    let entry = (volume(1), entry.value().live(host(3)).unwrap());
+    let stuck = fixture.zone.stuck(&past.survey.observation, now_us);
+    assert!(stuck.contains(&entry), "the standby's entry: {stuck:?}");
+    assert!(row.overdue, "past the standby target too");
+    assert_eq!(past.part.standby, [0, 1, 0, 0, 0]);
+    assert_eq!(enrolling_past(&past.part), 1);
+    let parts = [first, past.part.clone()];
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
+    assert_eq!(fired_on_parts("no-standby-past-target", &parts), 0);
+}
+
+/// Up to the stuck bound the same enrollment counts nothing: on its first tick, past the standby target, and on
+/// the tick `attach_stuck_us` after the first, each part reads the shard `enrolling`, counts no shard enrolling
+/// past the bound, and `enrolling-past-stuck-bound` stays silent over them, also where the shard's exposure, which
+/// opened before the enrollment, is already past the bound. The next tick counts one and fires the row once; the
+/// two counts are the row's clean and control values.
+#[test]
+fn an_enrollment_up_to_the_stuck_bound_counts_nothing_and_fires_no_row() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let (mut fixture, stuck_us) = unenrolled_named(1);
+    let target_us = fixture.zone.bounds.config().standby_target_us;
+    assert!(target_us + 10 * S < stuck_us);
+    let mut parts = Vec::new();
+    for stood_us in [0, target_us + 10 * S, stuck_us] {
+        let tick = tick(&mut fixture, ENROLLING_FROM + stood_us);
+        let exposure_us = ENROLLING_FROM + stood_us - START;
+        assert_eq!(enrolling_exposure(&tick, 1), Ok(exposure_us));
+        assert_eq!(tick.part.standby, [0, 1, 0, 0, 0]);
+        assert_eq!(enrolling_past(&tick.part), 0, "after {stood_us}");
+        parts.push(tick.part);
+    }
+    assert!(ENROLLING_FROM + stuck_us - START > stuck_us);
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 0);
+    let past = tick(&mut fixture, ENROLLING_FROM + stuck_us + 10 * S).part;
+    let counts = Twin {
+        fault: enrolling_past(&past) as u32,
+        clean: enrolling_past(&parts[2]) as u32,
+    };
+    assert_eq!(counts, controls::enrolling_past_stuck_bound());
+    parts.push(past);
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
+}
+
+/// An enrollment that lands clears the count: once the standby's own host enrolls its pair for the live attach, the
+/// next tick reads the shard `Protected` with its exposure clock closed and a named standby, counts no shard
+/// enrolling past the bound, and `enrolling-past-stuck-bound`, which fired on the status before the enrollment,
+/// does not fire on the status after it.
+#[test]
+fn an_enrollment_that_lands_clears_the_count_past_the_stuck_bound() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let (mut fixture, stuck_us) = unenrolled_named(1);
+    let first = tick(&mut fixture, ENROLLING_FROM).part;
+    let past = tick(&mut fixture, ENROLLING_FROM + stuck_us + 10 * S).part;
+    assert_eq!(enrolling_past(&past), 1);
+    super::deploy::enroll_standbys(&fixture);
+    let landed = tick(&mut fixture, ENROLLING_FROM + stuck_us + 20 * S);
+    let row = landed.survey.status.shards[0];
+    assert_eq!((row.state, row.exposure_us), (ShardState::Protected, None));
+    assert_eq!(landed.part.standby, [1, 0, 0, 0, 0]);
+    assert_eq!(enrolling_past(&landed.part), 0);
+    let parts = [first, past, landed.part.clone()];
+    assert_eq!(
+        fired_on_parts(ENROLLING_PAST, &parts),
+        1,
+        "the status before the enrollment fires alone"
+    );
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &[landed.part]), 0);
+}
+
+/// A shard that reads `enrolling` for another reason inside the bound is not counted beside one past it. Shard 2,
+/// whose record names no standby, enters the directory 300 s after shard 1's first status, so its start reserves a
+/// candidate from then on. On the tick that counts shard 1 both shards read `enrolling` and the part counts shard 1
+/// alone; once shard 2's own enrollment has stood past the bound the part counts both.
+#[test]
+fn a_shard_enrolling_inside_the_stuck_bound_is_not_counted_beside_one_past_it() {
+    let (mut fixture, stuck_us) = unenrolled_named(2);
+    assert_eq!(enrolling_past(&tick(&mut fixture, ENROLLING_FROM).part), 0);
+    let mut listing = fixture.listing.clone().unwrap();
+    listing.version += 1;
+    listing.shards = super::directory::listing(4, 2).shards;
+    fixture.listing = Some(listing);
+    let listed_us = ENROLLING_FROM + 300 * S;
+    let listed = tick(&mut fixture, listed_us);
+    assert_eq!(enrolling_exposure(&listed, 2), Ok(0));
+    assert_eq!(listed.part.standby, [0, 2, 0, 0, 0]);
+    let past = tick(&mut fixture, ENROLLING_FROM + stuck_us + 10 * S);
+    assert!(enrolling_exposure(&past, 1).is_ok() && enrolling_exposure(&past, 2).is_ok());
+    assert_eq!(past.part.standby, [0, 2, 0, 0, 0]);
+    assert_eq!(enrolling_past(&past.part), 1, "shard 1 alone");
+    let both = tick(&mut fixture, listed_us + stuck_us + 10 * S);
+    assert_eq!(both.part.standby, [0, 2, 0, 0, 0]);
+    assert_eq!(enrolling_past(&both.part), 2);
+}
+
+/// An enrollment that starts late in a long exposure counts from its own start. Under the operator's zone hold the
+/// plan reserves no candidate for a shard whose record names no standby, so the shard reads by its exposure,
+/// `within` and then `past`, and counts nothing past the stuck bound, where `no-standby-past-target` fires. Once
+/// the hold ends the plan reserves a candidate and the shard reads `enrolling` with an exposure past the bound: it
+/// counts nothing on that tick or `attach_stuck_us` after it, and counts on the tick after that.
+#[test]
+fn an_enrollment_that_starts_late_in_a_long_exposure_counts_from_its_own_start() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let mut fixture = roomy_fixture(4, 1);
+    warm(&mut fixture, 12);
+    let stuck_us = fixture.zone.bounds.config().attach_stuck_us;
+    let hold = |fixture: &mut Fixture, on: bool| {
+        let mut listing = fixture.listing.clone().unwrap();
+        listing.version += 1;
+        listing.zone_hold = on;
+        fixture.listing = Some(listing);
+    };
+    hold(&mut fixture, true);
+    let within = tick(&mut fixture, ENROLLING_FROM).part;
+    assert_eq!(within.standby, [0, 0, 1, 0, 0]);
+    let held = tick(&mut fixture, START + stuck_us + 100 * S).part;
+    assert_eq!(held.standby, [0, 0, 0, 1, 0]);
+    assert_eq!(enrolling_past(&held), 0, "a shard that reads past");
+    let held = [within, held];
+    assert_eq!(fired_on_parts("no-standby-past-target", &held), 1);
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &held), 0);
+    hold(&mut fixture, false);
+    let started_us = START + stuck_us + 110 * S;
+    let mut parts = Vec::new();
+    for stood_us in [0, stuck_us] {
+        let tick = tick(&mut fixture, started_us + stood_us);
+        let exposure_us = started_us + stood_us - START;
+        assert_eq!(enrolling_exposure(&tick, 1), Ok(exposure_us));
+        assert!(exposure_us > stuck_us);
+        assert_eq!(tick.part.standby, [0, 1, 0, 0, 0]);
+        assert_eq!(enrolling_past(&tick.part), 0, "after {stood_us}");
+        parts.push(tick.part);
+    }
+    let past = tick(&mut fixture, started_us + stuck_us + 10 * S).part;
+    assert_eq!(enrolling_past(&past), 1);
+    parts.push(past);
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
 }

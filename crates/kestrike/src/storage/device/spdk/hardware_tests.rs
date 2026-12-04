@@ -39,6 +39,7 @@
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
 
+mod cell;
 mod warm_cycle;
 
 use std::path::Path;
@@ -167,7 +168,7 @@ fn start_under<'a, 'l>(
     policy: DmaPolicy,
 ) -> (ArenaRegistration<'a>, SpdkDisk<'l>) {
     let mut registration = ArenaRegistration::register(env, arena, policy).unwrap();
-    let mut disk = SpdkDisk::attach_qualification(
+    let mut disk = SpdkDisk::attach_without_authority(
         &crate::bind::Host::system(),
         lock,
         &mut registration,

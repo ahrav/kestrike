@@ -22,12 +22,19 @@ pub(crate) mod clock;
 pub(crate) mod close_out;
 pub(crate) mod deletion;
 pub(crate) mod ending;
+pub(crate) mod entered;
+pub(crate) mod entry_rejections;
 pub(crate) mod episode;
 pub(crate) mod fis;
 pub(crate) mod judges;
+pub(crate) mod lane_shape;
 pub(crate) mod owner;
 pub(crate) mod plane;
+pub(crate) mod process;
 pub(crate) mod rejections;
+pub(crate) mod role;
+pub(crate) mod role_aws;
+pub(crate) mod role_lane;
 pub(crate) mod rows;
 pub(crate) mod service;
 pub(crate) mod stand_in;
@@ -247,6 +254,16 @@ impl Scratch {
     /// `text` with the scratch directory's path written as `<d>`.
     pub(crate) fn norm(&self, text: &str) -> String {
         text.replace(&self.0.display().to_string(), "<d>")
+    }
+
+    pub(crate) fn filled(&self, text: &str) -> String {
+        let directory = self.0.display().to_string();
+        let placed = regex::Regex::new("'<d>([^']*)'|<d>").expect("the pattern compiles");
+        let filled = placed.replace_all(text, |found: &regex::Captures<'_>| match found.get(1) {
+            Some(rest) => Text::from(format!("{directory}{}", rest.as_str()).as_str()).repr(),
+            None => directory.clone(),
+        });
+        filled.into_owned()
     }
 }
 

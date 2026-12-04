@@ -26,7 +26,7 @@ impl From<&StandbyRefusal> for Enrollment {
     fn from(refusal: &StandbyRefusal) -> Self {
         match refusal {
             StandbyRefusal::Records(_) => Self::Records,
-            StandbyRefusal::Tenure => Self::Tenure,
+            StandbyRefusal::Tenure | StandbyRefusal::SingleReach => Self::Tenure,
             StandbyRefusal::Persist(_) => Self::Persist,
             StandbyRefusal::Binding => Self::Binding,
             StandbyRefusal::Enrollment(_) => Self::Enrollment,
@@ -39,7 +39,7 @@ impl From<ReconcileError> for StepError {
     fn from(error: ReconcileError) -> Self {
         match error {
             ReconcileError::Store(_) => Self::Store,
-            ReconcileError::Conflict => Self::Conflict,
+            ReconcileError::Conflict | ReconcileError::SingleReach => Self::Conflict,
             ReconcileError::Stale => Self::Stale,
             ReconcileError::Retry => Self::Retry,
             ReconcileError::Named => Self::Named,
@@ -49,6 +49,7 @@ impl From<ReconcileError> for StepError {
             ReconcileError::Held => Self::Held,
             ReconcileError::Exhausted => Self::Exhausted,
             ReconcileError::Create(_) => Self::Create,
+            ReconcileError::ForeignVolume => Self::ForeignVolume,
         }
     }
 }

@@ -1,9 +1,12 @@
 //! The rules a hardware run's controller applies to its inputs: the check of a hardware manifest and its
 //! platform rows, an episode name, a seconds value, and the constants of the hardware lane, which is the
-//! program `scripts/hardware-lane.py` that the controller starts.
+//! program `scripts/hardware-lane.py` that the controller starts. [`judge_profile`] judges whether a
+//! profile's receipts earn credit.
 //!
-//! A failed rule returns an [`Error`]: the read's system error, text that is no number, or a refusal with
-//! its sentence. Where several checks of a manifest fail, the refusal names the first in the check's
+//! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
+//! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
+//! a [`Text`](crate::text::Text).
+//! Where several checks of a manifest fail, the refusal names the first in the check's
 //! order, which visits the platform rows, then the profiles, in document order. Inside a profile the
 //! profile's own checks run before each role and each of its cases; one of them reads the roles in order
 //! up to the first that holds `kill`, so a later role's shape can refuse the profile first.
@@ -20,17 +23,33 @@
 //! The module's one effect is the read in [`read_manifest`] of the file its caller names.
 
 mod arguments;
+mod artifact;
 mod constants;
+mod defects;
 mod error;
 mod manifest;
+mod order;
+mod profile;
+mod record;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
+pub use artifact::artifact_name;
 pub use constants::{
     CASE_KEYS, CHANNEL, CONTROLLER_SECONDS, CUSTODY_DIR, DISPOSITIONS, ENVELOPE_FIELDS,
     ENVIRONMENT_NAME, EPISODE_NAME, HELD, IDENTITY_LINES, INTERRUPTED, MANIFEST, OBSERVED,
     OBSERVER_SECONDS, OPTIONAL_PROFILE_KEYS, PROFILE_KEYS, ROLE_KEYS, STOP_SECONDS, UNREAD,
     identity_lines, is_environment_name, is_episode_name, manifest_path,
 };
+pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
+pub use order::{judge_order, unmatched_acknowledgements};
+#[cfg(target_os = "linux")]
+pub(crate) use profile::profile_lane;
+pub use profile::{ENVELOPE, judge_profile};
+pub use record::{
+    MAPPINGS_FORMAT, PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ,
+    envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,
+    platform_defect, recorded_row, stray_untracked,
+};

@@ -1,0 +1,2257 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
+use super::super::identify_tests::SERIAL;
+use super::attach_tests::{CONFIG, bind_driver, configure, script};
+use super::checks::IdentityPart;
+use super::connect::connect_single_restart;
+use super::disk::{SpdkAttachError, SpdkDisk, attached};
+use super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, ready_masks};
+use crate::bind::authority_tests::Setup;
+use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, OwnerLock};
+use crate::native::{
+    ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
+};
+use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, RefusalReason};
+use crate::storage::device::{BlockWrite, Live, recorded_attach};
+use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
+
+const LEN: u32 = 4096;
+
+const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
+
+const LOCAL: [(usize, DeviceKind); 3] = [
+    (1, DeviceKind::Nvme),
+    (2, DeviceKind::Hdd),
+    (3, DeviceKind::Hdd),
+];
+
+/// `KINDS` selects one recorded row per `DeviceKind`.
+const KINDS: [(usize, DeviceKind); 3] = [
+    (0, DeviceKind::Ebs),
+    (1, DeviceKind::Nvme),
+    (2, DeviceKind::Hdd),
+];
+
+fn limits() -> ReservationLimits {
+    ReservationLimits::new(2, 2, 10, 10).unwrap()
+}
+
+fn ready_reads(count: usize) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.registers.clear();
+        script
+            .registers
+            .extend(std::iter::repeat_n(ready_masks(), count));
+    });
+}
+
+fn admitted() -> crate::failover::record::LocalRecord {
+    crate::failover::assignment_tests::record()
+}
+
+fn attach<'l>(
+    setup: &Setup,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    SpdkDisk::<Scripted>::attach_restart(
+        setup.host(),
+        lock,
+        registration,
+        CONFIG,
+        admitted(),
+        limits(),
+    )
+}
+
+/// `device_commands` counts read, write and reservation submissions in the native call log.
+fn device_commands(log: &[Call]) -> usize {
+    let commands = [Call::Submit, Call::Register, Call::Report, Call::Acquire];
+    log.iter().filter(|call| commands.contains(call)).count()
+}
+
+fn read(disk: &mut SpdkDisk<'_, Scripted>, memory: DmaRange) -> Result<(), RefusalReason> {
+    let device = DeviceRange::new(0, LEN).unwrap();
+    // SAFETY: a refused read leaves `memory` with the caller; an accepted one holds it until the caller picks its
+    // terminal, and each caller's buffer outlives the driver.
+    unsafe { disk.submit_read(CommandToken::from_raw(7), device, memory) }
+        .map_err(|refusal| refusal.reason)
+}
+
+fn finish(mut disk: SpdkDisk<'_, Scripted>, mut registration: ArenaRegistration<'_>) {
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    let stopped = (0..4).any(|_| disk.quiesce() == crate::storage::QuiesceStatus::Stopped);
+    assert!(stopped, "the driver stops");
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    assert!(disk.detach(&registration_tests::undone(registration)));
+}
+
+#[test]
+fn a_single_reach_attach_accepts_s3_on_its_five_facts_with_no_host_identifier_or_get_features() {
+    for (row, kind) in LOCAL {
+        let bdf = format!("0000:5d:1a.{row}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let _assumed = assume_supplies(kind);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+        let record = disk.acceptance();
+        assert!(record.accepted(), "row {row}: {record}");
+        assert_eq!(
+            record.ownership().verdict(),
+            SupplyVerdict::Accepted(Mechanism::SingleReach)
+        );
+        let text = record.to_string();
+        let s3 = text.lines().find(|line| line.starts_with("S3 ")).unwrap();
+        assert!(
+            s3.starts_with("S3 Mechanism::SingleReach ") && s3.ends_with(FACTS),
+            "row {row}: {s3}"
+        );
+        let log = calls();
+        assert!(
+            log.contains(&Call::AllocQpair) && !log.contains(&Call::GetFeature),
+            "row {row}: {log:?}"
+        );
+        let host_id = SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id));
+        assert_eq!(host_id, Some([0; 16]), "row {row}");
+        assert_eq!(disk.reservation_limits(), None, "row {row}");
+        assert_eq!(
+            disk.check_reservation_report(&[]),
+            Err(crate::storage::ReportError::Unchecked),
+            "row {row}"
+        );
+        assert!(disk.medium_withheld(), "row {row}");
+        ready_reads(1);
+        let expected = match row {
+            1 | 2 => crate::failover::records::Reach::Instance,
+            3 => crate::failover::records::Reach::Attached,
+            _ => unreachable!("row {row}"),
+        };
+        assert_eq!(
+            disk.single_reach().map(|statement| statement.reach()),
+            Some(expected),
+            "row {row}"
+        );
+        assert_eq!(device_commands(&calls()), 0, "row {row}");
+        finish(disk, registration);
+    }
+}
+
+#[test]
+fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_another_host_identifier()
+{
+    let bdf = "0000:5d:1b.1";
+    let mut setup = recorded_attach(1, Live::Recorded, bdf);
+    let admitted = admitted();
+    let filed = crate::failover::record::LocalRecord::fresh(
+        admitted.binding().clone(),
+        admitted.pair().key,
+        || Some([7; 16]),
+    )
+    .unwrap();
+    assert_ne!(filed.pair(), admitted.pair());
+    setup.lock.persist_local(&filed).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    assert_eq!(disk.own(), admitted.pair());
+    assert_eq!(disk.authority_pair(), Some(admitted.pair()));
+    ready_reads(2);
+    let refused = disk
+        .single_reach()
+        .map(|reach| Fenced::single_reach(&reach, filed.pair()));
+    assert!(
+        matches!(refused, Some(None)),
+        "the statement mints no gate value for the filed record's pair"
+    );
+    disk.admit_medium(&Fenced::assumed_for(filed.pair()));
+    assert!(disk.medium_withheld());
+    let minted = disk
+        .single_reach()
+        .and_then(|reach| Fenced::single_reach(&reach, admitted.pair()));
+    disk.admit_medium(&minted.expect("the driver states single reach"));
+    assert!(!disk.medium_withheld());
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
+    for (row, kind) in LOCAL {
+        let bdf = format!("0000:5d:18.{row}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let _assumed = assume_supplies(kind);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+        let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
+        let verdict = disk.acceptance().block_write();
+        let expected = match row {
+            1 => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        };
+        assert_eq!(
+            (disk.acceptance().verdicts()[1] == sealed, verdict),
+            (row == 1, expected),
+            "row {row}: the capture with a one-block unit alone reads Sealed"
+        );
+        let facts = disk.attach_facts().unwrap();
+        assert_eq!(facts.block_write, verdict, "row {row}");
+        finish(disk, registration);
+    }
+}
+
+#[test]
+fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone() {
+    let bdf = "0000:5d:1b.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = buffer.range(LEN).unwrap();
+    assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
+    let foreign = crate::storage::gate_fixture::foreign();
+    let own = admitted().pair();
+    assert_eq!(
+        disk.own(),
+        own,
+        "the driver holds the admitted record's pair"
+    );
+    assert_ne!(foreign, own);
+    ready_reads(3);
+    let refused = disk
+        .single_reach()
+        .map(|reach| Fenced::single_reach(&reach, foreign));
+    assert!(
+        matches!(refused, Some(None)),
+        "the statement mints no gate value for another pair"
+    );
+    disk.admit_medium(&Fenced::assumed_for(foreign));
+    assert!(disk.medium_withheld());
+    assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
+    assert_eq!(device_commands(&calls()), 0);
+    let near = [
+        crate::failover::evidence::Pair {
+            key: foreign.key,
+            ..own
+        },
+        crate::failover::evidence::Pair {
+            exhid: foreign.exhid,
+            ..own
+        },
+    ];
+    for pair in near {
+        disk.admit_medium(&Fenced::assumed_for(pair));
+        assert!(disk.medium_withheld(), "{pair:?}");
+        assert_eq!(
+            read(&mut disk, memory),
+            Err(RefusalReason::NotVerified),
+            "{pair:?}"
+        );
+        assert_eq!(device_commands(&calls()), 0, "{pair:?}");
+    }
+    let minted = disk
+        .single_reach()
+        .and_then(|reach| Fenced::single_reach(&reach, own));
+    disk.admit_medium(&minted.expect("the driver states single reach"));
+    assert!(!disk.medium_withheld());
+    let register = crate::storage::ReservationCommand::Register { new: own.key };
+    // SAFETY: the driver refuses the command before any native call can reach `memory`.
+    let reserved = unsafe { disk.submit_reservation(CommandToken::from_raw(8), register, memory) };
+    assert_eq!(
+        reserved.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::Unsupported)
+    );
+    assert_eq!(read(&mut disk, memory), Ok(()));
+    assert_eq!(device_commands(&calls()), 1);
+    let mut done = Vec::with_capacity(1);
+    for _ in 0..16 {
+        if !done.is_empty() {
+            break;
+        }
+        disk.pick_completions(&mut CompletionSink::new(&mut done, 1));
+    }
+    assert_eq!(done.len(), 1, "the read completes");
+    finish(disk, registration);
+    drop(buffer);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectEnd {
+    Attached,
+    Unsupplied,
+    Identity,
+}
+
+#[test]
+fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_one_on_ebs() {
+    let persisted = super::attach_tests::own();
+    assert_ne!(persisted.exhid.bytes(), [0; 16]);
+    let rows = [
+        (0, DeviceKind::Ebs, "vol0fedcba9876543210"),
+        (1, DeviceKind::Nvme, "AWS0000000000000000"),
+        (2, DeviceKind::Hdd, "AWS0000000000000000"),
+        (3, DeviceKind::Hdd, "vol0fedcba9876543210"),
+    ];
+    let ends = [
+        ConnectEnd::Attached,
+        ConnectEnd::Unsupplied,
+        ConnectEnd::Identity,
+    ];
+    let mut wrong = Vec::new();
+    let mut connects = 0;
+    for (row, kind, other_serial) in rows {
+        for (index, end) in ends.into_iter().enumerate() {
+            let local = kind != DeviceKind::Ebs;
+            if !local && end == ConnectEnd::Unsupplied {
+                continue;
+            }
+            let bdf = format!("0000:5e:0{row}.{index}");
+            let live = match end {
+                ConnectEnd::Identity => Live::Serial(other_serial),
+                ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
+            };
+            let setup = recorded_attach(row, live, &bdf);
+            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let result = if local {
+                attach(&setup, &setup.lock, &mut registration)
+            } else {
+                SpdkDisk::<Scripted>::attach_without_authority(
+                    setup.host(),
+                    &setup.lock,
+                    &mut registration,
+                    CONFIG,
+                    persisted,
+                    limits(),
+                )
+            };
+            let ended = match &result {
+                Ok(_) => ConnectEnd::Attached,
+                Err(SpdkAttachError::Unsupplied(_)) => ConnectEnd::Unsupplied,
+                Err(_) => ConnectEnd::Identity,
+            };
+            let identity = matches!(result, Err(SpdkAttachError::Identity(_)));
+            let host_id = SCRIPT.with_borrow(|script| {
+                let extended = script.connected.as_ref().map(|(id, _)| *id);
+                (script.connected_host_id, extended)
+            });
+            let expected = if local {
+                (Some([0; 8]), Some([0; 16]))
+            } else {
+                (Some([0xa5; 8]), Some(persisted.exhid.bytes()))
+            };
+            connects += calls()
+                .iter()
+                .filter(|call| **call == Call::Connect)
+                .count();
+            if ended != end || identity != (end == ConnectEnd::Identity) || host_id != expected {
+                wrong.push(format!(
+                    "{kind} row {row} {end:?}: ended {:?} with host identifiers {host_id:?}",
+                    result.as_ref().err()
+                ));
+            }
+            if let Ok(disk) = result {
+                finish(disk, registration);
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(connects, 11, "every case reached its connect");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Falsified {
+    Nothing,
+    Verdict,
+    DeviceLock,
+    Ready,
+    Fatal,
+    Failed,
+    Foreign,
+}
+
+const CSTS_CFS: u32 = 1 << 1;
+
+struct Gated {
+    outcome: crate::storage::MetadataOutcome,
+    unread: Vec<Call>,
+    log: Vec<Call>,
+    withheld: bool,
+    fenced: bool,
+}
+
+fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
+    let pools = [
+        PoolKind::ReadResponse,
+        PoolKind::ReceiveWrite,
+        PoolKind::Maintenance,
+    ]
+    .map(|kind| crate::storage::PoolSpec {
+        kind,
+        count: 8,
+        buffer_len: 16384,
+    });
+    let config = crate::storage::BufferConfig {
+        hugepage: crate::storage::HugepageSize::TwoMiB,
+        nodes: crate::storage::NodeMask::from_nodes(&[0]).unwrap(),
+        pools: &pools,
+    }
+    .validate()
+    .unwrap();
+    crate::storage::BufferArena::initialize(
+        &config,
+        crate::storage::test_platform::TestPlatform::heap(4096),
+        &mut crate::storage::EngineBudget::new(usize::MAX),
+    )
+    .unwrap()
+}
+
+fn gate_over(falsified: Falsified, index: usize) -> Gated {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::{ServingAuthority, Volume};
+    let bdf = format!("0000:5d:1c.{index}");
+    let setup = recorded_attach(1, Live::Recorded, &bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let _gated = crate::storage::volume::gated();
+    let (env, arena) = (Environment::detached(), gate_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    let geometry = disk.geometry();
+    disk.set_facts(crate::storage::volume_fixture::facts_for(
+        geometry.capacity,
+        geometry.max_transfer,
+    ));
+    let mut pair = admitted().pair();
+    assert_eq!(
+        disk.own(),
+        pair,
+        "the driver holds the admitted record's pair"
+    );
+    match falsified {
+        Falsified::Nothing => {}
+        Falsified::Verdict => {
+            let record = disk.acceptance();
+            let row = [
+                Some(Mechanism::CompletionWithoutVolatileCache),
+                Some(Mechanism::IdentifyAtomicUnit),
+                None,
+                Some(Mechanism::ControlPlaneListing),
+            ];
+            let (identity, facts) = (record.identity().clone(), disk.attach_facts().cloned());
+            let refused = DeviceAcceptance::with_row(
+                DeviceKind::Nvme,
+                row,
+                identity.address,
+                identity.model,
+                identity.pci,
+                &facts.unwrap(),
+                true,
+            );
+            disk.set_acceptance(refused);
+        }
+        Falsified::DeviceLock => drop(disk.take_device_lock().expect("the attach holds the lock")),
+        Falsified::Ready | Falsified::Fatal | Falsified::Failed => {}
+        Falsified::Foreign => pair = crate::storage::gate_fixture::foreign(),
+    }
+    match falsified {
+        Falsified::Ready => SCRIPT.with_borrow_mut(|script| script.registers.clear()),
+        Falsified::Fatal => {
+            let (en, rdy) = ready_masks();
+            SCRIPT.with_borrow_mut(|script| {
+                script.registers.clear();
+                let fatal = std::iter::repeat_n((en, rdy | CSTS_CFS), 512);
+                script.registers.extend(fatal);
+            });
+        }
+        Falsified::Failed => {
+            ready_reads(512);
+            SCRIPT.with_borrow_mut(|script| script.failed.extend(std::iter::repeat_n(true, 512)));
+        }
+        _ => ready_reads(512),
+    }
+    let before = calls().len();
+    let storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
+    let authority = ServingAuthority::fixture_pair_under(
+        crate::storage::gate_fixture::limits(),
+        crate::storage::next_session(),
+        pair,
+    );
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        authority,
+        8,
+        crate::storage::volume_fixture::TICK,
+        &mut crate::storage::EngineBudget::new(usize::MAX),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    let unread = calls()[before..].to_vec();
+    // The first naming read must precede probe submission.
+    crate::host::renewal::read_naming(&mut volume);
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    Gated {
+        outcome: volume.metadata_outcome(),
+        unread,
+        log: calls()[before..].to_vec(),
+        withheld: volume.table_mut().driver().medium_withheld(),
+        fenced: volume.fenced(),
+    }
+}
+
+#[test]
+fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_s_own_pair() {
+    let Gated {
+        outcome,
+        unread,
+        log,
+        withheld,
+        fenced,
+    } = gate_over(Falsified::Nothing, 0);
+    assert!(
+        !matches!(outcome, crate::storage::MetadataOutcome::Unfenced(_)),
+        "{outcome:?}"
+    );
+    assert!(fenced, "the gate pass stored its fence value");
+    assert!(!withheld, "the gate pass admitted the medium");
+    assert!(
+        !unread.contains(&Call::Submit),
+        "no probe precedes the first naming read: {unread:?}"
+    );
+    assert!(
+        log.contains(&Call::Submit),
+        "the probes follow the gate: {log:?}"
+    );
+    let commands = [Call::Register, Call::Report, Call::Acquire];
+    assert!(!commands.iter().any(|call| log.contains(call)), "{log:?}");
+}
+
+#[test]
+fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_command() {
+    use crate::storage::{GateRefusal, MetadataOutcome};
+    let cases = [
+        (Falsified::Verdict, GateRefusal::Unsupported),
+        (Falsified::DeviceLock, GateRefusal::Unsupported),
+        (Falsified::Ready, GateRefusal::Unsupported),
+        (Falsified::Foreign, GateRefusal::NotHolder),
+    ];
+    for (index, (falsified, refusal)) in cases.into_iter().enumerate() {
+        let gate = gate_over(falsified, index + 1);
+        assert_eq!(
+            gate.outcome,
+            MetadataOutcome::Unfenced(refusal),
+            "{falsified:?}"
+        );
+        assert_eq!(
+            device_commands(&gate.log),
+            0,
+            "{falsified:?}: {:?}",
+            gate.log
+        );
+        assert!(gate.withheld, "{falsified:?}: the medium stays withheld");
+        assert!(!gate.fenced, "{falsified:?}: no fence value is stored");
+    }
+    let bdf = "0000:5d:1c.6";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    ready_reads(2);
+    assert!(
+        disk.single_reach().is_some(),
+        "premise: the driver states single reach"
+    );
+    assert_eq!(disk.quiesce(), crate::storage::QuiesceStatus::Pending);
+    assert!(
+        disk.single_reach().is_none(),
+        "a quiesce ends the statement"
+    );
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statement_no_fence_and_no_admission()
+ {
+    use crate::storage::{GateRefusal, MetadataOutcome};
+    let mut wrong = Vec::new();
+    for (index, falsified) in [(5, Falsified::Fatal), (7, Falsified::Failed)] {
+        let gate = gate_over(falsified, index);
+        if gate.outcome != MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+            || device_commands(&gate.log) != 0
+            || !gate.withheld
+            || gate.fenced
+        {
+            wrong.push(format!(
+                "{falsified:?} under the matching held token: {:?}, medium withheld {}, fenced {}, {:?}",
+                gate.outcome, gate.withheld, gate.fenced, gate.log
+            ));
+        }
+    }
+    let bdf = "0000:5d:1e.3";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    let (en, rdy) = ready_masks();
+    SCRIPT.with_borrow_mut(|script| {
+        script.registers.clear();
+        script.registers.push_back((en, rdy | CSTS_CFS));
+    });
+    if disk.single_reach().is_some() {
+        wrong.push("a statement with enable, ready and the fatal status read set".to_owned());
+    }
+    ready_reads(1);
+    SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
+    if disk.single_reach().is_some() {
+        wrong.push(
+            "a statement with the native failure flag set beside enable and ready".to_owned(),
+        );
+    }
+    SCRIPT.with_borrow_mut(|script| script.failed.clear());
+    ready_reads(1);
+    assert!(
+        disk.single_reach().is_some(),
+        "enable and ready read set with no fatal status and no failure flag"
+    );
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn an_attach_whose_identity_kernel_driver_or_device_lock_fails_leaves_no_driver_and_no_device_command()
+ {
+    let mut wrong = Vec::new();
+    for index in 0..3 {
+        let bdf = format!("0000:5d:1d.{index}");
+        let live = match index {
+            0 => Live::Serial("AWS0000000000000000"),
+            _ => Live::Recorded,
+        };
+        let setup = recorded_attach(1, live, &bdf);
+        let _assumed = assume_supplies(DeviceKind::Nvme);
+        let host = setup.host();
+        let held = match index {
+            1 => {
+                std::fs::remove_file(host.pci(&bdf).join("driver")).unwrap();
+                bind_driver(host, &bdf, "nvme");
+                None
+            }
+            2 => Some(
+                DeviceLock::acquire(&host.under_root(std::path::Path::new(DEVICE_LOCKS)), &bdf)
+                    .unwrap(),
+            ),
+            _ => None,
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let refused = attach(&setup, &setup.lock, &mut registration).err();
+        let expected = match index {
+            0 => matches!(refused, Some(SpdkAttachError::Identity(_))),
+            1 => refused == Some(SpdkAttachError::KernelBinding),
+            _ => refused == Some(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        };
+        if !expected || device_commands(&calls()) != 0 || attached().contains(&bdf) {
+            wrong.push(format!("{index}: {refused:?} {:?}", calls()));
+        }
+        drop(held);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+fn second_open(bdf: &str, planted: bool) {
+    let owner = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&owner, &owner.lock, &mut registration).unwrap();
+    let before = calls();
+    let same = OwnerLock::acquire(&owner.state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    assert_eq!(same, Err(std::io::ErrorKind::WouldBlock));
+    let reason = OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock);
+    assert_eq!(reason.to_string(), "OpenReason::OwnerLock error=WouldBlock");
+    let other = Setup::new();
+    let mappings = crate::bind::Mappings::read(&owner.state.join("mappings")).unwrap();
+    mappings.write(&other.state.join("mappings")).unwrap();
+    let host = if planted {
+        bind_driver(other.host(), bdf, crate::bind::VFIO);
+        other.host()
+    } else {
+        owner.host()
+    };
+    let (second_env, second_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut second = registration_tests::ready(&second_env, &second_arena);
+    assert!(attached().remove(bdf));
+    let refused = SpdkDisk::<Scripted>::attach_restart(
+        host,
+        &other.lock,
+        &mut second,
+        CONFIG,
+        crate::failover::assignment_tests::record(),
+        limits(),
+    )
+    .err();
+    attached().insert(bdf.to_owned());
+    let reached_connect = calls()[before.len()..].contains(&Call::Connect);
+    assert!(
+        !reached_connect,
+        "the second open passed the device lock: {refused:?}"
+    );
+    assert_eq!(
+        refused,
+        Some(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock))
+    );
+    assert_eq!(calls(), before, "neither second open reaches a native call");
+    finish(disk, registration);
+    let locks = owner.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    DeviceLock::acquire(&locks, bdf).expect("the detach released the device lock");
+}
+
+#[test]
+fn a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_command() {
+    second_open("0000:5d:1e.0", false);
+}
+
+#[test]
+#[should_panic(expected = "the second open passed the device lock")]
+fn negative_control_a_device_lock_under_another_host_root_lets_the_second_open_through() {
+    second_open("0000:5d:1e.1", true);
+}
+
+type Run<'l> = (
+    Result<(), crate::failover::single_reach::SingleReachCheck>,
+    Option<SpdkDisk<'l, Scripted>>,
+);
+
+fn restart_over_native<'l>(
+    store: &crate::storage::store::sim::Shared,
+    connect: impl FnOnce(
+        &crate::bind::NvmeBinding,
+    )
+        -> crate::storage::device::connect::SingleConnected<SpdkDisk<'l, Scripted>>,
+    arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
+    entry: crate::bind::NvmeBinding,
+) -> Run<'l> {
+    use crate::failover::single_reach::tests::restart_for;
+    use crate::host::fencer::{Admitted, Fencer, Kept, Release};
+    let gate = crate::host::HostGate::qualified();
+    let (kind, pci) = (entry.kind, entry.pci);
+    let _assumed = assume_supplies(kind);
+    let admitted = entry.clone();
+    let connect = Admitted(move |kept| match kept {
+        Kept::Built(built) => connect(&built),
+        Kept::Admission(_) => panic!("a restart runs no admission"),
+    });
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &entry,
+        (
+            connect,
+            Box::new(move |_| {
+                let authority = crate::bind::AttachAuthority::of(
+                    crate::failover::assignment_tests::record(),
+                    admitted.clone(),
+                );
+                Ok(super::connect::FreshAdmission::of(authority, CONFIG))
+            }),
+        ),
+        arena,
+    )
+    .expect("the kind and identity are recorded as single-reach");
+    let holder = crate::failover::restart::tests::restart().holder;
+    let run = restart_for(holder, crate::bind::identity_reach(kind, pci))
+        .run(
+            &mut crate::storage::store_tests::client(store),
+            &crate::failover::restart::tests::sample(),
+            &mut fencer,
+        )
+        .map(drop)
+        .map_err(|refused| refused.check);
+    let disk = match fencer.release() {
+        Release::Driver(disk) => Some(disk),
+        Release::Unconnected => None,
+        Release::Outstanding(_) => panic!("the single-reach fencer submits no command"),
+    };
+    (run, disk)
+}
+
+#[test]
+fn each_single_reach_restart_s_first_native_call_is_the_connect_and_the_ready_read_follows_it() {
+    use crate::failover::single_reach::tests::{instance, restart_store, single};
+    let bdf = "0000:5d:17.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let store = restart_store(single(
+        crate::failover::restart::tests::shard_record(3),
+        instance(),
+    ));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    for incarnation in 0..2 {
+        let before = calls().len();
+        let mut registration = registration_tests::registered(&env, &arena);
+        let connect = |built: &crate::bind::NvmeBinding| {
+            ready_reads(4);
+            let held = (
+                crate::failover::assignment_tests::record(),
+                instance(),
+                built,
+            );
+            connect_single_restart::<Scripted>(
+                setup.host(),
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                held,
+                limits(),
+            )
+        };
+        let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+        let (run, disk) = restart_over_native(&store, connect, &arena, entry);
+        assert_eq!(run, Ok(()), "{incarnation}: the restart reaches FB");
+        let log = calls()[before..].to_vec();
+        let connect = log.iter().position(|call| *call == Call::Connect);
+        assert_eq!(
+            log.iter().position(|call| *call != Call::ConnectOptions),
+            connect,
+            "{incarnation}: the first native call on the function is the connect: {log:?}"
+        );
+        let after = &log[connect.unwrap() + 1..];
+        assert!(
+            after.contains(&Call::Registers),
+            "{incarnation}: the ready read follows: {log:?}"
+        );
+        assert_eq!(device_commands(&log), 0, "{incarnation}: no device command");
+        assert_eq!(
+            crate::failover::restart::tests::shard_now(&store).attempts,
+            4 + incarnation
+        );
+        finish(disk.expect("the driver comes back"), registration);
+    }
+}
+
+#[test]
+fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
+    use crate::failover::single_reach::tests::{instance, restart_store, single};
+    let bdf = "0000:5d:17.1";
+    let owner = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let held = attach(&owner, &owner.lock, &mut registration).unwrap();
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let shard_key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+    let version = store.0.borrow().commit_count(&shard_key);
+    let other = Setup::new();
+    std::fs::copy(owner.state.join("mappings"), other.state.join("mappings")).unwrap();
+    let (second_env, second_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut second = registration_tests::registered(&second_env, &second_arena);
+    let before = calls();
+    assert!(attached().remove(bdf));
+    let connect = |built: &crate::bind::NvmeBinding| {
+        let held = (
+            crate::failover::assignment_tests::record(),
+            instance(),
+            built,
+        );
+        connect_single_restart::<Scripted>(
+            owner.host(),
+            &other.lock,
+            &mut second,
+            CONFIG,
+            held,
+            limits(),
+        )
+    };
+    let entry = other.lock.mappings().unwrap().nvme.unwrap();
+    let (run, disk) = restart_over_native(&store, connect, &second_arena, entry);
+    attached().insert(bdf.to_owned());
+    assert_eq!(
+        run,
+        Err(crate::failover::single_reach::SingleReachCheck::Driver(
+            crate::failover::restart::Driver::LiveQueues
+        ))
+    );
+    assert!(disk.is_none());
+    assert_eq!(calls(), before, "the second open reaches no native call");
+    assert_eq!(
+        crate::failover::restart::tests::shard_now(&store),
+        record,
+        "the record stays: no bump"
+    );
+    assert_eq!(
+        store.0.borrow().commit_count(&shard_key),
+        version,
+        "the record's version stays: no shard write"
+    );
+    finish(held, registration);
+}
+
+#[test]
+fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_any_device_command()
+{
+    let bdf = "0000:5d:18.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let path = setup.state.join("mappings");
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().capacity += 4096;
+    mappings.write(&path).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let before = calls();
+    let refused = attach(&setup, &setup.lock, &mut registration).map(drop);
+    assert_eq!(refused, Err(SpdkAttachError::Geometry));
+    assert_eq!(
+        calls()[before.len()..],
+        [
+            Call::ConnectOptions,
+            Call::Connect,
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::Detach
+        ],
+        "the refusal follows the connect and the identity and geometry reads alone"
+    );
+    assert!(!attached().contains(bdf));
+}
+
+/// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
+fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    DeviceLock::acquire(&locks, bdf)
+        .map(drop)
+        .map_err(|error| error.kind())
+}
+
+type Probe = std::rc::Rc<std::cell::Cell<Option<Result<(), std::io::ErrorKind>>>>;
+
+fn probe_at_the_next_detach(setup: &Setup, bdf: &str) -> Probe {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let (bdf, probe) = (bdf.to_owned(), Probe::default());
+    let seen = std::rc::Rc::clone(&probe);
+    super::attach_tests::on_detach(Box::new(move || {
+        let tried = DeviceLock::acquire(&locks, &bdf).map(drop);
+        seen.set(Some(tried.map_err(|error| error.kind())));
+    }));
+    probe
+}
+
+#[test]
+fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
+    let bdf = "0000:5d:1f.3";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    assert_eq!(disk.quiesce(), crate::storage::QuiesceStatus::Pending);
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a stopping driver keeps its device lock"
+    );
+    let stopped = (0..4).any(|_| disk.quiesce() == crate::storage::QuiesceStatus::Stopped);
+    assert!(stopped, "the driver stops");
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a stopped driver keeps its device lock until its detach"
+    );
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    let undone = registration_tests::undone(registration);
+    let during = probe_at_the_next_detach(&setup, bdf);
+    assert!(!disk.detach(&undone), "the scripted detach is refused");
+    assert_eq!(
+        during.take(),
+        Some(Err(std::io::ErrorKind::WouldBlock)),
+        "the lock is held while the refused native detach runs"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a refused detach keeps the device lock"
+    );
+    let during = probe_at_the_next_detach(&setup, bdf);
+    assert!(disk.detach(&undone));
+    assert_eq!(
+        during.take(),
+        Some(Err(std::io::ErrorKind::WouldBlock)),
+        "the lock is held while the native detach runs"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        Ok(()),
+        "the detach released the lock"
+    );
+
+    let bdf = "0000:5d:1f.6";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    let stopped = (0..4).any(|_| disk.quiesce() == crate::storage::QuiesceStatus::Stopped);
+    assert!(stopped, "the driver stops");
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    assert!(!disk.detach(&registration_tests::undone(registration)));
+    drop(disk);
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a dropped stopped driver whose detach was refused keeps the device lock"
+    );
+}
+
+#[test]
+fn the_statement_follows_each_ready_read_of_a_running_driver() {
+    let bdf = "0000:5d:1f.7";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    ready_reads(1);
+    assert!(disk.single_reach().is_some(), "ready at this call");
+    assert!(
+        disk.single_reach().is_none(),
+        "the controller left ready while the driver runs"
+    );
+    ready_reads(1);
+    assert!(disk.single_reach().is_some(), "ready again at this call");
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn an_inspection_s_driver_states_no_single_reach_under_an_accepted_single_reach_record() {
+    let bdf = "0000:5d:1e.2";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let mappings = setup.lock.mappings().unwrap();
+    let provenance = crate::storage::Provenance {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = SpdkDisk::<Scripted>::inspect(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        mappings.nvme.as_ref().unwrap(),
+        limits(),
+    )
+    .unwrap()
+    .into_disk();
+    assert!(disk.acceptance().accepted(), "{}", disk.acceptance());
+    assert_eq!(
+        disk.acceptance().ownership().verdict(),
+        SupplyVerdict::Accepted(Mechanism::SingleReach)
+    );
+    ready_reads(1);
+    assert!(
+        disk.single_reach().is_none(),
+        "a driver connected without a pair states no single reach"
+    );
+    disk.set_own(super::attach_tests::own());
+    assert!(
+        disk.single_reach().is_some(),
+        "the record, the device lock and the ready read hold, so the missing pair alone withheld the statement"
+    );
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
+}
+
+#[test]
+fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
+    let arms = KINDS
+        .into_iter()
+        .flat_map(|row| [(row, false), (row, true)]);
+    for (index, ((row, kind), rollback)) in arms.enumerate() {
+        let bdf = format!("0000:5d:19.{index}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let recorded = setup.lock.mappings().unwrap().nvme.map(|nvme| nvme.kind);
+        assert_eq!(recorded, Some(kind), "row {row}");
+        SCRIPT.with_borrow_mut(|script| {
+            if rollback {
+                script.namespace_data = None;
+                script.detaching = Some(Box::new(|| panic!("planted in the rollback's detach")));
+            } else {
+                script.facts = None;
+            }
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let before = registration.devices();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attach(&setup, &setup.lock, &mut registration).map(drop)
+        }));
+        assert!(
+            unwound.is_err(),
+            "the panic reaches the caller: {unwound:?}"
+        );
+        let log = calls();
+        assert!(log.contains(&Call::Connect), "{log:?}");
+        assert_eq!(log.contains(&Call::Detach), rollback, "{log:?}");
+        assert!(attached().contains(&bdf));
+        assert_eq!(
+            relocked(&setup, &bdf),
+            Err(std::io::ErrorKind::WouldBlock),
+            "an unwind with the controller attached keeps the device lock, rollback {rollback}"
+        );
+        assert_eq!(
+            registration.devices(),
+            before + 1,
+            "an unwind with the controller attached keeps its device counted, {kind:?}, rollback {rollback}"
+        );
+        let watchdog = Watchdog::arm(
+            Duration::from_secs(60),
+            Arc::new(registration_tests::Recorder::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            registration
+                .unregister(&watchdog)
+                .err()
+                .map(|retained| (retained.error.step, retained.error.retained)),
+            Some((RegistrationStep::DeviceStop, true)),
+            "the registration undid under the controller the unwind left attached, {kind:?}, rollback {rollback}"
+        );
+    }
+}
+
+#[test]
+fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() {
+    let bdf = "0000:5d:1f.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let before = registration.devices();
+    let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    drop(disk);
+    assert_eq!(
+        registration.devices(),
+        before + 1,
+        "a dropped running driver keeps its device counted"
+    );
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a dropped running driver keeps its device lock"
+    );
+
+    let bdf = "0000:5d:1f.1";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        script.namespace_data = None;
+        script.detach.push_back(-libc::ENOMEM);
+    });
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let seed = registration.device_attached();
+    let before = registration.devices();
+    let refused = attach(&setup, &setup.lock, &mut registration).err();
+    assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert_eq!(
+        registration.devices(),
+        before + 1,
+        "a refused rollback detach keeps its device counted"
+    );
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a refused rollback detach keeps the device lock"
+    );
+    drop(seed);
+
+    let bdf = "0000:5d:1f.2";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| script.namespace_data = None);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let seed = registration.device_attached();
+    let before = registration.devices();
+    let refused = attach(&setup, &setup.lock, &mut registration).err();
+    assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert_eq!(
+        registration.devices(),
+        before,
+        "a rollback that detaches gives its device back"
+    );
+    assert!(!attached().contains(bdf));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Ok(()),
+        "a rollback that detaches releases the device lock"
+    );
+    drop(seed);
+}
+
+#[test]
+fn a_refused_configure_keeps_its_device_counted_only_behind_a_detach_that_failed() {
+    type Refusal = (&'static str, fn(&mut Script), SpdkAttachError);
+    let refusals: [Refusal; 3] = [
+        (
+            "namespace",
+            |script| script.no_namespace = true,
+            SpdkAttachError::Identity(IdentityPart::Namespace),
+        ),
+        (
+            "host-id",
+            |script| script.feature_host_id = *b"another-host-id!",
+            SpdkAttachError::HostIdMismatch,
+        ),
+        (
+            "qpair",
+            |script| script.no_qpair = true,
+            SpdkAttachError::Qpair,
+        ),
+    ];
+    for (name, refuse, error) in refusals {
+        for detach in [0, -libc::EBUSY] {
+            let kept = detach != 0;
+            let bdf = format!("scripted:count-{name}-{kept}");
+            SCRIPT.take();
+            script(&bdf, SERIAL, 9);
+            SCRIPT.with_borrow_mut(|script| {
+                refuse(script);
+                script.detach.push_back(detach);
+            });
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let seed = registration.device_attached();
+            let before = registration.devices();
+            let refused = configure(&bdf, &mut registration).err();
+            assert_eq!(refused, Some(error.clone()), "{bdf}");
+            assert_eq!(
+                (registration.devices(), attached().contains(&bdf)),
+                (before + u32::from(kept), kept),
+                "{bdf}: the count and the address stay only behind a detach that failed"
+            );
+            drop(seed);
+        }
+    }
+}
+
+/// A restart whose shard record holds `Instance` over the hdd identity row of `Attached` reach the mappings file
+/// now records, through the attach that takes the record's reach when `single` holds and the plain one otherwise,
+/// while the test holds the device's lock, so a refusal behind the lock reads `DeviceLock`. It returns the run's
+/// result, the native calls from the connect on, and a later try of the device lock.
+fn remapped_restart(
+    single: bool,
+) -> (
+    Result<(), crate::failover::single_reach::SingleReachCheck>,
+    Vec<Call>,
+    Result<(), std::io::ErrorKind>,
+) {
+    use crate::failover::single_reach::tests::{instance, restart_store};
+    let bdf = if single {
+        "0000:5e:13.0"
+    } else {
+        "0000:5e:13.1"
+    };
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let record = crate::failover::single_reach::tests::single(
+        crate::failover::restart::tests::shard_record(3),
+        instance(),
+    );
+    let store = restart_store(record);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held_lock = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let before = calls().len();
+    let connect = |built: &crate::bind::NvmeBinding| {
+        ready_reads(3);
+        let held = (
+            crate::failover::assignment_tests::record(),
+            instance(),
+            built,
+        );
+        let (host, lock) = (setup.host(), &setup.lock);
+        match single {
+            true => connect_single_restart::<Scripted>(
+                host,
+                lock,
+                &mut registration,
+                CONFIG,
+                held,
+                limits(),
+            ),
+            false => SpdkDisk::<Scripted>::attach_restart(
+                host,
+                lock,
+                &mut registration,
+                CONFIG,
+                held.0,
+                limits(),
+            )
+            .map(|disk| {
+                let own = disk.own();
+                (disk, own, super::connect::Compared::assumed())
+            })
+            .map_err(crate::storage::device::connect::ConnectError::Attach),
+        }
+    };
+    let built = crate::bind::NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
+    };
+    let (run, disk) = restart_over_native(&store, connect, &arena, built);
+    let log = calls()[before..].to_vec();
+    if let Some(disk) = disk {
+        finish(disk, registration);
+    }
+    assert_eq!(
+        crate::failover::restart::tests::shard_now(&store),
+        record,
+        "the record stays: no bump"
+    );
+    drop(held_lock);
+    let relock = if single {
+        relocked(&setup, bdf)
+    } else {
+        Ok(())
+    };
+    (run, log, relock)
+}
+
+fn refused_before_the_device_lock(
+    (run, log, relock): (
+        Result<(), crate::failover::single_reach::SingleReachCheck>,
+        Vec<Call>,
+        Result<(), std::io::ErrorKind>,
+    ),
+) {
+    assert_eq!(
+        run,
+        Err(crate::failover::single_reach::SingleReachCheck::Attach(
+            SpdkAttachError::Authority(crate::failover::admission::AdmissionError::Binding)
+        )),
+        "the refusal comes before the device lock"
+    );
+    assert_eq!(log, Vec::<Call>::new(), "no native call");
+    assert_eq!(relock, Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock() {
+    refused_before_the_device_lock(remapped_restart(true));
+}
+
+#[test]
+#[should_panic(expected = "the refusal comes before the device lock")]
+fn negative_control_a_restart_attach_that_takes_no_record_reach_reaches_the_device_lock() {
+    let planted = remapped_restart(false);
+    assert_eq!(
+        planted.0,
+        Err(crate::failover::single_reach::SingleReachCheck::Driver(
+            crate::failover::restart::Driver::LiveQueues
+        )),
+        "premise: the plain attach ends at the device lock the test holds"
+    );
+    refused_before_the_device_lock(planted);
+}
+
+#[test]
+fn a_single_reach_restart_over_an_attached_device_reaches_fb_under_the_driver_s_attached_statement()
+{
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{restart_store, single};
+    let bdf = "0000:5e:13.2";
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let record = single(
+        crate::failover::restart::tests::shard_record(3),
+        Reach::Attached,
+    );
+    let store = restart_store(record);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::registered(&env, &arena);
+    let connect = |built: &crate::bind::NvmeBinding| {
+        ready_reads(4);
+        let held = (
+            crate::failover::assignment_tests::record(),
+            Reach::Attached,
+            built,
+        );
+        connect_single_restart::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            held,
+            limits(),
+        )
+    };
+    let hdd = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (run, disk) = restart_over_native(&store, connect, &arena, hdd);
+    assert_eq!(
+        run,
+        Ok(()),
+        "the driver states the Attached reach of its hdd device, which the record holds"
+    );
+    assert_eq!(
+        crate::failover::restart::tests::shard_now(&store).attempts,
+        4
+    );
+    finish(disk.expect("the driver comes back"), registration);
+}
+
+#[test]
+fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_native_connect_and_ready_step()
+ {
+    use super::connect::{admit_fresh, connect_single_fresh};
+    use crate::bind::authority_tests::Placement;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{fresh_for, fresh_store, single};
+    use crate::host::fencer::{Admitted, Fencer, Kept, Release};
+    use crate::storage::store_tests::client;
+    let bdf = "0000:5e:12.7";
+    let setup = super::attach_tests::recorded_owner_attach(3, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let store = fresh_store(single(
+        crate::failover::fresh::tests::shard_record(0),
+        Reach::Attached,
+    ));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::registered(&env, &arena);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(entry.kind, entry.pci),
+        Reach::Attached
+    );
+    let gate = crate::host::HostGate::qualified();
+    let before = calls().len();
+    let holds = || crate::bind::authority_tests::hold_files(&setup);
+    let connect = Admitted(|kept: Kept| {
+        let Kept::Admission(admitted) = kept else {
+            panic!("the fresh sequence runs its admission");
+        };
+        assert_eq!(holds(), 1, "the attach runs under the hold");
+        ready_reads(4);
+        connect_single_fresh::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            admitted,
+            Reach::Attached,
+            limits(),
+        )
+    });
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &entry,
+        (
+            connect,
+            Box::new(|reach| {
+                assert_eq!(holds(), 1, "the admission runs under the hold");
+                admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)
+            }),
+        ),
+        &arena,
+    )
+    .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let mut records = crate::bind::authority_tests::owner_records(&setup);
+    let run = fresh_for(Reach::Attached)
+        .run(&mut client(&store), &mut records, &mut fencer)
+        .map(drop)
+        .map_err(|refused| refused.check);
+    assert_eq!(
+        holds(),
+        0,
+        "the hold is released behind the confirming write"
+    );
+    let Release::Driver(disk) = fencer.release() else {
+        panic!("the fresh connect attached the driver: {run:?}");
+    };
+    assert_eq!(
+        run,
+        Ok(()),
+        "the driver states the attached reach and the sequence reaches the fencing boundary"
+    );
+    let log = calls()[before..].to_vec();
+    let connected = log
+        .iter()
+        .position(|call| *call == Call::Connect)
+        .expect("the native connect");
+    assert!(
+        log[connected..].contains(&Call::Registers),
+        "the ready read follows the connect: {log:?}"
+    );
+    assert_eq!(device_commands(&log), 0, "no device command");
+    assert_eq!(crate::failover::fresh::tests::shard_now(&store).attempts, 1);
+    finish(disk, registration);
+}
+
+type FieldChange = (&'static str, fn(&mut crate::bind::NvmeBinding));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rewrite {
+    Nothing,
+    Reach,
+    Device,
+    Attached,
+    Record,
+}
+
+struct FreshRun {
+    check: Option<crate::failover::single_reach::SingleReachCheck>,
+    attempts: u32,
+    commits: usize,
+    native: Vec<Call>,
+    connected: bool,
+    relock: Result<(), std::io::ErrorKind>,
+}
+
+fn fresh_over_native(
+    rewrite: Rewrite,
+    config: super::disk::SpdkConfig,
+    bdfs: [&str; 2],
+) -> FreshRun {
+    use super::connect::{admit_fresh, connect_single_fresh};
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::tests::{Locals, fresh_for, fresh_store, single};
+    use crate::host::fencer::{Admitted, Fencer, Release};
+    use crate::storage::store_tests::{client, shard};
+    SCRIPT.take();
+    let attached_reach = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let setup = owner_setup();
+    let write = |kind: DeviceKind, pci: (u16, u16), bdf: &str| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci, nvme.bdf) = (kind, pci, bdf.into());
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    write(attached_reach.0, attached_reach.1, bdfs[0]);
+    for bdf in bdfs {
+        bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    }
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let record = single(
+        crate::failover::fresh::tests::shard_record(0),
+        Reach::Attached,
+    );
+    let store = fresh_store(record);
+    let key = crate::storage::store::Key::Shard(shard());
+    let committed =
+        |store: &crate::storage::store::sim::Shared| store.0.borrow().commit_count(&key);
+    let before = committed(&store);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held =
+        bdfs.map(|bdf| DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock"));
+    let native = calls().len();
+    let connected = std::cell::Cell::new(false);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    let gate = crate::host::HostGate::qualified();
+    let connect = Admitted(|kept: crate::host::fencer::Kept| {
+        let crate::host::fencer::Kept::Admission(admitted) = kept else {
+            panic!("the fresh sequence runs its admission");
+        };
+        connected.set(true);
+        match rewrite {
+            Rewrite::Nothing => {}
+            Rewrite::Reach => write(DeviceKind::Hdd, (0x1d0f, 0xcd02), bdfs[0]),
+            Rewrite::Device => write(attached_reach.0, attached_reach.1, bdfs[1]),
+            Rewrite::Attached => {
+                write(attached_reach.0, attached_reach.1, bdfs[1]);
+                assert!(attached().insert(bdfs[1].to_owned()));
+            }
+            Rewrite::Record => {
+                let held = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
+                let swapped = crate::failover::record::LocalRecord::fresh(
+                    held.binding().clone(),
+                    held.pair().key,
+                    || Some([0x5a; 16]),
+                )
+                .unwrap();
+                assert_ne!(swapped.pair().exhid, held.pair().exhid);
+                std::fs::write(setup.state.join("authority"), swapped.encode().unwrap()).unwrap();
+            }
+        }
+        connect_single_fresh::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            admitted,
+            Reach::Attached,
+            limits(),
+        )
+    });
+    let mut fencer = Fencer::single_reach(
+        &gate,
+        &entry,
+        (
+            connect,
+            Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, config, reach)),
+        ),
+        &arena,
+    )
+    .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let check = fresh_for(Reach::Attached)
+        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .map(drop)
+        .err()
+        .map(|refused| refused.check);
+    assert!(
+        matches!(fencer.release(), Release::Unconnected),
+        "{rewrite:?}: no driver attached"
+    );
+    drop(held);
+    FreshRun {
+        check,
+        attempts: crate::failover::restart::tests::shard_now(&store).attempts,
+        commits: committed(&store) - before,
+        native: calls()[native..].to_vec(),
+        connected: connected.get(),
+        relock: relocked(&setup, bdfs[0]).and(relocked(&setup, bdfs[1])),
+    }
+}
+
+#[test]
+fn a_mapping_rewritten_between_the_single_reach_fresh_admission_and_its_attach_refuses_before_the_device_lock()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::single_reach::SingleReachCheck;
+    let premise = fresh_over_native(Rewrite::Nothing, CONFIG, ["0000:5e:10.0", "0000:5e:10.1"]);
+    assert_eq!(
+        premise.check,
+        Some(SingleReachCheck::Driver(
+            crate::failover::restart::Driver::LiveQueues
+        )),
+        "premise: the attach over the admitted entry reaches the device lock the test holds"
+    );
+    assert!(premise.connected);
+    let rows = [
+        (Rewrite::Reach, ["0000:5e:10.2", "0000:5e:10.3"]),
+        (Rewrite::Device, ["0000:5e:10.4", "0000:5e:10.5"]),
+        (Rewrite::Attached, ["0000:5e:10.6", "0000:5e:10.7"]),
+        (Rewrite::Record, ["0000:5e:11.4", "0000:5e:11.5"]),
+    ];
+    for (rewrite, bdfs) in rows {
+        let run = fresh_over_native(rewrite, CONFIG, bdfs);
+        assert_eq!(
+            run.check,
+            Some(SingleReachCheck::Attach(SpdkAttachError::Authority(
+                AdmissionError::Binding
+            ))),
+            "{rewrite:?}"
+        );
+        assert!(run.connected, "{rewrite:?}: the connect closure ran");
+        assert_eq!(
+            (run.attempts, run.commits),
+            (1, 1),
+            "{rewrite:?}: the rewrite falls behind the bump by the sequence's order, so E = 1 and the bump is the one shard write"
+        );
+        assert_eq!(
+            run.native,
+            Vec::<Call>::new(),
+            "{rewrite:?}: no native call"
+        );
+        assert_eq!(run.relock, Ok(()), "{rewrite:?}: no device lock was taken");
+        if rewrite == Rewrite::Attached {
+            assert!(attached().remove(bdfs[1]));
+        }
+    }
+}
+
+#[test]
+fn an_invalid_configuration_refuses_the_single_reach_fresh_admission_before_the_bump() {
+    use crate::failover::single_reach::SingleReachCheck;
+    let invalid = super::disk::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    let run = fresh_over_native(Rewrite::Nothing, invalid, ["0000:5e:11.0", "0000:5e:11.1"]);
+    assert_eq!(
+        run.check,
+        Some(SingleReachCheck::Attach(SpdkAttachError::Config))
+    );
+    assert_eq!(
+        (run.attempts, run.commits),
+        (0, 0),
+        "E and the shard's version stay"
+    );
+    assert!(!run.connected, "no connect");
+    assert_eq!(run.native, Vec::<Call>::new(), "no native call");
+    assert_eq!(run.relock, Ok(()));
+}
+
+#[test]
+fn each_single_reach_entry_point_refuses_a_record_of_shared_reach_before_the_device_lock() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let ebs = (DeviceKind::Ebs, (0x1d0f, 0x8061));
+    assert_eq!(crate::bind::identity_reach(ebs.0, ebs.1), Reach::Shared);
+
+    let bdf = "0000:5e:11.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let before = calls().len();
+    let restart = SpdkDisk::<Scripted>::attach_single_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        (
+            crate::failover::assignment_tests::record(),
+            Reach::Shared,
+            &setup.lock.mappings().unwrap().nvme.unwrap(),
+        ),
+        limits(),
+    )
+    .map(drop);
+    assert_eq!(restart, Err(binding.clone()), "the restart's attach");
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "no native call"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+
+    let bdf = "0000:5e:11.3";
+    SCRIPT.take();
+    let setup = owner_setup();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let nvme = mappings.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci, nvme.bdf) = (ebs.0, ebs.1, bdf.into());
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, Reach::Shared).map(drop),
+        Err(binding.clone()),
+        "the fresh admission"
+    );
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let before = calls().len();
+    let fresh = SpdkDisk::<Scripted>::attach_single_fresh(
+        setup.host(),
+        &setup.lock,
+        &Placement,
+        &mut registration,
+        CONFIG,
+        (
+            crate::bind::AttachAuthority::of(crate::failover::fresh::tests::local_record(), entry),
+            Reach::Shared,
+        ),
+        limits(),
+    )
+    .map(drop);
+    assert_eq!(fresh, Err(binding), "the fresh attach");
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "no native call"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn a_restart_over_a_mapping_rewritten_to_a_kind_the_build_does_not_attach_refuses_before_the_device_lock()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:12.0";
+    let setup = recorded_attach(2, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        (
+            entry.kind,
+            crate::bind::identity_reach(entry.kind, entry.pci)
+        ),
+        (DeviceKind::Hdd, Reach::Instance),
+        "premise: the mappings name another kind of the record's reach than the build attaches"
+    );
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let before = calls().len();
+    let restart = SpdkDisk::<Scripted>::attach_single_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        (
+            crate::failover::assignment_tests::record(),
+            Reach::Instance,
+            &setup.lock.mappings().unwrap().nvme.unwrap(),
+        ),
+        limits(),
+    )
+    .map(drop);
+    assert_eq!(
+        restart,
+        Err(SpdkAttachError::Authority(AdmissionError::Binding))
+    );
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "no native call"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    let gate = crate::host::HostGate::qualified();
+    let connect = crate::host::fencer::Admitted(
+        |_| -> crate::storage::device::connect::SingleConnected<SpdkDisk<'_, Scripted>> {
+            panic!("no sequence runs over a fencer that was not built")
+        },
+    );
+    let rebuilt = crate::host::fencer::Fencer::single_reach(
+        &gate,
+        &entry,
+        (connect, Box::new(|_| Err(SpdkAttachError::Config))),
+        &arena,
+    );
+    assert_eq!(
+        rebuilt.err(),
+        Some(crate::failover::single_reach::SingleReachCheck::Unsupplied),
+        "the next start builds its fencer from the rewritten mapping and parks"
+    );
+}
+
+#[test]
+fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_from_refuses_before_the_device_lock()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:12.3";
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        Reach::Attached
+    );
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let mut attach = |built: &crate::bind::NvmeBinding| {
+        let before = calls().len();
+        let restart = SpdkDisk::<Scripted>::attach_single_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            (
+                crate::failover::assignment_tests::record(),
+                Reach::Attached,
+                built,
+            ),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "no native call"
+        );
+        restart
+    };
+    assert_eq!(
+        attach(&mapped),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "premise: under the mapped entry the attach reaches the device lock the test holds"
+    );
+    let rows: [FieldChange; 8] = [
+        ("bdf", |entry| entry.bdf = "0000:5e:12.4".into()),
+        ("nsid", |entry| entry.nsid += 1),
+        ("sector_size", |entry| entry.sector_size *= 2),
+        ("capacity", |entry| entry.capacity += 1),
+        ("original_driver", |entry| entry.original_driver.push('x')),
+        ("original_override", |entry| {
+            entry.original_override = Some("other".into())
+        }),
+        ("serial", |entry| entry.serial.push('x')),
+        ("pci", |entry| entry.pci = (0x1d0f, 0x8062)),
+    ];
+    for (field, change) in rows {
+        let mut built = mapped.clone();
+        change(&mut built);
+        assert_ne!(built, mapped, "{field}");
+        assert_eq!(
+            attach(&built),
+            Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+            "{field}: the mappings hold another entry than the fencer was built from"
+        );
+    }
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted_entry_apart() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:12.5";
+    SCRIPT.take();
+    let setup = owner_setup();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let nvme = mappings.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci, nvme.bdf) = (DeviceKind::Hdd, (0x1d0f, 0x8061), bdf.into());
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    assert_eq!(
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Instance
+        )
+        .map(drop),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "the fresh admission over a mapped entry of attached reach under a record of instance reach"
+    );
+    let admission = admit_fresh(
+        setup.host(),
+        &setup.lock,
+        &Placement,
+        CONFIG,
+        Reach::Attached,
+    )
+    .expect("the admission passes over the mapped entry");
+    let mapped = admission.entry().clone();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let mut attach = |entry: crate::bind::NvmeBinding, reach: Reach| {
+        let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
+        let before = calls().len();
+        let fresh = SpdkDisk::<Scripted>::attach_single_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            CONFIG,
+            (crate::bind::AttachAuthority::of(record, entry), reach),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "no native call"
+        );
+        fresh
+    };
+    let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    assert_eq!(
+        attach(mapped.clone(), Reach::Attached),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "premise: the admitted entry under its own reach reaches the device lock the test holds"
+    );
+    assert_eq!(
+        attach(mapped.clone(), Reach::Instance),
+        binding,
+        "an unchanged admitted entry of attached reach under a record of instance reach"
+    );
+    let rows: [FieldChange; 7] = [
+        ("bdf", |entry| entry.bdf = "0000:5e:12.6".into()),
+        ("nsid", |entry| entry.nsid += 1),
+        ("sector_size", |entry| entry.sector_size *= 2),
+        ("capacity", |entry| entry.capacity += 1),
+        ("original_driver", |entry| entry.original_driver.push('x')),
+        ("original_override", |entry| {
+            entry.original_override = Some("other".into())
+        }),
+        ("serial", |entry| entry.serial.push('x')),
+    ];
+    for (field, change) in rows {
+        let mut admitted = mapped.clone();
+        change(&mut admitted);
+        assert_eq!(
+            crate::bind::identity_reach(admitted.kind, admitted.pci),
+            Reach::Attached,
+            "{field}: the reach stays"
+        );
+        assert_eq!(
+            attach(admitted, Reach::Attached),
+            binding,
+            "{field}: the mappings hold another entry than the admitted one"
+        );
+    }
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_device_lock() {
+    use super::checks::IdentityPart;
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::records::Reach;
+    let unnamed = SpdkAttachError::Identity(IdentityPart::Namespace);
+    let zeroed = |setup: &Setup, kind: DeviceKind, pci: (u16, u16), bdf: &str| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci, nvme.bdf, nvme.nsid) = (kind, pci, bdf.into(), 0);
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let attached = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+
+    let bdf = "0000:5e:12.1";
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    zeroed(&setup, attached.0, attached.1, bdf);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let before = calls().len();
+    let restart = SpdkDisk::<Scripted>::attach_single_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        (
+            crate::failover::assignment_tests::record(),
+            Reach::Attached,
+            &setup.lock.mappings().unwrap().nvme.unwrap(),
+        ),
+        limits(),
+    )
+    .map(drop);
+    assert_eq!(restart, Err(unnamed.clone()), "the restart's attach");
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "no native call"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+
+    let bdf = "0000:5e:12.2";
+    SCRIPT.take();
+    let setup = owner_setup();
+    zeroed(&setup, attached.0, attached.1, bdf);
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Attached
+        )
+        .map(drop),
+        Err(unnamed.clone()),
+        "the fresh admission"
+    );
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let before = calls().len();
+    let fresh = SpdkDisk::<Scripted>::attach_single_fresh(
+        setup.host(),
+        &setup.lock,
+        &Placement,
+        &mut registration,
+        CONFIG,
+        (
+            crate::bind::AttachAuthority::of(crate::failover::fresh::tests::local_record(), entry),
+            Reach::Attached,
+        ),
+        limits(),
+    )
+    .map(drop);
+    assert_eq!(fresh, Err(unnamed), "the fresh attach");
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "no native call"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+fn restart_crosses(
+    row: usize,
+    kind: DeviceKind,
+    bdf: &str,
+    (own, other): (
+        crate::failover::records::Reach,
+        crate::failover::records::Reach,
+    ),
+) {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let setup = recorded_attach(row, Live::Recorded, bdf);
+    let _assumed = assume_supplies(kind);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(crate::bind::identity_reach(mapped.kind, mapped.pci), own);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let mut attach = |config: crate::storage::SpdkConfig, reach: Reach| {
+        let before = calls().len();
+        let restart = SpdkDisk::<Scripted>::attach_single_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            config,
+            (crate::failover::assignment_tests::record(), reach, &mapped),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "{reach:?}: no native call"
+        );
+        restart
+    };
+    let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    assert_eq!(
+        attach(CONFIG, own),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "premise: under the mapped entry's reach {own:?} the restart reaches the device lock the test holds"
+    );
+    assert_eq!(
+        attach(CONFIG, other),
+        binding,
+        "a record of {other:?} reach over the built entry of {own:?} reach"
+    );
+    let invalid = crate::storage::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert!(
+        !invalid.is_valid(),
+        "premise: a zero queue depth is invalid"
+    );
+    assert_eq!(
+        attach(invalid, own),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under the mapped entry's reach {own:?}"
+    );
+    assert_eq!(
+        attach(invalid, other),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under the other single reach {other:?}: the configuration check comes first"
+    );
+    assert_eq!(
+        attach(invalid, Reach::Shared),
+        binding,
+        "a shared reach under an invalid configuration, over an entry of {own:?} reach"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead_of_the_configuration()
+ {
+    use crate::failover::records::Reach;
+    let (attached, instance) = (Reach::Attached, Reach::Instance);
+    restart_crosses(3, DeviceKind::Hdd, "0000:5e:13.3", (attached, instance));
+    restart_crosses(1, DeviceKind::Nvme, "0000:5e:13.5", (instance, attached));
+}
+
+#[test]
+fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::Placement;
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let setup = Setup::new();
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        Reach::Shared,
+        "premise: the mapping is of shared reach, so the reach comparison passes a shared reach"
+    );
+    assert!(
+        (setup.lock.prepare_authority(setup.host(), &Placement)).is_ok(),
+        "premise: the admission passes, so the shared guard alone refuses a valid configuration"
+    );
+    let invalid = crate::storage::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert!(
+        !invalid.is_valid(),
+        "premise: a zero queue depth is invalid"
+    );
+    let admit =
+        |config, reach| admit_fresh(setup.host(), &setup.lock, &Placement, config, reach).map(drop);
+    assert_eq!(
+        admit(CONFIG, Reach::Shared),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "premise: a valid configuration under a shared reach meets the shared guard"
+    );
+    assert_eq!(
+        admit(invalid, Reach::Shared),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under a shared reach: the configuration check comes first"
+    );
+}

@@ -5,14 +5,15 @@
 //! counters, `suspects.jsonl`, `campaign confirm` once a suspect is listed, and the status's account of
 //! each listed profile's replays. Of the results, a catch outranks every cause. With no catch, each
 //! profile of the status, controls and histories included, must give a suspect count; then the first
-//! present one of the thirteen causes of no verdict is the reason, and with none the plant is missed.
+//! present cause of no verdict is the reason. If none applies, the judgment marks the plant as missed.
 //!
 //! A catch is a suspect of a catch
 //! class in an expected profile that `campaign confirm` turned into a finding of that class, whose replay
 //! the sweep neither lists nor may hide as differing, and whose seed passes on the unpatched head. The seed
 //! of every confirmed suspect that passes both replay tests is checked, in the list's order, once the
 //! sweep's manifest hashes to the confirmed job's digest, so the entry lists each seed that fails on the
-//! head, beside a catch too.
+//! head, alongside a catch. A confirmed panic in a test source whose seed passes on the unpatched head
+//! sets the fourth cause ([`Suspect::panics_in_test_source`]).
 //!
 //! The plant's directory holds `root/` (the sweep's root, with `suspects.jsonl` and `manifests/`) and
 //! `confirm.err`, the error output of `campaign confirm`. The judgment trusts the plant's directory and
@@ -114,13 +115,14 @@ fn member(status: &Object, name: &str) -> Value {
     status.get(name).cloned().unwrap_or(Value::Null)
 }
 
-/// What the suspect loop found: the catch, the reasons of the first three causes and of the unconfirmed
-/// suspects, with the hold of `confirm` and the count of complete records of `suspects.jsonl`.
+/// The suspect loop records the catch, reasons for `cause`, the hold from `confirm`, and the count of
+/// complete records of `suspects.jsonl`.
 struct Suspects {
     caught: Option<(Text, Object)>,
     differing: Option<Text>,
     failures: Option<Text>,
     unchecked: Option<Text>,
+    test_source: Option<Text>,
     unconfirmed: Option<Text>,
     hold: Option<Text>,
     complete: usize,
@@ -168,6 +170,7 @@ fn judged(entry: &mut Entry, sweep: &Sweep<'_>, ask: &mut impl Ask) -> Result<()
         differing: None,
         failures: None,
         unchecked: None,
+        test_source: None,
         unconfirmed: None,
         hold: confirmed.hold.clone(),
         complete: listing.complete,
@@ -217,6 +220,15 @@ fn judged(entry: &mut Entry, sweep: &Sweep<'_>, ask: &mut impl Ask) -> Result<()
         members.insert("finding", Value::String(finding.id.clone()));
         members.insert("head", ending.clone());
         match code {
+            0 if suspect.panics_in_test_source() => {
+                found.test_source.get_or_insert_with(|| {
+                    text!(
+                        "the confirmed suspect ",
+                        named,
+                        " panicked in a test source, which catches no plant"
+                    )
+                });
+            }
             0 => {
                 if found.caught.is_none() {
                     found.caught = Some((named, members));
@@ -267,8 +279,7 @@ fn judged(entry: &mut Entry, sweep: &Sweep<'_>, ask: &mut impl Ask) -> Result<()
     }
 }
 
-/// `cause` is the reason of the first of the thirteen causes of no verdict that is present, or `None` for
-/// a miss.
+/// `cause` returns the first applicable reason for no verdict, or `None` for a miss.
 ///
 /// # Errors
 ///
@@ -298,10 +309,11 @@ fn cause(
         matches!(status.get("campaign"), Some(Value::String(name)) if name == entry.campaign());
     let no_counts =
         matches!(status.get("counts"), Some(Value::Object(counts)) if counts.is_empty());
-    let causes: [Option<Text>; 13] = [
+    let causes: [Option<Text>; 14] = [
         found.differing.clone(),
         found.failures.clone(),
         found.unchecked.clone(),
+        found.test_source.clone(),
         (!keys.is_empty()).then(|| {
             let names: Vec<Text> = keys.iter().map(|(key, _)| key.clone()).collect();
             text!("the root holds ", Text::join(", ", &names))

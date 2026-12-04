@@ -1,0 +1,1698 @@
+//! `measure`'s steps that need no device: its variables, the workload's plan, the two tool steps and the run's end.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
+use super::device::io_shape;
+use super::inputs::{Inputs, USAGE, Workload};
+use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
+use super::owner::{Cut, Opened, Shape, cpus_of, startable};
+use super::owner_tests::Scratch;
+use super::phases::{Plan, Ran, five_phases};
+use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
+use super::record::{Provenance, Released, Unjudged, ended, identity};
+use super::sim::Sim;
+use super::state;
+use super::tape::Tape;
+use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
+use crate::storage::CpuSet;
+use crate::storage::owner_fixture::TestPlatform;
+
+pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
+    let state = state.to_str().unwrap();
+    let pairs = [
+        ("RUN", "made-run-1".to_owned()),
+        ("CYCLE", "0".to_owned()),
+        ("DEVICE", "/dev/nvme1n1".to_owned()),
+        ("BYTES", "1073741824".to_owned()),
+        ("STATE", state.to_owned()),
+        ("LIMIT_S", "600".to_owned()),
+        ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+        ("WORKLOAD", format!("{state}/workload.json")),
+        ("SEED", "6".to_owned()),
+        (
+            "COMMIT",
+            "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        ),
+        ("TOOLS", "/bin/sh".to_owned()),
+        ("TOP", format!("{state}/script")),
+        ("CLASS", "baseline".to_owned()),
+    ];
+    (pairs.into_iter())
+        .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
+        .collect()
+}
+
+fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
+    Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
+}
+
+/// `run` executes on a scoped thread restricted to the first three CPUs in the caller's permitted set, or all of them if fewer than three are permitted. The caller retains its affinity mask.
+pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    let masked = || {
+        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(3).collect();
+        let mask = CpuSet::from_cpus(&lowest).unwrap();
+        mask.apply_current().unwrap();
+        run()
+    };
+    std::thread::scope(|scope| match scope.spawn(masked).join() {
+        Ok(ran) => ran,
+        Err(panic) => std::panic::resume_unwind(panic),
+    })
+}
+
+#[test]
+fn a_run_on_low_cpus_holds_the_three_lowest_permitted_cpus_and_leaves_its_starter_s_mask() {
+    let permitted = CpuSet::current().unwrap();
+    let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+    let held = on_low_cpus(|| CpuSet::current().unwrap());
+    assert_eq!(held, CpuSet::from_cpus(&lowest).unwrap());
+    assert_eq!(CpuSet::current().unwrap(), permitted);
+}
+
+pub(crate) fn inputs(state: &Path) -> Inputs {
+    read(&variables(state)).unwrap()
+}
+
+pub(crate) fn sh() -> Tools {
+    Tools::pinned(Path::new("/bin/sh")).unwrap()
+}
+
+pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
+        inputs.state.display()
+    );
+    std::fs::write(&inputs.top, script).unwrap();
+}
+
+pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
+    let mut now = 0;
+    move || {
+        now += 1;
+        Some(now)
+    }
+}
+
+const ROWS: ([u64; 3], u64) = ([8, 9, 8], 1 << 20);
+
+fn digest() -> String {
+    Tape::parse(TAPE).unwrap().header().workload_sha256.clone()
+}
+
+fn monotonic_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` for the call.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) },
+        0
+    );
+    now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
+}
+
+/// For paths other than `*_tests.rs`, `naming` matches `name` or `crate::host` only in code tokens; it treats comments and string literals as opaque.
+fn naming(tree: &[(String, String)], name: &str) -> Vec<String> {
+    use crate::oracle::guard_tests::tokens;
+    let host = ["crate", "::", "host"];
+    let names = |text: &str| {
+        let tokens = tokens(text);
+        tokens.contains(&name) || tokens.windows(3).any(|window| window == host)
+    };
+    let sources = tree.iter().filter(|(path, _)| !path.ends_with("_tests.rs"));
+    let mut found: Vec<String> = (sources.filter(|(_, text)| names(text)))
+        .map(|(path, _)| path.clone())
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn no_source_of_the_executor_names_the_host_gate() {
+    let cell =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for source in ["measure.rs", "device.rs", "owner.rs", "binding.rs"] {
+        assert!(tree.iter().any(|(path, _)| path == source), "{source}");
+    }
+    assert_eq!(naming(&tree, "HostGate"), Vec::<String>::new());
+
+    let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let planted = [
+        source(
+            "device.rs",
+            "fn gate() { let _ = super::HostGate::qualified(); }",
+        ),
+        source("owner.rs", "use crate::host::serve;"),
+        source(
+            "record.rs",
+            "// HostGate\nconst NOTE: &str = \"crate::host::HostGate\";",
+        ),
+        source("gate_tests.rs", "use crate::host::HostGate;"),
+    ];
+    assert_eq!(naming(&planted, "HostGate"), ["device.rs", "owner.rs"]);
+}
+
+/// Each missing or malformed variable, a class outside the four, a targets file beside another class than `candidate` and a `candidate` with none are refused by the variable's name.
+#[test]
+fn a_missing_or_malformed_variable_is_refused_by_name() {
+    let scratch = Scratch::new();
+    let whole = variables(scratch.path());
+    assert_eq!(read(&whole).unwrap().targets, None);
+    for name in whole.keys() {
+        let mut missing = whole.clone();
+        missing.remove(name);
+        assert_eq!(read(&missing), Err(name.clone()));
+    }
+    let (longest, longer) = ("r".repeat(64), "r".repeat(65));
+    for (name, value) in [
+        ("RUN", "a run"),
+        ("RUN", ""),
+        ("RUN", longer.as_str()),
+        ("CYCLE", "+1"),
+        ("DEVICE", "/dev/../etc/passwd"),
+        ("DEVICE", "nvme1n1"),
+        ("DEVICE", "/dev/nvme1n1/"),
+        ("DEVICE", "/dev/nvme1n1/."),
+        ("DEVICE", "/dev/"),
+        ("BYTES", "4097"),
+        ("BYTES", "0"),
+        ("BYTES", "18446744073709551616"),
+        ("STATE", "relative"),
+        ("LIMIT_S", "0"),
+        ("LIMIT_S", "604801"),
+        ("WC_MANIFEST", "wc.json"),
+        ("WORKLOAD", "workload.json"),
+        ("TOOLS", "kestrike-tools"),
+        ("TOP", "."),
+        ("SEED", "six"),
+        ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567"),
+        ("COMMIT", "0123"),
+        ("CLASS", "pilot"),
+        ("TARGETS", "/etc/kestrike/targets.json"),
+    ] {
+        let name = format!("KESTRIKE_CELL_{name}");
+        let mut malformed = whole.clone();
+        malformed.insert(name.clone(), value.to_owned());
+        assert_eq!(read(&malformed), Err(name), "{value}");
+    }
+    let mut widest = whole.clone();
+    widest.insert("KESTRIKE_CELL_RUN".to_owned(), longest.clone());
+    widest.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "604800".to_owned());
+    let read_widest = read(&widest).unwrap();
+    assert_eq!((read_widest.run, read_widest.limit_s), (longest, 604_800));
+    let mut candidate = whole.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "t.json".to_owned());
+    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
+    assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
+}
+
+pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
+"sizes":{"object_bytes":[4096,1048576],"metadata_bytes":[64,256],"weights":[0,1],"large_object_bytes":1048576,
+"volume_gib":1,"population_objects":8,"keys":"uniform"},
+"rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
+"durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
+
+const GOLDEN_WORKLOAD: &[u8] =
+    include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
+
+fn sized_as(plan: Plan) -> Plan {
+    let keys = 8 + 2;
+    Plan {
+        shape: Shape { keys, ..plan.shape },
+        ..plan
+    }
+}
+
+fn frame(samples: &str) -> Vec<(String, Vec<String>)> {
+    let framing = samples.lines().filter(|line| line.starts_with('{'));
+    let keyed = framing.map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let phase = value["phase"].as_str().unwrap_or("").to_owned();
+        (phase, value.as_object().unwrap().keys().cloned().collect())
+    });
+    keyed.collect()
+}
+
+fn outcomes(samples: &str, phase: &str, op: &str) -> Vec<String> {
+    let begin = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    let rows = (samples.lines().skip_while(|line| !line.starts_with(&begin))).skip(1);
+    let rows = rows.take_while(|line| line.starts_with('['));
+    let read = rows.map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap());
+    let of = read.filter(|row| row[3] == op);
+    of.map(|row| row[6].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn the_plan_sized_from_each_test_tape_runs_the_five_phases_uncut() {
+    let cold = (Opened::Cold, "Unloadable", true);
+    let warm = (Opened::Warm, "Open", false);
+    for (bytes, text, restart) in [
+        (GOLDEN_WORKLOAD, TAPE, cold),
+        (WARM_WORKLOAD, WARM_TAPE, warm),
+    ] {
+        let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
+        let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+        let sized = workload.sized(&plan, &tape).unwrap();
+        let scratch = Scratch::new();
+        let arena = sized.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, sized.shape.bytes);
+        let mut now = 1_000_000u64;
+        let ran = five_phases(&mut rig, scratch.path(), &sized, &tape, || {
+            now += 250;
+            Some(now)
+        });
+        assert_eq!(ran.cut, None);
+        assert!(ran.samples.whole());
+        let samples = ran.samples.text();
+        assert_eq!(frame(samples), frame(SAMPLES), "{samples}");
+        let opened = |at: usize| {
+            let open = &ran.opens[at];
+            (open.open, open.reason_code.as_str(), open.fallback)
+        };
+        let first = (Opened::Cold, "Open", false);
+        assert_eq!(ran.opens.len(), 3);
+        assert_eq!([opened(0), opened(1), opened(2)], [first, restart, first]);
+        for phase in ["load", "refill"] {
+            assert_eq!(outcomes(samples, phase, "fill"), ["acked"; 8], "{phase}");
+        }
+        let steady = outcomes(samples, "steady", "get");
+        assert_eq!(steady.len(), 6, "{samples}");
+        let misses = steady.iter().filter(|outcome| *outcome == "miss").count();
+        assert_eq!(outcomes(samples, "steady", "fill"), vec!["acked"; misses]);
+        let saturation = outcomes(samples, "saturation", "get");
+        assert!(saturation.len() > 8 && saturation.iter().all(|outcome| outcome == "hit"));
+        let replayed = outcomes(samples, "restart", "get");
+        assert_eq!(replayed.len(), 9, "{samples}");
+        let refilled = outcomes(samples, "restart", "fill");
+        match restart.0 {
+            Opened::Warm => {
+                assert!(replayed.iter().any(|outcome| outcome == "hit"), "{samples}");
+                assert_eq!(refilled, ["refused"], "{samples}");
+            }
+            _ => assert!(refilled.iter().all(|outcome| outcome == "acked")),
+        }
+    }
+}
+
+#[test]
+fn the_generator_s_golden_workload_file_is_read_and_its_tape_is_held_to_it() {
+    let workload = Workload::parse(GOLDEN_WORKLOAD).unwrap();
+    let tape = Tape::parse(TAPE).unwrap();
+    assert_eq!(tape.header().workload_sha256, sha256_of(GOLDEN_WORKLOAD));
+    assert_eq!(tape.header().kind, workload.kind);
+    assert!(workload.seeds.contains(&tape.header().seed));
+    assert!(TAPE.len() as u64 <= workload.tape_bytes());
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+    assert!(workload.sized(&plan, &tape).is_ok());
+    let short = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(short.plan("made-run-1", 67108864, u64::MAX), plan);
+    assert_eq!((short.kind, short.seeds), (workload.kind, workload.seeds));
+}
+
+/// `Workload::sized` uses `TAPE` to turn the 8-key plan into the five-phase tests' expected plan. `Workload::parse` reports the field path for unknown keys in `sizes`, `rates`, or `durations` and for out-of-range values.
+#[test]
+fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(
+        (workload.kind.as_str(), workload.volume_bytes()),
+        ("made", 1073741824)
+    );
+    let made = workload.plan("made-run-1", 67108864, u64::MAX);
+    assert_eq!(made.shape.keys, 8);
+    let sized = workload.sized(&made, &Tape::parse(TAPE).unwrap());
+    assert_eq!(sized, Ok(sized_as(plan())));
+    for (from, to, named) in [
+        (
+            r#""volume_gib":1,"#,
+            r#""volume_gib":1,"more":1,"#,
+            "sizes.more: the key is unknown",
+        ),
+        (
+            r#""concurrency":2,"#,
+            r#""concurrency":2,"burst":1,"#,
+            "rates.burst: the key is unknown",
+        ),
+        (
+            r#""steady_s":2,"#,
+            r#""steady_s":2,"warm_s":1,"#,
+            "durations.warm_s: the key is unknown",
+        ),
+        (
+            r#""requests_per_second":3"#,
+            r#""requests_per_second":0"#,
+            "rates.requests_per_second: is not an integer from 1 to 1000000",
+        ),
+        (
+            r#""steady_s":2"#,
+            r#""steady_s":86401"#,
+            "durations.steady_s: is not an integer from 1 to 86400",
+        ),
+        (
+            r#""volume_gib":1"#,
+            r#""volume_gib":-1"#,
+            "sizes.volume_gib: is not an integer from 1 to 1048575",
+        ),
+        (
+            r#""metadata_bytes":[64,256]"#,
+            r#""metadata_bytes":[64,18446744073709551615]"#,
+            "sizes.metadata_bytes: with its class's object_bytes is above 1073741824",
+        ),
+        (
+            r#""object_bytes":[4096,1048576]"#,
+            r#""object_bytes":[4096,1073741825]"#,
+            "sizes.large_object_bytes: is none of sizes.object_bytes",
+        ),
+    ] {
+        let changed = WORKLOAD.replace(from, to);
+        assert_ne!(changed, WORKLOAD);
+        let refused = Workload::parse(changed.as_bytes()).unwrap_err();
+        assert_eq!(refused, named, "{to}");
+    }
+}
+
+/// The tape step passes the generator its words and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no file of its own in the state directory.
+#[test]
+fn a_tape_of_another_workload_kind_or_seed_is_refused() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let digest = digest();
+    let tape = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    )
+    .unwrap();
+    assert_eq!(tape, Tape::parse(TAPE).unwrap());
+    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let expected = format!(
+        "measure-tape tape --workload {} --seed 6\n",
+        inputs.workload.display()
+    );
+    assert_eq!(words, expected);
+
+    let other = "0".repeat(64);
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("made", &other),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("ebs", &digest),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
+    inputs.seed = 5;
+    assert!(
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            ROWS,
+            (&mut clock(), u64::MAX)
+        )
+        .is_err()
+    );
+    inputs.seed = 6;
+    stand_in(
+        &inputs,
+        &format!("cat {}/golden; exit 1", scratch.path().display()),
+    );
+    let refused = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    );
+    assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
+    let pid = scratch.path().join("pid");
+    stand_in(
+        &inputs,
+        &format!("echo $$ > {}; exec sleep 600", pid.display()),
+    );
+    let mut polls = 0;
+    let mut started = || {
+        polls += 1;
+        let written = std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
+        Some(if written || polls > 20_000 { 20 } else { 0 })
+    };
+    let unfinished = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut started, 20),
+    )
+    .unwrap_err();
+    assert!(
+        unfinished.contains("unfinished at the limit"),
+        "{unfinished}"
+    );
+    let child = std::fs::read_to_string(&pid).unwrap();
+    let entry = Path::new("/proc").join(child.trim());
+    assert!(child.trim().parse::<u32>().is_ok() && !entry.exists());
+    let mut left: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["golden", "pid", "script", "words"]);
+}
+
+#[test]
+fn a_file_of_several_blocks_hashes_as_its_bytes() {
+    let scratch = Scratch::new();
+    let bytes: Vec<u8> = (0..200_001u32).map(|at| (at % 251) as u8).collect();
+    let path = scratch.path().join("blocks");
+    std::fs::write(&path, &bytes).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    assert_eq!(sha256_through(&file).ok(), Some(sha256_of(&bytes)));
+    assert_eq!(
+        sha256_of(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_of(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+pub(crate) fn provenance() -> Provenance {
+    Provenance {
+        executable_sha256: Some("e".repeat(64)),
+        tools_sha256: Some("f".repeat(64)),
+        workload_sha256: digest(),
+        wc_manifest_sha256: Some("c".repeat(64)),
+        samples_sha256: Some("a".repeat(64)),
+        load_start: Some("0.10 0.20 0.30".to_owned()),
+        load_end: Some("0.40 0.50 0.60".to_owned()),
+        limit_reached: false,
+        teardown: None,
+        unstopped: false,
+        io: None,
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
+    }
+}
+
+pub(crate) fn unjudged(why: String) -> Unjudged {
+    Unjudged { why, late: false }
+}
+
+pub(crate) fn released() -> Released {
+    Ok("ok".to_owned())
+}
+
+pub(crate) fn whole(scratch: &Scratch) -> Ran {
+    ran(&plan(), scratch).0
+}
+
+/// A whole run whose judge exits 0 ends with exit 0, the judge's line and a record holding the commit it was given, both digests, the compiler's version, the load figures with their source and the composition's words; a candidate run whose judge prints no line ends with exit 0 and the verdict `none`.
+#[test]
+fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some());
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    let seen = scratch.path().join("seen");
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
+        seen.display()
+    );
+    stand_in(
+        &inputs,
+        &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
+    );
+    let samples = scratch.path().join("cell-samples");
+    let judge =
+        || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
+    let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
+    let run = Provenance {
+        samples_sha256: stored,
+        wc_manifest_sha256: Some(sha256_of(manifest)),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, lines.map(str::to_owned).as_slice())
+    );
+    let handed = std::fs::read(&seen).unwrap();
+    assert_eq!(handed, ran.samples.text().as_bytes());
+    let hex = |bytes: &[u8]| -> String {
+        (Sha256::digest(bytes).iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let hashed = hex(&handed);
+    let record = &end.record;
+    for (key, value) in [
+        ("commit", inputs.commit.as_str()),
+        ("executable_sha256", &"e".repeat(64)),
+        ("tools_sha256", &"f".repeat(64)),
+        ("samples_sha256", &hashed),
+        ("rustc", env!("KESTRIKE_RUSTC_VERSION")),
+        ("load_source", "/proc/loadavg"),
+        ("load_start", "0.10 0.20 0.30"),
+        ("load_end", "0.40 0.50 0.60"),
+        ("workload_sha256", &digest()),
+        ("wc_manifest_sha256", &hex(manifest)),
+        ("kernel_read", "ok"),
+        ("run", "made-run-1"),
+        ("kind", "made"),
+        ("class", "baseline"),
+        ("authority", "fixture"),
+        ("coverage", "harness"),
+    ] {
+        assert_eq!(record[key], value, "{key}");
+    }
+    assert_eq!(
+        (&record["seed"], &record["measures"], &record["exit"]),
+        (&6.into(), &2.into(), &0.into())
+    );
+    assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
+    assert_eq!(record["opens"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        record["cpus"],
+        serde_json::json!({"owner": 5, "recovery": 3})
+    );
+    let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
+    assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
+    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let handed = format!(
+        "measure-judge samples --workload {} --samples {}",
+        inputs.workload.display(),
+        samples.display()
+    );
+    assert_eq!(words, format!("{handed}\n"));
+    assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 0);
+    let printed = String::from_utf8(printed).unwrap();
+    let (_, last) = printed.split_once("\nRECORD ").unwrap();
+    let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(saved, last);
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["samples_sha256"], hashed.as_str());
+
+    let mut candidate = inputs.clone();
+    candidate.class = "candidate".to_owned();
+    candidate.targets = Some(scratch.path().join("targets.json"));
+    stand_in(&candidate, "exit 0");
+    let judge = || {
+        judged(
+            (&candidate, &sh()),
+            "made",
+            &samples,
+            (&mut clock(), u64::MAX),
+        )
+        .map_err(unjudged)
+    };
+    let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
+    assert_eq!((end.exit, end.measures.len()), (0, 0));
+    assert_eq!(end.record["verdict"], "none");
+    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let targets = format!("--targets {}/targets.json", scratch.path().display());
+    assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
+}
+
+#[test]
+fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let line = r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#;
+    let unread: Released = Ok("Uncategorized".to_owned());
+    let judge = || Ok::<_, Unjudged>(vec![line.to_owned()]);
+    let end = ended((&inputs, "made"), Ok(&ran), unread, judge, provenance());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, [line.to_owned()].as_slice())
+    );
+    assert_eq!(end.record["kernel_read"], "Uncategorized");
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&0.into(), &1.into())
+    );
+    assert!(end.record["release"].is_null());
+}
+
+#[test]
+fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_the_refusal() {
+    let plan = super::phases_tests::planned(200_000);
+    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    let run = |budget: usize| {
+        let scratch = Scratch::new();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        rig.budget = budget;
+        let mut now = 1_000_000u64;
+        five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            now += 250;
+            Some(now)
+        })
+    };
+    let (mut short, mut fitting) = (0usize, 268_435_456usize);
+    assert_eq!(run(fitting).cut, None);
+    while fitting - short > 1 {
+        let middle = short + (fitting - short) / 2;
+        match run(middle).cut {
+            None => fitting = middle,
+            Some(_) => short = middle,
+        }
+    }
+    let refused = run(short);
+    let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(cut, Some("open refused Envelope"));
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made-warm"),
+        Ok(&refused),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 1);
+    let printed = String::from_utf8(printed).unwrap();
+    assert!(!printed.contains("MEASURE"), "{printed}");
+    let record = printed.strip_prefix("\nRECORD ").unwrap();
+    let record: serde_json::Value = serde_json::from_str(record).unwrap();
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into())
+    );
+    assert_eq!(record["cut"], "open refused Envelope");
+    let opens = record["opens"].as_array().unwrap();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(
+        (&opens[0]["open"], &opens[0]["reason_code"]),
+        (&"cold".into(), &"Open".into())
+    );
+    assert_eq!(
+        (&opens[1]["open"], &opens[1]["reason_code"]),
+        (&"refused".into(), &"Envelope".into())
+    );
+    assert_eq!(opens[1]["owner_file"], true);
+    assert!(opens[1]["fallback"].is_null() && record["judge"].is_null());
+    let synced = state::read(scratch.path(), "cell-record").unwrap();
+    assert_eq!(synced, Some(format!("{record}\n")));
+}
+
+#[test]
+fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    rig.store_refuses = true;
+    let refused = five_phases(&mut rig, scratch.path(), &plan, &tape, clock());
+    assert!(refused.samples.whole());
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&refused),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+    assert_eq!(end.record["cut"], "open refused store");
+    assert_eq!(end.record["opens"][0]["open"], "refused");
+    assert!(end.record["judge"].is_null());
+
+    let mut cut = whole(&scratch);
+    let behind = format!(
+        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due 1000000 us or more before it",
+        u64::MAX
+    );
+    cut.cut = Some(Cut::new(behind.as_str()));
+    assert!(cut.samples.whole());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], behind.as_str());
+
+    let mut open = cut;
+    open.cut = None;
+    open.samples.begin("load", 1, None).unwrap();
+    assert!(!open.samples.whole());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&open),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
+}
+
+/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run, a clean teardown, a release and an unreached limit. A limit that passes while the judge runs reads under `limit` as one reached ahead of the judge.
+#[test]
+fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let capped = super::phases::Plan {
+        refill_cap_s: 0,
+        ..plan()
+    };
+    let cut = ran(&capped, &scratch).0;
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], "refill-cap");
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+
+    let ran = whole(&scratch);
+    let refused: Released = Err("release: VfioInUse".to_owned());
+    let limit = Provenance {
+        limit_reached: true,
+        ..provenance()
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        unstarted,
+        limit.clone(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        refused.clone(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let unstopped = Provenance {
+        teardown: Some("a driver stayed attached".to_owned()),
+        ..provenance()
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        unstarted,
+        unstopped,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["teardown"], "a driver stayed attached");
+    assert_eq!(end.record["exit"], 1);
+    let end = ended((&inputs, "made"), Ok(&ran), refused, unstarted, limit);
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["release"], "release: VfioInUse");
+    assert_eq!(end.record["exit"], 1);
+    assert!(end.record["kernel_read"].is_null());
+    let note = end.record["limit"].as_str().unwrap();
+    assert!(note.contains("a run the controller ends at its limit"));
+    assert!(note.contains("rebooted before the next bind"));
+
+    let now = std::cell::Cell::new(9);
+    let lines = || {
+        now.set(10);
+        Ok(vec!["MEASURE".to_owned()])
+    };
+    let late = || guarded(true, lines, &mut || Some(now.get()), 10);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), late, provenance());
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["judge"], "the judge ended past the limit");
+    assert_eq!(end.record["limit"], note);
+
+    let unfinished = || Err("cell-measures: unfinished at the limit".to_owned());
+    now.set(9);
+    let slow_to_fail = || {
+        now.set(10);
+        unfinished()
+    };
+    let cut = || guarded(true, slow_to_fail, &mut || Some(now.get()), 10);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), cut, provenance());
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(
+        end.record["judge"],
+        "cell-measures: unfinished at the limit"
+    );
+    assert_eq!(end.record["limit"], note);
+    let inside = || guarded(true, unfinished, &mut || Some(9), 10);
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        inside,
+        provenance(),
+    );
+    assert_eq!(
+        end.record["judge"],
+        "cell-measures: unfinished at the limit"
+    );
+    assert!(end.record["limit"].is_null());
+
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended(
+        (&inputs, "made"),
+        unbound,
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"bind: Posture".into()));
+    assert_eq!(end.record["exit"], 1);
+
+    let samples = scratch.path().join("samples");
+    let line = "MEASURE {\"target\": \"made.origin-load\", \"value\": 1, \"low\": 1, \"high\": 1}";
+    for body in [
+        format!("echo '{line}'; exit 1"),
+        format!("echo '{line}'; echo other"),
+        format!("echo '{line}'; echo 'MEASURE {{'"),
+        format!("echo '{line} x'"),
+        format!("echo '{line}'; echo '{line}'"),
+        format!("echo '{line}'; head -c 65536 /dev/zero"),
+    ] {
+        stand_in(&inputs, &body);
+        let judge = || {
+            judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged)
+        };
+        let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+        assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
+        assert_eq!(
+            (&end.record["exit"], &end.record["measures"]),
+            (&1.into(), &0.into())
+        );
+        assert!(end.record["judge"].is_string());
+    }
+}
+
+/// The identity line holds the form, the run, the cycle, the byte count, the serial and the namespace, and differs where any of the last five differs.
+#[test]
+fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespace() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path()).base();
+    let whole = super::inputs::Base {
+        run: "made-run-1".to_owned(),
+        cycle: 0,
+        device: "/dev/nvme1n1".into(),
+        bytes: 1 << 30,
+        state: scratch.path().to_path_buf(),
+        limit_s: 600,
+        wc_manifest: "/etc/kestrike/wc.json".into(),
+    };
+    assert_eq!(inputs, whole);
+    let line = identity(&inputs, "vol0abc", "nvme1n1");
+    assert_eq!(
+        line,
+        "{\"bytes\":1073741824,\"cycle\":0,\"form\":1,\"namespace\":\"nvme1n1\",\"run\":\"made-run-1\",\"serial\":\"vol0abc\"}\n"
+    );
+    let mut other = inputs.clone();
+    other.run = "made-run-2".to_owned();
+    assert_ne!(identity(&other, "vol0abc", "nvme1n1"), line);
+    other = inputs.clone();
+    other.cycle = 1;
+    assert_ne!(identity(&other, "vol0abc", "nvme1n1"), line);
+    other = inputs.clone();
+    other.bytes = 4096;
+    assert_ne!(identity(&other, "vol0abc", "nvme1n1"), line);
+    assert_ne!(identity(&inputs, "vol0abd", "nvme1n1"), line);
+    assert_ne!(identity(&inputs, "vol0abc", "nvme2n1"), line);
+}
+
+/// The whole set of variables reads; another class, a seed outside the workload's seeds, a byte count that differs from `sizes.volume_gib * 2^30`, an unreadable or malformed workload file, a tools path that is absent or has no execute bit and an absent targets file are each refused by name, with the state directory still absent.
+#[test]
+fn a_refused_input_is_named_before_any_effect() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    whole.insert(
+        "KESTRIKE_CELL_WORKLOAD".to_owned(),
+        workload.to_str().unwrap().to_owned(),
+    );
+    let refusal = |name: &str, value: &str| {
+        let mut changed = whole.clone();
+        changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
+    };
+    for own in [
+        "cell-tape",
+        "cell-record",
+        "cell-samples",
+        "cell-measures",
+        "mappings",
+        "cell-release",
+    ] {
+        let inside = state.join(own);
+        let inside = inside.to_str().unwrap();
+        assert_eq!(
+            refusal("WORKLOAD", inside),
+            Some("KESTRIKE_CELL_WORKLOAD".to_owned())
+        );
+        assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
+    }
+    let before_us = monotonic_us();
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    let after_us = monotonic_us();
+    let first_us = read.plan.limit_us - 600 * 1_000_000;
+    assert!((before_us..=after_us).contains(&first_us), "{first_us}");
+    assert_eq!(read.plan.shape.bytes, 1073741824);
+    assert_eq!(read.workload.kind, "made");
+    let named = |name: &str| Some(format!("KESTRIKE_CELL_{name}"));
+    assert_eq!(refusal("CLASS", "pilot"), named("CLASS"));
+    assert_eq!(refusal("SEED", "9"), named("SEED"));
+    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(
+        refusal("WORKLOAD", "/nonexistent/w.json"),
+        named("WORKLOAD")
+    );
+    assert_eq!(refusal("TOOLS", workload.to_str().unwrap()), named("TOOLS"));
+    assert_eq!(refusal("TOOLS", "/nonexistent/tools"), named("TOOLS"));
+    let mut candidate = whole.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    candidate.insert(
+        "KESTRIKE_CELL_TARGETS".to_owned(),
+        "/nonexistent/t".to_owned(),
+    );
+    let refused = checked(&|name| candidate.get(name).cloned().map(Into::into)).err();
+    assert_eq!(refused, named("TARGETS"));
+    let crowded = WORKLOAD
+        .replace(
+            r#""population_objects":8"#,
+            r#""population_objects":33554432"#,
+        )
+        .replace("1048576", "1073741568")
+        .replace(r#""concurrency":2"#, r#""concurrency":1"#);
+    std::fs::write(&workload, crowded).unwrap();
+    let unplaced = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
+    assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
+    std::fs::write(&workload, "{").unwrap();
+    let malformed = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
+    assert!(
+        malformed.starts_with("KESTRIKE_CELL_WORKLOAD: "),
+        "{malformed}"
+    );
+    assert!(!state.exists());
+}
+
+/// The test isolates its affinity changes on a spawned thread, so the test runner's threads keep their CPU masks.
+#[test]
+fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_refuses_the_owner_s_cpu_alone()
+ {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    whole.insert(
+        "KESTRIKE_CELL_WORKLOAD".to_owned(),
+        workload.to_str().unwrap().to_owned(),
+    );
+    let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let permitted = CpuSet::current().unwrap();
+                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+                let mask = CpuSet::from_cpus(&lowest).unwrap();
+                mask.apply_current().unwrap();
+                let read = check().unwrap_or_else(|why| panic!("{why}"));
+                let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
+                let owner = usize::try_from(cpus.owner()).unwrap();
+                let mut recovery = mask;
+                recovery.remove(owner);
+                assert!(mask.contains(owner), "{cpus:?} {mask:?}");
+                assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
+                let tape = Tape::parse(TAPE).unwrap();
+                let sized = read.workload.sized(&read.plan, &tape).unwrap();
+                assert_eq!(sized.shape.cpus, Some(cpus));
+                let unset = Shape {
+                    cpus: None,
+                    ..read.plan.shape.clone()
+                };
+                let spare = recovery.cpus().next().unwrap();
+                let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
+                let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
+                let of_two = Shape {
+                    cpus: Some(two),
+                    ..unset.clone()
+                };
+                let lone = CpuSet::from_cpus(&[spare]).unwrap();
+                let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
+                let of_four = Shape {
+                    cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
+                    ..unset.clone()
+                };
+                let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
+                for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
+                    for warm in [false, true] {
+                        let (_, config, _) = shape.plan(warm).unwrap();
+                        assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
+                    }
+                }
+                CpuSet::from_cpus(&[owner])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                for (shape, warm) in [&read.plan.shape, &sized.shape]
+                    .into_iter()
+                    .flat_map(|shape| [(shape, false), (shape, true)])
+                {
+                    let (_, config, _) = shape.plan(warm).unwrap();
+                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
+                }
+                let refused = check().err().unwrap();
+                let alone =
+                    format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
+                assert_eq!(refused, alone);
+                CpuSet::from_cpus(&[spare])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                let moved =
+                    format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
+                assert_eq!(super::owner::cpus().err(), Some(moved));
+            })
+            .join()
+            .unwrap();
+    });
+    assert!(!state.exists());
+    let source = include_str!("measure.rs");
+    let from = source.find("pub(crate) fn checked(").unwrap();
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let read_at = body.find("let cpus = cpus()?;").unwrap();
+    assert_eq!(body.matches("cpus()").count(), 1);
+    assert!(body.find("sha256_through(&file)").unwrap() < read_at);
+    let tail: Vec<&str> = body[read_at..].lines().take(4).collect();
+    let set = [
+        "let cpus = cpus()?;",
+        "    startable(&cpus)?;",
+        "    plan.shape.cpus = Some(cpus);",
+        "    Ok(Checked {",
+    ];
+    assert_eq!(tail, set);
+}
+
+#[test]
+fn an_owner_cpu_at_or_past_the_lcore_bound_is_refused_and_one_below_it_is_admitted() {
+    let bound = spdk_sys::RTE_MAX_LCORE;
+    let others = CpuSet::from_cpus(&[0, 1]).unwrap();
+    let pair = |owner| cpus_of(Ok(others), Ok(owner)).unwrap();
+    for owner in [bound, bound + 1, u32::MAX] {
+        let refused = format!(
+            "recovery-cpus: the thread runs on CPU {owner}, at or past the driver's lcore bound {bound}"
+        );
+        assert_eq!(startable(&pair(owner)), Err(refused));
+    }
+    assert_eq!(startable(&pair(bound - 1)), Ok(()));
+}
+
+#[test]
+fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let permitted = CpuSet::current().unwrap();
+                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+                let mask = CpuSet::from_cpus(&lowest).unwrap();
+                assert!(mask.len() >= 2, "the thread may use {mask:?} alone");
+                // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
+                let running = || usize::try_from(unsafe { libc::sched_getcpu() }).ok();
+                for &target in &lowest {
+                    let mut recovery = mask;
+                    recovery.remove(target);
+                    let turn = || {
+                        CpuSet::from_cpus(&[target])
+                            .unwrap()
+                            .apply_current()
+                            .unwrap();
+                        mask.apply_current().unwrap();
+                        let (before, read, after) = (running(), super::owner::cpus(), running());
+                        (before == Some(target) && after == Some(target)).then_some(read)
+                    };
+                    let held: Vec<_> = (0..512)
+                        .filter_map(|_| turn())
+                        .take(8)
+                        .map(|read| read.unwrap_or_else(|why| panic!("{why}")))
+                        .collect();
+                    let stayed = held.len();
+                    assert_eq!(stayed, 8, "{stayed} of 512 turns stayed on CPU {target}");
+                    let named = |owner: u32| usize::try_from(owner) == Ok(target);
+                    let others = (held.iter()).filter(|pair| !named(pair.owner())).count();
+                    assert!(
+                        others < 2,
+                        "{others} of eight turns on CPU {target} name another owner"
+                    );
+                    for pair in held.iter().filter(|pair| named(pair.owner())) {
+                        assert_eq!(pair.recovery(), recovery, "{mask:?}");
+                    }
+                }
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+#[test]
+fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_read_is_refused() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+    let failed = || std::io::Error::from_raw_os_error(libc::EINVAL);
+    let pair = |set, cpu| cpus_of(set, cpu).map(|pair| (pair.owner(), pair.recovery()));
+    assert_eq!(pair(Ok(set(&[2, 3])), Ok(3)), Ok((3, set(&[2]))));
+    assert_eq!(pair(Ok(set(&[0, 4, 9])), Ok(4)), Ok((4, set(&[0, 9]))));
+    assert_eq!(pair(Ok(set(&[0, 1])), Ok(7)), Ok((7, set(&[0, 1]))));
+    assert_eq!(pair(Ok(set(&[5])), Ok(1024)), Ok((1024, set(&[5]))));
+    let ends = set(&[0, 1023]);
+    assert_eq!(pair(Ok(ends), Ok(1024)), Ok((1024, ends)));
+    assert_eq!(pair(Ok(ends), Ok(u32::MAX)), Ok((u32::MAX, ends)));
+    let alone = cpus_of(Ok(set(&[6])), Ok(6)).unwrap_err();
+    assert_eq!(
+        alone,
+        "recovery-cpus: the thread may use the owner's CPU 6 alone"
+    );
+    let unread = cpus_of(Err(failed()), Ok(6)).unwrap_err();
+    assert!(
+        unread.starts_with("recovery-cpus: the read of the thread's permitted CPUs: "),
+        "{unread}"
+    );
+    let unread = cpus_of(Ok(set(&[0, 1])), Err(failed())).unwrap_err();
+    assert!(
+        unread.starts_with("recovery-cpus: the read of the thread's CPU: "),
+        "{unread}"
+    );
+    let source = include_str!("owner.rs");
+    let from = source.find("pub(crate) fn cpus() -> Result<Cpus, String> {\n");
+    let body = &source[from.unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let code = (body.lines().skip(1)).filter(|line| !line.trim_start().starts_with("//"));
+    let read = [
+        "    let set = CpuSet::current();",
+        "    let cpu = unsafe { libc::sched_getcpu() };",
+        "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
+        "    cpus_of(set, cpu)",
+    ];
+    assert_eq!(code.collect::<Vec<_>>(), read);
+}
+
+#[test]
+fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s_key() {
+    let alone = cpus_of(Ok(CpuSet::from_cpus(&[6]).unwrap()), Ok(6)).unwrap_err();
+    let word = alone.split(':').next().unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unbound = Err("bind: Posture".to_owned());
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let own = Provenance {
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[4, 9]).unwrap()), Ok(9)).unwrap(),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), unbound, released(), judge, own);
+    let pair = serde_json::json!({"owner": 9, "recovery": 1});
+    let record = end.record.as_object().unwrap();
+    let keys: Vec<&String> = (record.iter())
+        .filter(|(_, value)| **value == pair)
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, ["cpus"]);
+    let sentence = format!(
+        "\nThe recovery helpers and the warm load's scoped workers are placed on the CPUs the invoking thread may use, less
+the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
+placement is best effort. A thread that may use that CPU alone is refused with {word} at the input check,
+ahead of the state directory's creation, and RECORD states that CPU and the count of the others under {}.\n",
+        keys[0]
+    );
+    assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+    let lcores = spdk_sys::RTE_MAX_LCORE;
+    let beyond = cpus_of(Ok(CpuSet::from_cpus(&[0]).unwrap()), Ok(lcores)).unwrap();
+    let past = startable(&beyond).unwrap_err();
+    assert_eq!(past.split(':').next(), Some(word));
+    let bound = format!(
+        "\nThe driver's environment starts on a CPU below {lcores}, its lcore bound: a thread that runs on CPU {lcores} or above at the input
+check is refused there with {word}, ahead of the state directory's creation.\n"
+    );
+    assert_eq!(USAGE.matches(&bound).count(), 1, "{bound}");
+}
+
+/// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.
+#[test]
+fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
+    let bytes = WARM_WORKLOAD;
+    let workload = Workload::parse(bytes).unwrap();
+    let tape = Tape::parse(WARM_TAPE).unwrap();
+    assert_eq!(
+        tape.header().workload_sha256,
+        super::tools::sha256_of(bytes)
+    );
+    assert_eq!(
+        (tape.header().kind.as_str(), tape.header().seed),
+        ("made-warm", 34)
+    );
+    assert!(workload.seeds.contains(&34));
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
+    let sized = workload.sized(&plan, &tape).unwrap();
+    assert_eq!((plan.shape.keys, sized.shape.keys), (8, 10));
+    assert_eq!(sized, sized_as(planned(200_000)));
+}
+
+/// A record that syncs is the state directory's `cell-record` line and leaves the end as it was; a record that fails to sync ends with exit 1, no `MEASURE` line and a record that says so.
+#[test]
+fn an_unsynced_record_ends_with_exit_1_and_no_line() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let line = "MEASURE {}".to_owned();
+    let judge = || Ok::<_, Unjudged>(vec![line.clone()]);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!((end.exit, end.measures.len()), (0, 1));
+    let kept = sealed(&inputs, end.clone(), true);
+    assert_eq!(kept, end);
+    let synced = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(synced, format!("{}\n", end.record));
+
+    state::remove(scratch.path(), "cell-record").unwrap();
+    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    let unsynced = sealed(&inputs, end, true);
+    assert_eq!((unsynced.exit, unsynced.measures.len()), (1, 0));
+    assert_eq!(
+        (&unsynced.record["exit"], &unsynced.record["measures"]),
+        (&1.into(), &0.into())
+    );
+    assert!(unsynced.record["unsynced"].is_string());
+}
+
+#[test]
+fn a_load_reading_is_three_decimal_figures_or_none() {
+    assert_eq!(
+        load_figures("0.10 12.50 3.07 2/345 6789\n").as_deref(),
+        Some("0.10 12.50 3.07")
+    );
+    for text in [
+        "",
+        "0.10 0.20",
+        "0.10 0.20 high 1/2 3\n",
+        "0.10 0.20 .30 1/2 3\n",
+        "0.10 0.20 0. 1/2 3\n",
+        "0.10 0.20 1 1/2 3\n",
+        "0.10 -0.20 0.30 1/2 3\n",
+        "0.10\t0.20 0.30 1/2 3\n",
+        "0.10 0.20 0.30\n",
+    ] {
+        assert_eq!(load_figures(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alone_unsynced() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    let judge = || Ok::<_, Unjudged>(lines.map(str::to_owned).to_vec());
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
+    let expected = format!("\n{}\n\n{}\n\nRECORD {}\n", lines[0], lines[1], end.record);
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+
+    state::remove(scratch.path(), "cell-record").unwrap();
+    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 1);
+    let printed = String::from_utf8(printed).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").unwrap();
+    assert!(!record.contains("MEASURE") && record.ends_with('\n'));
+    let record: serde_json::Value = serde_json::from_str(record).unwrap();
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into())
+    );
+}
+
+#[test]
+fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() {
+    let lines = || Ok(vec!["MEASURE".to_owned()]);
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unpublished = guarded(false, unstarted, &mut || Some(0), 10);
+    let cut = |why: &str, late| {
+        let why = why.to_owned();
+        Err(Unjudged { why, late })
+    };
+    assert_eq!(
+        unpublished,
+        cut("the samples file was not published", false)
+    );
+    let reads = std::cell::Cell::new(0);
+    let mut counted = || {
+        reads.set(reads.get() + 1);
+        Some(9)
+    };
+    let inside = guarded(true, lines, &mut counted, 10);
+    assert_eq!((inside, reads.get()), (Ok(vec!["MEASURE".to_owned()]), 1));
+    let late = cut("the judge ended past the limit", true);
+    assert_eq!(guarded(true, lines, &mut || Some(10), 10), late);
+    assert_eq!(guarded(true, lines, &mut || None, 10), late);
+    let failed = || Err("measure-judge exited 1".to_owned());
+    let inside = guarded(true, failed, &mut counted, 10);
+    let exited = "measure-judge exited 1";
+    assert_eq!((inside, reads.get()), (cut(exited, false), 2));
+    assert_eq!(
+        guarded(true, failed, &mut || Some(10), 10),
+        cut(exited, true)
+    );
+    assert_eq!(guarded(true, failed, &mut || None, 10), cut(exited, true));
+
+    let now = std::cell::Cell::new(9);
+    let mut shared = || Some(now.get());
+    let slow = || {
+        now.set(10);
+        Ok(vec!["MEASURE".to_owned()])
+    };
+    assert_eq!(guarded(true, slow, &mut shared, 10), late);
+    now.set(9);
+    let slow_to_fail = || {
+        now.set(10);
+        Err("measure-judge exited 1".to_owned())
+    };
+    let failed_late = guarded(true, slow_to_fail, &mut shared, 10);
+    assert_eq!(failed_late, cut(exited, true));
+    now.set(8);
+    let timely = || {
+        now.set(9);
+        Ok(vec!["MEASURE".to_owned()])
+    };
+    let inside = guarded(true, timely, &mut shared, 10);
+    assert_eq!(inside, Ok(vec!["MEASURE".to_owned()]));
+}
+
+#[test]
+fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
+    let storage = plan().shape.storage(false).unwrap();
+    let io = io_shape(&storage).unwrap();
+    let expected = serde_json::json!({
+        "table_depth": 8,
+        "queue_depth_requested": 10,
+        "read_ops": 2,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "metadata_commands": 1,
+        "reservation_commands": 2,
+        "buffer_bytes": 16384,
+    });
+    assert_eq!(io, expected);
+    let stated = [
+        format!("a command table of {}", io["table_depth"]),
+        format!("queue depth of {}", io["queue_depth_requested"]),
+        format!("{} read commands", io["read_commands"]),
+        format!("{} metadata command,", io["metadata_commands"]),
+        format!("{} reservation commands", io["reservation_commands"]),
+        format!("a read-ahead\nof {}", io["read_ahead"]),
+        format!("buffers of {} bytes", io["buffer_bytes"]),
+    ];
+    for phrase in &stated {
+        assert!(USAGE.contains(phrase.as_str()), "{phrase}");
+    }
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let attached = Provenance {
+        io: Some(io.clone()),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, attached);
+    assert_eq!(end.record["io"], io);
+    let named = &end.record["io"];
+    assert_eq!(named["read_commands"], storage.read_commands);
+    assert_eq!(named["read_ahead"], storage.read_ahead);
+    assert_eq!(
+        named["buffer_bytes"],
+        crate::storage::volume_fixture::BUFFER
+    );
+    assert_eq!(
+        (&end.record["authority"], &end.record["coverage"]),
+        (&"fixture".into(), &"harness".into())
+    );
+    let unbound = Err("bind: Posture".to_owned());
+    let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
+    assert!(end.record["io"].is_null());
+}
+
+#[test]
+fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
+    let storage = plan().shape.storage(false).unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let long = "\u{e9}".repeat(40_000);
+    let noted = Provenance {
+        io: io_shape(&storage).ok(),
+        limit_reached: true,
+        unstopped: true,
+        teardown: Some(long.clone()),
+        ..provenance()
+    };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let refused = Err(long.clone());
+    let end = ended(
+        (&inputs, "made"),
+        Err(long.clone()),
+        refused,
+        unstarted,
+        noted,
+    );
+    let line = format!("RECORD {}", end.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+    for key in ["cut", "teardown", "release"] {
+        let text = end.record[key].as_str().unwrap();
+        assert!(
+            long.starts_with(text) && (255..=256).contains(&text.len()),
+            "{key}"
+        );
+    }
+    let judged = Provenance {
+        io: io_shape(&storage).ok(),
+        ..provenance()
+    };
+    let judge = || Err(unjudged(long.clone()));
+    let end = ended((&inputs, "made"), Ok(&ran), Ok(long.clone()), judge, judged);
+    let line = format!("RECORD {}", end.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+    for key in ["kernel_read", "judge"] {
+        let text = end.record[key].as_str().unwrap();
+        assert!(
+            long.starts_with(text) && (255..=256).contains(&text.len()),
+            "{key}"
+        );
+    }
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
+    let storage = plan().shape.storage(false).unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    for (one, width) in [("\u{1}", 6), ("\"", 2), ("\\", 2), ("\n", 2), ("\u{e9}", 2)] {
+        let long = one.repeat(40_000);
+        let noted = Provenance {
+            io: io_shape(&storage).ok(),
+            limit_reached: true,
+            unstopped: true,
+            teardown: Some(long.clone()),
+            ..provenance()
+        };
+        let refused = Err(long.clone());
+        let end = ended(
+            (&inputs, "made"),
+            Err(long.clone()),
+            refused,
+            unstarted,
+            noted,
+        );
+        for key in ["cut", "teardown", "release"] {
+            let text = end.record[key].as_str().unwrap();
+            assert_eq!(text, one.repeat(256 / width), "{key} {one:?}");
+        }
+        let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
+        let amended = sealed_by(end, failing, || {});
+        assert!(amended.record["unsynced"].is_string());
+        let line = format!("RECORD {}", amended.record);
+        assert!(line.len() <= 4096, "{one:?} {}", line.len());
+    }
+    let mixed = format!("{}\u{1}", "a".repeat(251));
+    let end = ended(
+        (&inputs, "made"),
+        Err(mixed.clone()),
+        Err(mixed.clone()),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!(end.record["cut"].as_str().unwrap(), "a".repeat(251));
+    let shifted = format!("a{}", "\u{e9}".repeat(40_000));
+    let end = ended(
+        (&inputs, "made"),
+        Err(shifted.clone()),
+        Err(shifted.clone()),
+        unstarted,
+        provenance(),
+    );
+    let text = end.record["cut"].as_str().unwrap();
+    assert!(shifted.starts_with(text) && text.len() == 255);
+}
+
+#[test]
+fn a_whole_run_behind_an_unproven_stop_starts_no_judge() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let unproven = Provenance {
+        unstopped: true,
+        teardown: None,
+        ..provenance()
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        Ok("ok".to_owned()),
+        unstarted,
+        unproven,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert!(end.record["verdict"].is_null());
+}
+
+fn rows_of(ran: &Ran, phase: &str) -> Vec<serde_json::Value> {
+    let text = ran.samples.text();
+    let begun = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+    let from = text.find(&begun).expect("the phase's first line");
+    (text[from..].lines().skip(1))
+        .take_while(|line| line.starts_with('['))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_refused_fill_of_load_ends_with_exit_1_and_a_record_that_names_the_fill() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut refusing = plan();
+    refusing.shape.keys = 3;
+    let cut = ran(&refusing, &scratch).0;
+    let rows = rows_of(&cut, "load");
+    let last = rows.last().unwrap();
+    assert_eq!((&last[3], &last[6]), (&"fill".into(), &"refused".into()));
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&cut),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let named = format!("load: fill of key {} refused", last[4]);
+    assert_eq!(end.record["cut"], named);
+    assert!(named.len() <= 256);
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+}
+
+#[test]
+fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = super::phases_tests::refill_gone(&scratch).1.ran;
+    assert!(ran.cut.is_none() && ran.samples.whole());
+    let rows = rows_of(&ran, "refill");
+    let mut keys: Vec<u64> = rows.iter().map(|row| row[4].as_u64().unwrap()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..8).collect::<Vec<u64>>());
+    assert!(rows.iter().all(|row| row[3] == "fill"));
+    assert!(rows.iter().any(|row| row[6] == "error"));
+    let acked = rows.iter().filter(|row| row[6] == "acked").count();
+    assert!(
+        acked < 8,
+        "the acknowledged fills are short of the population"
+    );
+
+    let samples = scratch.path().join("samples");
+    std::fs::write(&samples, ran.samples.text()).unwrap();
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    stand_in(
+        &inputs,
+        &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
+    );
+    let judge =
+        || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!(
+        (end.exit, end.measures.as_slice()),
+        (0, lines.map(str::to_owned).as_slice())
+    );
+    assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&0.into(), &2.into())
+    );
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+}

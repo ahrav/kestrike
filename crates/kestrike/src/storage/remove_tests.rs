@@ -13,8 +13,9 @@ use super::budget::WorkBudget;
 use super::gate::{Gate, GateError};
 use super::owner::Storage;
 use super::publish_tests::{
-    PAGE, RETRIES, TRIES, budget, by_first_byte, candidates, completed, discard, index_config,
-    install_seam, key, one_chain, refs, report, resolved, spread, storage, storage_config,
+    PAGE, RESERVED_BIT, RETRIES, TRIES, budget, by_first_byte, candidates, completed, discard,
+    index_config, install_seam, key, one_chain, refs, report, resolved, spread, storage,
+    storage_config,
 };
 use super::register::PinError;
 use super::remove::RemoveError;
@@ -25,13 +26,7 @@ use super::word::ANCHORED;
 use super::{AllocationId, Completed, InvalidateError, PlacementConfig, PublishError, ShardReport};
 use crate::index::BucketView;
 use crate::index::OverflowLink;
-use crate::index::{
-    CONTROL_MASK, HASH_CHARGE, Key, PAIRS, ShardIndex, TERMINAL, ValidatedIndex, occupied_pairs,
-};
-
-/// A control bit outside every lane, which no store ever sets.
-const RESERVED_BIT: u64 = 1 << 60;
-const _: () = assert!(RESERVED_BIT & CONTROL_MASK == 0);
+use crate::index::{HASH_CHARGE, Key, PAIRS, ShardIndex, TERMINAL, ValidatedIndex, occupied_pairs};
 
 fn era(storage: &Storage<TestPlatform>) -> u64 {
     storage.era_report().unwrap().era
@@ -1002,11 +997,11 @@ fn a_terminal_shard_still_ends_mappings() {
 
 /// A shard two commits short of the terminal value commits a removal inside
 /// a sequence bracket and keeps serving: an invalidation at `TERMINAL - 4`
-/// is acknowledged at `TERMINAL - 2`, no capacity is lost, and a reader
-/// finds the remaining key.
+/// is acknowledged at `TERMINAL - 2`, no capacity is lost, and a reader's
+/// snapshot of the remaining key names exactly that key's allocation.
 #[test]
 fn an_invalidation_at_terminal_minus_four_commits_and_leaves_the_shard_serving() {
-    let (storage, first, _) = two_residents_at(TERMINAL - 4);
+    let (storage, first, second) = two_residents_at(TERMINAL - 4);
     let ack = storage
         .invalidate(&key(0x41), TRIES, &mut budget())
         .unwrap();
@@ -1023,15 +1018,10 @@ fn an_invalidation_at_terminal_minus_four_commits_and_leaves_the_shard_serving()
         (after.sequence, after.visible, after.lost_capacity),
         (TERMINAL - 2, 1, 0)
     );
-    let mut reader = storage.register().unwrap();
-    let other = reader
-        .enter()
-        .unwrap()
-        .snapshot(&key(0x42), RETRIES, &mut budget())
-        .map(|found| found.map(<[_]>::len));
-    assert!(
-        matches!(other, Ok(Some(_))),
-        "a serving shard's reader did not find the remaining key: {other:?}"
+    assert_eq!(
+        candidates(&storage, &key(0x42)),
+        [second],
+        "the snapshot of the remaining key holds exactly its allocation"
     );
     assert_eq!(report(&storage, 0).sequence, TERMINAL - 2);
 }

@@ -1,27 +1,46 @@
+//! Repository-read tests use scratch Git repositories whose Git children run in an environment built
+//! by [`isolated`], and stand-ins for Cargo and the lister that log each start.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use super::Sources;
-use crate::environ::{Environ, remove, set};
+use super::test_support::{artifact, printed, shell_word};
+use crate::environ::{Environ, set};
 use crate::fixtures::tests::script;
-use crate::git::REPOSITORY_VARIABLES;
 use crate::hit_gate::{Kind, Refusal};
 use crate::paths::tests::Scratch;
 
-/// The test environment isolates repository selection from inherited Git settings and bypasses the
-/// user's and system's Git configuration.
 pub(crate) fn environ() -> Environ {
-    let mut environ: Environ = std::env::vars_os().collect();
-    for name in REPOSITORY_VARIABLES {
-        remove(&mut environ, name);
-    }
+    isolated(std::env::vars_os().collect())
+}
+
+/// `isolated` builds the fixture child environment from `environ`. It drops every variable whose
+/// name starts with `GIT_`, so the starter's repository selection, configuration variables and hooks
+/// path stay out. It also removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__`, which affect how
+/// Python locates the interpreter. It then bypasses the user's and the system's Git configuration,
+/// names `/dev/null` as `core.excludesFile` through Git's configuration variables, bounds
+/// repository discovery at the scratch root, gives `git init` an empty template to prevent template
+/// hooks from entering the fixture, and sets the C locale. Git reads the ignore file under
+/// `XDG_CONFIG_HOME` or `HOME` only where no configuration names an excludes file, so a Git child
+/// in this environment ignores a path by the tree's own ignore files alone.
+pub(crate) fn isolated(mut environ: Environ) -> Environ {
+    environ.retain(|(name, _)| {
+        !name.as_encoded_bytes().starts_with(b"GIT_")
+            && name != "PYTHONEXECUTABLE"
+            && name != "__PYVENV_LAUNCHER__"
+    });
     set(&mut environ, "GIT_CONFIG_GLOBAL", "/dev/null".into());
     set(&mut environ, "GIT_CONFIG_NOSYSTEM", "1".into());
+    set(&mut environ, "GIT_CONFIG_COUNT", "1".into());
+    set(&mut environ, "GIT_CONFIG_KEY_0", "core.excludesFile".into());
+    set(&mut environ, "GIT_CONFIG_VALUE_0", "/dev/null".into());
     let scratch_root = std::env::temp_dir()
         .canonicalize()
         .expect("the temporary directory resolves");
     set(&mut environ, "GIT_CEILING_DIRECTORIES", scratch_root.into());
+    set(&mut environ, "GIT_TEMPLATE_DIR", "".into());
     set(&mut environ, "LC_ALL", "C".into());
     environ
 }
@@ -31,13 +50,20 @@ pub(crate) fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, S
     (refusal.kind(), refusal.sentence().to_string())
 }
 
+/// `started` prepares `git -C <root>` in `environ`, the form of every Git the tests' support starts.
+pub(crate) fn started(root: &Path, environ: &Environ) -> Command {
+    let mut git = crate::git::command(environ, "git");
+    git.arg("-C").arg(root);
+    git
+}
+
 pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    ran(root, &environ(), args)
+}
+
+fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
+    let output = started(root, environ)
         .args(args)
-        .env_clear()
-        .envs(environ())
         .output()
         .expect("git starts");
     assert!(
@@ -49,11 +75,20 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
 }
 
 pub(crate) fn tracked_tree(root: &Path) {
-    git(root, &["init", "--quiet"]);
-    git(root, &["add", "--all"]);
+    planted(root, &environ());
+}
+
+fn planted(root: &Path, environ: &Environ) {
+    ran(root, environ, &["init", "--quiet"]);
+    ran(root, environ, &["add", "--all"]);
 }
 
 pub(crate) fn repository(label: &str, files: &[(&str, &[u8])]) -> Scratch {
+    repository_in(label, files, &environ())
+}
+
+/// `repository_in` is [`repository`] with `environ` as the environment of its Git children.
+pub(crate) fn repository_in(label: &str, files: &[(&str, &[u8])], environ: &Environ) -> Scratch {
     let scratch = Scratch::new(label);
     for (path, bytes) in files {
         let path = scratch.0.join(path);
@@ -62,7 +97,7 @@ pub(crate) fn repository(label: &str, files: &[(&str, &[u8])]) -> Scratch {
         }
         fs::write(&path, bytes).expect("the file is written");
     }
-    tracked_tree(&scratch.0);
+    planted(&scratch.0, environ);
     scratch
 }
 
@@ -111,26 +146,22 @@ pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     let log = directory.join("starts.log");
     let places = directory.join("places.log");
     let lister_environ = directory.join("lister.environ");
-    let shown = lister.to_str().expect("a scratch path is UTF-8");
-    assert!(
-        !shown.contains(['"', '\\', '\'']),
-        "the lister's path needs no escape"
-    );
     script(
         &cargo,
         &format!(
-            "#!/bin/sh\necho cargo >> '{}'\n/usr/bin/pwd -P >> '{}'\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n",
-            log.display(),
-            places.display()
+            "#!/bin/sh\necho cargo >> {}\n/usr/bin/pwd -P >> {}\n{}\n",
+            shell_word(&log),
+            shell_word(&places),
+            printed(&artifact(&lister))
         ),
     );
     script(
         &lister,
         &format!(
-            "#!/bin/sh\necho lister >> '{}'\n/usr/bin/pwd -P >> '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
-            log.display(),
-            places.display(),
-            lister_environ.display()
+            "#!/bin/sh\necho lister >> {}\n/usr/bin/pwd -P >> {}\n/usr/bin/cat /proc/$$/environ > {}\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+            shell_word(&log),
+            shell_word(&places),
+            shell_word(&lister_environ)
         ),
     );
     StandIns {
@@ -149,3 +180,7 @@ pub(crate) fn starts(log: &Path) -> Vec<String> {
         Err(error) => panic!("{}: {error}", log.display()),
     }
 }
+
+#[cfg(test)]
+#[path = "tracked_tree_tests.rs"]
+mod tests;

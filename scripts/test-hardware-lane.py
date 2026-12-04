@@ -66,6 +66,15 @@ PREREQUISITE_WITNESSES = {
                             "expanded mask accepted at 4096 byte pages"]},
 }
 
+# The exit of a stand-in that sends no signal because no process ID recorded for it is its parent's.
+REFUSED = 97
+# What a case says of a stand-in that left its refusal.
+NO_SIGNAL = "the case's parent is no role supervisor of the sweep this test started"
+# A program for `python3 -c PROGRAM STAND-IN SCRIPT ARGUMENT...`: it runs SCRIPT as `python3 SCRIPT ARGUMENT...` does,
+# with `sys.executable` naming STAND-IN, so each process the script starts as `sys.executable` starts through it.
+THROUGH = ("import runpy, sys; sys.executable = sys.argv[1]; del sys.argv[:2]; "
+           "runpy.run_path(sys.argv[0], run_name='__main__')")
+
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, signal, subprocess, sys, time
@@ -111,7 +120,16 @@ EXECUTABLE = textwrap.dedent('''\
     if outcome in ("custodian", "orphan"):
         (state / f"{test}.grandchild").write_text(str(os.getpid()))
         if outcome == "orphan":
-            os.kill(os.getppid(), signal.SIGKILL)
+            # Each role supervisor of the sweep wrote its own process ID as it started. The one the kernel names as
+            # this case's parent now gets the signal; where it names another process, that process gets none and
+            # the case ends with the refusal.
+            recorded = [int(line) for line in (state / "supervisors.recorded").read_text().split()]
+            parent = os.getppid()
+            supervisors = [pid for pid in recorded if pid == parent]
+            if not supervisors:
+                (state / "supervisors.refused").write_text(json.dumps({"recorded": recorded, "parent": parent}))
+                sys.exit(REFUSED)
+            os.kill(supervisors[0], signal.SIGKILL)
         time.sleep(600)
     if outcome in ("hang", "stubborn", "leave") or case.get("leave"):
         if outcome == "stubborn":
@@ -171,7 +189,7 @@ EXECUTABLE = textwrap.dedent('''\
         print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s")
         sys.exit(0)
     print(passed)
-''')
+''').replace("REFUSED", str(REFUSED))
 
 CARGO = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -305,16 +323,17 @@ class MappingsFormat(unittest.TestCase):
         lane = lane_module()
         with tempfile.TemporaryDirectory(prefix="mappings-") as temp:
             owner, client = Path(temp) / "owner", Path(temp) / "client"
-            owner.write_text("format=3\nnvme.volume=vol-0abc\nnvme.bdf=0000:00:1e.0\neni.ipv4=10.0.1.5\n"
+            owner.write_text("format=4\nnvme.volume=vol-0abc\nnvme.bdf=0000:00:1e.0\nnvme.kind=ebs\n"
+                             "nvme.serial=vol0abc\nnvme.pci=1d0f:8061\neni.ipv4=10.0.1.5\n"
                              "eni.bdf=0000:00:06.0\n")
-            client.write_text("format=3\neni.ipv4=10.0.1.7\neni.bdf=0000:00:07.0\n")
+            client.write_text("format=4\neni.ipv4=10.0.1.7\neni.bdf=0000:00:07.0\n")
             facts = lane.mappings_facts({"KESTRIKE_MAPPINGS": str(owner)})
             self.assertEqual((facts["volume"], facts["functions"]), ("vol-0abc", ["0000:00:06.0", "0000:00:1e.0"]))
             self.assertEqual(facts["sha256"], hashlib.sha256(owner.read_bytes()).hexdigest())
             self.assertIsNone(lane.mappings_facts({"KESTRIKE_MAPPINGS": str(client)})["volume"])
             self.assertEqual(facts.get("address"), "10.0.1.5")
             self.assertEqual(lane.mappings_facts({"KESTRIKE_MAPPINGS": str(client)}).get("address"), "10.0.1.7")
-            client.write_text("format=3\nnvme.bdf=0000:00:1e.0\n")
+            client.write_text("format=4\nnvme.bdf=0000:00:1e.0\n")
             self.assertIsNone(lane.mappings_facts({"KESTRIKE_MAPPINGS": str(client)})["address"])
 
 
@@ -544,15 +563,33 @@ class Lane(unittest.TestCase):
             assert not cls.host_custody.exists(), f"a test created {cls.host_custody}; pass --custody under the fake state"
 
     def kill_held(self):
-        """Ends every process a test left behind: recorded helpers and any case still running from the fake state."""
+        """Ends every process a test left behind: recorded helpers and any case still running from the fake state.
+        A recorded process ends with its process group, the one the lane made for its case or its controller. A
+        recorded process in this test's own group ends alone: that group holds this test and the shell that started
+        it."""
         for path in [*self.state.glob("*.grandchild"), *self.state.glob("*.pid")]:
             with contextlib.suppress(ProcessLookupError, ValueError):
                 pid = int(path.read_text())
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
+                group = os.getpgid(pid)
+                if group == os.getpgrp():
+                    os.kill(pid, signal.SIGKILL)
+                else:
+                    os.killpg(group, signal.SIGKILL)
         for pid in os.listdir("/proc"):
             if pid.isdigit() and str(self.state).encode() in self.cmdline(pid):
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(int(pid), signal.SIGKILL)
+
+    def test_the_cleanup_ends_a_recorded_process_of_this_test_s_own_group_alone(self):
+        """A `*.pid` file names a sleeping child of this test, which is in this test's process group and in no group
+        the lane made. The cleanup kills the child and signals no group."""
+        child = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        (self.state / "own-group.pid").write_text(str(child.pid))
+        with mock.patch.object(os, "killpg") as group_signal:
+            self.kill_held()
+        group_signal.assert_not_called()
+        self.assertEqual(child.wait(timeout=10), -signal.SIGKILL)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="hardware-lane-")
@@ -575,6 +612,7 @@ class Lane(unittest.TestCase):
                         KESTRIKE_PEER="10.0.1.9", KESTRIKE_IDLE_OBSERVATION_MS="1",
                         KESTRIKE_RECOVERY_DEADLINE_MS="5000")
         self.mappings_file(self.state / "mappings")
+        self.interpreter = None
         self.env.pop("KESTRIKE_HARDWARE_ROLES", None)
         self.env["KESTRIKE_HARDWARE_PLATFORM"] = "x86_64-nitro-ebs"
         # The lane runs in its own clean checkout, as a CI job does, so a receipt's tree state and revision are real.
@@ -603,6 +641,8 @@ class Lane(unittest.TestCase):
             argv += ["--revision", self.revision]
         if args[0] in ("run", "sweep"):
             argv += ["--artifacts", str(self.state / "artifacts"), "--custody", str(self.state / "custody")]
+        if self.interpreter is not None:
+            argv[:1] = [sys.executable, "-c", THROUGH, str(self.interpreter)]
         return subprocess.Popen(argv, cwd=self.checkout, env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
 
@@ -610,6 +650,21 @@ class Lane(unittest.TestCase):
         process = self.start(*args)
         out, err = process.communicate(timeout=120)
         return process.returncode, out, err
+
+    def record_supervisors(self, parent=None):
+        """Has each sweep this test starts from here on start its role supervisors through a `python3` that appends
+        a process ID to `supervisors.recorded` in the fake state, its own or else `parent`, and becomes the interpreter
+        in the same process. A case of outcome `orphan` kills the supervisor that file names."""
+        self.interpreter = self.state / "python3"
+        self.interpreter.write_text(f'#!/bin/sh\necho "{parent or "$$"}" >> "{self.state}/supervisors.recorded"\n'
+                                    f'exec "{sys.executable}" "$@"\n')
+        self.interpreter.chmod(0o755)
+
+    def refusal(self):
+        """What a case of outcome `orphan` that sent no signal left: the process IDs recorded for it and its
+        parent's, or else None."""
+        left = self.state / "supervisors.refused"
+        return json.loads(left.read_text()) if left.exists() else None
 
     def receipt(self, err):
         """The receipt a run names: its hardware section and its path."""
@@ -720,7 +775,7 @@ class Lane(unittest.TestCase):
         path = self.state / "mappings"
         mappings = lane.mappings_facts({"KESTRIKE_MAPPINGS": str(path)})
         self.assertEqual((mappings["path"], mappings["sha256"], mappings["format"]),
-                         (str(path), hashlib.sha256(path.read_bytes()).hexdigest(), "3"))
+                         (str(path), hashlib.sha256(path.read_bytes()).hexdigest(), "4"))
         self.assertEqual(section["cases"][0]["mappings"], mappings)
         launched = {"profile": "spdk-volume-stop", "role": "owner", "episode": section["episode"],
                     "revision": self.revision, "mappings": mappings}
@@ -912,7 +967,7 @@ class Lane(unittest.TestCase):
         code, out, _ = self.lane("judge", "--profile", "spdk-volume", receipt)
         self.assertEqual(code, 0, out)
         (self.state / "runs.txt").unlink()
-        (self.state / "mappings").write_text(f"format=3\nnvme.bdf={declared}\neni.bdf={undeclared}\n")
+        (self.state / "mappings").write_text(f"format=4\nnvme.bdf={declared}\neni.bdf={undeclared}\n")
         code, out, err = self.lane("run", "--profile", "spdk-volume", "--role", "owner")
         self.assertEqual(code, 1, out + err)
         self.assertIn(f"binds PCI functions ['{undeclared}'] outside platform row x86_64-nitro-ebs's envelope",
@@ -1150,8 +1205,8 @@ class Lane(unittest.TestCase):
         for path in mappings.values():
             path.parent.mkdir()
         mappings["owner"].write_text(
-            f"format=3\nnvme.volume=vol-0abc\nnvme.bdf={pci_function()}\neni.ipv4=10.0.1.5\n")
-        mappings["client"].write_text(f"format=3\neni.bdf={pci_function()}\neni.ipv4=10.0.1.7\n")
+            f"format=4\nnvme.volume=vol-0abc\nnvme.bdf={pci_function()}\neni.ipv4=10.0.1.5\n")
+        mappings["client"].write_text(f"format=4\neni.bdf={pci_function()}\neni.ipv4=10.0.1.7\n")
         for name in lane_module().BUILD_ENVIRONMENT:
             self.env.pop(name, None)
         self.env.update(CARGO_PROFILE_DEV_OPT_LEVEL="3", KESTRIKE_SERVE_SECONDS="600",
@@ -1228,10 +1283,10 @@ class Lane(unittest.TestCase):
         self.assertIn("relative KESTRIKE_MAPPINGS 'mappings'", self.receipt(err)[0]["first_failure"],
                       "the case runs from the package root, so a relative path names no one file")
         self.env["KESTRIKE_MAPPINGS"] = str(self.state / "mappings")
-        (self.state / "mappings").write_text("format=2\n")
+        (self.state / "mappings").write_text("format=3\n")
         code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner")
         self.assertEqual(code, 1, out + err)
-        self.assertIn("names no readable mappings file of format 3", self.receipt(err)[0]["first_failure"],
+        self.assertIn("names no readable mappings file of format 4", self.receipt(err)[0]["first_failure"],
                       "a case the judge would refuse for its mappings identity runs no device work")
         self.assertFalse((self.state / "runs.txt").exists())
         self.mappings_file(self.state / "mappings")
@@ -2457,8 +2512,10 @@ class Lane(unittest.TestCase):
              "no mappings identity"),
             ("mappings without a format", lambda section: section["cases"][0]["mappings"].update(format=None),
              "no mappings identity"),
-            ("mappings in another format", lambda section: section["cases"][0]["mappings"].update(format="4"),
+            ("mappings in another format", lambda section: section["cases"][0]["mappings"].update(format="3"),
              "no mappings identity"),
+            ("mappings in a later format", lambda section: section["cases"][0]["mappings"].update(
+                format=str(int(lane_module().MAPPINGS_FORMAT) + 1)), "no mappings identity"),
             ("unacknowledged readiness", lambda section: section["cases"][0].pop("ack"), "readiness"),
             ("failed exit", lambda section: section["cases"][0].update(exit=101), "exited 101"),
             ("missing witness", lambda section: section["cases"][0].update(missing_witnesses=["x"]), "lacks witnesses"),
@@ -2673,7 +2730,7 @@ class Lane(unittest.TestCase):
         evidence = self.state / "evidence.json"
         evidence.write_text("{}")
         self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
-        (self.state / "mappings").write_text(f"format=3\nnvme.volume=vol-0pkg\nnvme.bdf={pci_function()}\n")
+        (self.state / "mappings").write_text(f"format=4\nnvme.volume=vol-0pkg\nnvme.bdf={pci_function()}\n")
         digest = hashlib.sha256(self.write_manifest().read_bytes()).hexdigest()
         for name, profile, injection in (("CR-1", "cr1-controller-reset", PACKAGE_FIXTURE["controller-reset"]),
                                          ("PK-1", "pk1-process-kill", PACKAGE_FIXTURE["process-kill"])):
@@ -3180,10 +3237,12 @@ class Lane(unittest.TestCase):
         self.assertIn("- spdk-volume-stop/owner: unrun; custody is held or unknown", out)
         self.kill_held()
 
-    def test_the_sweep_starts_no_later_profile_after_a_role_supervisor_dies(self):
+    def later_profile_unrun_after_a_supervisor_dies(self, parent=None):
+        self.record_supervisors(parent)
         self.env.update(KESTRIKE_HARDWARE_ROLES="spdk-volume/owner spdk-volume-stop/owner")
         self.plan({OUTCOME: {"outcome": "orphan"}})
         code, out, _ = self.lane("sweep")
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(code, 4, out)
         self.assertIn("custody unknown", out)
         self.assertIn("- spdk-volume-stop/owner: unrun; custody is held or unknown", out)
@@ -3203,6 +3262,23 @@ class Lane(unittest.TestCase):
         self.env["KESTRIKE_EPISODE"] = "orphan-3"
         code, out, _ = self.lane("sweep")
         self.assertEqual(code, 0, out)
+
+    def test_the_sweep_starts_no_later_profile_after_a_role_supervisor_dies(self):
+        self.later_profile_unrun_after_a_supervisor_dies()
+
+    def test_the_case_that_kills_its_supervisor_signals_no_process_that_is_not_its_parent(self):
+        """With a sleeping child of this test recorded in place of each role supervisor, the case, whose parent is
+        a supervisor, signals neither and leaves its refusal, and the sweep's case that expects the kill fails."""
+        bystander = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        failure = ""
+        try:
+            self.later_profile_unrun_after_a_supervisor_dies(parent=bystander.pid)
+        except AssertionError as failed:
+            failure = str(failed)
+        self.assertIsNone(bystander.poll(), "the case signalled a process that is not its parent")
+        self.assertIn(NO_SIGNAL, failure, "the case did not fail by the stand-in's refusal")
+        self.assertEqual(set(self.refusal()["recorded"]), {bystander.pid})
 
     def test_a_sweep_exits_held_while_another_process_holds_the_host_reservation(self):
         """A FIS campaign, or another sweep, holds the custody directory's reservation for its life; a sweep that
@@ -3333,11 +3409,13 @@ class Lane(unittest.TestCase):
 
     def test_a_dead_supervisor_stops_the_profile_s_other_roles_at_once(self):
         """The sweep watches every started role; a supervisor lost to a signal leaves its case without a deadline."""
+        self.record_supervisors()
         self.plan({OWNER: {"outcome": "serve", "seconds": 30}, CLIENT: {"outcome": "orphan"}})
         self.env.update(KESTRIKE_HARDWARE_ROLES="host-pair/owner host-pair/client", KESTRIKE_EPISODE="lost-1",
                         KESTRIKE_HARDWARE_OBSERVER=str(self.state / "observer"))
         begun = time.monotonic()
         code, out, _ = self.lane("sweep")
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(code, 4, out)
         self.assertLess(time.monotonic() - begun, 15, "the owner was stopped as soon as the client's supervisor died")
         self.assertIn("host-pair/client: custody unknown", out)
@@ -3542,10 +3620,12 @@ class Lane(unittest.TestCase):
 
     @staticmethod
     def mappings_file(path):
-        """A mappings file a case could read, binding the PCI function the envelope fixture declares: the lane
-        records its path, digest, format and bound functions in the receipt."""
+        """A partial format 4 mappings file for the lane's field projection, binding the PCI function the envelope
+        fixture declares: the lane records its path, digest, format and bound functions in the receipt. The Rust
+        mappings reader would refuse it for its missing keys."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"format=3\nnvme.bdf={pci_function()}\n")
+        path.write_text(f"format=4\nnvme.bdf={pci_function()}\nnvme.kind=ebs\nnvme.serial=vol0abc\n"
+                        "nvme.pci=1d0f:8061\n")
 
     def two_owner_roles(self, **overrides):
         """`KESTRIKE_HARDWARE_ROLES` for the two-owner profile: distinct state directories, pinned clients."""

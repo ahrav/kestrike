@@ -1,15 +1,20 @@
 Run each stored plant through a sweep and write the share that sweeps catch.
 
 A plant is a directory `verification/plants/<id>/` that holds `plant.patch`,
-a diff against the head that restores a fixed defect, and `plant.json`:
+a diff against the head that restores a fixed defect or removes or narrows
+one condition the head holds, and `plant.json`:
 `id` (the directory's name), `row` (the defect's row in the table of fixed
-defects the store draws on), `fix` (`pull_request` and `commit`), `files`
-(the planted paths), `restores` (one sentence),
-`proof` (the fix's regression test, which passes at the head and fails on the
-plant), `expected` (the profiles the run sweeps for the plant, which the
-guide's rule selects) and `miss_cause` (null, or `cause`, one of
-`environment`, `workload`, `ordering` and `property`, with `evidence`, one
-sentence). `docs/agents/simulation.md` ("Score the planted defects") gives the
+defects the store draws on, or the next free row for a removed or narrowed
+condition), `fix` (`pull_request` and `commit`: the fix, or for a removed or
+narrowed condition the pull request that added the plant and the commit its
+branch was cut from),
+`files` (the planted paths), `restores` (one sentence, which says so where
+the patch restores no fixed defect),
+`proof` (the regression test of the fix or of the condition, which passes at
+the head and fails on the plant), `expected` (the profiles the run sweeps for
+the plant, which the guide's rule selects) and `miss_cause` (null, or `cause`,
+one of `environment`, `workload`, `ordering` and `property`, with `evidence`,
+one sentence). `docs/agents/simulation.md` ("Score the planted defects") gives the
 rule for `expected` and the meaning of each cause. Plants stay patch files:
 the runner applies them only in its scratch worktrees.
 
@@ -42,8 +47,11 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
 2. reruns the plant's `proof` with `scripts/reproduce-test.py --package
    kestrike --target lib --test PROOF --attempts 1` of the head, once on
    the head and once on the plant, in one more worktree of the head under
-   `<work>/proof/` with the run's `Cargo.lock` and a Cargo target directory
-   of its own, which Cargo resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`).
+   `<work>/proof/` with the run's `Cargo.lock`, which Cargo resolves from
+   (`CARGO_RESOLVER_LOCKFILE_PATH`) and which the run writes there or, where
+   the head tracks a regular `Cargo.lock` of exactly those bytes that the
+   run can read, leaves as it stands, and with a Cargo target directory of
+   its own.
    Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
    copies under `<work>/proof/scripts/`, outside the tree a patch changes,
    and the run asks the helper, which `python3` loads from the bytes the run
@@ -71,15 +79,23 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    gives every proof not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
-   and every later one with no verdict. When the proof's worktree or target
+   and every later one with no verdict; a `Cargo.lock` that already stands in
+   the worktree and is no regular file of the run's bytes that the run can
+   read, such as a link (one to a file of those bytes included), a directory
+   or a file of other bytes, fails its setup with the reason
+   `the proof's worktree holds a Cargo.lock that is no regular file equal to the checkout's Cargo.lock`.
+   When the proof's worktree or target
    directory remains after the phase, every plant that waits for its archive
    has no verdict;
 3. applies the staged `plant.patch`, as the file stands at the apply, to the
    index, commits it on the detached head with the
    head's date, a fixed identity and the message `plant <id>`, so the planted
    commit depends on the head, the applied patch and the plant's id alone, writes the checkout's `Cargo.lock`, read once at the
-   start, into the tree, so every archive of the run resolves the same
-   dependencies, and builds the archive with `campaign sim archive`, under
+   start, into the tree, or takes the one the tree tracks where it is a
+   regular file of exactly those bytes that the run can read and gives no
+   verdict for any other entry there, so every archive of the run resolves
+   the same dependencies,
+   and builds the archive with `campaign sim archive`, under
    `CARGO_PROFILE_DEV_OPT_LEVEL=3` and `CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true`,
    with a Cargo target and build directory of its own that it removes after
    the build;
@@ -114,7 +130,20 @@ A plant's result, in this order:
   that `confirm` turned into a finding of that class, whose seed passes
   (`sim run` exits 0 with the class `counts`) on the unpatched head's
   archive, and whose profile, run and seed have no `replay differs` line in
-  the root's `suspects.jsonl`. A catch outranks every cause of no verdict
+  the root's `suspects.jsonl`. A `panic` in a test source is no catch. The
+  run reads a test source from the names alone of the path in the panic's
+  key, `panic: ` and `file:line:column`: the text behind `panic: ` up to its
+  first `:`, split at `/`, is a test source where a directory is `tests` or
+  ends `_tests`, or where the file is `tests.rs` or ends `_tests.rs`, and the
+  whole path counts, a directory above the checkout included. So a panic
+  inside an inline test module of a production file stands at a production
+  path and catches, as does one in a file compiled for tests alone when no
+  directory or file in the path its key records is a test name, such as
+  `panic: crates/kestrike/src/storage/owner_fixture.rs:482:10`,
+  and a check of a history, an oracle or the harness that
+  fires as a panic in a test-named source catches nothing, and with no other
+  catch its plant reads `no verdict`. A `violation` catches whatever its key holds. A catch
+  outranks every cause of no verdict
   below, the root's other suspects included, and its record lists each
   confirmed suspect whose seed does not pass on the head. A suspect whose
   replay differs gives no catch, since its seed does not determine its run;
@@ -126,13 +155,17 @@ A plant's result, in this order:
   differing replay of any of its runs: no suspect of that profile gives a
   catch;
 - `no verdict`: a cause of step 2 or a failed apply check; the sweep's
-  replay of a confirmed suspect's run differs; the planted tree or the unpatched head does not build
+  replay of a confirmed suspect's run differs, or a differing replay of it
+  may be unlisted; the planted tree or the unpatched head does not build
   (`sim archive` exits 3) or `sim archive` exits another nonzero code; a
   `campaign` command exits with another code than 0 (or 1 for a sweep), or
   `confirm` leaves jobs queued; the suspect's seed ran on the unpatched head
   and did not pass (`sim run` exits 1 or 4 with a worker result), or its seed
   check did not run: its manifest differs from the confirmed job's, or `sim
-  run` exits another code or prints no result; the root holds `alarm`,
+  run` exits another code or prints no result; a confirmed panic in a test
+  source, where the sweep's replay of the suspect's run does not differ, no
+  differing replay of it may be unlisted and its seed passes on the unpatched head
+  (the reason names the first such suspect); the root holds `alarm`,
   `no_pass`, `unreached` or `no_window` (the record names
   the key); `confirm` makes no finding of a suspect; the root holds any other
   suspect, in any profile, or `suspects.jsonl` lists one; a profile stays

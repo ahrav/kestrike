@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use kestrike_tools::args::Parsed;
 use kestrike_tools::fis_controller::{
     Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator, episode,
+    read,
 };
 use kestrike_tools::host_stop::{Delivered, Disk, Files, Interrupted, Links, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
@@ -18,7 +20,7 @@ use kestrike_tools::json::{Object, Text, Value};
 use super::case::Case;
 use super::clock::Clock;
 use super::ending::Closing;
-use super::episode::{EPISODE, Scene};
+use super::episode::Scene;
 use super::fis::{Fis, Service, Stage};
 use super::service::{Run, Seen};
 use super::{delivered, hardware_manifest, tree, value};
@@ -35,6 +37,7 @@ pub(crate) enum Act {
     Panic,
     Look(PathBuf),
     Plant(PathBuf, PathBuf),
+    Remove(PathBuf),
     Advance(f64),
 }
 
@@ -105,6 +108,7 @@ impl Tapped<'_> {
                     }
                     std::os::unix::fs::symlink(target, link).expect("the link is planted");
                 }
+                Act::Remove(path) => fs::remove_file(path).expect("the entry is removed"),
                 Act::Advance(seconds) => {
                     self.stage
                         .clocks()
@@ -133,6 +137,14 @@ impl Seam for Tapped<'_> {
         answer
     }
 
+    fn starts(&mut self, record: &mut Record<'_>, _: &[OsString]) -> Result<bool, Interrupted> {
+        *self.counts.entry("call-start".to_owned()).or_insert(0) += 1;
+        self.act("call-start", When::Before);
+        record.read()?;
+        self.act("call-start", When::After);
+        Ok(true)
+    }
+
     fn clocks(&mut self) -> &mut Clock {
         self.stage.clocks()
     }
@@ -143,6 +155,14 @@ impl Seam for Tapped<'_> {
         let case = self.stage.start(launch);
         self.act("lane-start", When::After);
         case
+    }
+
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        *self.counts.entry("lane-close".to_owned()).or_insert(0) += 1;
+        self.act("lane-close", When::Before);
+        let closed = self.stage.close_log(log);
+        self.act("lane-close", When::After);
+        closed
     }
 
     fn judge(
@@ -169,7 +189,10 @@ pub(crate) struct Writes {
     pub(crate) marker_refused: bool,
     pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
+    pub(crate) unlstat_at: Option<usize>,
+    pub(crate) lstats: Cell<usize>,
     pub(crate) refused_paths: Vec<PathBuf>,
+    pub(crate) refusals: Rc<Cell<usize>>,
     pub(crate) log: RefCell<Vec<String>>,
     pub(crate) written: RefCell<usize>,
     pub(crate) last: RefCell<Option<PathBuf>>,
@@ -271,6 +294,7 @@ impl Files for Writes {
             .iter()
             .any(|refused| partial(refused) == path)
         {
+            self.refusals.set(self.refusals.get() + 1);
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
         file.sync_all()
@@ -296,12 +320,29 @@ impl Files for Writes {
         if self.unlstat.as_deref() == Some(path) {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
+        if path == self.marker {
+            self.lstats.set(self.lstats.get() + 1);
+            if self.unlstat_at == Some(self.lstats.get()) {
+                return Err(io::Error::from_raw_os_error(libc::EACCES));
+            }
+        }
         fs::symlink_metadata(path)
     }
 
     fn open_directory(&self, path: &Path, links: Links) -> io::Result<File> {
         Disk.open_directory(path, links)
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct Campaigned {
+    pub(crate) code: u8,
+    pub(crate) err: String,
+    pub(crate) calls: Vec<String>,
+    pub(crate) receipt: Option<Vec<u8>>,
+    pub(crate) marker: Option<Vec<u8>>,
+    pub(crate) waits: Vec<Option<Duration>>,
+    pub(crate) signals: Vec<&'static str>,
 }
 
 #[derive(Debug)]
@@ -475,7 +516,7 @@ impl Scene {
     pub(crate) fn receipt_path(&self) -> PathBuf {
         let name = self.name.to_str().expect("UTF-8");
         self.path("artifacts")
-            .join(format!("fis-{name}-{EPISODE}.json"))
+            .join(format!("fis-{name}-{}.json", self.episode))
     }
 
     pub(crate) fn writes(&self, delivered: Option<&'static Delivered>) -> Writes {
@@ -525,6 +566,143 @@ impl Scene {
             .unwrap_or_else(|| Closing::of(&run.lane));
         self.close(closing);
         self.closed_served(run, taps, files, served)
+    }
+
+    pub(crate) fn campaigned(
+        &mut self,
+        run: Run,
+        taps: Vec<Tap>,
+        episode: &str,
+        words: &[&str],
+        out: &mut dyn std::io::Write,
+    ) -> Campaigned {
+        self.episode = episode.to_owned();
+        self.reserves = true;
+        let mut closing = run
+            .closing
+            .clone()
+            .unwrap_or_else(|| Closing::of(&run.lane));
+        closing.episode = Box::leak(episode.to_owned().into_boxed_str());
+        self.close(closing);
+        let _ = self.plane.clock.clone().patient();
+        let delivered = match run.signal {
+            Some((_, _, delivered)) => delivered,
+            None => self.signals.unwrap_or_else(delivered),
+        };
+        let mut fis: Fis = self.fis(run.plan, run.lane);
+        fis.signal = run.signal;
+        let (_, service) = run.aws.service(self.plane.clock.clone(), self.receipt());
+        fis.service = Some(service);
+        for _ in 0..2 {
+            self.plane.judges.answer(Judged::Reasons(Vec::new()));
+        }
+        fis.lane.before(&mut self.plane.clock.clone());
+        let highest = self
+            .events()
+            .iter()
+            .filter_map(|event| match super::member(event, &["ordinal"]) {
+                Value::Integer(ordinal) => ordinal.to_string().parse::<u64>().ok(),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let now = self.plane.clock.now() as f64 / 1e9;
+        self.ready_at(now + 0.01, highest + 1);
+        let profiles = self.path("fis-profiles.json");
+        let encoded = self
+            .profiles_bytes
+            .clone()
+            .unwrap_or_else(|| kestrike_tools::json::line(&self.profiles).into_bytes());
+        fs::write(&profiles, encoded).expect("the profiles");
+        let operator = self.path("operator.json");
+        fs::write(&operator, kestrike_tools::json::line(&self.contract)).expect("the contract");
+        let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
+        let shown = |path: &Path| path.display().to_string();
+        let aws_seconds = self.aws_seconds.to_string();
+        let poll = self.poll.to_string();
+        let (observer, artifacts, custody) = (
+            shown(&self.path("observer")),
+            shown(&self.path("artifacts")),
+            shown(&self.custody()),
+        );
+        let mut args: Vec<std::ffi::OsString> = [
+            words[0],
+            "--operator",
+            &shown(&operator),
+            "--manifest",
+            &shown(&profiles),
+            "--artifacts",
+            &artifacts,
+            "--observer",
+            &observer,
+            "--custody",
+            &custody,
+            "--hardware-manifest",
+            &shown(&hardware),
+            "--episode",
+            "e1",
+            "--lane",
+            &self.lane,
+            "--aws-seconds",
+            &aws_seconds,
+            "--poll",
+            &poll,
+        ]
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+        if self.unnamed {
+            let at = args
+                .iter()
+                .position(|word| word == "--episode")
+                .expect("the words name the episode");
+            args.drain(at..at + 2);
+        }
+        args.extend(words[1..].iter().map(std::ffi::OsString::from));
+        let mut environ = self.environ.clone();
+        environ.push((
+            std::ffi::OsString::from("KESTRIKE_HARDWARE_PLATFORM"),
+            std::ffi::OsString::from("x86_64-nitro-ebs"),
+        ));
+        let command = match read(&tree(), &environ, &args) {
+            Parsed::Run(command) => command,
+            other => panic!("the command's words are read, not {other:?}"),
+        };
+        let mut err = Vec::new();
+        let fired = vec![false; taps.len()];
+        let mut tapped = Tapped {
+            stage: Stage {
+                plane: &mut self.plane,
+                fis: &mut fis,
+            },
+            taps,
+            counts: HashMap::new(),
+            delivered,
+            looked: Vec::new(),
+            fired,
+        };
+        let top = tree();
+        let code = kestrike_tools::fis_controller::run(
+            &mut tapped,
+            &Disk,
+            &top,
+            &command,
+            &environ,
+            out,
+            &mut err,
+            delivered,
+        );
+        let receipt = fs::read(self.receipt_path()).ok();
+        let handle = self.handle.as_ref().expect("the scene holds its case");
+        Campaigned {
+            code,
+            err: String::from_utf8(err).expect("the error lines are UTF-8"),
+            calls: fis.calls(),
+            receipt,
+            marker: fs::read(self.marker()).ok(),
+            waits: handle.waits(),
+            signals: handle.signals(),
+        }
     }
 
     pub(crate) fn closed_unheld(&mut self, run: Run, taps: Vec<Tap>, files: &impl Files) -> Closed {
@@ -604,13 +782,13 @@ impl Scene {
         let (observer, artifacts, custody) = (
             self.path("observer").into_os_string(),
             self.path("artifacts").into_os_string(),
-            self.path("custody").into_os_string(),
+            self.custody().into_os_string(),
         );
         let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
         let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {
-            episode: EPISODE.as_ref(),
+            episode: self.episode.as_ref(),
             observer: &observer,
             artifacts: &artifacts,
             custody: &custody,

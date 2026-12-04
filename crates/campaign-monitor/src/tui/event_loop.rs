@@ -2,7 +2,8 @@
 //! before the terminal session starts, so the first SIGTERM, SIGHUP or
 //! SIGINT ends the loop through the session's restore; a second signal
 //! exits at once, which skips the restore. On every return the loop also
-//! kills the process group of the snapshot command in flight.
+//! kills the process group of the snapshot command in flight, and has
+//! joined the thread that freed the last snapshot it replaced.
 //!
 //! One input thread, the snapshot poller and the signal listener feed one
 //! bounded channel. The loop blocks on it, handles at most
@@ -12,9 +13,8 @@
 //! snapshot age next changes.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -23,7 +23,6 @@ use crate::cli::Options;
 use crate::history::History;
 use crate::poll::{self, Fetch};
 use crate::source::InFlight;
-use crate::state::derived::Derived;
 use crate::state::{App, Effect, Level};
 use crate::tui::keymap::{Action, Context, Dispatch, Keymap, key_label};
 use crate::tui::term::Session;
@@ -48,7 +47,8 @@ pub enum Msg {
 /// signal kills `running`'s command and exits at once with `128 + signal`.
 /// When the queue is full, a helper thread completes the blocking send, so
 /// the listener stays responsive to the second signal while the first still
-/// reaches the loop.
+/// reaches the loop. The listener joins that thread once its signals have
+/// closed.
 fn spawn_signal_listener(
     tx: SyncSender<Msg>,
     running: InFlight,
@@ -59,12 +59,10 @@ fn spawn_signal_listener(
     thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
-            let mut seen = false;
-            for sig in signals.forever() {
-                if let Some(code) = on_signal(&tx, &mut seen, sig) {
-                    running.kill();
-                    std::process::exit(code);
-                }
+            let mut first = FirstSignal::default();
+            if let Some(code) = first.listen(signals.forever(), &tx) {
+                running.kill();
+                std::process::exit(code);
             }
         })?;
     Ok(handle)
@@ -80,25 +78,76 @@ impl Drop for SignalListener {
     }
 }
 
-/// Queues the first signal for the loop and returns the exit code for a
-/// second one, or for a first one the loop can no longer receive.
-fn on_signal(tx: &SyncSender<Msg>, seen: &mut bool, sig: i32) -> Option<i32> {
-    if *seen {
-        return Some(128 + sig);
-    }
-    *seen = true;
-    match tx.try_send(Msg::Terminate(sig)) {
-        Ok(()) => None,
-        Err(TrySendError::Full(msg)) => {
-            let tx = tx.clone();
-            let spawned = thread::Builder::new()
-                .name("signal-delivery".into())
-                .spawn(move || {
-                    let _ = tx.send(msg);
-                });
-            spawned.err().map(|_| 128 + sig)
+/// The listener's record of the first signal: whether it has come, and
+/// the thread that delivers it when the queue was full. That thread's
+/// send returns at once when the loop frees a slot just as the thread
+/// starts, so a handle dropped behind the spawn could detach the thread
+/// beside its exit. The handle held here is joined when the listener's
+/// signals close and is never dropped before: an exit leaves it held.
+#[derive(Default)]
+struct FirstSignal {
+    seen: bool,
+    delivery: Option<JoinHandle<()>>,
+}
+
+impl FirstSignal {
+    /// Handles each of `signals` until one asks for an exit, and returns
+    /// that exit's code without waiting for the delivery thread. Returns
+    /// `None` once `signals` has closed and the delivery thread, if one
+    /// started, has ended: a joined thread has exited before the join
+    /// returns. [`run`] closes the signals on its return and drops the
+    /// loop's receiver behind them, which fails a send that is still
+    /// blocked, so the join waits only for the thread's exit.
+    fn listen(
+        &mut self,
+        signals: impl IntoIterator<Item = i32>,
+        tx: &SyncSender<Msg>,
+    ) -> Option<i32> {
+        for sig in signals {
+            if let Some(code) = self.on_signal(tx, sig) {
+                return Some(code);
+            }
         }
-        Err(TrySendError::Disconnected(_)) => Some(128 + sig),
+        self.join();
+        None
+    }
+
+    /// Waits for the delivery thread, if one started, to end. The wait
+    /// lasts until the loop has received the first signal or its receiver
+    /// is gone.
+    fn join(&mut self) {
+        if let Some(delivery) = self.delivery.take() {
+            let _ = delivery.join();
+        }
+    }
+
+    /// Queues the first signal for the loop and returns the exit code for
+    /// a second one, or for a first one the loop can no longer receive.
+    fn on_signal(&mut self, tx: &SyncSender<Msg>, sig: i32) -> Option<i32> {
+        if self.seen {
+            return Some(128 + sig);
+        }
+        self.seen = true;
+        match tx.try_send(Msg::Terminate(sig)) {
+            Ok(()) => None,
+            Err(TrySendError::Full(msg)) => {
+                let tx = tx.clone();
+                let spawned =
+                    thread::Builder::new()
+                        .name("signal-delivery".into())
+                        .spawn(move || {
+                            let _ = tx.send(msg);
+                        });
+                match spawned {
+                    Ok(delivery) => {
+                        self.delivery = Some(delivery);
+                        None
+                    }
+                    Err(_) => Some(128 + sig),
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => Some(128 + sig),
+        }
     }
 }
 
@@ -128,7 +177,9 @@ pub fn run(options: Options, history: History) -> io::Result<Option<i32>> {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
     let running = InFlight::default();
     // Declared before `session`, so it is dropped after the terminal is
-    // restored.
+    // restored, and after `rx`, so the receiver is dropped once the
+    // listener has closed: a thread still delivering the first signal
+    // then ends, and the listener's join of it returns.
     let _signals = SignalListener(spawn_signal_listener(tx.clone(), running.clone())?);
     let mut session = Session::start()?;
     let stop = running.clone();
@@ -208,6 +259,7 @@ fn event_loop(
     let mut drawn = draw(session, app, ui)?;
     let mut dirty = false;
     let mut pending: Option<Instant> = None;
+    let mut freeing = Freeing::default();
     loop {
         let wake = earliest(drawn.tick, pending);
         let first = match wake {
@@ -229,7 +281,7 @@ fn event_loop(
         for msg in batch(first, rx) {
             let key = matches!(msg, Msg::Input(Event::Key(_)));
             assert!(!(ui.panic_probe && key), "{PANIC_PROBE} is set");
-            match handle(session, app, &ui.keymap, msg, refresh)? {
+            match handle(session, app, &ui.keymap, msg, refresh, &mut freeing)? {
                 Handled::Quit(signal) => return Ok(signal),
                 Handled::Changed { changed, input } => {
                     dirty |= changed;
@@ -312,14 +364,48 @@ fn batch(first: Msg, rx: &Receiver<Msg>) -> impl Iterator<Item = Msg> + '_ {
     std::iter::once(first).chain(rx.try_iter().take(CHANNEL_CAPACITY - 1))
 }
 
-/// Frees a replaced snapshot on a thread of its own: at 10^5 jobs its
-/// strings take tens of milliseconds to free, which input should not wait
-/// for. A thread that fails to start drops its closure, and with it the
-/// snapshot, here.
-fn free(replaced: Arc<Derived>) {
-    let _ = thread::Builder::new()
-        .name("free snapshot".into())
-        .spawn(move || drop(replaced));
+/// Frees the snapshots the loop replaces, and holds the thread of the last
+/// free until the loop joins it. That thread's work can be one
+/// reference-count decrement, so a handle dropped behind its spawn could
+/// detach it beside its exit. A joined thread has exited before the join
+/// returns, so the handle held here never does.
+#[derive(Default)]
+struct Freeing(Option<JoinHandle<()>>);
+
+impl Freeing {
+    /// Frees `replaced` on a thread of its own: at 10^5 jobs a snapshot's
+    /// strings take tens of milliseconds to free, which input should not
+    /// wait for, so this returns without waiting for the thread it starts.
+    /// A thread that fails to start drops its closure, and with it
+    /// `replaced`, here.
+    ///
+    /// It first joins the thread of the free before it. The next fetch
+    /// comes an interval later, when that thread has long ended and the
+    /// join returns at once. A free that follows another within the time
+    /// the first takes, as a resume right behind a fetch can, waits for
+    /// the rest of the first.
+    fn free<T: Send + 'static>(&mut self, replaced: T) {
+        self.join();
+        self.0 = thread::Builder::new()
+            .name("free snapshot".into())
+            .spawn(move || drop(replaced))
+            .ok();
+    }
+
+    /// Waits for the thread of the last free to end. A panic of the value
+    /// it dropped ends that thread alone, and the join discards it.
+    fn join(&mut self) {
+        if let Some(last) = self.0.take() {
+            let _ = last.join();
+        }
+    }
+}
+
+/// The loop's end, on every return, joins the thread of its last free.
+impl Drop for Freeing {
+    fn drop(&mut self) {
+        self.join();
+    }
 }
 
 fn handle(
@@ -328,6 +414,7 @@ fn handle(
     keymap: &Keymap,
     msg: Msg,
     refresh: &SyncSender<Instant>,
+    freeing: &mut Freeing,
 ) -> io::Result<Handled> {
     let changed = |input| Handled::Changed {
         changed: true,
@@ -338,7 +425,7 @@ fn handle(
         Msg::Terminate(signal) => Handled::Quit(Some(signal)),
         Msg::Fetched(fetch) => {
             if let Some(replaced) = app.apply(fetch) {
-                free(replaced);
+                freeing.free(replaced);
             }
             changed(false)
         }
@@ -350,7 +437,7 @@ fn handle(
         Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => {
             let effect = press(app, keymap, key);
             if let Some(replaced) = app.take_resumed() {
-                free(replaced);
+                freeing.free(replaced);
             }
             match effect {
                 Effect::Quit => Handled::Quit(None),

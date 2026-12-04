@@ -1,0 +1,170 @@
+//! The records of a measured run: the identity line, the mappings file's step, and the run's end with `RECORD`.
+
+use serde_json::{Value, json};
+
+use super::inputs::{Base, Inputs};
+use super::owner::{Cpus, FORM};
+use super::phases::Ran;
+
+pub(crate) const IDENTITY: &str = "cell-identity";
+pub(crate) const SAMPLES: &str = "cell-samples";
+pub(crate) const RECORD: &str = "cell-record";
+pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
+const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
+                              reboot the host before the next bind";
+const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
+                          on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
+pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
+
+const TEXT_LIMIT: usize = 256;
+
+/// `width` counts the bytes `serde_json` writes for `one` inside a string.
+fn width(one: char) -> usize {
+    match one {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        one if one < ' ' => 6,
+        one => one.len_utf8(),
+    }
+}
+
+/// `clipped` returns the longest prefix of `text` whose JSON string body holds at most `TEXT_LIMIT` bytes.
+fn clipped(text: &str) -> &str {
+    let mut left = TEXT_LIMIT;
+    for (at, one) in text.char_indices() {
+        match left.checked_sub(width(one)) {
+            Some(rest) => left = rest,
+            None => return &text[..at],
+        }
+    }
+    text
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Binding {
+    Bind,
+    Reuse,
+    RemoveThenBind,
+    Refuse,
+}
+
+pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
+    let value = json!({
+        "form": FORM,
+        "run": inputs.run,
+        "cycle": inputs.cycle,
+        "bytes": inputs.bytes,
+        "serial": serial,
+        "namespace": namespace,
+    });
+    format!("{value}\n")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Provenance {
+    pub(crate) executable_sha256: Option<String>,
+    pub(crate) tools_sha256: Option<String>,
+    pub(crate) workload_sha256: String,
+    pub(crate) wc_manifest_sha256: Option<String>,
+    pub(crate) samples_sha256: Option<String>,
+    pub(crate) load_start: Option<String>,
+    pub(crate) load_end: Option<String>,
+    pub(crate) limit_reached: bool,
+    pub(crate) teardown: Option<String>,
+    pub(crate) unstopped: bool,
+    pub(crate) io: Option<Value>,
+    pub(crate) cpus: Cpus,
+}
+
+/// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
+pub(crate) type Released = Result<String, String>;
+
+/// A judge error with `late: true` sets `limit_reached` even when `provenance.limit_reached` is false.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unjudged {
+    pub(crate) why: String,
+    pub(crate) late: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ended {
+    pub(crate) exit: i32,
+    pub(crate) measures: Vec<String>,
+    pub(crate) record: Value,
+}
+
+/// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
+pub(crate) fn ended(
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
+    provenance: Provenance,
+) -> Ended {
+    let cut = match &ran {
+        Err(refused) => Some(refused.clone()),
+        Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.clone()),
+    };
+    let ran = ran.ok();
+    let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
+    let verdict = match (whole, &released) {
+        (Some(_), Ok(_))
+            if !provenance.limit_reached
+                && provenance.teardown.is_none()
+                && !provenance.unstopped =>
+        {
+            Some(judge())
+        }
+        _ => None,
+    };
+    let measures = match &verdict {
+        Some(Ok(lines)) => lines.clone(),
+        _ => Vec::new(),
+    };
+    let exit = i32::from(!matches!(verdict, Some(Ok(_))));
+    let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
+        ran.opens.iter().map(|open| open.json()).collect()
+    });
+    let judged: Option<Unjudged> = verdict.and_then(Result::err);
+    let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
+    let record = json!({
+        "form": FORM,
+        "run": inputs.run,
+        "cycle": inputs.cycle,
+        "kind": kind,
+        "seed": inputs.seed,
+        "class": inputs.class,
+        "commit": inputs.commit,
+        "executable_sha256": provenance.executable_sha256,
+        "tools_sha256": provenance.tools_sha256,
+        "rustc": env!("KESTRIKE_RUSTC_VERSION"),
+        "load_source": LOAD_SOURCE,
+        "load_start": provenance.load_start,
+        "load_end": provenance.load_end,
+        "workload_sha256": provenance.workload_sha256,
+        "wc_manifest_sha256": provenance.wc_manifest_sha256,
+        "samples_sha256": provenance.samples_sha256,
+        "io": provenance.io,
+        "cpus": {
+            "owner": provenance.cpus.owner(),
+            "recovery": provenance.cpus.recovery().len(),
+        },
+        "opens": opens,
+        "cut": cut.as_deref().map(clipped),
+        "teardown": provenance.teardown.as_deref().map(clipped),
+        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
+        "release": released.as_deref().err().map(|refused| clipped(refused)),
+        "kernel_read": released.as_deref().ok().map(clipped),
+        "judge": judged.as_ref().map(|cut| clipped(&cut.why)),
+        "measures": measures.len(),
+        "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
+        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
+        "authority": "fixture",
+        "coverage": "harness",
+        "exit": exit,
+    });
+    Ended {
+        exit,
+        measures,
+        record,
+    }
+}

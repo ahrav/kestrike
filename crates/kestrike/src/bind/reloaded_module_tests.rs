@@ -59,7 +59,7 @@ fn bind_eni_with_settle(reload: bool) -> Seen {
     let metadata = FakeMetadata::new();
     let manifest = Fixture::manifest_of(&binder.host);
     let bound = binder.bind(&BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,

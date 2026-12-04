@@ -16,7 +16,7 @@
 //!
 //! A matched row without a binding names its enclosing item in `scope`; a bound row's enclosing item is
 //! its binding's production scope. Either must resolve to one body that holds the `find`, with the site,
-//! at its own place in the normalized production text, inside an occurrence of that body's text and
+//! at its offset in the normalized production text, within the resolved body's span and
 //! outside every `fn` or `impl` nested in it. A header that normalizes to empty text resolves to no
 //! body. A bound row whose binding's production scope is an empty
 //! list passes the enclosing-item check. Every accepted row, matched or not, holds exactly one
@@ -31,15 +31,16 @@
 //! disposition's name, or null for none or several, in catalog order; `unrun`, the ids of the unrun
 //! rows in code point order; `sites`, the count of sites in the files read; `excluded`, the files
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
-//! code point order; and `credited`. `credited` is true exactly when both `refusals` and `unrun` are
-//! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one. The refusals
-//! follow the check's passes in order: the include defects, the scope rule, the listed and included
-//! files, each read file's spellings and loaders, the rows in catalog order, then each file's sites.
+//! code point order; and `credited`. A seventh member, `stop`, stands between `excluded` and
+//! `credited` only when the crate's sources contain a construct that stops all file exclusions:
+//! one line with the first construct's place and name, and `excluded` is then empty. `credited`
+//! is true exactly when both `refusals` and `unrun` are
+//! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one.
 //!
 //! An unreadable or misshapen catalog, declaration, litmus list or obligation record, a kernel package
 //! whose path, joined to the root with links followed, names no directory, and a kernel package that
 //! cannot be walked or resolved, give exit 2 and a report of one member, `error`. The scope rule
-//! classifies the sources the walk lists and the `#[path]` includes of every kernel text. An
+//! classifies the sources the walk lists and the `#[path]` includes of kernel texts. An
 //! unreadable listed file or model source is a refusal.
 //!
 //! Exit 2 and `error` also end a check that meets a path outside the checkout, before the file is read:
@@ -52,12 +53,16 @@
 //! [`genmc::is_case_name`] does not admit. The catalog and the three declarations are read as the
 //! caller's reader reads them, a link at their paths followed.
 //!
-//! The word class at the edges of `include`, `mod`, `fn` and `impl` uses the `regex` crate's Unicode
-//! tables, which can assign letters and numbers that the Python interpreter's Unicode tables leave
-//! unassigned.
+//! The word class at the edges of `include` and `mod` uses the `regex` crate's Unicode tables, which
+//! can assign letters and numbers that the Python interpreter's Unicode tables leave unassigned. A
+//! scope header's edges, the spaces a normalized text keeps and the edges of a nested `fn` or `impl`
+//! in a normalized body read [`python::WORD`], the word characters Unicode had assigned by version
+//! 13.0, so a keyword that the normalization joins to a letter or a number assigned later is still
+//! read as a keyword.
 //!
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -65,19 +70,21 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::check_guard::{self, Guard};
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, confined_text, diagnostics, include_defects,
-    mod_keywords, module_source, path_attributes, references, scope_files, stem,
+    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, diagnostics, include_defects,
+    mod_keywords, module_file, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
+use crate::genmc::transcription::normalized_text;
 use crate::genmc::{self, INCLUDED, no_nul, normalized};
 use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
 use crate::ownership::status;
-use crate::paths::{Outside, resolve};
+use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
-use crate::python::{repr, str_of};
-use crate::text::{text, words};
+use crate::python::{self, repr, str_of};
+use crate::text::{newlines, text, words};
 
 /// The check reads `CATALOG`, `GENMC`, `RC11` and `OBLIGATIONS` in that order.
 pub const CATALOG: &str = "verification/orderings/expected.json";
@@ -125,6 +132,7 @@ fn steps(strength: Strength, op: Op) -> &'static [&'static str] {
 struct Refusals {
     listed: Vec<Value>,
     outside: Option<String>,
+    sources: BTreeSet<String>,
 }
 
 impl Refusals {
@@ -133,6 +141,13 @@ impl Refusals {
         entry.insert("refusal", Value::String(Text::from(name)));
         entry.insert("message", Value::String(message));
         self.listed.push(Value::Object(entry));
+    }
+
+    /// `sources` holds each file listed so far, so a file two readers refuse is listed once.
+    fn refuse_source(&mut self, file: &str, line: usize, reason: &str) {
+        if self.sources.insert(file.to_owned()) {
+            self.refuse("scope file", text!(file, ":", line, ": ", reason));
+        }
     }
 
     /// Keeps the sentence of `outside`, the refusal of a path outside the checkout, unless one is kept.
@@ -403,12 +418,18 @@ fn loaders(code: &str) -> Vec<(usize, usize)> {
 /// What makes an accepted row's checks stop short: the reason a value they read has another shape.
 struct Malformed(&'static str);
 
+/// The model source the check found for each loom test of a `kill` or an `unrun` entry, under the
+/// test's full name: the file's name as [`module_file`] gives it, and the text the check read for it.
+/// The check uses the first source it finds for a test to validate every entry that names the test.
+pub type Models = BTreeMap<Text, (String, String)>;
+
 /// Where a row's checks read a loom test's model source: the checkout root each module file stands
-/// under, and the caller's reader.
+/// under, the caller's reader, and the model sources found so far.
 #[derive(Clone, Copy)]
 struct Reading<'r> {
     root: &'r Path,
     read: Reader<'r>,
+    models: &'r RefCell<Models>,
 }
 
 /// The production entry of the binding `id` among `references`, `None` when the declaration binds no
@@ -658,7 +679,9 @@ fn check_disposition(
 /// Refuses each of `tests`, the positive tests of a `kill` or `unrun` entry of `row` in `lane`, whose
 /// model source or kernel file cannot be found, and an entry `failure` that those sources do not hold:
 /// for `loom` as a message literal of each, or held by more than one of a source's literals, for `genmc`
-/// as one `check!` message of each.
+/// as one `check!` message of each. `check_failure` stores the first model source it finds for a loom
+/// test in `reading.models` under the test's full name and uses that source to validate each later
+/// entry that names the test.
 fn check_failure(
     row: &Row<'_>,
     entry: &Object,
@@ -669,22 +692,41 @@ fn check_failure(
     reading: Reading<'_>,
 ) {
     let name = row.id;
-    let mut sources: Vec<String> = Vec::new();
+    let mut sources: Vec<(String, String)> = Vec::new();
     let mut kernels: Vec<&str> = Vec::new();
+    let mut unread = false;
     for test in tests {
         if lane == "loom" {
-            let source = lookup_name(test).and_then(|test| {
-                module_source(&test, reading.root, reading.read).unwrap_or_else(|outside| {
+            let held = reading.models.borrow().get(*test).cloned();
+            let found = match held {
+                Some(held) => Some(Ok(Some(held))),
+                None => {
+                    lookup_name(test).map(|test| module_file(&test, reading.root, reading.read))
+                }
+            };
+            let source = match found {
+                Some(Ok(source)) => source,
+                Some(Err(Unread::Outside(outside))) => {
                     refusals.leave(&outside);
                     None
-                })
-            });
+                }
+                Some(Err(Unread::NoRust { file, line, reason })) => {
+                    refusals.refuse_source(&file, line, &reason);
+                    unread = true;
+                    continue;
+                }
+                None => None,
+            };
+            if let Some(found) = &source {
+                let mut models = reading.models.borrow_mut();
+                models.insert((*test).clone(), found.clone());
+            }
             match source {
                 None => refusals.refuse(
                     "reference",
                     text!(name, ": no model source of ", *test, " can be read"),
                 ),
-                Some(text) if !sources.contains(&text) => sources.push(text),
+                Some(source) if !sources.contains(&source) => sources.push(source),
                 Some(_) => {}
             }
         } else {
@@ -703,7 +745,19 @@ fn check_failure(
     };
     let wanted = failure.to_str();
     if lane == "loom" {
-        let messages: Vec<Vec<String>> = sources.iter().map(|text| diagnostics(text)).collect();
+        let mut messages: Vec<Vec<String>> = Vec::new();
+        for (path, text) in &sources {
+            match diagnostics(text) {
+                Ok(held) => messages.push(held),
+                Err(refusal) => {
+                    refusals.refuse_source(path, refusal.line(), &refusal.reason().to_string());
+                    unread = true;
+                }
+            }
+        }
+        if unread {
+            return;
+        }
         if !messages
             .iter()
             .all(|held| wanted.is_some_and(|wanted| is_loom_failure(wanted, held)))
@@ -771,9 +825,10 @@ fn check_references(
         let (call, scope) = (field("call"), field("scope"));
         let bound = matches!(field("file"), Some(Value::String(file)) if file == row.path);
         let headers = all_strings(scope);
-        let forms = match call {
-            Some(Value::String(call)) => Some((call, normal_forms(call)))
-                .filter(|(_, forms)| forms.iter().all(|form| !form.is_empty())),
+        let called = match call {
+            Some(Value::String(call)) => {
+                Some((call, normalized_text(call))).filter(|(_, normal)| !normal.is_empty())
+            }
             _ => None,
         };
         if !bound {
@@ -787,11 +842,12 @@ fn check_references(
                     row.path
                 ),
             );
-        } else if let Some((call, forms)) = forms.filter(|_| headers) {
-            let held = normal_forms(row.find)
-                .iter()
-                .zip(forms)
-                .all(|(find, call)| find.contains(&call));
+        } else if let Some((call, normal)) = called.filter(|_| headers) {
+            let find = normalized_text(row.find);
+            let held = match (find.to_str(), normal.to_str()) {
+                (Some(find), Some(call)) => find.contains(call),
+                _ => find.contains(&normal),
+            };
             if !held {
                 refusals.refuse(
                     "reference",
@@ -874,8 +930,10 @@ fn check_references(
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 
-/// Whether `position` of `body` lies strictly inside a brace block of an `fn` or `impl` nested in it:
-/// the item's body, or a const argument of its header. A match of [`ITEM`] directly behind `r#` is a
+/// Whether `position` of `body`, a normalized text, lies strictly inside a brace block of an `fn` or
+/// `impl` nested in it: the item's body, or a const argument of its header. A match of [`ITEM`] counts
+/// where no member of [`python::WORD`] stands directly before it or after it, the class the
+/// normalization of `body` read. A match directly behind `r#` is a
 /// raw identifier, and an `fn` with `(` next past white space is a function pointer type; `nested`
 /// reads a header from every other match. `nested` sums the header's angle depth over the stretches
 /// between the item's word and each brace block outside round and square brackets, with
@@ -886,8 +944,12 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 /// after `impl Tr` or `impl Tr<{ N }>`, the `]` after `[impl Tr<{ N }>]`, and the `}` of a macro call
 /// whose tokens hold `impl Tr<{ 1 }>`.
 fn nested(body: &str, position: usize) -> bool {
-    bounded_iter(&ITEM, body).any(|item| {
-        let word = item.get_match();
+    let edged = |word: &regex::Match<'_>| {
+        let beside = |c: Option<char>| c.is_some_and(python::is_word);
+        !beside(body[..word.start()].chars().next_back())
+            && !beside(body[word.end()..].chars().next())
+    };
+    ITEM.find_iter(body).filter(edged).any(|word| {
         let pointer = word.as_str() == "fn"
             && body[word.end()..]
                 .trim_start_matches(is_rust_space)
@@ -954,10 +1016,10 @@ fn place_of(normal: &str, production: &str, start: usize) -> usize {
 }
 
 /// Refuses `row` unless `scope`, its enclosing item's headers, resolves in `normal`, its file's
-/// [`normalized`] production text, to one body that holds its `find`, with its site, at `place` of
-/// `normal`, inside an occurrence of that body's text and outside every `fn` or `impl` nested in the
-/// body there. A header that normalizes to empty text resolves to no body. Two occurrences of one brace
-/// block cannot overlap, so at most one holds `place`.
+/// [`normalized`] production text, to one body whose text holds its `find`, with its site, at `place`
+/// of `normal`, within the resolved body's span and outside every `fn` or `impl` nested in it. A header
+/// that normalizes to empty text resolves to no body. A site in another item whose body has the same
+/// text stands outside the resolved body's span.
 fn check_enclosing(
     row: &Row<'_>,
     refusals: &mut Refusals,
@@ -986,16 +1048,20 @@ fn check_enclosing(
     else {
         return Err(Malformed("a header of its binding's scope is no string"));
     };
-    let mut bodies = vec![normal.to_owned()];
+    let mut spans = vec![(0, normal.len())];
     for header in &headers {
-        if bodies.is_empty() {
+        if spans.is_empty() {
             break;
         }
         let [header, other] = normal_forms(header);
-        bodies = if header == other && !header.is_empty() {
-            bodies
+        spans = if header == other && !header.is_empty() {
+            spans
                 .iter()
-                .flat_map(|text| genmc::bodies(text, &header))
+                .flat_map(|&(start, end)| {
+                    genmc::body_spans(&normal[start..end], &header)
+                        .into_iter()
+                        .map(move |(open, close)| (start + open, start + close))
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1016,19 +1082,16 @@ fn check_enclosing(
             ),
         );
     };
-    let [body] = &bodies[..] else {
-        lacks(refusals, bodies.len());
+    let [(start, end)] = spans[..] else {
+        lacks(refusals, spans.len());
         return Ok(());
     };
-    let occurrence = normal
-        .match_indices(body.as_str())
-        .map(|(at, _)| at)
-        .find(|&at| at < place && place < at + body.len());
-    let Some(at) = occurrence.filter(|_| body.contains(&find)) else {
+    let body = &normal[start..end];
+    if !(start < place && place < end && body.contains(&find)) {
         lacks(refusals, 1);
         return Ok(());
-    };
-    if nested(body, place - at) {
+    }
+    if nested(body, place - start) {
         refusals.refuse(
             "enclosing item",
             text!(name, ": its site lies in an item nested in ", joined),
@@ -1105,24 +1168,33 @@ pub(crate) fn normal_forms(text: &Text) -> [String; 2] {
 /// The two private use planes whose code points stand for lone surrogates in [`normal_forms`].
 pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 
+/// The text [`lookup_name`] writes for a module of a test's path that holds a lone surrogate. `?`
+/// falls outside Rust's identifier grammar, so it forces a module-name mismatch, and as ASCII text it
+/// takes the lookup's exact comparison of names.
+const UNNAMED: &str = "?";
+
 /// The name that finds loom test `test`'s model source: its modules, each `::` they end in, and an empty
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
 pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let codes: Vec<u32> = test.code_points().collect();
-    let (mut at, mut last) = (0, None);
+    let colon = u32::from(b':');
+    let mut name = String::new();
+    let (mut start, mut at) = (0, 0);
     while at + 1 < codes.len() {
-        if codes[at] == u32::from(b':') && codes[at + 1] == u32::from(b':') {
-            last = Some(at);
+        if codes[at] == colon && codes[at + 1] == colon {
+            let spelled: Option<String> = codes[start..at]
+                .iter()
+                .map(|&code| char::from_u32(code))
+                .collect();
+            name.push_str(spelled.as_deref().unwrap_or(UNNAMED));
+            name.push_str("::");
             at += 2;
+            start = at;
         } else {
             at += 1;
         }
     }
-    let Some(last) = last else {
-        return Some(String::new());
-    };
-    let modules = Text::from_code_points(codes[..last].iter().copied())?;
-    modules.to_str().map(|modules| format!("{modules}::"))
+    Some(name)
 }
 
 /// What leads the `error` of a catalog or a declaration that cannot be read or is misshapen.
@@ -1154,7 +1226,9 @@ struct Inputs {
 fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String)> {
     let unreadable = |reason: String| (UNREADABLE, reason);
     let load = |path: &str| {
-        let source = read(path).map_err(|error| format!("{path}: {error}"))?;
+        let source = read(path)
+            .map(newlines)
+            .map_err(|error| format!("{path}: {error}"))?;
         parse_unique(&source).map_err(|error| match error {
             UniqueError::Repeated(_, keys) => {
                 format!("an object repeats a key among [{}]", listed(&keys))
@@ -1219,20 +1293,18 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String
     })
 }
 
-/// The sources `package_walk` lists for `package` under the checkout `root`, then, each once and in path order, the resolved path
-/// of each `#[path]` include that [`INCLUDED`] finds in a text of `kernels`, the package's kernel texts,
-/// that the walk does not list.
-///
-/// # Errors
-///
-/// `kernel_walk` returns the error of `package_walk`, of [`no_nul`] and of [`resolve`] for an include.
 fn kernel_walk(
     package: &Path,
     root: &Path,
     kernels: &BTreeMap<String, String>,
+    refused: bool,
     package_walk: PackageWalk<'_>,
 ) -> io::Result<Vec<PathBuf>> {
-    let mut listed = package_walk(package, root)?;
+    let mut listed = if refused {
+        package_files(package, root)?
+    } else {
+        package_walk(package, root)?
+    };
     let mut included = BTreeSet::new();
     for (path, text) in kernels {
         let source = package.join(path);
@@ -1249,13 +1321,50 @@ fn kernel_walk(
     Ok(listed)
 }
 
+/// `package_files` lists the regular files under `package`, links to one included, in component
+/// order. It sets aside build state under a `target` component. The package and each listed entry
+/// stand under the checkout `root`, as [`within`] decides it.
+///
+/// # Errors
+///
+/// `package_files` returns an error of [`genmc::walk`] or [`genmc::is_file`], and the error of
+/// [`Outside::into_error`] for the package or the first entry that [`within`] refuses.
+pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
+    within(root, package).map_err(Outside::into_error)?;
+    let mut listed = genmc::walk(package)?;
+    listed.sort();
+    let mut files = Vec::new();
+    for path in listed {
+        if genmc::under_target(&path, package) {
+            genmc::is_file(&path)?;
+            continue;
+        }
+        within(root, &path).map_err(Outside::into_error)?;
+        if genmc::is_file(&path)? {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
-/// files, the crate's module files and path holders, and each loom test's model source come from
-/// `read`, the kernel package is walked under the checkout `root`, and the crate sources that can
-/// declare an included file are found under `tree`. The scope rule classifies the sources
-/// `package_walk` lists and each `#[path]` include of a kernel text; the kernel texts and the include
+/// files, the crate's sources and module files, and each loom test's model source come from `read`,
+/// the kernel package is walked under the checkout `root`, and the crate sources, of which those that
+/// hold a path attribute can declare an included file, are listed under `tree` and read by their
+/// paths relative to it, each held to `root` first. When a crate source's path contains invalid
+/// UTF-8, the check reads the file directly under `tree`, because `read` requires a text path. The
+/// kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
+///
+/// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
+/// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a
+/// scoped file, a root file, a module file, a path holder or a model source whose tokens it reads and
+/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading of its
+/// tokens. The search for path holders reads each crate source's text with the line ends `read`
+/// returns. A kernel
+/// source that the token reader accepts and that holds a lone `\r` draws the same refusal; the token
+/// comparison reads a kernel source's `\r\n` as it stands and the include scan reads it as `\n`.
 ///
 /// The check acts with the authority of its caller and trusts the directories it is given; it reads
 /// each input whole. A crate source, a module file, a listed file and a file of the kernel package are
@@ -1268,6 +1377,35 @@ pub fn check(
     tree: &Path,
     pins: &[Pin],
     package_walk: PackageWalk<'_>,
+) -> (Value, u8) {
+    let (report, code, _) = check_models(read, root, tree, pins, package_walk);
+    (report, code)
+}
+
+/// The report and the exit code of [`check`], and the model sources it found for the loom tests of the
+/// `kill` and `unrun` entries. A check that exits 0 validated every such test of the catalog against
+/// the one source kept for the test. Callers can reuse the returned sources to judge those tests. A
+/// check that refuses returns the sources it found up to its refusal.
+pub fn check_models(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+) -> (Value, u8, Models) {
+    let models = RefCell::new(Models::new());
+    let (report, code) = judged(read, root, tree, pins, package_walk, &models);
+    (report, code, models.into_inner())
+}
+
+/// [`check`], with each model source it holds a loom test to kept in `models`.
+fn judged(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+    models: &RefCell<Models>,
 ) -> (Value, u8) {
     let Inputs {
         files,
@@ -1295,14 +1433,47 @@ pub fn check(
         }
     }
     let mut refusals = Refusals::default();
+    let guard = package.as_ref().map_or_else(Guard::default, |(_, path)| {
+        check_guard::guard(
+            path,
+            &references.sources,
+            references.kernels(),
+            &references.unproven,
+        )
+    });
+    for sentence in &guard.checks {
+        refusals.refuse("scope file", Text::from(sentence.as_str()));
+    }
+    let blanked: BTreeMap<String, String>;
+    let kernels = if guard.refused.is_empty() {
+        references.kernels()
+    } else {
+        blanked = references
+            .kernels()
+            .iter()
+            .map(|(key, text)| {
+                let kept = if guard.refused.contains(key) {
+                    String::new()
+                } else {
+                    text.clone()
+                };
+                (key.clone(), kept)
+            })
+            .collect();
+        &blanked
+    };
+    let refused = !guard.refused.is_empty();
     let scope = match package {
         None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
-        Some((_, package)) => include_defects(&package, references.kernels()).and_then(|defects| {
+        Some((_, package)) => include_defects(&package, kernels).and_then(|defects| {
             for defect in defects {
                 refusals.refuse(defect.name(), Text::from(defect.message()));
             }
+            for sentence in &guard.paths {
+                refusals.refuse("scope file", Text::from(sentence.as_str()));
+            }
             let walk =
-                |at: &Path, root: &Path| kernel_walk(at, root, references.kernels(), package_walk);
+                |at: &Path, root: &Path| kernel_walk(at, root, kernels, refused, package_walk);
             scope_files(&package, root, read, tree, &walk)
         }),
     };
@@ -1316,6 +1487,7 @@ pub fn check(
     for refusal in scope.refusals() {
         refusals.refuse(refusal.name(), Text::from(refusal.message()));
     }
+    refusals.sources.extend(scope.unread().iter().cloned());
     let included: BTreeSet<&str> = scope.included().iter().map(String::as_str).collect();
     for path in &included {
         if !files.iter().any(|file| file == path) {
@@ -1348,6 +1520,10 @@ pub fn check(
         let text = match confined_text(root, path, read) {
             Ok(text) => text,
             Err(error) => {
+                if let Some(refusal) = sites::SourceRefusal::of(&error) {
+                    refusals.refuse_source(path, refusal.line(), &refusal.to_string());
+                    continue;
+                }
                 if let Some(outside) = Outside::of(&error) {
                     refusals.leave(outside);
                 }
@@ -1356,6 +1532,10 @@ pub fn check(
             }
         };
         let reading = sites::read(path, &text, pins);
+        if let Some(refusal) = reading.refusal() {
+            refusals.refuse_source(path, refusal.line(), &refusal.to_string());
+            continue;
+        }
         for defect in reading.defects() {
             refusals.refuse("spelling", Text::from(defect.as_str()));
         }
@@ -1386,7 +1566,7 @@ pub fn check(
         });
     }
 
-    let reading = Reading { root, read };
+    let reading = Reading { root, read, models };
     let mut ids = BTreeSet::new();
     let mut dispositions = Object::new();
     for row in &rows {
@@ -1482,6 +1662,9 @@ pub fn check(
     );
     report.insert("sites", Value::Integer(Integer::from(count)));
     report.insert("excluded", strings(excluded.iter().map(String::as_str)));
+    if let Some(line) = scope.stop() {
+        report.insert("stop", Value::String(Text::from(line)));
+    }
     report.insert("credited", Value::Bool(credited));
     (Value::Object(report), code)
 }

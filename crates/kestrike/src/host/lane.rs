@@ -78,6 +78,8 @@ pub enum Job {
     },
     /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
     /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
+    /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
@@ -167,8 +169,10 @@ pub enum Done {
     /// The set and [`checkpoint::open_suffix`]'s result: the last committed read, or the supplied read when the call
     /// wrote nothing, and whether this call opened the suffix log. `false` follows a record that names no checkpoint,
     /// an unsettled floor, a busy or poisoned capture mutex, closed storage, invalid bounds, or a log already open or
-    /// used. An Open over the returned read and set with no `ends` reuses a committed reservation with no store
-    /// request. An error can follow writes that committed.
+    /// used. Where the returned read holds a suffix of the tenure's session, an Open over that read and set with no
+    /// `ends` reuses it with no store request; where the read holds none, that Open sends the reservation's write.
+    /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
+    /// block-write verdict.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
@@ -181,8 +185,9 @@ pub enum Done {
     Page {
         reply: PageReply,
     },
-    /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes,
-    /// `None` when the step's one try of the capture mutex failed and it sampled none.
+    /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
+    /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
+    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
@@ -233,7 +238,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             sent_at,
         } => {
             let volume = client.read::<VolumeRecord>(Key::Volume(volume));
-            let shard = client.read::<ShardRecord>(Key::Shard(shard));
+            let shard = client.read_sent::<ShardRecord>(Key::Shard(shard), sent_at);
             Done::View {
                 sent_at,
                 volume,
@@ -538,6 +543,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     held: VecDeque<Handed>,
     released: VecDeque<Handed>,
     holding: bool,
+    opens: Vec<Result<bool, WriteRefused>>,
 }
 
 /// One owner process's store lane. [`Lane::end`] returns the client to the caller.
@@ -642,6 +648,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 held: VecDeque::new(),
                 released: VecDeque::new(),
                 holding: false,
+                opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
         }
@@ -674,6 +681,10 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                     .as_mut()
                     .expect("a live lane holds its client");
                 let done = ran(job, client, inline.storage);
+                if let Done::Open { opened, .. } = &done {
+                    let opened = opened.as_ref().map(|(_, opened)| *opened);
+                    inline.opens.push(opened.map_err(|refused| *refused));
+                }
                 let done = (kind, done, Monitors::of(client));
                 if inline.holding {
                     inline.held.push_back(done);
@@ -819,6 +830,10 @@ impl<S, L, P: Platform> Inline<'_, S, L, P> {
 
     pub(crate) fn held(&self) -> usize {
         self.held.len()
+    }
+
+    pub(crate) fn opens(&self) -> &[Result<bool, WriteRefused>] {
+        &self.opens
     }
 
     /// Lands every held completion and lands later ones at once.

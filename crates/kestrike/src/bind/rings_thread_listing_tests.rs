@@ -12,18 +12,30 @@
 //! listing names as many tasks as the directory's link count reports and
 //! still lacks the thread that stays. The case without exits requires the
 //! pass to answer.
+//!
+//! A pass may fail in place of an answer, as it does when the listings of
+//! a `task` directory hold no exact pair, and the cases accept runs that
+//! fail while threads exit beside them. One case makes the runs fail that
+//! way: a process without an exact pair enters the fixture's process table
+//! behind the last timed exits.
+//!
+//! Each case runs in a fresh child process that starts about 2,050 threads.
+//! The cases hold [`ONE_CHILD`], so one such child lives at a time.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::Kernel;
 use crate::bind::fixture::{Fixture, TRACER};
 use crate::exact_child;
 
@@ -31,6 +43,14 @@ use crate::exact_child;
 /// [`READDIR_BUFFER`] calls list: about 2,050 where a thread ID has five to
 /// twelve digits.
 const CHILD_DEADLINE: Duration = Duration::from_secs(180);
+/// Held by each case from its start to its end. libtest runs the cases on
+/// threads of one process, and each case waits there for its child, so
+/// without the lock a child of every case lives at once and their threads
+/// count together against the host's limits. A case that panics poisons
+/// the lock, and the next case takes it all the same. A child runs its one
+/// case alone and finds the lock free. [`CHILD_DEADLINE`] starts once the
+/// child has spawned, which is behind the lock's grant.
+static ONE_CHILD: Mutex<()> = Mutex::new(());
 /// The bytes one `getdents64` call of `fs::read_dir` asks for: glibc's
 /// directory buffer for a directory whose block size is below it.
 const READDIR_BUFFER: usize = 32 * 1024;
@@ -40,6 +60,12 @@ const HELD: &str = "listing-held";
 const FIRST: &str = "listing-first-batch";
 /// The registered file of a ring in the listing's second batch.
 const SECOND: &str = "listing-second-batch";
+/// The ID of the fixture's process whose `task` directory gives no exact
+/// pair of listings. Linux keeps every task's ID below it
+/// (`PID_MAX_LIMIT`), so this ID and the two above it, which that
+/// directory names, are free of tasks: each differs from this process's
+/// ID, and `kcmp` fails on each.
+const UNPAIRED: u32 = 1 << 22;
 
 const SYS_IO_URING_SETUP: libc::c_long = 425;
 const SYS_IO_URING_REGISTER: libc::c_long = 427;
@@ -193,15 +219,35 @@ fn shows(tid: u32, name: &str) -> bool {
     })
 }
 
-/// Runs the ring pass over this process alone, through its real `task`
-/// directory, while a thread that started before the pass and stays to its
-/// end holds a ring with [`HELD`] registered in a table of its own. With
-/// `exits` set, threads the listing has already named exit while it stands
-/// between two `getdents64` calls, in each of the pass's two runs. With
-/// `starts` set as well, as many threads start in the same gap as exited
-/// there, and stay. Returns the pass's answer and whether the staying
-/// thread's table showed the ring before and after the pass.
-fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
+/// Enters in `fixture`'s process table a process whose `task` directory
+/// gives no exact pair of listings: its link count reports two tasks, the
+/// leader and one more, and every listing names a third beside them
+/// through a link. A run of the ring pass that lists the process fails for
+/// want of an exact pair.
+fn unpaired(fixture: &Fixture) {
+    fixture.process(UNPAIRED);
+    let task = fixture.host.proc.join(format!("{UNPAIRED}/task"));
+    symlink(UNPAIRED.to_string(), task.join((UNPAIRED + 1).to_string())).unwrap();
+    fs::create_dir(task.join((UNPAIRED + 2).to_string())).unwrap();
+}
+
+/// Makes the runs of a ring pass (`Host::ring_runs`) over this process
+/// alone, through its real `task` directory, while a thread that started
+/// before the runs and stays to their end holds a ring with [`HELD`]
+/// registered in a table of its own. With `exits` set, threads the listing
+/// has already named exit while it stands between two `getdents64` calls,
+/// in each of the two runs. With `starts` set as well, as many threads
+/// start in the same gap as exited there, and stay. With `fails` set as
+/// well, the process [`unpaired`] makes enters the fixture's process table
+/// in the second run's gap, behind the exits: that run reads this process
+/// to its end, and its next round lists the new process and fails. Returns
+/// the runs' answer and whether the staying thread's table showed the ring
+/// before and after the runs.
+///
+/// A whole pass follows its runs with a closing pass, which lists the
+/// `task` directory once more after the timed exits and would report the
+/// ring whatever the runs read. The cases therefore judge the runs alone.
+fn pass_beside(exits: bool, starts: bool, fails: bool) -> (Option<Vec<String>>, bool) {
     let fixture = Fixture::new(4096);
     let pid = std::process::id();
     fixture.file(
@@ -275,7 +321,7 @@ fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
         step.compare_exchange(from, from + 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     };
-    let reported = fixture.host.registered(|name| {
+    let matches = |name: &str| {
         // Run one: the listing's second call has returned, and its third
         // has not begun. Run two: the first has returned, and the second
         // has not begun.
@@ -284,14 +330,22 @@ fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
         }
         if exits && name == FIRST && advance(1) {
             replace(&exit_second);
+            if fails {
+                unpaired(&fixture);
+            }
         }
         name == HELD
-    });
+    };
+    let kernel = Kernel::read(&fixture.host.proc);
+    let mut names = BTreeSet::new();
+    let reported = (fixture.host)
+        .ring_runs(kernel, &matches, &mut names)
+        .map(|()| names.into_iter().collect());
     let after = shows(holder.tid, HELD);
     assert_eq!(
         step.load(Ordering::Acquire),
         if exits { 2 } else { 0 },
-        "premise: the pass read both rings beside the listing, in order"
+        "premise: the runs read both rings beside the listing, in order"
     );
     end(batch_one);
     end(exit_first.into_inner().unwrap());
@@ -304,55 +358,80 @@ fn pass_beside(exits: bool, starts: bool) -> (Option<Vec<String>>, bool) {
     );
     end(started);
     end(vec![holder]);
+    assert_eq!(
+        fixture.host.proc.join(UNPAIRED.to_string()).exists(),
+        fails,
+        "premise: the process without an exact pair enters the table only where the runs are to fail"
+    );
+    if fails {
+        assert_eq!(
+            reported, None,
+            "premise: the runs fail on the process without an exact pair"
+        );
+    }
     (reported, before && after)
 }
 
-/// The judgment the cases share: the thread held its ring through the pass,
-/// and the pass either failed or reported the ring's registered file. A pass
-/// that no thread starts or exits beside has no reason to fail, so it must
-/// answer.
-fn judge(exits: bool, starts: bool) {
-    let (reported, held) = pass_beside(exits, starts);
+/// The judgment the cases share: the thread held its ring through the runs,
+/// and the runs either failed or reported the ring's registered file. Runs
+/// that no thread starts or exits beside have no reason to fail, so they
+/// must answer. Beside exits a failure is accepted, since the pass may fail
+/// there for want of an exact pair of listings.
+fn judge(exits: bool, starts: bool, fails: bool) {
+    let (reported, held) = pass_beside(exits, starts, fails);
     assert!(
         held,
-        "premise: the thread's own table shows its ring before and after the pass"
+        "premise: the thread's own table shows its ring before and after the runs"
     );
     assert!(
         exits || reported.is_some(),
-        "no thread started or exited beside the ring pass, and it failed"
+        "no thread started or exited beside the runs of the ring pass, and they failed"
     );
     assert!(
         reported
             .as_ref()
             .is_none_or(|names| names.iter().any(|name| name == HELD)),
         "a thread held a ring with {HELD} registered, in a table of its own, from before \
-         the ring pass to after it, and the pass answered {reported:?} without it"
+         the runs of the ring pass to after them, and the runs answered {reported:?} without it"
     );
 }
 
 #[test]
 fn a_ring_in_a_staying_thread_s_table_is_reported_while_listed_threads_exit() {
+    let _one = ONE_CHILD.lock().unwrap_or_else(PoisonError::into_inner);
     exact_child::run(
         "bind::rings::thread_listing_tests::a_ring_in_a_staying_thread_s_table_is_reported_while_listed_threads_exit",
         CHILD_DEADLINE,
-        || judge(true, false),
+        || judge(true, false, false),
     );
 }
 
 #[test]
 fn a_ring_in_a_staying_thread_s_table_is_reported_while_as_many_threads_start_as_exit() {
+    let _one = ONE_CHILD.lock().unwrap_or_else(PoisonError::into_inner);
     exact_child::run(
         "bind::rings::thread_listing_tests::a_ring_in_a_staying_thread_s_table_is_reported_while_as_many_threads_start_as_exit",
         CHILD_DEADLINE,
-        || judge(true, true),
+        || judge(true, true, false),
     );
 }
 
 #[test]
 fn a_ring_in_a_staying_thread_s_table_is_reported_while_no_thread_exits() {
+    let _one = ONE_CHILD.lock().unwrap_or_else(PoisonError::into_inner);
     exact_child::run(
         "bind::rings::thread_listing_tests::a_ring_in_a_staying_thread_s_table_is_reported_while_no_thread_exits",
         CHILD_DEADLINE,
-        || judge(false, false),
+        || judge(false, false, false),
+    );
+}
+
+#[test]
+fn a_pass_that_fails_while_threads_exit_beside_it_is_accepted() {
+    let _one = ONE_CHILD.lock().unwrap_or_else(PoisonError::into_inner);
+    exact_child::run(
+        "bind::rings::thread_listing_tests::a_pass_that_fails_while_threads_exit_beside_it_is_accepted",
+        CHILD_DEADLINE,
+        || judge(true, false, true),
     );
 }

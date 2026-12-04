@@ -458,3 +458,178 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
     );
     assert_eq!(fs::read_dir(&out).expect("the directory lists").count(), 0);
 }
+
+fn changed(path: &Path, change: impl FnOnce(&mut Value)) {
+    let mut value = decoded(path);
+    change(&mut value);
+    write_json(path, &value);
+}
+
+/// Both arms remove the stop marks and set the restoration time to 99, before the run window's
+/// start, so they differ only in whether the seal names `injection/restoration.json`.
+fn restored_before_the_start(to: &Path, sealed: bool) {
+    copied(&held(), to);
+    let mut unnamed = vec!["injection/stop.json", "injection/stopped.json"];
+    for mark in &unnamed {
+        fs::remove_file(to.join(mark)).expect("the mark is removed");
+    }
+    if !sealed {
+        unnamed.push("injection/restoration.json");
+    }
+    changed(&to.join("injection/restoration.json"), |restoration| {
+        put(restoration, "time", parse_unique("99").expect("a time"));
+    });
+    changed(&to.join("injection/collected.json"), |seal| {
+        let Value::Object(seal) = seal else {
+            panic!("the seal is an object")
+        };
+        let Some(Value::Object(files)) = seal.get_mut("files") else {
+            panic!("the seal names its files")
+        };
+        for mark in unnamed {
+            files.remove(mark).expect("the seal names the mark");
+        }
+    });
+    resealed(to);
+}
+
+#[test]
+fn an_unsealed_restoration_dated_before_the_run_window_exits_2_and_a_sealed_one_is_judged() {
+    let scratch = Scratch::new();
+    let (named, unnamed) = (scratch.0.join("named"), scratch.0.join("unnamed"));
+    restored_before_the_start(&named, true);
+    restored_before_the_start(&unnamed, false);
+    let judged = scratch.0.join("judged.json");
+    let output = judge(&named, &judged).output().expect("the judge runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(
+        member(&decoded(&judged), "run_status"),
+        &text("FAILED_TO_INJECT")
+    );
+    let refused = scratch.0.join("refused.json");
+    let output = judge(&unnamed, &refused).output().expect("the judge runs");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "gameday-judge: injection/restoration.json stands unsealed and dates 99, less than the clock \
+         error after the run window's end 400, so the seal must name it; no record written\n"
+    );
+    assert!(!refused.exists());
+}
+
+#[test]
+fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2() {
+    let read =
+        |path: &str| fs::read(tree().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let parsed = |data: &[u8], what: &str| {
+        kestrike_tools::recovery_packages::parse(data, &Text::from(what))
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+    };
+    let committed = String::from_utf8(read(CATALOG)).expect("the catalog reads as UTF-8");
+    let mut raw = kestrike_tools::text::newlines(committed);
+    for (name, value) in [
+        ("re-enrollment-drain", "100"),
+        ("origin-load", "2.0000000000000001"),
+    ] {
+        let mark = "\"value\": ";
+        let named = raw
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} stands"));
+        let at = named + raw[named..].find(mark).expect("a value follows the name") + mark.len();
+        let ends = [",", "\n", "}"]
+            .iter()
+            .filter_map(|end| raw[at..].find(end));
+        let end = at + ends.min().expect("the value ends");
+        raw.replace_range(at..end, value);
+    }
+    let catalog = parsed(raw.as_bytes(), "catalog");
+    let budget = member(member(member(&catalog, "budgets"), "origin-load"), "value");
+    assert_eq!(budget, &Value::Float(2.0));
+    let scratch = Scratch(
+        make_temp_dir(
+            "kestrike-tools-gameday-judge-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the scratch directory is made"),
+    );
+    let launched = |name: &str, written: &str| {
+        let path = scratch.0.join(format!("{name}.json"));
+        fs::write(&path, written).expect("the catalog is written");
+        let record = scratch.0.join(format!("{name}-record.json"));
+        let output = judge(&held(), &record)
+            .arg("--catalog")
+            .arg(&path)
+            .output()
+            .expect("the judge runs");
+        let kept = fs::symlink_metadata(&record)
+            .is_ok()
+            .then(|| decoded(&record));
+        let said = String::from_utf8(output.stderr).expect("the judge's standard error is UTF-8");
+        (output.status.code(), said, kept)
+    };
+    let (code, said, kept) = launched("kept", &raw);
+    let kept = kept.unwrap_or_else(|| panic!("the tool refused: {said}"));
+    let Value::Array(entries) = member(&catalog, "entries") else {
+        panic!("the catalog's entries are a list")
+    };
+    let mut packages = kestrike_tools::json::Object::new();
+    for entry in entries {
+        let Value::String(id) = member(entry, "id") else {
+            panic!("{entry:?} holds a text id")
+        };
+        packages.insert(id.clone(), entry.clone());
+    }
+    let context = kestrike_tools::readiness::Context {
+        files: Vec::new(),
+        acceptance: Value::Null,
+        acceptance_cited: kestrike_tools::readiness::Cited {
+            sources: std::collections::BTreeSet::new(),
+            ids: std::collections::BTreeSet::new(),
+        },
+        catalog: kestrike_tools::json::Object::new(),
+        fis: parsed(&read(PROFILES), "fault-injection profiles"),
+        gamedays: Some(catalog.clone()),
+        packages: Some(packages),
+        root: tree(),
+    };
+    let readiness = parsed(&read(kestrike_tools::readiness::RECORD), "readiness record");
+    let Value::Object(readiness) = readiness else {
+        panic!("the readiness record is an object")
+    };
+    let (report, _) = kestrike_tools::readiness::check_gamedays(&readiness, &context)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let report = Value::Object(report);
+    assert_eq!(
+        (code, member(&kept, "catalog_sha256")),
+        (Some(0), member(member(&report, "GD-2"), "digest"))
+    );
+    let gd2_at = raw.find("\"id\": \"GD-2\"").expect("GD-2 stands");
+    let injection = gd2_at
+        + raw[gd2_at..]
+            .find("   \"injection\": ")
+            .expect("GD-2 injects");
+    let end = injection + raw[injection..].find('\n').expect("the line ends") + 1;
+    let lacking = format!("{}{}", &raw[..injection], &raw[end..]);
+    let injects = |catalog: &Value| match member(catalog, "entries") {
+        Value::Array(entries) => entries
+            .iter()
+            .find(|entry| member(entry, "id") == &text("GD-2"))
+            .map(|gd2| matches!(gd2, Value::Object(gd2) if gd2.get("injection").is_some()))
+            .expect("GD-2 stands"),
+        other => panic!("{other:?} is a list"),
+    };
+    assert!(injects(&catalog));
+    assert!(!injects(&parsed(lacking.as_bytes(), "catalog")));
+    let (lacking_code, lacking_said, lacking_record) = launched("lacking", &lacking);
+    assert_eq!(
+        (lacking_code, lacking_record),
+        (Some(2), None),
+        "{lacking_said}"
+    );
+    assert!(
+        lacking_said.contains("lack a field the package digest reads"),
+        "{lacking_said}"
+    );
+}

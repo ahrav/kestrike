@@ -1061,23 +1061,19 @@ fn the_first_call_with_the_bound_operands_gives_the_orderings() {
     );
 }
 
-/// A decimal digit that Unicode assigned after 13.0 is no word character of an ordering's path or
-/// name, of a strength constant or of a constant's definition: an argument that holds one is an
-/// operand, and a definition that holds one defines nothing. A digit of Unicode 13.0 in the same place
-/// is a word character. U+11F50 is the later digit and U+0663 the earlier one.
-#[test]
-fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant() {
-    let (later, earlier) = ('\u{11f50}', '\u{663}');
-    let scratch = Scratch::new("transcription-later-digit");
+/// The drift of six bindings that hold `c` in a place the word class of an ordering or a constant
+/// reads: a production ordering's path and its name, a strength constant passed by name, the ordering
+/// of a constant's only definition, the ordering of its second definition, and the name of a second
+/// constant. Each resolves or drifts by whether `c` is a word character.
+fn word_class_drift(c: char) -> [Vec<String>; 6] {
+    let scratch = Scratch::new("transcription-word-class");
     fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
     fs::create_dir_all(scratch.0.join("kernels/src")).expect("the directory is made");
     fs::write(
         scratch.0.join("src/d.rs"),
         format!(
-            "fn later_path() {{\n    cell.load(m{later}::Ordering::SeqCst);\n}}\n\n\
-             fn earlier_path() {{\n    cell.load(m{earlier}::Ordering::SeqCst);\n}}\n\n\
-             fn later_name() {{\n    cell.load(Ordering::SeqCst{later});\n}}\n\n\
-             fn earlier_name() {{\n    cell.load(Ordering::SeqCst{earlier});\n}}\n"
+            "fn path() {{\n    cell.load(m{c}::Ordering::SeqCst);\n}}\n\n\
+             fn name() {{\n    cell.load(Ordering::SeqCst{c});\n}}\n"
         ),
     )
     .expect("the source writes");
@@ -1110,31 +1106,244 @@ fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_co
     let constant = |name: &str, ordering: &str| {
         format!("    const {name}: Ordering = Ordering::{ordering};\n")
     };
-    let none = Vec::<String>::new;
-    #[rustfmt::skip]
-    let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
-        ("a later digit in an ordering's path", production("later_path", "SeqCst"),
-         vec![format!("later_path: the production cell.load operands are [['m{later}::Ordering::SeqCst']], bound []")]),
-        ("an earlier digit in an ordering's path", production("earlier_path", "SeqCst"), none()),
-        ("a later digit in an ordering's name", production("later_name", &format!("SeqCst{later}")),
-         vec![format!("later_name: the production cell.load operands are [['Ordering::SeqCst{later}']], bound []")]),
-        ("an earlier digit in an ordering's name", production("earlier_name", &format!("SeqCst{earlier}")), none()),
-        ("a later digit in a strength constant", kernel(&constant(&format!("L{later}"), "SeqCst"), &format!("L{later}"), "SeqCst"),
-         vec![format!("strength: the kernel CELL.load operands are [['S::L{later}']], bound []")]),
-        ("an earlier digit in a strength constant", kernel(&constant(&format!("L{earlier}"), "SeqCst"), &format!("L{earlier}"), "SeqCst"), none()),
-        ("a later digit in the ordering of a second definition, which defines nothing",
-         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{later}"))), "LOAD", "SeqCst"), none()),
-        ("an earlier digit in the ordering of a second definition, which is the last",
-         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{earlier}"))), "LOAD", "SeqCst"),
-         vec![format!("strength: the kernel orderings are ['Relaxed{earlier}'], bound ['SeqCst']")]),
-        ("a later digit in the ordering of the only definition", kernel(&constant("LOAD", &format!("SeqCst{later}")), "LOAD", &format!("SeqCst{later}")),
-         vec!["strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines".to_owned()]),
-        ("an earlier digit in the ordering of the only definition",
-         kernel(&constant("LOAD", &format!("SeqCst{earlier}")), "LOAD", &format!("SeqCst{earlier}")), none()),
-    ];
-    for (row, found, wanted) in rows {
-        assert_eq!(found, wanted, "{row}");
+    let load = constant("LOAD", "SeqCst");
+    [
+        production("path", "SeqCst"),
+        production("name", &format!("SeqCst{c}")),
+        kernel(
+            &constant(&format!("L{c}"), "SeqCst"),
+            &format!("L{c}"),
+            "SeqCst",
+        ),
+        kernel(
+            &constant("LOAD", &format!("SeqCst{c}")),
+            "LOAD",
+            &format!("SeqCst{c}"),
+        ),
+        kernel(
+            &(load.clone() + &constant("LOAD", &format!("Relaxed{c}"))),
+            "LOAD",
+            "SeqCst",
+        ),
+        kernel(
+            &(load + &constant(&format!("X{c}"), "Relaxed")),
+            "LOAD",
+            "SeqCst",
+        ),
+    ]
+}
+
+/// What [`word_class_drift`] gives for a `c` that is no word character: an argument that holds it is an
+/// operand, a definition whose ordering holds it defines nothing, and a constant whose name holds it
+/// is none.
+fn drift_of_no_word_character(c: char) -> [Vec<String>; 6] {
+    [
+        vec![format!(
+            "path: the production cell.load operands are [['m{c}::Ordering::SeqCst']], bound []"
+        )],
+        vec![format!(
+            "name: the production cell.load operands are [['Ordering::SeqCst{c}']], bound []"
+        )],
+        vec![format!(
+            "strength: the kernel CELL.load operands are [['S::L{c}']], bound []"
+        )],
+        vec![
+            "strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines"
+                .to_owned(),
+        ],
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
+/// What [`word_class_drift`] gives for a word character `c`: the first four bindings resolve, the
+/// second definition is the last and gives its ordering, and the second constant is bound by no entry.
+fn drift_of_a_word_character(c: char) -> [Vec<String>; 6] {
+    [
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![format!(
+            "strength: the kernel orderings are ['Relaxed{c}'], bound ['SeqCst']"
+        )],
+        vec![format!(
+            "kernels/src/k.rs transcribes X{c} in its strength and no binding entry binds it"
+        )],
+    ]
+}
+
+/// A decimal digit that Unicode assigned after 13.0 is no word character of an ordering's path or
+/// name, of a strength constant or of a constant's definition: an argument that holds one is an
+/// operand, and a definition that holds one defines nothing. A digit of Unicode 13.0 in the same place
+/// is a word character. U+11F50 is the later digit and U+0663 the earlier one.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant() {
+    let (later, earlier) = ('\u{11f50}', '\u{663}');
+    assert_eq!(word_class_drift(later), drift_of_no_word_character(later));
+    assert_eq!(
+        word_class_drift(earlier),
+        drift_of_a_word_character(earlier)
+    );
+}
+
+/// A number that is no decimal digit and a letter, each assigned after Unicode 13.0, are no word
+/// characters of an ordering's path or name, of a strength constant or of a constant's definition; a
+/// number of Unicode 13.0 is one. U+1D2C0 is the later number, U+1E4D0 the later letter and U+2160 the
+/// earlier number.
+#[test]
+fn a_number_or_a_letter_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant()
+ {
+    for later in ['\u{1d2c0}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_class_drift(later),
+            drift_of_no_word_character(later),
+            "U+{:X}",
+            u32::from(later)
+        );
     }
+    let earlier = '\u{2160}';
+    assert_eq!(
+        word_class_drift(earlier),
+        drift_of_a_word_character(earlier)
+    );
+}
+
+/// The drift of six `load` bindings of `cell.load` over a source that holds `c` beside a place whose
+/// edge the check reads as a word edge: directly ahead of a second spelling of the callee, directly
+/// behind a second header of the scope's spelling, directly ahead of the scope's only header, and
+/// between spaces in a header that the scope spells without them; then, with the space on the declared
+/// side alone, in a scope and in an operand that the source spells without it.
+fn word_edge_drift(c: char) -> [Vec<String>; 6] {
+    let scratch = Scratch::new("transcription-word-edge");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    let load = "cell.load(Ordering::SeqCst);";
+    let bound = |source: String, scope: String, operands: String| {
+        fs::write(scratch.0.join("src/s.rs"), source).expect("the source writes");
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/s.rs"], "strengths": [], "bindings": [
+                {{"id": "k", "kind": "load", "operands": [{operands}], "orderings": ["SeqCst"],
+                  "production": {{"file": "src/s.rs", "scope": ["{scope}"], "call": "cell.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    let drift = |source: String, scope: String| bound(source, scope, String::new());
+    [
+        drift(format!("fn f() {{ a{c}{load} {load} }}\n"), "fn f".into()),
+        drift(
+            format!("fn f{c}() {{ {load} }}\nfn f() {{ {load} }}\n"),
+            "fn f".into(),
+        ),
+        drift(format!("m{c}fn f() {{ {load} }}\n"), "fn f".into()),
+        drift(format!("fn f {c} g() {{ {load} }}\n"), format!("fn f{c}g")),
+        drift(format!("fn f{c}g() {{ {load} }}\n"), format!("fn f{c} g")),
+        bound(
+            format!("fn f() {{ cell.load(v{c}as u64, Ordering::SeqCst); }}\n"),
+            "fn f".into(),
+            format!(r#""v{c} as u64""#),
+        ),
+    ]
+}
+
+/// A code point that Unicode assigned after 13.0 is no word character at the left edge of a callee, at
+/// either edge of a scope's header or in the normalization: a callee behind one is a call, so the
+/// callee appears twice; a header ahead of one or behind one is a header, so the scope appears twice
+/// in the one source and once in the other; and the spaces around one close, in a source and in a
+/// declared scope or operand alike, so a scope or an operand spelled with a space on one side alone
+/// resolves. A word character of Unicode 13.0 in the same place hides the callee and the header and
+/// keeps its spaces. U+11F50 is a later decimal digit, U+1D2C0 a later number that is no
+/// decimal digit and U+1E4D0 a later letter; U+0663 is a digit and U+2160 a number of Unicode 13.0.
+#[test]
+fn a_code_point_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_the_normalization()
+{
+    for later in ['\u{11f50}', '\u{1d2c0}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_edge_drift(later),
+            [
+                vec!["k: the production cell.load appears 2 times in fn f".to_owned()],
+                vec!["k: the production scope fn f in src/s.rs appears 2 times".to_owned()],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
+            "U+{:X}",
+            u32::from(later)
+        );
+    }
+    for earlier in ['\u{663}', '\u{2160}'] {
+        assert_eq!(
+            word_edge_drift(earlier),
+            [
+                Vec::new(),
+                Vec::new(),
+                vec!["k: the production scope fn f in src/s.rs appears 0 times".to_owned()],
+                vec![format!(
+                    "k: the production scope fn f{earlier}g in src/s.rs appears 0 times"
+                )],
+                vec![format!(
+                    "k: the production scope fn f{earlier} g in src/s.rs appears 0 times"
+                )],
+                vec![format!(
+                    "k: the production cell.load operands are [['v{earlier}as u64']], bound \
+                     ['v{earlier} as u64']"
+                )],
+            ],
+            "U+{:X}",
+            u32::from(earlier)
+        );
+    }
+}
+
+/// The rule of a binding's kind reads the last segment of the call as it is declared, and the count of
+/// the call reads its normalized form. A method the kind names, declared with a comment behind it or a
+/// space ahead of it, is another segment and no operation of the kind, though its normalized form
+/// stands in the scope. A call whose comment holds a `.` ahead of a prefix the kind takes passes the
+/// rule by that comment's text, and its normalized form, which ends ahead of the method, is then
+/// counted 0 times. A method the kind takes by its prefix passes the rule with a comment behind it,
+/// and is found by its normalized form, which the source spells.
+#[test]
+fn the_kind_rule_reads_the_declared_call_and_the_count_its_normalized_form() {
+    let scratch = Scratch::new("transcription-kind");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/h.rs"),
+        "fn h() {\n    self.observers.fetch_sub(1, Ordering::Release);\n}\n\n\
+         fn l() {\n    cell.load(Ordering::SeqCst);\n}\n",
+    )
+    .expect("the source writes");
+    let drift = |kind: &str, scope: &str, call: &str, operands: &str, ordering: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/h.rs"], "strengths": [], "bindings": [
+                {{"id": "h", "kind": "{kind}", "operands": {operands}, "orderings": ["{ordering}"],
+                  "production": {{"file": "src/h.rs", "scope": ["fn {scope}"], "call": "{call}"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    let load = |call: &str| drift("load", "l", call, "[]", "SeqCst");
+    let rmw = |call: &str| drift("rmw", "h", call, r#"["1"]"#, "Release");
+    let none = Vec::<String>::new;
+    assert_eq!(load("cell.load"), none());
+    assert_eq!(
+        load("cell.load/* c */"),
+        ["h: the production cell.load/* c */ is no load"]
+    );
+    assert_eq!(
+        load("cell. load"),
+        ["h: the production cell. load is no load"]
+    );
+    assert_eq!(rmw("self.observers.fetch_sub"), none());
+    assert_eq!(rmw("self.observers.fetch_sub/* c */"), none());
+    assert_eq!(
+        rmw("self.observers./* c */fetch_sub"),
+        ["h: the production self.observers./* c */fetch_sub is no rmw"]
+    );
+    assert_eq!(
+        rmw("self.observers/*.fetch_*/"),
+        ["h: the production self.observers/*.fetch_*/ appears 0 times in fn h"]
+    );
 }
 
 /// A site's call is normalized as its source is, with a lone surrogate as a code point: a comment of
@@ -1200,4 +1409,63 @@ fn a_site_s_call_is_normalized_with_its_surrogates_as_code_points() {
     );
     let number = drift("rmw", "7");
     assert!(matches!(number, Err(Error::Type(_))), "{number:?}");
+}
+
+#[test]
+fn a_declared_file_with_a_lone_carriage_return_is_refused_beside_its_crlf_control() {
+    let binding = production(
+        "weakened",
+        "load",
+        "[]",
+        r#"["SeqCst"]"#,
+        r#""scope": ["fn weakened"], "call": "cell.load""#,
+    );
+    let declared = |strengths: &str| {
+        parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": {strengths},
+                "bindings": [{binding}]}}"#
+        ))
+        .expect("JSON")
+    };
+    let hidden = PRODUCTION.replace(
+        "fn weakened() {\n",
+        "fn weakened() {\n    // note\r/*\n    cell.load(Ordering::Relaxed);\n    // */\n",
+    );
+    let line = hidden
+        .split('\r')
+        .next()
+        .expect("a text")
+        .matches('\n')
+        .count()
+        + 1;
+    let rows = [
+        ("src/p.rs", hidden, "[]", format!("src/p.rs/:{line}: ")),
+        (
+            "kernels/src/k.rs",
+            format!("{STRENGTH}\r"),
+            STRENGTHS,
+            format!("kernels/src/k.rs:{}: ", STRENGTH.matches('\n').count() + 1),
+        ),
+    ];
+    for (file, text, strengths, place) in rows {
+        let drift = |end: &str| {
+            let scratch = planted();
+            fs::write(scratch.0.join(file), text.replace('\r', end)).expect("the source writes");
+            transcription_drift(&declared(strengths), &scratch.0)
+        };
+        match drift("\r") {
+            Err(Error::Refusal(refusal)) => assert_eq!(
+                (refusal.code(), refusal.reason()),
+                (
+                    Code::ToolFailure,
+                    format!("{place}a carriage return with no line feed behind it").as_str()
+                ),
+                "{file}"
+            ),
+            other => panic!("{file}: a refusal, not {other:?}"),
+        }
+        let fed = drift("\n").expect("the sources read");
+        assert_eq!(fed.is_empty(), file == "src/p.rs", "{file}: {fed:?}");
+        assert_eq!(drift("\r\n").expect("the sources read"), fed, "{file}");
+    }
 }

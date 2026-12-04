@@ -26,6 +26,9 @@
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
+//! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
+//! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
+//! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only
@@ -62,7 +65,7 @@ pub struct HostShare {
     /// host polls with one nondecreasing clock of the same unit and rate; the owner's poll and the soak pass
     /// microseconds.
     pub interval: u64,
-    /// The owners the host runs, each under this share; 1 to [`MAX_OWNERS`] (128).
+    /// The owners the host runs, each under this share; 1 to `MAX_OWNERS` (128).
     pub owners: u32,
 }
 
@@ -159,13 +162,16 @@ impl IoShare {
             IoClass::Suffix if NO_RESERVE.with(std::cell::Cell::get) => self.bulk,
             IoClass::Suffix => self.suffix,
         };
+        let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         #[cfg(test)]
         let room = if IGNORE.with(std::cell::Cell::get) {
+            if held > room {
+                BYPASSED.with(|bypassed| bypassed.set(true));
+            }
             u128::MAX
         } else {
             room
         };
-        let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         let fits = held <= room;
         if fits {
             self.held = held;
@@ -215,6 +221,9 @@ impl IoShare {
 thread_local! {
     /// A planted defect: every charge fits.
     pub(crate) static IGNORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the armed [`IGNORE`] admitted a charge above its room on this thread since a test last cleared the
+    /// flag. The first such charge is one the limiter refuses unarmed: the bucket held the same bytes until it.
+    pub(crate) static BYPASSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect: suffix blocks take bulk room alone, with no reserve.
     pub(crate) static NO_RESERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

@@ -2,10 +2,10 @@
 //!
 //! - OBSERVE-ORDER: [`ZoneLoop::observe`] reads each zone host's report, the instance listing, the volume listing,
 //!   the census `Key::Standbys(zone)`, and then shard by shard the shard record, its active volume's record, its
-//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a
-//!   later-generation receipt names when its volume ID differs from the active ID and any spare ID (CENSUS-COVERS
-//!   in `failover::standbys`). When a read shard's active volume has an error run on the tick
-//!   (`VolumeMemory::erring`), or a read shard holds a receipt of a later generation, the call then reads the
+//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a `Shared`
+//!   shard's later-generation receipt names when its volume ID differs from the active ID and any spare ID
+//!   (CENSUS-COVERS in `failover::standbys`). When a read shard's active volume has an error run on the tick
+//!   (`VolumeMemory::erring`), or a read Shared shard holds a receipt of a later generation, the call then reads the
 //!   receipt of each shard in `ZoneLoop::issuers` the call's directory does not list. Last it reads the record of each
 //!   listed volume whose health is impaired, lost or unvalued and whose ID is absent from the call's shard records,
 //!   in ascending volume ID order, one read per volume. `ZoneLoop::judge` continues with the remaining lookups after
@@ -34,7 +34,7 @@
 //! - HELD-RESTART-MATCH: [`ShardRecords::held`] reads whether the record owner's report holds its diagnostic entry of a
 //!   restart held after a bump whose reply is unknown (`report::VolumeEntry::held_restart`) while the owner reads live,
 //!   for the active volume at the record's generation and at the record's tenure or one attempt below it, and
-//!   [`ShardRecords::entries`] leaves that entry out. The status builder reads the same entry ([`held_entry`]) from the
+//!   [`ShardRecords::entries`] leaves that entry out. The status builder reads the same entry (`held_entry`) from the
 //!   owner's fresh report for the shard's class. The match reads no record beyond the shard's own reads. After a later
 //!   incarnation of the owner bumps, the match stands until the loop holds the owner's first report sealed after the
 //!   agent took that incarnation's `Starting` status: one report period and a tick when reports arrive, and at most the
@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
@@ -98,6 +98,8 @@ pub struct Completeness {
     /// alone leaves each shard's read status unchanged. A lookup or reread the store answered with bytes that do not
     /// decode counts as read here; [`VolumeJudgement::complete`] carries it. A shard whose own records do not decode,
     /// or whose active, spare or later-generation replacement volume has no record, is unread and clears this flag.
+    /// A shard with a census slot and no shard record is unread as well (`ShardView::unread`) and keeps this flag
+    /// set: the store answered its read with an absence, and the plan reads the shard `Unobserved`.
     pub store: bool,
 }
 
@@ -134,8 +136,8 @@ pub struct ShardRecords {
     /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
     /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
     pub held: bool,
-    /// This shard's own volumes are its active volume and the volume its receipt of a later generation records as
-    /// created. `others` and `complete` assess every other volume a read record names before retirement, listed or
+    /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
+    /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
     /// short of retired (`ZoneLoop::judge`). A named volume the complete listing omits has no health value and
     /// leaves `complete` false without adding to `others`. [`VolumeJudgement::complete`] states the other inputs
@@ -174,23 +176,25 @@ pub struct ZoneView {
     pub census: Result<Census, Source>,
     /// One view per shard of the directory, ascending.
     pub shards: Vec<ShardView>,
-    /// The listed volumes that read impaired or lost, hold a volume record short of retired and are named by no
-    /// read shard record and by no read receipt of a later generation than its shard record (`ZoneLoop::judge`).
+    /// `ZoneLoop::judge` counts a listed volume when it reads impaired or lost, its volume record is short of retired,
+    /// and the call reads zero shard records naming the volume and zero receipts naming it whose generation exceeds
+    /// that of the corresponding `Shared` shard record.
     /// `None` when the volume listing, the census, a shard's records, a volume-record lookup or a receipt reread of
     /// a delisted shard of the call did not read. The call reads only the directory's
     /// shards, so the active volume of a shard the directory omits counts here while it reads impaired or lost.
     pub unnamed: Option<u32>,
 }
 
-impl ZoneView {
-    /// `active` returns `ActiveVolume::of(&records.record)` when the view holds a successfully read record for
-    /// `shard`; otherwise it returns `None`.
-    pub(crate) fn active(&self, shard: Shard) -> Option<ActiveVolume> {
-        let at = (self.shards.binary_search_by_key(&shard, |held| held.shard)).ok()?;
-        let records = self.shards[at].records.as_ref().ok()?.as_ref()?;
-        Some(ActiveVolume::of(&records.record))
-    }
+/// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
+/// `shard`; otherwise it returns `None`. `shards` is ascending by shard: the lookup is a binary search, which can
+/// miss a record that a slice in another order holds.
+pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVolume> {
+    let at = (shards.binary_search_by_key(&shard, |held| held.shard)).ok()?;
+    let records = shards[at].records.as_ref().ok()?.as_ref()?;
+    Some(ActiveVolume::of(&records.record))
+}
 
+impl ZoneView {
     /// `listing` returns the attachments of `volume` when at least one row matches, every matching row lists the same
     /// attachments, and each identifier parses as an instance identifier.
     pub(crate) fn listing(&self, volume: VolumeId) -> Option<&[String]> {
@@ -260,7 +264,8 @@ struct Lookup {
     recordless: bool,
     /// The store answered a volume-record lookup or an issuer receipt reread with bytes that do not decode.
     undecoded: bool,
-    /// The shards whose receipt reads `Issued`, among the call's read shards and the loop's remembered issuers.
+    /// The `Shared` shards whose receipt reads `Issued`, among the call's read shards and the loop's remembered
+    /// issuers.
     issuers: BTreeSet<Shard>,
     read: bool,
 }
@@ -268,9 +273,11 @@ struct Lookup {
 impl Lookup {
     fn named<'r>(
         read: impl Iterator<Item = &'r ShardRecords>,
+        listed: impl Fn(VolumeId) -> bool,
     ) -> (BTreeSet<VolumeId>, BTreeSet<VolumeId>) {
         let roles = |records: &'r ShardRecords| {
-            let roles = [Some(&records.active), records.spare.as_ref()];
+            let provider = records.record.reach != Reach::Instance || listed(records.active.volume);
+            let roles = [provider.then_some(&records.active), records.spare.as_ref()];
             roles
                 .into_iter()
                 .chain([records.replacement.as_ref()])
@@ -290,9 +297,12 @@ impl Lookup {
             )
     }
 
-    fn skipped<'r>(read: impl Iterator<Item = &'r ShardRecords>) -> Self {
+    fn skipped<'r>(
+        read: impl Iterator<Item = &'r ShardRecords>,
+        listed: impl Fn(VolumeId) -> bool,
+    ) -> Self {
         Self {
-            named: Self::named(read).0,
+            named: Self::named(read, listed).0,
             unnamed: 0,
             recordless: false,
             undecoded: false,
@@ -315,9 +325,9 @@ impl Lookup {
     }
 }
 
-/// Whether `receipt` is of a generation after `record`'s.
 fn created_generation(record: &ShardRecord, receipt: Option<&Receipt>) -> bool {
-    receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
+    record.reach == Reach::Shared
+        && receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
 }
 
 fn issuable(phase: Phase) -> bool {
@@ -326,7 +336,7 @@ fn issuable(phase: Phase) -> bool {
 
 fn created(record: &ShardRecord, receipt: Option<&Receipt>) -> Option<VolumeId> {
     receipt
-        .filter(|receipt| receipt.request.generation > record.generation)
+        .filter(|_| created_generation(record, receipt))
         .and_then(|receipt| receipt.phase.volume())
 }
 
@@ -700,9 +710,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// it counts for that shard as for every other.
     ///
     /// [`Self::look_up`] runs only on a call where a read shard's active volume has an error run on the tick
-    /// (`VolumeMemory::erring`), or a read shard holds a receipt of a later generation: the calls whose judgements
-    /// can reach a loss decision or a replacement step. A call that skips it judges every shard incomplete, which
-    /// gives each shard's run no credit for its tick, so a run of complete views counts only calls whose count
+    /// (`VolumeMemory::erring`), or a read `Shared` shard holds a receipt of a later generation: the calls whose
+    /// judgements can reach a loss decision or a replacement step. A call that skips it judges every shard incomplete,
+    /// which gives each shard's run no credit for its tick, so a run of complete views counts only calls whose count
     /// covered the unnamed volumes; such a call whose volume listing, census and shard reads all succeeded
     /// (`countable`) obtains the status's count from [`Self::count_unnamed`]. The plan reads nothing that count
     /// produces, so a count read the store leaves unanswered leaves the first return value `true` and the count `None`;
@@ -738,7 +748,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let unnamed = countable
                     .then(|| self.count_unnamed(read(), tick))
                     .flatten();
-                (Lookup::skipped(read()), unnamed)
+                let listed = |volume| self.volumes.listed(volume, tick);
+                (Lookup::skipped(read(), listed), unnamed)
             }
         };
         let answered = lookup.read;
@@ -788,7 +799,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         read: impl Iterator<Item = &'r ShardRecords>,
         tick: u64,
     ) -> Option<u32> {
-        let (named, settled) = Lookup::named(read);
+        let (named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
         let mut count = Some(0u32);
         for volume in unavailable {
@@ -814,8 +825,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         matches!(health, Some(Health::Impaired | Health::Lost))
     }
 
-    /// After a shard read, `issuers` holds the shard exactly when its receipt reads `Open` or `Issued`. A shard the
-    /// call did not read keeps its prior membership.
+    /// After a shard read, `issuers` holds the shard exactly when its record states `Reach::Shared` and its receipt
+    /// reads `Open` or `Issued`. A shard the call did not read keeps its prior membership.
     fn remember_issuers(&mut self, shards: &[ShardView]) {
         for shard in shards {
             let Ok(records) = &shard.records else {
@@ -823,6 +834,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let receipt = records
                 .as_ref()
+                .filter(|records| records.record.reach == Reach::Shared)
                 .and_then(|records| records.receipt.as_ref());
             match receipt.is_some_and(|receipt| issuable(receipt.phase)) {
                 true => self.issuers.insert(shard.shard),
@@ -838,8 +850,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// A volume the store holds no record of counts as another workload's volume, except while a receipt reads
     /// `Issued`: its create may have made that volume before writing its record, so the volume's membership is
     /// unknown ([`Lookup::unknown`]) for every shard but the issuer of a later-generation receipt, until the receipt
-    /// leaves `Issued`. The receipts are those of the call's read shards and, by one read each, those of the shards
-    /// in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
+    /// leaves `Issued`. The receipts are those of the call's read `Shared` shards and, by one read each, those of the
+    /// shards in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
     /// membership and costs no read here. A delisted shard stays in `issuers` while its receipt reads `Open` or
     /// `Issued`. A failed read clears `read` and leaves every shard's membership unknown.
     /// A read the store answered with bytes that do not decode (`StoreError::Codec`) leaves every shard's membership
@@ -854,12 +866,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: u64,
     ) -> Lookup {
         let issuing = |records: &&ShardRecords| {
-            (records.receipt.as_ref()).is_some_and(|receipt| receipt.phase == Phase::Issued)
+            records.record.reach == Reach::Shared
+                && (records.receipt.as_ref()).is_some_and(|receipt| receipt.phase == Phase::Issued)
         };
         let mut issuers: BTreeSet<Shard> = (read.clone().filter(issuing))
             .map(|records| records.record.shard)
             .collect();
-        let (mut named, settled) = Lookup::named(read);
+        let (mut named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unnamed: Vec<VolumeId> = (self.volumes.unavailable(tick))
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
             .collect();

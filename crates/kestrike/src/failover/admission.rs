@@ -4,11 +4,12 @@
 //!
 //! The fresh path persists the record before it enrolls the record's pair in the volume record, and enrolls the pair before Register. The standby's persist (`bind::OwnerLock::persist_standby`) applies the same keep-or-draw rule through [`kept_or_drawn`] at any `E`, after its own retained-refusal check, and writes the record before the standby's enrollment; it writes only a record whose full key is the requested key, draws only under the assignment's attach key, and otherwise refuses `Key` with no write. Fresh and connect keep the incarnation-only rule.
 //!
-//! ONE-KEY-PER-ATTACHMENT: [`owned`]'s key check accepts matching incarnations across epoch differences.
+//! ONE-KEY-PER-ATTACHMENT: `owned`'s key check accepts matching incarnations across epoch differences.
 
 use super::assignment::AuthenticatedAssignment;
 use super::identity::Key;
 use super::record::{Binding, LocalRecord, RecordError};
+use super::records::Reach;
 
 /// A typed first failure of production attachment admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,9 @@ impl<C> From<AdmissionError> for FreshError<C> {
 
 /// Checks instance, volume, deletion observation and AZ, and returns the binding the assignment names.
 ///
+/// For [`Reach::Shared`] and [`Reach::Attached`], admission requires `delete_on_termination` to equal `Some(false)`;
+/// [`Reach::Instance`] accepts any `delete_on_termination` value.
+///
 /// # Errors
 ///
 /// Refuses in instance, volume, deletion observation and AZ order.
@@ -58,7 +62,7 @@ pub fn admit(
     assignment: &AuthenticatedAssignment,
     instance: &str,
     az: impl FnOnce() -> Result<String, AdmissionError>,
-    volume: &str,
+    (volume, reach): (&str, Reach),
 ) -> Result<Binding, AdmissionError> {
     let a = assignment.fields();
     if a.instance != instance {
@@ -67,7 +71,7 @@ pub fn admit(
     if a.volume != volume {
         return Err(AdmissionError::Volume);
     }
-    if a.delete_on_termination != Some(false) {
+    if reach != Reach::Instance && a.delete_on_termination != Some(false) {
         return Err(AdmissionError::DeleteOnTermination);
     }
     if a.az != az()? {
