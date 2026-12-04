@@ -20,7 +20,7 @@ use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, 
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, rerun, started_again};
 use crate::text::Text;
 
 /// The stand-in's first lines.
@@ -484,12 +484,37 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
     assert_eq!(links.close(), Ok(()));
 }
 
+/// The variable that names the start of a case that [`alone`] runs again.
+const ALONE: &str = "KESTRIKE_LINKS_ALONE_STARTED";
+
+const FAILED_LOAD: &str = "a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start";
+
+/// `alone` runs the case `name` of this file again in a process of its own with one test thread and
+/// requires that the child ran that one case and it passed. A forked child holds a copy of each
+/// close-on-exec descriptor its parent has open at the fork until its `execve`, and the writing end
+/// of an answers' pipe is such a descriptor while a start spawns its child. In
+/// that process the one test thread forks the case's own children, one at a time, so the stand-in
+/// of a start is the one child that inherits the writing end of that start's pipe.
+fn alone(name: &str) {
+    let command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable resolves"));
+    rerun(command, module_path!(), name, ALONE);
+}
+
 /// A failed load of the runner or of the judge is the start's answer, after the child's exit, as is
 /// a load whose error could not be rendered; the child is reaped. An exit other than 0 after it is
 /// the child's failure, a status that only the module's wait gives, and the sentence keeps the
 /// load's file and error.
+///
+/// The case asserts each sentence whole, and each stand-in exits behind its answer, so the starts
+/// run under [`alone`]: where a child that another test thread forked still holds the answers'
+/// writing end once the module's wait behind the stand-in's exit has passed, the sentence names a
+/// process that held the answers open.
 #[test]
 fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
+    if started_again(ALONE).is_none() {
+        return alone(FAILED_LOAD);
+    }
     let after =
         "the load of tla/check.py raised: invalid syntax; `python3` exited 3 once its input closed";
     for (file, status, outcome) in [
@@ -542,6 +567,13 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
         )))
     );
     assert!(stand.left(), "the child is reaped");
+}
+
+/// A process that claims no start starts the case again, and its output shows that one start
+/// claimed.
+#[test]
+fn the_case_of_a_failed_load_runs_its_starts_only_with_the_token_of_its_start() {
+    crate::restart::runs_its_own_rows(module_path!(), FAILED_LOAD, ALONE, &[], 1);
 }
 
 /// A load's answer of another number or shape is refused, and the module's SIGKILL ends the child,
