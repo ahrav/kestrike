@@ -17,6 +17,7 @@ use super::runner::{
     Checked, Failure, Runner, Runs, Source, json_path, os_of, recorded, replaying, text_of,
 };
 use crate::genmc::package_sources;
+use crate::git::REPOSITORY_VARIABLES;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, Models, check_models, row_entries};
 use crate::orderings::sites::EXTERNAL;
@@ -27,7 +28,7 @@ use crate::process::{
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
-use crate::text::{escaped, newlines, text};
+use crate::text::{newlines, text};
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
 /// run makes, the build's configuration, the launcher, the workflow whose `STABLE` pin it builds
@@ -55,7 +56,8 @@ fn texts(items: &[Text]) -> String {
 /// over, with another letter than `H`: the clause names the first such path. A Git call that
 /// exits nonzero counts as a difference, and `differs` writes the call's standard error to `err`.
 /// `differs` returns `None` only when both Git calls succeed, `git status` emits nothing, and
-/// every nonempty `git ls-files -v` entry starts with `H `. Git reads
+/// every nonempty `git ls-files -v` entry starts with `H `. Both calls run with the file-system
+/// monitor off, and the status compares each submodule's checked-out commit. Git reads
 /// each object as the repository stores it, as the copy's Git calls do.
 ///
 /// # Errors
@@ -64,7 +66,7 @@ fn texts(items: &[Text]) -> String {
 fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
     let mut listing = |args: &[&str]| -> Result<(bool, Vec<u8>), Halt> {
         let mut git = Command::new("git");
-        git.args(["--no-optional-locks", "-C"])
+        git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
             .arg(top)
             .args(args)
             .arg("--")
@@ -78,7 +80,8 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
         }
         Ok((listed.status.success(), listed.stdout))
     };
-    let (read, status) = listing(&["status", "--porcelain", "-z", "--untracked-files=all"])?;
+    let all = "--ignore-submodules=none";
+    let (read, status) = listing(&["status", "--porcelain", "-z", "--untracked-files=all", all])?;
     if !read || !status.is_empty() {
         return Ok(Some(Text::new()));
     }
@@ -86,21 +89,23 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
     let mut entries = entries.split(|byte| *byte == 0);
     let marked = entries.find(|entry| !entry.is_empty() && !entry.starts_with(b"H "));
     Ok(match marked {
+        _ if !read => Some(Text::new()),
         Some(entry) => {
-            let path = String::from_utf8_lossy(entry.get(2..).unwrap_or(entry)).into_owned();
-            let path = escaped(&path);
+            let path = entry.get(2..).unwrap_or(entry);
+            let path = Text::from_os(std::os::unix::ffi::OsStrExt::from_bytes(path)).repr();
             Some(text!(
                 ": the index entry of ",
                 path,
                 " is marked to be skipped"
             ))
         }
-        None if !read => Some(Text::new()),
         None => None,
     })
 }
 
-/// `checked_work` refuses a work directory inside the checkout, `top` resolved, which the refusal names;
+/// `checked_work` refuses a start when any [`REPOSITORY_VARIABLES`] entry is set,
+/// regardless of its value; a
+/// work directory inside the checkout, `top` resolved, which the refusal names;
 /// one that cannot be listed; one that is not empty; a checkout whose judging paths differ from `HEAD`,
 /// with Git's standard error on `err` where its status fails; and a work directory that cannot hold the
 /// copy, in that order, and then makes `work/copy` and `work/evidence`.
@@ -109,6 +114,12 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
 ///
 /// Each refusal above, `top` that cannot be resolved, or a status that cannot run, as [`differs`] says.
 fn checked_work(top: &Path, work: &Path, err: &mut impl Write) -> Result<(), Halt> {
+    let set = |name: &&str| std::env::var_os(name).is_some();
+    let set: Vec<&str> = REPOSITORY_VARIABLES.into_iter().filter(set).collect();
+    if !set.is_empty() {
+        let effect = " would point the run's Git commands at another repository or index";
+        return Err(Halt::stop(2, text!(set.join(", "), effect, "; unset them")));
+    }
     let resolved = crate::paths::resolve(top).map_err(Halt::failed)?;
     if work.starts_with(&resolved) {
         return Err(Halt::stop(
@@ -728,7 +739,7 @@ fn checked_catalog(
         };
         let mut reason = text!("check refuses the copy's catalog: ", str_of(&shown));
         if let Value::String(stop) = member("stop") {
-            reason = text!(reason, "; stop: ", escaped(&stop.to_string()));
+            reason = text!(reason, "; stop: ", stop.repr());
         }
         return Err(Halt::stop(2, reason));
     }

@@ -28,7 +28,8 @@
 //! The classification excludes a file only where the search by name accounts for every way the
 //! compiler could load it. [`scope_files`] attempts to tokenize each regular `.rs` file it finds
 //! under the crate's source directory once; it checks tree confinement for each symbolic link
-//! whose name ends in `.rs` and skips the read through the link. While that directory holds one
+//! whose name ends in `.rs` and the survey skips the read through the link; a search that names
+//! the link as a module file reads the text behind it. While that directory holds one
 //! of these constructs, [`scope_files`]
 //! classifies as production every file the declarations would otherwise exclude, and
 //! [`Scope::stop`] names the first construct with its place. The constructs are a symbolic link

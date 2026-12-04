@@ -10492,6 +10492,21 @@ fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
         stopped(&root, leaf),
         (vec![], vec![], vec![elsewhere], None)
     );
+    // The link stands at `other/mod.rs`, a name the search for the leaf's declaration opens: the
+    // text behind it declares the leaf, which is production, and the stop names the link.
+    let files = [
+        ("mod.rs", "mod other;\n"),
+        ("other/leaf.rs", ""),
+        ("../direct.inc", "mod leaf;\n"),
+    ];
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-opened");
+    written(&crate_dir, &files);
+    symlink("../../direct.inc", crate_dir.join("other/mod.rs")).expect("the link is made");
+    let stop = line_of_stop("crates/kestrike/src/other/mod.rs", super::LINK);
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![leaf.to_owned()], vec![], vec![], Some(stop))
+    );
 }
 
 #[test]

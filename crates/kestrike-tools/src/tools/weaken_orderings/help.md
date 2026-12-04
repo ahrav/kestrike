@@ -346,7 +346,12 @@ such a link names no module file to search: a file that only that text
 declares is refused as declared by no module file, and so is a file
 below a module file that only that text names, while the link's stop
 stands. An `include!` that names such a link is a construct at the
-including line.
+including line, unless it is the root's `::core::include!("mod.rs");`,
+which the list below exempts. All that holds for a link at a name no
+search for a declaration opens. The search reads through a link at a
+name it opens (a root, the `mod.rs` or the sibling file of a searched
+directory, a file there whose name a path attribute gives), and the
+declarations of the text behind it count.
 In a source the token reading does not read, the construct is what
 keeps it from being read, at its line or, for a file that cannot be
 read, by its path alone, whatever else the source holds. The
@@ -407,16 +412,16 @@ search started, is used once and found again when it is next asked
 for. A declaration that a `cfg` disables counts as a declaration here.
 Two bounds end the classification with exit 2 and
 `unreadable kernel package: `. `module files chain more than 400 deep at
-FILE` ends it where that many searches are open at once, each for a
+FILE` ends it where a lookup needs FILE's search with that many open, each for a
 file the next declares; a standing kept from an earlier search ends a
 chain where it is read, so a longer chain of declarations can pass.
 `module files declare each other in more than 10000 searches at FILE`
 ends it where more searches than that, counted over all the files the
 package includes, used such an empty answer; a search of a file below
-module files that declare each other counts too. FILE is the file whose
+module files that declare each other counts too. There FILE is the file whose
 search passed the bound and need not be one of those that declare each
-other. For the first, shorten the chain of module files that declare
-FILE; for the second, take out a declaration that closes a circle among
+other. For the first, shorten the chain of module files from FILE down
+to the included file, each declaring the next; for the second, take out a declaration that closes a circle among
 the module files that declare FILE, such as a path attribute of one
 file that names a file declaring it. A path attribute
 counts in a root, in a module file whose bare declarations load from the
@@ -738,6 +743,9 @@ mention and no `EXTERNAL` pin is refused.
 `run` is an operator command. It needs the workflow's `STABLE` toolchain
 and, for its Cargo configuration read, the `NIGHTLY` toolchain. It refuses
 a start with SIGCHLD ignored, whose children's exits it could not read, then
+a start with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+`GIT_COMMON_DIR` or `GIT_OBJECT_DIRECTORY` set, which would point its
+Git commands at another repository or index, then
 a `DIR` inside the checkout, a `DIR` that cannot be listed (a regular file
 among them), is not empty or cannot hold the copy, and a checkout where
 `git status` names a path under `crates/kestrike-tools`, changed or
@@ -753,6 +761,13 @@ report's revision names the code that judged
 it: the launcher builds the tool, which holds the run's judgments, from the
 working tree on each call, and a lane the run starts runs in the copy. The
 check is what `git status` and the index flags report for these paths.
+Both Git calls pass `-c core.fsmonitor=false`, which turns a file-system
+monitor off in Git 2.36.0 and later, and the status passes
+`--ignore-submodules=none`, so a submodule under one of these paths
+that is checked out at another commit is a change whatever
+`submodule.NAME.ignore` says. Under `core.ignoreStat` true, or in a
+sparse checkout that leaves one of these paths out, a clean checkout is
+refused, since its entries carry such a mark.
 It compares no bytes: a file that a filter or an end-of-line conversion
 changes while Git reports it clean starts a run. Nor does it hold a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
