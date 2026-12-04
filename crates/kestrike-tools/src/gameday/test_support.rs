@@ -5,6 +5,7 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use super::constants::{
     CATALOG, COLLECTED, FILE_LIMIT, OBSERVATION_FILES, TBD, WRITTEN_GUARDRAILS,
@@ -25,6 +26,13 @@ pub(crate) fn tree() -> PathBuf {
         .canonicalize()
         .expect("the checkout's top resolves")
 }
+
+/// `RECORDED` is `rules_recorded.json`, read with each object's keys distinct: under `recorded` the
+/// recorder's account of its reference and the values of its direct calls, and under `rows` each
+/// evidence the reference judged with its result.
+pub(crate) static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    parse_strict(include_str!("rules_recorded.json")).expect("the recorded file is strict JSON")
+});
 
 pub(crate) fn value(text: &str) -> Value {
     parse_strict(text).unwrap_or_else(|error| panic!("{text}: {error}"))
@@ -707,6 +715,19 @@ pub(crate) fn restored(at: Value) -> impl Fn(&mut Fixture) + use<> {
     }
 }
 
+pub(crate) fn collected(
+    rel: &'static str,
+    key: &'static str,
+    new: Value,
+) -> impl Fn(&mut Fixture) + use<> {
+    move |fixture: &mut Fixture| {
+        let span = field_mut(fixture.file("coverage.json"), rel);
+        update(span, &[(key, new.clone())]);
+        let end = number(field(span, "to"));
+        fixture.rows(rel).retain(|r| time(r) <= end);
+    }
+}
+
 pub(crate) fn clock_error(seconds: Value) -> impl Fn(&mut Fixture) + use<> {
     move |fixture: &mut Fixture| {
         update(
@@ -841,8 +862,13 @@ impl Judging {
     }
 
     pub(crate) fn judged(&self, fixture: &Fixture) -> Judged {
-        let judged = fixture
-            .load()
+        self.judged_files(&fixture.bytes())
+    }
+
+    /// `judged_files` judges evidence using the derived values stored in `files`.
+    pub(crate) fn judged_files(&self, files: &BTreeMap<Text, Vec<u8>>) -> Judged {
+        let bounds = FleetBounds::new(&tree(), FILE_LIMIT).expect("the top holds no NUL");
+        let judged = load_evidence(files, &bounds)
             .and_then(|evidence| crate::gameday::judge(&evidence, &self.catalog, &self.profiles));
         exit_and_record(judged)
     }
