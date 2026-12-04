@@ -407,8 +407,8 @@ pub fn parse(text: &str) -> Result<Value, Error> {
 ///
 /// # Errors
 ///
-/// The outer error stands for a container or a text of the value that found no room. The reader
-/// drops the values it has already read.
+/// The outer error stands for a container, a text, an integer's digits or the folded text of a float
+/// token longer than 64 bytes that found no room. The reader drops the values it has already read.
 pub fn try_parse(text: &str) -> Result<Result<Value, Error>, Unfit> {
     match Reader::new(text, Mode::Keep).document() {
         Ok(value) => Ok(Ok(value)),
@@ -461,8 +461,9 @@ pub fn parse_unique(text: &str) -> Result<Value, UniqueError> {
 ///
 /// # Errors
 ///
-/// The outer error stands for a container, a text or a record of an object's keys that found no
-/// room. The reader drops the values it has already read.
+/// The outer error stands for a container, a text, an integer's digits, the folded text of a float
+/// token longer than 64 bytes or a record of an object's keys that found no room. The reader drops
+/// the values it has already read.
 pub fn try_parse_unique(text: &str) -> Result<Result<Value, UniqueError>, Unfit> {
     let refused = match Reader::new(text, Mode::Unique).document() {
         Ok(value) => return Ok(Ok(value)),
