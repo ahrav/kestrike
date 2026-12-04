@@ -57,7 +57,10 @@ pub(crate) fn low_cpus(set: &CpuSet, bound: usize) -> Vec<usize> {
 
 /// `on_low_cpus` runs `run` on a scoped thread restricted to the caller's three lowest permitted CPU IDs below `RTE_MAX_LCORE`, or both if exactly two qualify. If fewer than two qualify, `on_low_cpus` panics with the bound, permitted set, and qualifying IDs. The caller retains its affinity mask.
 pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    on_cpus_below(usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap(), run)
+}
+
+fn on_cpus_below<T: Send>(bound: usize, run: impl FnOnce() -> T + Send) -> T {
     let permitted = CpuSet::current().unwrap();
     let low = low_cpus(&permitted, bound);
     assert!(
@@ -96,6 +99,12 @@ fn a_run_on_low_cpus_holds_the_low_cpus_and_leaves_its_starter_s_mask_and_one_lo
     let held = on_low_cpus(|| CpuSet::current().unwrap());
     assert_eq!(held, CpuSet::from_cpus(&lowest).unwrap());
     assert_eq!(CpuSet::current().unwrap(), permitted);
+    let two = on_cpus_below(lowest[1] + 1, || CpuSet::current().unwrap());
+    assert_eq!(
+        two,
+        CpuSet::from_cpus(&lowest[..2]).unwrap(),
+        "the bound holds"
+    );
     let lone = CpuSet::from_cpus(&lowest[..1]).unwrap();
     let one = || {
         lone.apply_current().unwrap();
@@ -103,7 +112,8 @@ fn a_run_on_low_cpus_holds_the_low_cpus_and_leaves_its_starter_s_mask_and_one_lo
     };
     let failed = std::thread::scope(|scope| scope.spawn(one).join().unwrap());
     let why = failed.downcast_ref::<String>().unwrap();
-    let premise = "the case needs two permitted CPUs below the driver's lcore bound 128: ";
+    let premise =
+        format!("the case needs two permitted CPUs below the driver's lcore bound {bound}: ");
     assert_eq!(why, &format!("{premise}{lone:?} holds {:?}", &lowest[..1]));
 }
 

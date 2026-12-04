@@ -3720,7 +3720,7 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
     let mut cell = Cell::new(Opened::Warm);
     succeeding(
         &mut cell,
-        &Header::new("peer-run", 9, SEED, KEYS),
+        &Header::new("made-run-1", 4, SEED, KEYS),
         &[(0, 1)],
     );
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
@@ -4248,14 +4248,14 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
 #[test]
 fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     let mut cell = Cell::new(Opened::Warm);
-    succeeding(&mut cell, &Header::new("other-run", 9, SEED, KEYS), &[]);
+    succeeding(&mut cell, &Header::new("other-run", 4, SEED, KEYS), &[]);
     let (_, ledger) = cell.exercise.peer.clone().unwrap();
     let mut bytes = std::fs::read(&ledger).unwrap();
     bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
     std::fs::write(&ledger, &bytes).unwrap();
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(refused.contains("its header must name"), "{refused}");
-    let own = Header::new("peer-run", 9, SEED, KEYS);
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
     let header = format!("{}\n", serde_json::json!(own));
     let mut bytes = header.into_bytes();
     bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
@@ -4276,7 +4276,7 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     };
     let foreign = format!(
         "{}\n",
-        serde_json::json!(Header::new("other-run", 9, SEED, KEYS))
+        serde_json::json!(Header::new("other-run", 4, SEED, KEYS))
     );
     let mut long = foreign.clone().into_bytes();
     long.resize(long.len() + (1 << 20), b'x');
@@ -4311,8 +4311,7 @@ fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {
     let (open_dir, ledger_dir) = (root.join("peer-open"), root.join("peer-ledger"));
     std::fs::create_dir(&open_dir).unwrap();
     std::fs::create_dir(&ledger_dir).unwrap();
-    let mut peer_base = cell.exercise.base.clone();
-    (peer_base.run, peer_base.cycle) = ("peer-run".to_owned(), 9);
+    let peer_base = cell.exercise.base.clone();
     let record = OpenRecord {
         generation: Some(PEER >> 32),
         session: Some(PEER),
@@ -4331,8 +4330,8 @@ fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {
 /// `check` validates the peer pair before creating the local ledger. A run mismatch or an out-of-pattern fill yields exit 2 and empty output. After a successful local fill with a matching pair, `check` reports `reason_code` `check:6`.
 #[test]
 fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_check_6() {
-    let matched = Header::new("peer-run", 9, SEED, KEYS);
-    let foreign = Header::new("other-run", 9, SEED, KEYS);
+    let matched = Header::new("made-run-1", 4, SEED, KEYS);
+    let foreign = Header::new("other-run", 4, SEED, KEYS);
     for (header, fills) in [(&foreign, &[][..]), (&matched, &[(5, 1)][..])] {
         let mut cell = Cell::new(Opened::Warm);
         succeeding(&mut cell, header, fills);
@@ -4388,13 +4387,23 @@ fn check_over_a_local_ledger_line_off_the_pattern_exits_1_with_no_request_and_no
 #[test]
 fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledger() {
     let mut cell = Cell::new(Opened::Warm);
-    succeeding(&mut cell, &Header::new("peer-run", 4, SEED, KEYS), &[]);
+    succeeding(&mut cell, &Header::new("made-run-1", 4, SEED, KEYS), &[]);
+    let (open, _) = cell.exercise.peer.clone().unwrap();
+    let mut other = cell.exercise.base.clone();
+    other.cycle = 9;
+    let record = OpenRecord {
+        generation: Some(PEER >> 32),
+        session: Some(PEER),
+        ..opened(Opened::Warm)
+    };
+    let line = open_record(&other, 1, &record);
+    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(
         refused.starts_with("KESTRIKE_CELL_PEER_LEDGER: "),
         "{refused}"
     );
-    let header = Header::new("peer-run", 9, SEED, KEYS);
+    let header = Header::new("made-run-1", 9, SEED, KEYS);
     let mut text = format!("{}\n", serde_json::json!(header)).into_bytes();
     let rows = 16_000;
     for seq in 0..rows {
@@ -4478,11 +4487,10 @@ const FORMER: u64 = (2 << 32) + 2;
 
 /// `preceded` sets up the peer as a former owner with session `FORMER`.
 fn preceded(cell: &mut Cell) -> u64 {
-    let header = Header::new("peer-run", 9, SEED, KEYS);
+    let header = Header::new("made-run-1", 4, SEED, KEYS);
     succeeding(cell, &header, &[]);
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
-    let mut former = cell.exercise.base.clone();
-    (former.run, former.cycle) = ("peer-run".to_owned(), 9);
+    let former = cell.exercise.base.clone();
     let record = OpenRecord {
         generation: Some(FORMER >> 32),
         session: Some(FORMER),
@@ -5291,16 +5299,7 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
         );
         return;
     }
-    let masked = move || {
-        let mask = CpuSet::from_cpus(&low).unwrap();
-        mask.apply_current().unwrap();
-        the_owner_s_read_through_its_kind_on_low_cpus()
-    };
-    std::thread::scope(|scope| {
-        if let Err(panic) = scope.spawn(masked).join() {
-            std::panic::resume_unwind(panic)
-        }
-    })
+    on_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus);
 }
 
 fn the_owner_s_read_through_its_kind_on_low_cpus() {

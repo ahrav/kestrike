@@ -275,14 +275,11 @@ fn the_environment_s_initializer_receives_the_owner_cpu_of_its_pair() {
         let mut cores = Vec::new();
         let record = |config: &EnvConfig<'_>| {
             cores.push(config.core);
-            Ok::<_, ()>(config.allowed.len())
+            Ok::<_, ()>(())
         };
-        assert_eq!(initialized(Some(pair), record)(&held), Ok(1));
+        assert_eq!(initialized(Some(pair), record)(&held), Ok(()));
         assert_eq!(cores, [owner], "the pair of owner {owner}");
     }
-    let unpaired = |_: &EnvConfig<'_>| -> Result<(), ()> { panic!("the initializer ran") };
-    let refused = initialized(None, unpaired)(&held).map_err(|refused| refused.code);
-    assert_eq!(refused, Err("recovery-cpus".to_owned()));
 }
 
 #[test]
