@@ -749,7 +749,9 @@ assume-unchanged or skip-worktree, which hides a change of it from
 report's revision names the code that judged
 it: the launcher builds the tool, which holds the run's judgments, from the
 working tree on each call, and a lane the run starts runs in the copy. The
-check does not hold a source
+check is what `git status` and the index flags report for these paths.
+It compares no bytes: a file that a filter or an end-of-line conversion
+changes while Git reports it clean starts a run. Nor does it hold a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that

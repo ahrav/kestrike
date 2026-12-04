@@ -10363,7 +10363,7 @@ fn a_source_whose_name_is_no_utf8_is_read_from_the_tree_and_stops_by_its_constru
 /// `other/x.rs` by a path
 /// attribute, and `x.rs` declares the included leaf. The survey stops at the link and the
 /// classification reports the leaf as undeclared. When `other/spare.rs` is a regular file, the
-/// classification lists the leaf as production.
+/// classification refuses the leaf as declared outside its module files.
 #[test]
 fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
     let target = "crates/kestrike/src/real/target.rs";
@@ -10426,9 +10426,13 @@ fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
     let (_scratch, root, crate_dir) = scratch_crate("sources-link-names");
     written(&crate_dir, &files);
     written(&crate_dir, &[("other/spare.rs", naming)]);
+    let elsewhere = format!(
+        "{leaf} is declared only by a path attribute outside its module files and the crate \
+         root, in a file whose place in the crate the scope rule does not read"
+    );
     assert_eq!(
         stopped(&root, leaf),
-        (vec![leaf.to_owned()], vec![], vec![], None)
+        (vec![], vec![], vec![elsewhere], None)
     );
 }
 
