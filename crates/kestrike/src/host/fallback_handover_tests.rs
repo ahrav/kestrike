@@ -162,11 +162,92 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
         signal_on_entry("load-refused", entry),
         serde_json::json!("stale-write")
     );
+    status.acknowledge(entry.fell_back().expect("the entry reports the record"));
     status.start(RecoveryKind::Restart, 3_000);
     assert_eq!(
         status.fallen_back(),
         None,
-        "the next attempt forgets the drop"
+        "the start behind the acknowledged entry retires the record"
+    );
+}
+
+/// The cold-fallback record stands until the start that follows an acknowledged entry of a cold owner. A sequence
+/// that completes and whose bring-up ends short of `Live` hands over no owner entry, so the start behind it keeps
+/// the record, and the incarnation that then opens cold reports the refusal and cause. That entry, taken from the
+/// status cell, acknowledges the record, and the next start retires it.
+#[test]
+fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails() {
+    use crate::host::link::{Link, Status};
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media, _) = warm_volume_with(true);
+    let world = (&store, &registry, &media);
+    let mut status = no_attempt();
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    let fallen = incarnation(world, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        fall_back(&gate, unbrought, &mut client(&store), &mut status)
+    });
+    assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+    assert_eq!(status.fallen_back(), Some(DROPPED));
+    status.start(RecoveryKind::Restart, 1_000);
+    status.complete();
+    let root_a = Some(0);
+    let short = super::tests::incarnation_failing(world, root_a, |brought, _, _| {
+        let Err(unbrought) = brought else {
+            panic!("the bring-up over an unreadable root slot reached Live");
+        };
+        (unbrought.refused_load(), unbrought.unpublished.take())
+    });
+    assert_eq!(
+        short,
+        (None, None),
+        "the failed bring-up hands over nothing"
+    );
+    status.start(RecoveryKind::Restart, 2_000);
+    assert_eq!(
+        status.fallen_back(),
+        Some(DROPPED),
+        "a completed sequence with no owner entry keeps the record"
+    );
+    status.complete();
+    let entry = cold_entry(world, status);
+    let mut unacknowledged = status;
+    unacknowledged.start(RecoveryKind::Restart, 3_000);
+    assert_eq!(
+        unacknowledged.fallen_back(),
+        Some(DROPPED),
+        "a start ahead of the acknowledgment keeps the record"
+    );
+    let link = Link::default();
+    let shard = crate::storage::store_tests::shard();
+    let handed = Status {
+        entry: Some(entry),
+        ..Status::idle(
+            shard,
+            entry.volume,
+            crate::host::link::tests::run(4),
+            crate::failover::report::Phase::Serving,
+        )
+    };
+    assert!(link.status.publish(handed), "the cold owner's status");
+    let taken = link.status.take().and_then(|status| status.entry);
+    let reported = taken.and_then(|entry| entry.fell_back());
+    assert_eq!(reported, Some(DROPPED), "the entry the cell held");
+    status.acknowledge(DROPPED);
+    assert_eq!(
+        status.fallen_back(),
+        Some(DROPPED),
+        "the acknowledged tenure keeps reporting the record"
+    );
+    status.start(RecoveryKind::Restart, 3_000);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the start behind the acknowledgment retires the record"
     );
 }
 

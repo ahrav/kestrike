@@ -1424,6 +1424,13 @@ impl VolumeEntry {
         activated && self.recovery.unknown_bump_hold() && *self == diagnostic
     }
 
+    /// An entry reports a cold fallback when `load_refusal` and `load_cause` are present and `metadata` is
+    /// `Some(Metadata::Open)`.
+    pub fn fell_back(&self) -> Option<FellBack> {
+        let (refusal, cause) = (self.load_refusal?, self.load_cause?);
+        (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
+    }
+
     /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
     /// at an activated epoch, phase `Held`, the exit label `held`, metadata `unloadable` with the load's refusal, a
     /// served count of zero, the retention account when the load's stage recorded one, a recovery part other than

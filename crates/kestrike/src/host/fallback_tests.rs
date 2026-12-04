@@ -214,7 +214,7 @@ pub(super) fn incarnation<R>(
     incarnation_failing(world, None, then)
 }
 
-fn incarnation_failing<R>(
+pub(super) fn incarnation_failing<R>(
     world: (&Shared, &Control, &Media),
     failing: Option<u32>,
     then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,

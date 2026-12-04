@@ -25,7 +25,7 @@ pub struct RecoveryRefusal {
 pub struct RecoveryStatus {
     attempts: u32,
     last: Option<Attempt>,
-    /// The cold-fallback record, and whether an attempt has completed since `fell_back` set it.
+    /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
     fell_back: Option<(FellBack, bool)>,
 }
 
@@ -58,7 +58,7 @@ impl RecoveryStatus {
     };
 
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
-    /// record if an attempt has completed since `fell_back` set the record.
+    /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
         if self.fell_back.is_some_and(|(_, reached)| reached) {
             self.fell_back = None;
@@ -120,14 +120,20 @@ impl RecoveryStatus {
         })
     }
 
-    /// Sets the cold-fallback record to `refusal` and `cause`. The record stands until a start that follows the
-    /// completion of a later attempt, so the entries of that attempt's tenure report it.
+    /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
+    /// that reports the record.
     pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause) {
         self.fell_back = Some((FellBack { refusal, cause }, false));
     }
 
     pub fn fallen_back(&self) -> Option<FellBack> {
         self.fell_back.map(|(fell_back, _)| fell_back)
+    }
+
+    pub fn acknowledge(&mut self, reported: FellBack) {
+        if let Some((fell_back, acknowledged)) = self.fell_back.as_mut() {
+            *acknowledged |= *fell_back == reported;
+        }
     }
 
     fn end(&mut self, outcome: Outcome) {
@@ -137,9 +143,6 @@ impl RecoveryStatus {
             .filter(|attempt| attempt.outcome == Outcome::Running)
         {
             attempt.outcome = outcome;
-            if let (Outcome::Completed, Some((_, reached))) = (outcome, self.fell_back.as_mut()) {
-                *reached = true;
-            }
         }
     }
 

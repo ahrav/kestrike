@@ -978,9 +978,10 @@ fn a_restart_refused_at_a_check_that_is_no_lineage_step_keeps_kind_restart() {
 }
 
 #[test]
-fn a_cold_fallback_record_stands_through_refused_attempts_and_the_tenure_of_the_next_completed_one()
-{
+fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an_acknowledged_entry()
+ {
     use super::FellBack;
+    use crate::failover::report::{Metadata, VolumeEntry};
     use crate::storage::{LoadCause, LoadRefusal};
     let dropped = FellBack {
         refusal: LoadRefusal::OtherEncoding,
@@ -1005,11 +1006,63 @@ fn a_cold_fallback_record_stands_through_refused_attempts_and_the_tenure_of_the_
         "a refused attempt keeps it"
     );
     status.complete();
+    status.start(RecoveryKind::Restart, 30);
     assert_eq!(
         status.fallen_back(),
         Some(dropped),
-        "the completed tenure reports it"
+        "a completed attempt with no acknowledged entry keeps it"
     );
-    status.start(RecoveryKind::Restart, 30);
-    assert_eq!(status.fallen_back(), None, "the next start forgets it");
+    status.complete();
+    let volume = crate::failover::restart::tests::volume_id();
+    let shard = crate::storage::store_tests::shard();
+    let reporting = VolumeEntry {
+        metadata: Some(Metadata::Open),
+        load_refusal: Some(dropped.refusal),
+        load_cause: Some(dropped.cause),
+        ..VolumeEntry::unobserved(volume, shard)
+    };
+    let others = [
+        VolumeEntry::unobserved(volume, shard),
+        VolumeEntry {
+            metadata: Some(Metadata::Unloadable),
+            ..reporting
+        },
+        VolumeEntry {
+            load_refusal: Some(LoadRefusal::StaleWrite),
+            ..reporting
+        },
+        VolumeEntry {
+            load_cause: Some(LoadCause::Saved),
+            ..reporting
+        },
+        VolumeEntry {
+            load_cause: None,
+            ..reporting
+        },
+    ];
+    let mut others = others.into_iter();
+    for held in others.by_ref().take(2) {
+        assert_eq!(held.fell_back(), None, "{held:?}");
+    }
+    assert_eq!(others.next_back().and_then(|bare| bare.fell_back()), None);
+    for other in others {
+        let reported = other.fell_back().expect("an open entry with both fields");
+        let mut unreported = status;
+        unreported.acknowledge(reported);
+        unreported.start(RecoveryKind::Restart, 40);
+        assert_eq!(unreported.fallen_back(), Some(dropped), "{other:?}");
+    }
+    assert_eq!(reporting.fell_back(), Some(dropped));
+    status.acknowledge(dropped);
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "the acknowledged tenure reports it"
+    );
+    status.start(RecoveryKind::Restart, 40);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the start behind the acknowledgment forgets it"
+    );
 }
