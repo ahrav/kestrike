@@ -1,0 +1,90 @@
+use std::fs;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kestrike_tools::fis_controller::{Failure, Stopped};
+use kestrike_tools::host_stop::{Disk, Interrupted, Signal};
+use kestrike_tools::json::Value;
+
+use crate::fis_support::delivered;
+use crate::fis_support::episode::{Scene, describes, volume};
+use crate::pre_push_checks::push::executable;
+
+/// `started` returns the process id the stand-in `git` wrote, once its line is whole.
+fn started(pid: &PathBuf) -> Option<String> {
+    fs::read_to_string(pid)
+        .ok()
+        .filter(|text| text.ends_with('\n'))
+        .map(|text| text.trim().to_owned())
+}
+
+/// The stand-in `git` writes its process ID, polls for the release file with at most 600 sleeps of
+/// 0.1 seconds each, then prints a revision, so a run that reads no signal fails the first arm.
+#[test]
+fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_and_reaped() {
+    for signalled in [true, false] {
+        let mut scene = Scene::new("launch-signal", "fis-read-latency");
+        scene.replies(vec![describes(&volume(&[]))]);
+        scene.case();
+        let store = delivered();
+        scene.signals = Some(store);
+        let git = scene.path("bin").join("git");
+        fs::remove_file(&git).expect("the scene's git is unlinked");
+        let (pid, release) = (scene.path("git.pid"), scene.path("git.release"));
+        let natural = scene.path("git.ended");
+        executable(
+            &git,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\nturn=0\n\
+                 while [ ! -e '{}' ] && [ \"$turn\" -lt 600 ]; do\n  \
+                 /usr/bin/sleep 0.1\n  turn=$((turn + 1))\ndone\n\
+                 printf 'ended\\n' > '{}'\necho abc123\n",
+                pid.display(),
+                release.display(),
+                natural.display()
+            ),
+        );
+        let helper = {
+            let (pid, release) = (pid.clone(), release.clone());
+            thread::spawn(move || {
+                let end = Instant::now() + Duration::from_secs(30);
+                while started(&pid).is_none() && Instant::now() < end {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(started(&pid).is_some(), "the stand-in git started");
+                if signalled {
+                    store.deliver(Signal::Terminate);
+                } else {
+                    fs::write(&release, b"").expect("the release file is written");
+                }
+            })
+        };
+        let ran = scene.run_over(&Disk);
+        helper.join().expect("the helper returns");
+        let child = started(&pid).expect("the stand-in git started");
+        let starts = scene.plane.starts.log.len();
+        if signalled {
+            let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+            assert_eq!(ran.stopped, Some(Stopped::Failed(raised)));
+            assert_eq!(store.stored(), None, "the run took the signal once");
+            assert!(!ran.started && starts == 0, "no case starts: {starts}");
+            assert_eq!(ran.launch_identity, None);
+            assert!(!natural.exists(), "git was killed before its own end");
+            assert!(
+                !PathBuf::from("/proc").join(&child).exists(),
+                "git {child} is reaped: an unreaped child keeps its process record"
+            );
+        } else {
+            assert_eq!(starts, 1, "the control starts its case: {:?}", ran.stopped);
+            assert!(natural.exists(), "the released git reaches its own end");
+            let Some(Value::Object(identity)) = &ran.launch_identity else {
+                panic!("the control holds a launch identity: {ran:?}");
+            };
+            assert_eq!(
+                identity.get("revision"),
+                Some(&Value::String("abc123".into()))
+            );
+        }
+    }
+}

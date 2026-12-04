@@ -124,7 +124,7 @@ fn placed(parent: &Path, name: &str, data: &[u8]) -> (PathBuf, Text, Opens) {
     let path = directory_path.join(name);
     made(&path, data);
     let named = Text::from_os(path.as_os_str());
-    (path, named, Opens::of(&directory_path))
+    (path, named, Opens::own(&directory_path))
 }
 
 /// The control reads make two opens in one window, so a watch that merges repeated opens fails
@@ -688,7 +688,12 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
         .skip(1)
         .map(|_| "..")
         .collect::<Vec<_>>();
-    let relative = format!("{}{shown}", up.join("/"));
+    let up = if up.is_empty() {
+        ".".to_owned()
+    } else {
+        up.join("/")
+    };
+    let relative = format!("{up}{shown}");
     assert!(Path::new(&relative).is_relative(), "{relative}");
     let relative_path = Text::from(relative.as_str());
     for (path, spelled) in [(&bad_path, &shown), (&relative_path, &relative)] {

@@ -646,9 +646,12 @@ the runner, classify it under the
 [simulation guide's class table](simulation.md#classify-every-result) before
 any change. A race on guarded cache memory breaks that site's invariant, a
 race in a test fixture is a minor bug, and a report whose exclusion the
-sanitizer cannot see is a harness result. Change no code until the owner
-answers: a stand-in and a named skip beside the filters each need the
-owner's approval. Every invocation of the step, a refused one included,
+sanitizer cannot see is a harness result. Change no code ahead of the
+decision on a stand-in or a named skip beside the filters: decide each
+yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
+to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
+request that first rests on it, where the reviewers of "Landing" read it
+before it lands. Every invocation of the step, a refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -656,7 +659,8 @@ does: the step's record names are the names every lane writes.
 
 A stand-in is a stronger ordering compiled only under the sanitizer so that
 it can see an order a fence provides. A stand-in enters production code only
-for a classified report that needs it, with the owner's approval.
+for a classified report that needs it, with that decision and its reason
+added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 ## Hardware and FIS
 
@@ -1204,6 +1208,8 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
+`crates/kestrike-tools/src/restart/` or `crates/kestrike-tools/tests/restart/`
+(the helper the judge's unit cases start their test executable through), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -1789,7 +1795,8 @@ cases, its fixtures, the held fixture or a file they read, as
 
 Put expensive formal verification, model checking, fuzzing, and long-running
 tests on schedule and manual events after the workspace. Add nothing long to
-the pull-request or push path without explicit user approval. Keep the small
+the pull-request or push path without a specific reason recorded in
+`docs/DECISIONS.md` in the same change. Keep the small
 RC11 lane in the fast tier. Preserve pinned tools, negative controls,
 deadlines, receipts, and artifacts when changing a lane's schedule.
 
@@ -2090,6 +2097,19 @@ in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
 on a host whose lanes run under a umask of 002, run
 `chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
+The cases of the tools crate's library tests that count the opens of a
+scratch directory's files take `Opens::own` of
+`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
+the opens of the test process, so a program of the host that opens each new
+file once adds none. They need a host that gives a process without
+`CAP_SYS_ADMIN` an fanotify group that reports a directory's handle and a
+name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
+`fanotify_init`), a free group under the user's
+`fs.fanotify.max_user_groups`, and a temporary directory on a file system
+that gives a file handle for a directory. Where the group or its mark cannot
+be made, each such case fails with the call's name and its error
+(`fanotify_init: ...` or `fanotify_mark: ...`).
+
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
 `/proc/sys/kernel/overflowuid`. The tool reads that file and
@@ -2265,7 +2285,9 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, or to
+  cases read, at or under `crates/kestrike-tools/src/restart/` or
+  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
+  cases start their test executable again, or to
   `crates/kestrike-tools/src/links_tests.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
@@ -2365,7 +2387,10 @@ require:
   path under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
-  `crates/kestrike/src/failover/standbys.rs`). A push that removes the cases
+  `crates/kestrike/src/failover/standbys.rs`), or at or under
+  `crates/kestrike-tools/src/restart/` or
+  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
+  cases start their test executable again. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -2713,13 +2738,29 @@ require:
   `host_stop_support/` and `restart/` runs them at any tip (the cases of
   `restart/` itself run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
-  scan reports the removal. A change to a path under
+  scan reports the removal. The row's cases stand in the `tools` test
+  executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
+  no file of `crates/kestrike-tools/src/restart/`. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`) runs them at a tip that holds
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
+
+The three rows that run Rust cases name their inputs by one rule: the row's
+own modules and tool root, the directories its cases and their support are
+written in, the files those cases read from the tree, and the directories of
+the helper through which its cases start a test executable again, as the row's
+test executables compile them. The library's
+unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
+of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
+game-day row, which run with `--lib`, name both directories, and the host stop
+row, which runs the `tools` test executable alone, names the second. A library
+module outside those lists that the cases compile against (`text`, `json`,
+`paths` and the like) selects no row of cases: the `workspace` job runs every
+case of the crate on a change to it once its workflow is enabled, and no CI
+job runs them until then.
 
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
@@ -2781,7 +2822,14 @@ the start fails, where the standard library's search goes on to the next
 `PATH` directory. The tool reads a relative entry of such a `PATH` against its
 own working directory, where the standard library's search reads it in the
 child's directory, the tip's worktree for a check. These statements were
-measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured. The scan started alone starts Git by the same rule,
+measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
+They hold where the standard library starts the child through `posix_spawn`.
+The `cargo` of a row that builds into `target/tools` starts otherwise: the
+tool starts it behind a hook between `fork` and `exec`, so the standard
+library starts it through `execvp`, and glibc's `execvp` hands a file the
+kernel refuses with `ENOEXEC` to `/bin/sh`, for a bare name and for a resolved
+path alike (read in `crates/kestrike-tools/src/tools/pre_push_checks/lock.rs`
+and in glibc's source, not run). The scan started alone starts Git by the same rule,
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a
@@ -2858,7 +2906,13 @@ cut to 12 characters. Every
 nonzero scan exit is a failed check, named
 `scripts/tool.sh scan-weakened-tests --base FROM --head TIP` with both ids in
 full, and the
-worktree checks still run after it. A ref line with no comparison base prints
+worktree checks still run after it. A scan that exits 120, because its own
+write to that stream failed, is such a failed check and alone ends nothing.
+Where the push reaches its list of failures and the stream takes that line, it
+ends with the scan's `pre-push: failed: ` line and exit 1; where a line of the
+tool's own is not taken first, it ends there with exit 120; and a refusal, a
+failed step of the tool's own or a recorded signal behind the scan ends it with
+its own exit, as for any push. No such push exits 0. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
 at a tip that holds the registry or the tool's root
 `crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
@@ -2918,7 +2972,15 @@ failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
 and each check start with SIGXFSZ at its default action, whatever disposition
 the tool inherited. The scan started alone catches the signal the same way:
 it exits 2 for a step summary it cannot append and 120 for a failed write to
-a standard stream.
+a standard stream. Where the handler cannot be installed, each of the two
+tools tries to block SIGXFSZ in its one thread and writes its diagnostic
+(`pre-push-checks: the signal handlers: ERROR` or
+`scan-weakened-tests: the SIGXFSZ handler: ERROR`). With the signal blocked it
+exits 2, or 120 where that write fails, as it does on a standard error at the
+limit; where the block fails as well, the write runs under the action and the
+mask SIGXFSZ had at the tool's start. `sigaction` has no known input that
+fails this installation, so the cases hand each tool's entry an installation
+step that fails.
 
 The tool records the first of SIGTERM, SIGHUP, SIGINT and SIGQUIT that
 reaches it, whatever disposition or mask it inherited: it blocks the four
@@ -3455,7 +3517,8 @@ records with `"outcome": "timeout"`, without a class:
   in it takes its class from the table; a file compiled only under a gate
   takes one exclusion with its reason.
 - A triage rerun replaces the test selection with `--tests=ARGS`, for example
-  `--tests="--test sim_worker"`, and uses Miri only with the owner's approval.
+  `--tests="--test sim_worker"`, and uses Miri only under the conditions
+  `AGENTS.md` gives for a Miri run.
 - A pull request that cites sharded runs (`--shard K/N`) cites all N reports,
   one for each K from 0 to N-1, the tool's shard index range. The N reports
   hold one `base`, one `head`, one N, one `tests` selection, one

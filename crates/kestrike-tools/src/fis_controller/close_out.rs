@@ -1,3 +1,29 @@
+//! [`episode`] runs one FIS episode to its exit code: the run and its completion under an armed
+//! signal record, cleanup under a disarmed record, then the custody marker's step, the receipt and
+//! the verdict's two lines.
+//!
+//! `episode` reads signals from the [`Delivered`] store alone. The caller installs the handlers
+//! that deliver SIGTERM and SIGINT into that store before the call. `episode` takes a stored
+//! signal during the run, before and after cleanup, after the marker's step and after each successful receipt
+//! write short of the third. A signal that the store still holds when `episode` returns is the
+//! caller's to act on.
+//!
+//! A signal taken during the run ends the run, and cleanup follows. The section keeps its first
+//! failure, so a failure that a cleanup step recorded before `episode` took a signal stays
+//! `first_failure` and the interruption sets the status and the exit code alone.
+//!
+//! The exit code is 4 while the host stays held: the case exited 4, the section holds
+//! `custody_unknown`, or the marker could not be written or removed. Otherwise the code is 5 for an
+//! interrupted episode, and otherwise 0 for the verdict `HELD`, 1 for `DISPROVEN` or
+//! `INCONCLUSIVE` and 2 for any other verdict.
+//!
+//! A section that holds `nan` or an infinity has no JSON form. `episode` then attempts to remove
+//! the receipt's file and names the failure on `err`. A failed removal can leave a receipt that an
+//! earlier write of the same call installed. When the write to `err` fails, `episode` returns that
+//! error. Otherwise the failure becomes `first_failure` if the section holds none, and `episode`
+//! returns the section's exit code. An error from writing the verdict's lines can follow a
+//! written receipt.
+
 use std::any::Any;
 use std::fs;
 use std::io::{self, Write};
@@ -517,12 +543,18 @@ impl From<Failure> for Halt {
 /// arming step writes `<custody>/fis-<episode>.json`, and `settle` attempts to replace or
 /// remove the entry at that name.
 ///
+/// `episode` reads signals from `delivered`, which the caller's handlers fill. A signal the store
+/// still holds at the return is the caller's to act on. The exit code is 4 for a held host, then 5
+/// for an interrupted episode, then the verdict's 0, 1 or 2.
+///
 /// # Errors
 ///
 /// `episode` propagates construction errors. A bound's error or an overflow that escapes the run
 /// or cleanup reaches the caller after `hold` runs. A cleanup error takes precedence. `episode`
 /// records other failures from the run and cleanup in the returned section. `episode` propagates
-/// `settle` errors and converts `receipt` and `lines` I/O errors to [`Stopped`].
+/// `settle` errors and converts `receipt` and `lines` I/O errors to [`Stopped`]. An error from
+/// `lines` can follow a written receipt. A failed removal after a failed rewrite can leave an
+/// earlier receipt in place.
 #[allow(clippy::too_many_arguments)]
 pub fn episode<S: Seam>(
     seam: &mut S,
