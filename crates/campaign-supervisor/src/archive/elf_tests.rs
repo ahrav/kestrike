@@ -8,10 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::elf::interpreter;
-use super::publish_tests::{built_from, flip_keeping_mtime};
+use super::publish_tests::{built_from, flip_keeping_mtime, reads};
 use super::{Archive, Error, Invalid, publish};
-use crate::step::Step;
-use crate::store::fixture::{Case, processes, scripted, stamped};
+use crate::store::fixture::{Case, processes, stamped};
 use crate::store::open_host;
 
 /// Under [`stamped`], every identity reports `STAMP` as its status-change
@@ -290,43 +289,83 @@ fn scripted_worker(case: &Case, script: &str) -> (PathBuf, PathBuf) {
 
 /// Each verification rereads the archive's files. If a same-size rewrite
 /// preserves the host interpreter's identity under [`stamped`], `verify`
-/// returns `Invalid::Digest` with the interpreter's path.
+/// returns `Invalid::Digest` with the interpreter's path before the
+/// rewritten interpreter runs.
 #[test]
 fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
     let _processes = processes();
     let case = Case::new();
-    let (loader, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
+    let marker = case.root.join("ran");
+    let (loader, worker) = scripted_worker(&case, &counting(&marker));
     let output = case.root.join("archive");
     publish(&output, &built_from(&worker)).expect("it publishes");
     let mut archive = Archive::load(&output).expect("it loads");
-    archive.verify().map(drop).expect("it verifies");
-    let (second, reached) = scripted([], || archive.verify().map(drop));
-    second.expect("nothing is scripted").expect("it verifies");
+    let (first, full) = reads(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    assert!(full > 0, "the first verification reads the files");
+    let (second, again) = reads(|| archive.verify().map(drop));
+    second.expect("it verifies");
+    assert_eq!(again, full, "the second verification reads as the first");
+    let rewrite = rewritten_under_stamp(&mut archive, &loader, &marker);
+    assert!(rewrite.held, "the rewrite keeps the interpreter's identity");
     assert!(
-        reached.contains(&Step::Read),
-        "the second verification reads the files"
+        rewrite.control,
+        "the verification before the rewrite runs it"
     );
-    let ((held, refused), _) = stamped(STAMP, || {
-        archive.verify().map(drop).expect("it verifies");
-        let before = open_host(&loader).expect("it opens").identity();
-        flip_keeping_mtime(&loader);
-        let after = open_host(&loader).expect("it opens").identity();
-        (before == after, archive.verify().map(drop))
-    });
-    assert!(held, "the rewrite keeps the interpreter's identity");
     let named = loader.display().to_string();
+    let refused = &rewrite.refused;
     assert!(
-        matches!(&refused, Err(Invalid::Digest(entry)) if *entry == named),
+        matches!(refused, Err(Invalid::Digest(entry)) if *entry == named),
         "{refused:?}"
     );
+    assert!(!rewrite.rerun, "the rewritten interpreter does not run");
 }
 
-/// If a same-size rewrite preserves the file's whole identity under
-/// [`stamped`], `verify` returns `Invalid::Digest` with the entry's name:
-/// one row rewrites the host interpreter, one the archived executable. An
-/// identity mismatch stops the test at that row. If both identities hold,
-/// the final assertion lists every row whose result differs from the
-/// expected error.
+/// `marker`'s length counts the interpreter's runs even after
+/// [`flip_keeping_mtime`] changes the script's final byte.
+fn counting(marker: &Path) -> String {
+    format!("#!/bin/sh\nprintf x >> {marker:?}\nexit 0\n")
+}
+
+fn runs(marker: &Path) -> u64 {
+    match fs::metadata(marker) {
+        Ok(status) => status.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("the marker reads: {error}"),
+    }
+}
+
+/// `control` establishes that verification runs the original interpreter;
+/// `rerun` detects a run after the rewrite.
+struct Rewrite {
+    held: bool,
+    control: bool,
+    rerun: bool,
+    refused: Result<(), Invalid>,
+}
+
+fn rewritten_under_stamp(archive: &mut Archive, rewritten: &Path, marker: &Path) -> Rewrite {
+    stamped(STAMP, || {
+        let start = runs(marker);
+        archive.verify().map(drop).expect("it verifies");
+        let approved = runs(marker);
+        let before = open_host(rewritten).expect("it opens").identity();
+        flip_keeping_mtime(rewritten);
+        let after = open_host(rewritten).expect("it opens").identity();
+        let refused = archive.verify().map(drop);
+        Rewrite {
+            held: before == after,
+            control: approved > start,
+            rerun: runs(marker) > approved,
+            refused,
+        }
+    })
+}
+
+/// If a same-size rewrite of the host interpreter or the archived
+/// executable preserves the file's whole identity under [`stamped`],
+/// `verify` returns `Invalid::Digest` with the entry's name before the
+/// interpreter runs.
 #[test]
 fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
     let _processes = processes();
@@ -334,7 +373,8 @@ fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
         .into_iter()
         .filter_map(|row| {
             let case = Case::new();
-            let (loader, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
+            let marker = case.root.join("ran");
+            let (loader, worker) = scripted_worker(&case, &counting(&marker));
             let output = case.root.join("archive");
             publish(&output, &built_from(&worker)).expect("it publishes");
             let (rewritten, named) = match row {
@@ -342,16 +382,13 @@ fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
                 _ => (output.join("worker"), "worker".to_owned()),
             };
             let mut archive = Archive::load(&output).expect("it loads");
-            let ((held, refused), _) = stamped(STAMP, || {
-                archive.verify().map(drop).expect("it verifies");
-                let before = open_host(&rewritten).expect("it opens").identity();
-                flip_keeping_mtime(&rewritten);
-                let after = open_host(&rewritten).expect("it opens").identity();
-                (before == after, archive.verify().map(drop))
-            });
-            assert!(held, "{row}: the rewrite keeps the file's identity");
-            let digest = matches!(&refused, Err(Invalid::Digest(entry)) if *entry == named);
-            (!digest).then(|| format!("{row}: {refused:?}"))
+            let rewrite = rewritten_under_stamp(&mut archive, &rewritten, &marker);
+            assert!(rewrite.held, "{row}: the rewrite keeps the file's identity");
+            assert!(rewrite.control, "{row}: the control runs the interpreter");
+            let refused = &rewrite.refused;
+            let digest = matches!(refused, Err(Invalid::Digest(entry)) if *entry == named);
+            (!digest || rewrite.rerun)
+                .then(|| format!("{row}: {refused:?}, rerun: {}", rewrite.rerun))
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:?}");
@@ -415,19 +452,17 @@ fn every_library_is_archived_and_every_verification_reads_the_files_and_resolves
         let copied = fs::read(archived.join(library)).expect("it is archived");
         assert_eq!(copied, elf(&[dynamic(&[0])]));
     }
-    archive.verify().map(drop).expect("it verifies");
-    let (second, reached) = scripted([], || archive.verify().map(drop));
-    second.expect("nothing is scripted").expect("it verifies");
-    assert!(
-        reached.contains(&Step::Read),
-        "the second verification reads the files"
-    );
+    let (first, full) = reads(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    assert!(full > 0, "the first verification reads the files");
+    let (second, again) = reads(|| archive.verify().map(drop));
+    second.expect("it verifies");
+    assert_eq!(again, full, "the second verification reads as the first");
     fs::write(&side, "\t/elsewhere/libpre.so (0x3)\n").expect("it is written");
-    let (refused, reached) = scripted([], || archive.verify().map(drop));
-    let refused = refused.expect("nothing is scripted");
-    assert!(
-        reached.contains(&Step::Read),
-        "the refused verification reads the files"
+    let (refused, before_resolution) = reads(|| archive.verify().map(drop));
+    assert_eq!(
+        before_resolution, full,
+        "the refused verification reads every file before the resolution"
     );
     assert!(
         matches!(&refused, Err(Invalid::Resolution(why)) if why.contains("libpre.so")),

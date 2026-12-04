@@ -59,25 +59,31 @@ pub(crate) fn scripted<T>(
 /// Runs `op` under the scan bound `bound`, returning its result and trace.
 /// The prior script is restored before a panic propagates.
 pub(crate) fn bounded<T>(bound: usize, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
-    let prior = step::install(Some(Script {
-        scan_bound: Some(bound),
-        ..Script::default()
-    }));
-    let result = catch_unwind(AssertUnwindSafe(op));
-    let script = step::install(prior).expect("the script stays installed");
-    match result {
-        Ok(value) => (value, script.reached),
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
+    under(
+        Script {
+            scan_bound: Some(bound),
+            ..Script::default()
+        },
+        op,
+    )
 }
 
 /// `stamped` runs `op` with `changed` as this thread's status-change time
-/// override and returns `op`'s result and trace.
-pub(crate) fn stamped<T>(changed: (i64, i64), op: impl FnOnce() -> T) -> (T, Vec<Step>) {
-    let prior = step::install(Some(Script {
-        changed: Some(changed),
-        ..Script::default()
-    }));
+/// override. A fixture runner called inside `op` installs its own script
+/// in place of the override.
+pub(crate) fn stamped<T>(changed: (i64, i64), op: impl FnOnce() -> T) -> T {
+    under(
+        Script {
+            changed: Some(changed),
+            ..Script::default()
+        },
+        op,
+    )
+    .0
+}
+
+fn under<T>(script: Script, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
+    let prior = step::install(Some(script));
     let result = catch_unwind(AssertUnwindSafe(op));
     let script = step::install(prior).expect("the script stays installed");
     match result {

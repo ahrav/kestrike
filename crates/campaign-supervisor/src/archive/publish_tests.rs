@@ -65,7 +65,7 @@ fn sha256(path: &Path) -> Digest {
 }
 
 /// How many reads `op` makes through the step seam.
-fn reads<T>(op: impl FnOnce() -> T) -> (T, usize) {
+pub(super) fn reads<T>(op: impl FnOnce() -> T) -> (T, usize) {
     let (value, reached) = scripted([], op);
     let reads = reached.iter().filter(|&&step| step == Step::Read).count();
     (value.expect("nothing is scripted"), reads)
@@ -355,6 +355,8 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     let library = output.join("lib/libc.so.6");
     let original = fs::read(&library).expect("it reads");
     let mut archive = Archive::load(&output).expect("it loads");
+    let (first, baseline) = reads(|| archive.verify().map(drop));
+    first.expect("the first verification passes");
     let approved = archive.verify().expect("it verifies");
     writable(&library);
     fs::write(&library, b"changed").expect("it is rewritten");
@@ -365,7 +367,7 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     assert_eq!(Exit::Sim(refused.exit()).code(), 4);
     let (again, full) = reads(|| archive.verify().map(drop));
     again.expect("the restored archive verifies in full");
-    assert!(full > 0);
+    assert_eq!(full, baseline, "the next use reads as the first");
     let approved = archive.verify().expect("it verifies");
     fs::write(&library, b"changed").expect("it is rewritten");
     let refused = approved.finish();
