@@ -243,14 +243,16 @@ impl Run {
     ///
     /// # Errors
     ///
-    /// `finish` returns [`RunFault::Record`] if creating, writing or closing `guest.json` fails.
+    /// `finish` returns [`RunFault::Record`] if creating, writing or closing `guest.json` fails, and
+    /// [`RunFault::Memory`] if the reservation for its text fails.
     pub fn finish(&mut self, outcome: Outcome, reason: Option<Text>) -> Result<Finished, RunFault> {
         self.record.ending = Some((outcome, reason.clone()));
         let record_line = match &self.dir {
             None => None,
             Some(dir) => {
                 let path = dir.join("guest.json");
-                let mut text = json::indented_by_nonfinite(&self.record.value(), 2);
+                let mut text = json::try_indented_by_nonfinite(&self.record.value(), 2)
+                    .map_err(RunFault::Memory)?;
                 text.push('\n');
                 File::create_new(&path)
                     .and_then(|mut file| match file.write_all(text.as_bytes()) {

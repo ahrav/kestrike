@@ -6,6 +6,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use crate::json;
 use crate::text::Text;
 
 /// The ends of a run in the order of their exits, from `Passed` at 0 to `Deadline` at 6.
@@ -98,6 +99,8 @@ pub enum RunFault {
     VersionText(&'static str),
     /// The run failed to create or write `guest.json` at the given path.
     Record(PathBuf, io::Error),
+    /// The reservation for the text of `guest.json` failed.
+    Memory(json::Unfit),
 }
 
 impl fmt::Display for RunFault {
@@ -111,6 +114,7 @@ impl fmt::Display for RunFault {
                 "the record {} cannot be written: {error}",
                 Text::from_os(path.as_os_str())
             ),
+            RunFault::Memory(unfit) => write!(out, "the record does not fit in memory: {unfit}"),
         }
     }
 }
