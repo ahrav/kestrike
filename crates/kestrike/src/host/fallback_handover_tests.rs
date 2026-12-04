@@ -162,7 +162,9 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
         signal_on_entry("load-refused", entry),
         serde_json::json!("stale-write")
     );
-    status.acknowledge(entry.fell_back().expect("the entry reports the record"));
+    let carried = sealed(&store, Some(entry));
+    assert_eq!(carried.len(), 1, "the sealed report carries the record");
+    status.acknowledge(&carried[0]);
     status.start(RecoveryKind::Restart, 3_000);
     assert_eq!(
         status.fallen_back(),
@@ -171,12 +173,9 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
     );
 }
 
-/// The cold-fallback record stands until the start that follows an acknowledged entry of a cold owner. A sequence
-/// that completes and whose bring-up ends short of `Live` hands over no owner entry, so the start behind it keeps
-/// the record, and the incarnation that then opens cold reports the refusal and cause. That entry, taken from the
-/// status cell, acknowledges the record, and the next start retires it.
 #[test]
 fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails() {
+    use crate::failover::report::Phase;
     use crate::host::link::{Link, Status};
     let gate = HostGate::qualified();
     let registry = own_holds();
@@ -222,33 +221,54 @@ fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails(
         Some(DROPPED),
         "a start ahead of the acknowledgment keeps the record"
     );
-    let link = Link::default();
     let shard = crate::storage::store_tests::shard();
-    let handed = Status {
+    let run = crate::host::link::tests::run;
+    let serving = |entry: crate::failover::report::VolumeEntry, pid| Status {
         entry: Some(entry),
-        ..Status::idle(
-            shard,
-            entry.volume,
-            crate::host::link::tests::run(4),
-            crate::failover::report::Phase::Serving,
-        )
+        ..Status::idle(shard, entry.volume, run(pid), Phase::Serving)
     };
-    assert!(link.status.publish(handed), "the cold owner's status");
-    let taken = link.status.take().and_then(|status| status.entry);
-    let reported = taken.and_then(|entry| entry.fell_back());
+    let link = Link::default();
+    assert!(link.status.publish(serving(entry, 4)), "the cold owner's");
+    let mut row = link.status.take();
+    let reported = (row.and_then(|kept| kept.entry)).and_then(|entry| entry.fell_back());
     assert_eq!(reported, Some(DROPPED), "the entry the cell held");
-    status.acknowledge(DROPPED);
+    let starting = Status::idle(shard, entry.volume, run(5), Phase::Starting);
+    assert!(link.status.publish(starting), "the successor's status");
+    row = link.status.take().or(row);
+    let carried = sealed(&store, row.and_then(|kept| kept.entry));
+    assert_eq!(carried, [], "the report seals the successor's row");
+    status.start(RecoveryKind::Restart, 3_000);
+    assert_eq!(
+        status.fallen_back(),
+        Some(DROPPED),
+        "the start behind a take that no report sealed keeps the record"
+    );
+    status.complete();
+    let later = cold_entry(world, status);
+    assert!(link.status.publish(serving(later, 5)), "the cold owner's");
+    row = link.status.take().or(row);
+    let carried = sealed(&store, row.and_then(|kept| kept.entry));
+    assert_eq!(carried.len(), 1, "the sealed report carries the record");
+    status.acknowledge(&carried[0]);
     assert_eq!(
         status.fallen_back(),
         Some(DROPPED),
         "the acknowledged tenure keeps reporting the record"
     );
-    status.start(RecoveryKind::Restart, 3_000);
+    status.start(RecoveryKind::Restart, 4_000);
     assert_eq!(
         status.fallen_back(),
         None,
         "the start behind the acknowledgment retires the record"
     );
+}
+
+fn sealed(
+    store: &crate::storage::store::sim::Shared,
+    row: Option<crate::failover::report::VolumeEntry>,
+) -> Vec<crate::failover::report::Carried> {
+    let entries: Vec<_> = row.into_iter().collect();
+    crate::failover::report::tests::carried(shard_now(store).owner, &entries)
 }
 
 /// The log's write fails at the clear alone, behind the store's acknowledged commit: the stored record is cleared,
@@ -377,6 +397,29 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
     assert_eq!(entry.fell_back(), None);
     assert_eq!(fired_on_entries("load-refused", &[entry]), 0);
 
+    let capturing = crate::storage::session_at(3, 0);
+    let (empty, _) = crate::storage::warm_sim::tenure_replacing(capturing, 0, |_| Vec::new(), None);
+    let store = crate::storage::warm_sim::shard_store_with(empty.named, false, 4, (0, &[]));
+    let world = (&store, &registry, &empty.media);
+    let mut pending = no_attempt();
+    pending.fell_back(
+        DROPPED.refusal,
+        DROPPED.cause,
+        Target::of(&shard_now(&store)),
+    );
+    let (entry, installed) = live_entry(world, pending);
+    assert_eq!(installed, 0, "the named checkpoint holds no entry");
+    assert_eq!(
+        entry.checkpoint,
+        Some(empty.named),
+        "the load of the named checkpoint"
+    );
+    assert_eq!(
+        (entry.metadata, entry.load_refusal, entry.load_cause),
+        (Some(Metadata::Open), None, None),
+        "a warm open that installs no entry reports no cold-fallback record"
+    );
+
     let (store, media, _) = warm_volume_with(true);
     let world = (&store, &registry, &media);
     let mut status = no_attempt();
@@ -405,6 +448,24 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
             ..dropped
         },
     ];
+    let activates = Target {
+        attempts: dropped.attempts + 1,
+        ..dropped
+    };
+    let mut planted = no_attempt();
+    planted.fell_back(DROPPED.refusal, DROPPED.cause, activates);
+    let (entry, installed) = live_entry(world, planted);
+    assert_eq!(installed, 0, "the incarnation opens cold");
+    assert_eq!(
+        entry.tenure.map(|(_, epoch)| epoch.get() / 2),
+        Some(activates.attempts),
+        "the restart activates the planted drop's E"
+    );
+    assert_eq!(
+        (entry.load_refusal, entry.load_cause),
+        (None, None),
+        "a cold open at the E of the record's drop"
+    );
     for other in elsewhere {
         let mut unbound = no_attempt();
         unbound.fell_back(DROPPED.refusal, DROPPED.cause, other);
@@ -427,16 +488,22 @@ enum Attempt {
     Withdrawn,
     Unanswered { commit: bool },
     LogFails,
+    LogUnwinds,
+    ClientWithdrawn,
+    NoRead,
+    Regression,
     Commits,
 }
 
-fn attempt_behind_a_verdict_of_drop(
-    attempt: Attempt,
-) -> (
-    Fallback,
-    Option<crate::host::link::Status>,
-    crate::failover::retire::Target,
-) {
+struct Ended {
+    fallen: Fallback,
+    cell: Option<crate::host::link::Status>,
+    target: crate::failover::retire::Target,
+    recorded: Option<FellBack>,
+    named: bool,
+}
+
+fn attempt_behind_a_verdict_of_drop(attempt: Attempt) -> Ended {
     use crate::failover::serving::{Cause, Event};
     use crate::failover::takeover::tests::rewrite;
     use crate::host::recover::hand_over;
@@ -468,6 +535,7 @@ fn attempt_behind_a_verdict_of_drop(
     };
     let link = crate::host::link::Link::default();
     let log = MemLog::default();
+    let key = crate::storage::store::Key::Shard(shard_now(&store).shard);
     let mut clearing = Client::open(store.clone(), log.clone()).expect("the client opens");
     let world = (&store, &registry, &media);
     super::tests::incarnation_linked(world, &link, &mut clearing, |brought, clearing| {
@@ -493,14 +561,81 @@ fn attempt_behind_a_verdict_of_drop(
             }
             Attempt::Unanswered { commit } => store.schedule(Arm::Timeout { commit }),
             Attempt::LogFails => log.fail.set(true),
+            Attempt::LogUnwinds => log.unwind.set(true),
+            Attempt::ClientWithdrawn => {
+                rewrite(&store, |record| ShardRecord {
+                    standby: None,
+                    ..record
+                });
+                log.fail.set(true);
+                let read = clearing.read::<ShardRecord>(key);
+                assert_eq!(read.err(), Some(crate::storage::store::StoreError::Log));
+                log.fail.set(false);
+                assert!(clearing.withdrawn(), "the store client is withdrawn");
+            }
+            Attempt::NoRead => {
+                let Custody::Owner(owner) = &mut unbrought.custody else {
+                    panic!("the bring-up returns its owner");
+                };
+                let taken = crate::host::serve::take_named(owner);
+                assert!(taken.is_some(), "the owner held its read");
+            }
+            Attempt::Regression => {
+                rewrite(&store, |record| record);
+                store.schedule(Arm::DoubleWin);
+            }
             Attempt::OddEpoch | Attempt::Commits => {}
         }
-        let fallen = fall_back(&gate, unbrought, clearing, &mut no_attempt());
+        let mut status = no_attempt();
+        let status = &mut status;
+        let sent = store.0.borrow().requests(&key);
+        let mut first = || fall_back(&gate, unbrought, clearing, status);
+        let fallen = match attempt {
+            Attempt::LogUnwinds => {
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(first));
+                assert!(
+                    unwound.is_err(),
+                    "the log's write unwinds behind the commit"
+                );
+                log.unwind.set(false);
+                assert_eq!(shard_now(&store).checkpoint, None, "the clear committed");
+                let at = store.0.borrow().requests(&key);
+                let again = fall_back(&gate, unbrought, clearing, status);
+                assert_eq!(store.0.borrow().requests(&key), at, "no second request");
+                again
+            }
+            _ => first(),
+        };
+        let (at, held) = (
+            store.0.borrow().requests(&key),
+            unbrought.unpublished.clone(),
+        );
+        if matches!(attempt, Attempt::ClientWithdrawn | Attempt::NoRead) {
+            let unsent = store.0.borrow().requests(&key);
+            assert_eq!(unsent, sent, "{attempt:?}: no request");
+        }
+        let again = fall_back(&gate, unbrought, clearing, status);
+        assert_eq!(again, Fallback::Kept, "{attempt:?}: a second call");
+        let after = (
+            store.0.borrow().requests(&key),
+            unbrought.unpublished.clone(),
+        );
+        assert_eq!(
+            after,
+            (at, held),
+            "{attempt:?}: no request and no second status"
+        );
         // The supervisor hands over a status the incarnation returns as not handed over.
         if let Some(status) = unbrought.unpublished.take() {
             hand_over(&link.status, *status, 1).expect("the cell takes the status");
         }
-        (fallen, link.status.take(), recovery)
+        Ended {
+            fallen,
+            cell: link.status.take(),
+            target: recovery,
+            recorded: status.fallen_back(),
+            named: shard_now(&store).checkpoint.is_some(),
+        }
     })
 }
 
@@ -524,10 +659,18 @@ fn a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_
             Fallback::Refused(StoreError::Refused(Refusal::Condition)),
         ),
         (Attempt::Withdrawn, Fallback::Held(Held::Authority)),
+        (
+            Attempt::ClientWithdrawn,
+            Fallback::Refused(StoreError::Withdrawn),
+        ),
+        (Attempt::NoRead, Fallback::Kept),
     ];
     for (attempt, expected) in held {
-        let (fallen, status, target) = attempt_behind_a_verdict_of_drop(attempt);
+        let ended = attempt_behind_a_verdict_of_drop(attempt);
+        let (fallen, status, target) = (ended.fallen, ended.cell, ended.target);
         assert_eq!(fallen, expected, "{attempt:?}");
+        assert!(ended.named, "{attempt:?}: the record keeps its checkpoint");
+        assert_eq!(ended.recorded, None, "{attempt:?}: no refusal and cause");
         let status = status.unwrap_or_else(|| panic!("{attempt:?}: the cell holds no status"));
         assert_eq!(
             (status.phase, status.tenure, status.target, status.ended),
@@ -552,15 +695,38 @@ fn a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_
         Attempt::Unanswered { commit: false },
         Attempt::Unanswered { commit: true },
         Attempt::LogFails,
+        Attempt::Regression,
     ];
     for attempt in apart {
-        let (fallen, status, _) = attempt_behind_a_verdict_of_drop(attempt);
+        let ended = attempt_behind_a_verdict_of_drop(attempt);
+        let (fallen, status) = (ended.fallen, ended.cell);
+        let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+        let regression = crate::storage::store::Regression::Value(key);
         let expected = match attempt {
             Attempt::Commits => matches!(fallen, Fallback::Dropped(_)),
             Attempt::LogFails => fallen == Fallback::Refused(StoreError::Log),
+            Attempt::Regression => fallen == Fallback::Refused(StoreError::Regression(regression)),
             _ => fallen == Fallback::Refused(StoreError::Unknown),
         };
         assert!(expected, "{attempt:?}: {fallen:?}");
         assert_eq!(status, None, "{attempt:?}: the cell stays empty");
+        let (cleared, recorded) = match attempt {
+            Attempt::Unanswered { commit } => (commit, None),
+            Attempt::Regression => (true, None),
+            _ => (true, Some(DROPPED)),
+        };
+        assert_eq!(ended.named, !cleared, "{attempt:?}: the stored record");
+        assert_eq!(ended.recorded, recorded, "{attempt:?}: the recorded pair");
     }
+}
+
+#[test]
+fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_cleared_checkpoint() {
+    let ended = attempt_behind_a_verdict_of_drop(Attempt::LogUnwinds);
+    assert_eq!(ended.fallen, Fallback::Kept, "the second call");
+    assert_eq!(
+        ended.cell, None,
+        "neither the result nor the cell holds a status"
+    );
+    assert!(!ended.named, "the clear committed");
 }

@@ -892,6 +892,7 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
             .expect("the second shard's read");
         assert_eq!(*foreign.value(), twin);
         let at = (commits(&store), store.0.borrow().commit_count(&key));
+        let decided = unbrought.decided().expect("the bring-up's verdict");
         unbrought.name(foreign);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -902,6 +903,7 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
         let after = client(&store).read::<ShardRecord>(key).unwrap();
         assert_eq!(*after.value(), twin, "the other shard keeps its checkpoint");
         unbrought.name(read.clone());
+        unbrought.decide(decided);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });

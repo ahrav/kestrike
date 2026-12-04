@@ -2252,6 +2252,41 @@ impl Envelope {
 pub struct Writer {
     key: ReportKey,
     envelope: Envelope,
+    carried: Vec<Carried>,
+}
+
+/// `Carried` pairs a sealed entry's cold-fallback record with an attach target: `generation` comes from the entry's
+/// tenure, `owner` is the writer's host, and `attempts` is `epoch.get() / 2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    volume: VolumeId,
+    shard: Shard,
+    reported: FellBack,
+    attach: Target,
+}
+
+impl Carried {
+    fn of(host: Host, entry: &VolumeEntry) -> Option<Self> {
+        let (generation, epoch) = entry.tenure?;
+        Some(Self {
+            volume: entry.volume,
+            shard: entry.shard,
+            reported: entry.fell_back()?,
+            attach: Target {
+                generation,
+                owner: host,
+                attempts: epoch.get() / 2,
+            },
+        })
+    }
+
+    pub fn volume(&self) -> VolumeId {
+        self.volume
+    }
+
+    pub fn shard(&self) -> Shard {
+        self.shard
+    }
 }
 
 impl core::fmt::Debug for Writer {
@@ -2278,6 +2313,7 @@ impl Writer {
         Ok(Self {
             key: ReportKey::derive(host_key),
             envelope: Envelope::new(WriterId { host, boot }, period_us),
+            carried: Vec::new(),
         })
     }
 
@@ -2355,7 +2391,16 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
+        let host = self.envelope.id.host;
+        self.carried = (entries.iter())
+            .filter_map(|entry| Carried::of(host, entry))
+            .collect();
         Ok(self.envelope.close(&self.key.0, DOMAIN, bytes, slot))
+    }
+
+    /// The cold-fallback records that the entries of the last sealed report carry.
+    pub fn carried(&self) -> &[Carried] {
+        &self.carried
     }
 }
 

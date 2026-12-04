@@ -92,8 +92,6 @@ pub enum Fallback {
 }
 
 impl Fallback {
-    /// For `Refused(Unknown)`, `Refused(Log)`, and `Refused(Regression(_))`, `settle` discards the withheld status,
-    /// as it does for `Dropped(_)`.
     fn uncommitted(&self) -> bool {
         match self {
             Self::Held(_) | Self::Kept => true,
@@ -131,12 +129,16 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    let decided = unbrought.decided();
-    let Custody::Owner(owner) = &mut unbrought.custody else {
-        return Fallback::Kept;
+    let (decided, withheld) = unbrought.attempt();
+    let fallen = match &mut unbrought.custody {
+        Custody::Owner(owner) => {
+            fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery))
+        }
+        Custody::Driver { .. } | Custody::Volume { .. } => Fallback::Kept,
     };
-    let fallen = fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery));
-    unbrought.settle(fallen.uncommitted());
+    if fallen.uncommitted() && withheld.is_some() {
+        unbrought.unpublished = withheld;
+    }
     fallen
 }
 

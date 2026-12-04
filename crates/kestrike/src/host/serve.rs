@@ -212,6 +212,11 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> 
     pub(super) fn decide(&mut self, decided: Decided) {
         self.verdict = Some(decided);
     }
+
+    #[cfg(test)]
+    pub(super) fn withhold(&mut self, status: Status) {
+        self.withheld = Some(Box::new(status));
+    }
 }
 
 impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
@@ -219,17 +224,13 @@ impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
         self.verdict.as_ref().map(Decided::verdict)
     }
 
+    #[cfg(test)]
     pub(super) fn decided(&self) -> Option<Decided> {
         self.verdict.clone()
     }
 
-    /// `fall_back` passes `uncommitted` when the clear fails to commit so the supervisor can hand over the retained
-    /// status before the next incarnation starts.
-    pub(super) fn settle(&mut self, uncommitted: bool) {
-        let withheld = self.withheld.take();
-        if uncommitted && withheld.is_some() {
-            self.unpublished = withheld;
-        }
+    pub(super) fn attempt(&mut self) -> (Option<Decided>, Option<Box<Status>>) {
+        (self.verdict.take(), self.withheld.take())
     }
 }
 

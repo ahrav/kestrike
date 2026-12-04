@@ -312,6 +312,7 @@ fn fixed(host: Host, boot: [u8; 16], next: u64) -> Writer {
     Writer {
         key: ReportKey::derive(&KEY),
         envelope,
+        carried: Vec::new(),
     }
 }
 
@@ -325,11 +326,19 @@ pub(crate) fn writer_for(
     Writer {
         key: ReportKey::derive(host_key),
         envelope: Envelope::new(WriterId { host, boot }, period_us),
+        carried: Vec::new(),
     }
 }
 
 fn writer(next: u64) -> Writer {
     fixed(host(WRITER_HOST), BOOT, next)
+}
+
+pub(crate) fn carried(host: Host, entries: &[VolumeEntry]) -> Vec<Carried> {
+    let mut writer = writer_for(host, &KEY, BOOT, PERIOD);
+    let state = owner_serving().0;
+    writer.seal(&state, entries, SEALED, 0).expect("a report");
+    writer.carried().to_vec()
 }
 
 fn sealed(next: u64, host: &HostState, entries: &[VolumeEntry]) -> Vec<u8> {
