@@ -4,10 +4,12 @@
 
 use std::time::Duration;
 
+use crate::heap::limited;
 use crate::json::{
-    INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, UniqueError, Value, dump,
+    INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, Unfit, UniqueError, Value, dump,
     indented, indented_by_nonfinite, indented_in_order, indented_in_order_by, indented_unescaped,
     line, line_sorted, member_spans, parse, parse_members, parse_unique, text, text_sorted,
+    try_indented_by_nonfinite, try_indented_in_order_by, try_parse, try_parse_unique,
 };
 
 fn round_trip(text: &str) -> String {
@@ -1327,4 +1329,102 @@ fn member_spans_counts_a_member_s_depth_from_its_value() {
     let refused =
         member_spans(&deep(MAX_DEPTH + 1), 0).map_err(|error| (error.reason(), error.offset()));
     assert_eq!(refused, Err((crate::json::DEPTH_REASON, 6 + MAX_DEPTH)));
+}
+
+const LIMIT: usize = 64 << 10;
+
+fn zeros(count: usize) -> String {
+    format!("[{}]", vec!["0"; count].join(","))
+}
+
+fn keyed(count: usize) -> String {
+    let members: Vec<String> = (0..count).map(|at| format!("\"k{at}\":null")).collect();
+    format!("{{{}}}", members.join(","))
+}
+
+#[test]
+fn the_reader_returns_a_refused_reservation_of_a_container() {
+    type Read = fn(&str) -> Result<bool, Unfit>;
+    let kept: Read = |text| try_parse(text).map(|read| read.is_ok());
+    let unique: Read = |text| try_parse_unique(text).map(|read| read.is_ok());
+    let rows: [(&str, String, Read); 5] = [
+        ("the items of an array", zeros(100_000), kept),
+        ("the members of an object", keyed(20_000), kept),
+        (
+            "the keys of an object read once each",
+            keyed(20_000),
+            unique,
+        ),
+        ("the open containers", nested(Shape::Arrays, 900, "0"), kept),
+        ("the open objects", nested(Shape::Objects, 900, "0"), unique),
+    ];
+    for (name, text, read) in rows {
+        let refused = limited(LIMIT, || read(&text));
+        assert!(refused.is_err(), "{name}: {refused:?}");
+        assert_eq!(read(&text), Ok(true), "{name}, with the limit lifted");
+    }
+    let text = zeros(100_000);
+    let items = limited(LIMIT, || try_parse(&text).map(|_| ()));
+    let item = size_of::<Value>();
+    assert_eq!(items.map_err(Unfit::bytes), Err(item), "one more item");
+}
+
+#[test]
+fn the_reader_returns_a_refused_reservation_of_a_text() {
+    let plain = format!("\"{}\"", "a".repeat(200_000));
+    let escaped = format!("\"{}\"", "\\n".repeat(100_000));
+    let key = format!("{{\"{}\": 0}}", "k".repeat(200_000));
+    for (name, text, bytes) in [
+        ("a run of a string", &plain, 200_000),
+        ("an escape of a string", &escaped, 4),
+        ("a key", &key, 200_000),
+    ] {
+        let refused = limited(LIMIT, || try_parse(text).map(|read| read.is_ok()));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(bytes), "{name}");
+        assert_eq!(try_parse(text).map(|read| read.is_ok()), Ok(true), "{name}");
+    }
+    let small = limited(LIMIT, || try_parse("[\"a\", {\"b\": \"\\n\"}]"));
+    assert_eq!(small, Ok(parse("[\"a\", {\"b\": \"\\n\"}]")));
+}
+
+#[test]
+fn a_writer_returns_a_refused_reservation_of_its_buffer() {
+    let zero = || Value::Integer(Integer::from(0_u64));
+    let items = Value::Array((0..100_000).map(|_| zero()).collect());
+    let refused = limited(LIMIT, || try_indented_by_nonfinite(&items, 1));
+    let bytes = refused.expect_err("the text passes the limit").bytes();
+    assert!(bytes <= 2, "a push of {bytes} bytes found no room");
+    assert_eq!(
+        try_indented_by_nonfinite(&items, 1),
+        Ok(indented_by_nonfinite(&items, 1))
+    );
+    let pairs = Value::Array((0..3000).map(|_| Value::Array(vec![zero()])).collect());
+    let two = indented_in_order(&pairs);
+    assert!(two.len() < LIMIT, "the form of two spaces fits");
+    let narrow = limited(LIMIT, || try_indented_in_order_by(&pairs, 1));
+    assert_eq!(narrow, Ok(indented_in_order_by(&pairs, 1)));
+    let wide = limited(LIMIT, || try_indented_in_order_by(&pairs, 8));
+    assert!(wide.is_err(), "the form of eight spaces passes the limit");
+    assert_eq!(
+        try_indented_in_order_by(&pairs, 8),
+        Ok(indented_in_order_by(&pairs, 8))
+    );
+}
+
+#[test]
+fn a_writer_returns_a_refused_reservation_of_its_sorted_members() {
+    let Ok(Ok(object)) = try_parse(&keyed(20_000)) else {
+        panic!("the object reads");
+    };
+    let scratch = 20_000 * size_of::<&(Text, Value)>();
+    assert!(scratch > LIMIT);
+    let refused = limited(LIMIT, || try_indented_by_nonfinite(&object, 1));
+    assert_eq!(refused.map_err(Unfit::bytes), Err(scratch));
+    let in_order = limited(LIMIT, || try_indented_in_order_by(&object, 1));
+    let bytes = in_order.expect_err("the text passes the limit").bytes();
+    assert!(bytes <= 12, "the layout in document order lists no members");
+    assert_eq!(
+        try_indented_by_nonfinite(&object, 1),
+        Ok(indented_by_nonfinite(&object, 1))
+    );
 }
