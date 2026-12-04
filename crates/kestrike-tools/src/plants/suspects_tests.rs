@@ -463,9 +463,9 @@ impl<'a> Source<'a> {
             if !self.exits(body, *arrow) {
                 return Err(format!(
                     "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands behind a \
-                     return that leaves a closure, an async block or a nested fn inside fn \
-                     {function}, another form than the one in which {SUSPECTS} reads its class \
-                     word; {ROW}"
+                     return whose path to the body of fn {function} passes a |, an async or an fn \
+                     of a statement, as a closure, an async block or a nested fn does, another \
+                     form than the one in which {SUSPECTS} reads its class word; {ROW}"
                 ));
             }
             result.remove(0);
@@ -535,7 +535,7 @@ impl<'a> Source<'a> {
                     Kind::Lifetime => true,
                     _ => false,
                 };
-                matches!(self.word(ahead[cut]), ";" | "=>") || self.braced(ahead[cut]) && named
+                matches!(self.word(ahead[cut]), ";" | "=>") || (self.braced(ahead[cut]) && named)
             };
             let start = (0..place).rposition(ends).map_or(0, |cut| cut + 1);
             let opened = |&other: &usize| matches!(self.word(other), "|" | "async" | "fn");
@@ -699,19 +699,19 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
                           .map(|(_, block)| (\"other class\", block))";
     const BLOCK_CALLED: &str = "..Block::default()\n            }),\n        )),\n    } })()\n    \
                                 .map(|(_, block)| (\"other class\", block))";
-    const RETURNED: [(&str, &str); 2] = [
-        (
-            SOME_ARM,
-            "Some(replayed) => return Some((\"replay differs\", Some(replayed))),",
-        ),
-        ("        None => Some((", "        None => return Some(("),
-    ];
+    const RETURN_SOME: (&str, &str) = (
+        SOME_ARM,
+        "Some(replayed) => return Some((\"replay differs\", Some(replayed))),",
+    );
+    const RETURN_NONE: (&str, &str) = ("        None => Some((", "        None => return Some((");
     const SUMMARY: &str = "let summary = match &self.run {";
     const SUMMARY_END: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        };";
-    const LEFT_COMPARED: &str = "the arm Some(replayed) of fn compared stands behind a return that \
-                                 leaves a closure, an async block or a nested fn inside fn compared";
+    const LEFT_COMPARED: &str = "the arm Some(replayed) of fn compared stands behind a return whose \
+                                 path to the body of fn compared passes a |, an async or an fn of a \
+                                 statement, as a closure, an async block or a nested fn does";
     const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands behind a return \
-                               that leaves a closure, an async block or a nested fn inside fn ending";
+                               whose path to the body of fn ending passes a |, an async or an fn of \
+                               a statement, as a closure, an async block or a nested fn does";
     const ELSEWHERE: &str = "fn elsewhere(run: Option<Run>) -> Ending {
         match run {
             Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),
@@ -787,8 +787,8 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         (
             &[
                 (MATCHED, "(|| match self::block(&mut rest, seed, listing) {"),
-                RETURNED[0],
-                RETURNED[1],
+                RETURN_SOME,
+                RETURN_NONE,
                 (COMPARED_END, CALLED),
             ],
             LEFT_COMPARED,
@@ -799,8 +799,8 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
                     MATCHED,
                     "(|| { match self::block(&mut rest, seed, listing) {",
                 ),
-                RETURNED[0],
-                RETURNED[1],
+                RETURN_SOME,
+                RETURN_NONE,
                 (COMPARED_END, BLOCK_CALLED),
             ],
             LEFT_COMPARED,
@@ -812,8 +812,8 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
                     "(|| if left { None } else if code < 0 { None } else { \
                      match self::block(&mut rest, seed, listing) {",
                 ),
-                RETURNED[0],
-                RETURNED[1],
+                RETURN_SOME,
+                RETURN_NONE,
                 (COMPARED_END, BLOCK_CALLED),
             ],
             LEFT_COMPARED,

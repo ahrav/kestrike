@@ -105,8 +105,8 @@ is the word fio takes as its file name, and it names one path: each colon of the
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
 byte, no white space at either end, and is not '-'. A '$' of DEVICE reaches fio as written: fio
-replaces ${NAME} and its keywords in the values of a job file, and DEVICE is a word of its command
-line. DEVICE is UTF-8: fio writes each byte of the
+replaces ${NAME} and the keywords $pagesize, $mb_memory and $ncpus in the values of a job file, and
+DEVICE is a word of its command line. DEVICE is UTF-8: fio writes each byte of the
 word into its JSON as it is, with one backslash added ahead of a backslash and a double quote, and
 measure-judge fio refuses an output that is not UTF-8. measure-judge fio refuses an output whose
 file name breaks these rules of form.
