@@ -268,7 +268,7 @@
   {"case": "a_committed_blocker_runbook_gives_failed_units_of_the_other_encoding_the_cause_limit",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A volume whose stored format this build refuses"}],
-   "in": ["checkpoint units read `stale-write` with the cause `Limit` where every failed unit verifies under the other encoding and with the cause `Saved` otherwise (`Damage::cause` in `storage/recovery/checkpoint.rs`)"],
+   "in": ["checkpoint units read `stale-write` with the cause `Limit` where every failed unit verifies under the other encoding and with the cause `Saved` otherwise (`Damage::cause`)"],
    "out": ["checkpoint units read `stale-write` with the cause `Saved`, and so does a failed block below the certified end"]},
   {"case": "a_committed_blocker_runbook_names_the_slot_b_read_beside_a_longer_slot_a",
    "document": "docs/runbooks/failover/RB-blocker.md",

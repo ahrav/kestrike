@@ -782,7 +782,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   with the checkpoint still named; the cold fallback covers that refusal
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Its cause follows the source: failed
   checkpoint units read `stale-write` with the cause `Limit` where every failed unit verifies under the other
-  encoding and with the cause `Saved` otherwise (`Damage::cause` in `storage/recovery/checkpoint.rs`); a failed
+  encoding and with the cause `Saved` otherwise (`Damage::cause`); a failed
   block below the certified end reads the cause `Saved`, except that the cause reads `Limit` where each suffix's
   first failed block verifies under the other encoding and no earlier refusal ended the load. A block at or above the certified end that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
