@@ -501,6 +501,21 @@ fn stop_command(var: Var<'_>) -> i32 {
     stop_of(var, &|binder, _| stopping(var, binder))
 }
 
+const NOTE: &str = "\
+The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme) or an st1
+volume (kind hdd): run its ignored case, one of measure, owner, start and stop, in place of the case that text names:
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
+with that text's variables and two of its own:
+  KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd
+  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd";
+
+fn noted(status: i32) -> i32 {
+    if status == 2 {
+        eprintln!("{NOTE}");
+    }
+    status
+}
+
 fn run(command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
@@ -509,14 +524,14 @@ fn run(command: fn(Var<'_>) -> i32) -> ! {
             2
         }
     };
-    std::process::exit(status)
+    std::process::exit(noted(status))
 }
 
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn measure() {
     let status = measure_command(&|name| std::env::var_os(name));
-    std::process::exit(status);
+    std::process::exit(noted(status));
 }
 
 #[test]

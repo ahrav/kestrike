@@ -1376,6 +1376,39 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
 }
 
 #[test]
+fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
+    let _quiet = spawn_quiet();
+    let cases = OWNER_CASE.strip_suffix("owner").unwrap();
+    let own = format!("  <test executable> --ignored --exact {cases}<case> --nocapture");
+    for case in ["measure", "owner", "start", "stop"] {
+        let mut entry = std::process::Command::new(std::env::current_exe().unwrap());
+        entry.args(["--ignored", "--exact", &format!("{cases}{case}")]);
+        entry.args(["--nocapture", "--test-threads=1"]);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
+                entry.env_remove(name);
+            }
+        }
+        let ended = entry.stdin(std::process::Stdio::null()).output().unwrap();
+        assert_eq!(ended.status.code(), Some(2), "{case}: {ended:?}");
+        let told = String::from_utf8(ended.stderr).unwrap();
+        let lines: Vec<&str> = told.lines().collect();
+        let run = lines.iter().rposition(|line| line.contains(" --exact "));
+        let run = run.unwrap_or_else(|| panic!("{case}: {told}"));
+        assert_eq!(lines[run], own, "{case}: {told}");
+        let held = |name: &str, words: [&str; 2]| {
+            let stated = format!("  {} ", Reader::name(name));
+            let line = lines[run..].iter().find(|line| line.starts_with(&stated));
+            line.is_some_and(|line| words.iter().all(|word| line.contains(word)))
+        };
+        let volume = ["the cache's name under nvme", "the volume ID under hdd"];
+        assert!(held(VOLUME, volume), "{case}: {told}");
+        let serial = ["the disk's serial under nvme", "unset under hdd"];
+        assert!(held(SERIAL, serial), "{case}: {told}");
+    }
+}
+
+#[test]
 fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_dispositions() {
     let kinds = include_str!("kinds.rs");
     let body = |from: &str| {
