@@ -27,9 +27,21 @@
 //! | crash after certify | Certify | committed, then the crash |
 //! | crash after the withdrawal | Transfer | unknown, nothing written, then the crash |
 //! | crash after the transfer request | Transfer | committed, then the crash |
+//! | `unread-takeover` | Transfer | refused, nothing written |
 //!
 //! `refused`, `deadline`, `standby-changed` and `target-dies` meet no store step: the sink, the deploy phase, a
 //! scripted record write and the fleet's host loop inject them.
+//!
+//! `unread-takeover` is the refused transfer with two episodes of the fault script behind it
+//! ([`Scenario::episodes`](super::Scenario)). The store requests of the zone's reconciler fail for
+//! [`UNREAD_ROUNDS`] rounds from the round after its loop read a report that shows the outgoing owner's exit
+//! withdrawn ([`withdrawal_read`]), so the loop reads no shard record while the outgoing owner restarts in place.
+//! The outgoing host then crashes for the rest of the run once the tenure of that restart serves
+//! ([`restarted_serves`]), and the target, which the restart's bump kept as the record's standby, takes the shard
+//! over inside the outage. The record the loop reads next names the target owner two attempts above the admitted
+//! tenure, as a completed transfer's record does. The target's report states a takeover as its recovery kind at
+//! that tenure, and the deploy gate, which reads a takeover above the tenure the transfer wrote from that kind
+//! alone, keeps the transfer unreleased.
 //!
 //! The hook's marks: `crashed` is set by the write that crashes the outgoing process and cleared when
 //! [`Fleet::crash_handed`] drops that tenure, which sets `dropped`; `down` is set by the store-down cell's write and
@@ -71,10 +83,15 @@ pub(crate) enum HandoffFault {
     TransferUnknown,
     TargetDies,
     Crash(Boundary),
+    UnreadTakeover,
 }
 
 /// The rounds the store-down cell's duty store stays down from its Publish write.
 pub(crate) const OUTAGE_ROUNDS: u64 = 30;
+/// The rounds the store requests of the zone's reconciler fail in the unread-takeover cell. The outage outlasts the
+/// outgoing owner's restart and the target's takeover: on each of roots 1 to 500 it fires at round 51 and the
+/// target's takeover is logged at round 109 or 110.
+pub(crate) const UNREAD_ROUNDS: u64 = 100;
 
 impl HandoffFault {
     pub(crate) fn all() -> Vec<Self> {
@@ -91,6 +108,7 @@ impl HandoffFault {
             Self::TargetDies,
         ];
         all.extend([FillsStopped, Published, Certified, Withdrawn, TransferSent].map(Self::Crash));
+        all.push(Self::UnreadTakeover);
         all
     }
 
@@ -110,6 +128,7 @@ impl HandoffFault {
             Self::Crash(Boundary::Certified) => 12,
             Self::Crash(Boundary::Withdrawn) => 13,
             Self::Crash(Boundary::TransferSent) => 14,
+            Self::UnreadTakeover => 15,
         }
     }
 
@@ -129,6 +148,7 @@ impl HandoffFault {
             Self::Crash(Boundary::Certified) => "crash-after-certify",
             Self::Crash(Boundary::Withdrawn) => "crash-after-withdrawal",
             Self::Crash(Boundary::TransferSent) => "crash-after-transfer-request",
+            Self::UnreadTakeover => "unread-takeover",
         }
     }
 
@@ -155,6 +175,7 @@ impl HandoffFault {
             Self::TransferRefused
             | Self::TransferLost
             | Self::TransferUnknown
+            | Self::UnreadTakeover
             | Self::Crash(Boundary::Withdrawn | Boundary::TransferSent) => Some(Step::Transfer),
             Self::Refused | Self::Deadline | Self::StandbyChanged | Self::TargetDies => None,
         }
@@ -168,7 +189,7 @@ impl HandoffFault {
             | Self::StoreDown
             | Self::TransferLost
             | Self::Crash(Boundary::FillsStopped | Boundary::Withdrawn) => (Reply::Unknown, false),
-            Self::TransferRefused => (Reply::Refused, false),
+            Self::TransferRefused | Self::UnreadTakeover => (Reply::Refused, false),
             Self::TransferUnknown => (Reply::Unknown, true),
             Self::Crash(Boundary::Published | Boundary::Certified | Boundary::TransferSent) => {
                 (Reply::Committed, true)
@@ -299,7 +320,7 @@ pub(crate) fn meet(
         HandoffFault::Unpublished | HandoffFault::TransferLost => {
             (Act::Answer(Outcome::Unknown), false)
         }
-        HandoffFault::TransferRefused => {
+        HandoffFault::TransferRefused | HandoffFault::UnreadTakeover => {
             (Act::Answer(Outcome::NotCommitted(Refusal::Rejected)), false)
         }
         HandoffFault::TransferUnknown => (Act::CommitUnknown, false),
@@ -358,6 +379,21 @@ pub(super) fn target_named(fleet: &Fleet<'_>) -> bool {
         return false;
     };
     fleet.record_now(at).owner == target
+}
+
+/// Whether a report the zone's loop read shows the outgoing owner's exit withdrawn. The deploy gate then holds that
+/// the owner took the request, which a transfer's release waits for.
+pub(super) fn withdrawal_read(fleet: &Fleet<'_>) -> bool {
+    fleet
+        .waves
+        .exit_read(crate::failover::report::ExitStatus::Withdrawn)
+}
+
+/// Whether the outgoing owner's restart in place serves: the handed cell holds a recovery after its boot tenure's,
+/// which the fleet logs once the restart's tenure has served its sweep. The cell's transfer write is refused, so
+/// the recovery is the outgoing host's.
+pub(super) fn restarted_serves(fleet: &Fleet<'_>) -> bool {
+    fleet.cells[super::hosts::HANDED].recoveries.len() > 1
 }
 
 impl<'c> Fleet<'c> {
