@@ -347,8 +347,9 @@ class VerifyReceipts(unittest.TestCase):
     def loom_evidence(self, module, name=None, **kwargs):
         declared = INVENTORY["loom"][module]
         runnable = [t for t in declared["tests"] if t not in declared["ignored"]]
+        # The lane runs the library test target the module's entry declares, so the listing's header names it.
         return self.evidence(
-            name or module, runnable, declared["ignored"], header=LOOM_HEADER,
+            name or module, runnable, declared["ignored"], header=LOOM_HEADER.replace("kestrike", declared["target"]),
             cfg_args=("--cfg", "loom", "--module", module), **kwargs,
         )
 

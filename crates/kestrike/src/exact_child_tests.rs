@@ -247,3 +247,27 @@ fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
         "the parent's lock stays held by the parent alone"
     );
 }
+
+/// This crate's manifest takes `kept-threads` with the feature `child`
+/// alone, and that feature enables no other. The feature `test-support`
+/// defines `pthread_create` and `pthread_detach` for each executable that
+/// links it. Miri refuses a program that defines either, and the two
+/// definitions stand ahead of a sanitizer runtime's interceptors, so its
+/// threads would start unregistered; the Miri and sanitizer lanes build
+/// this crate's test targets.
+#[test]
+fn the_manifest_takes_the_supervisor_without_the_thread_symbols() {
+    let dependency: Vec<&str> = include_str!("../Cargo.toml")
+        .lines()
+        .filter(|line| line.starts_with("kept-threads"))
+        .collect();
+    assert_eq!(
+        dependency,
+        [r#"kept-threads = { path = "../kept-threads", features = ["child"] }"#]
+    );
+    let enables: Vec<&str> = include_str!("../../kept-threads/Cargo.toml")
+        .lines()
+        .filter(|line| line.starts_with("child ="))
+        .collect();
+    assert_eq!(enables, ["child = []"]);
+}

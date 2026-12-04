@@ -1021,15 +1021,25 @@ class SelectTests(unittest.TestCase):
                          (CREDIT_MODEL_TESTS, CREDIT_MODEL_TESTS, 0))
 
     def test_each_loom_module_key_filters_only_its_own_module(self):
-        source = ROOT / "crates/kestrike/src"
-        names = set()
-        for path in source.rglob("*.rs"):
-            names.update(path.relative_to(source).with_suffix("").parts)
-            names.update(re.findall(r"\b(?:mod|fn)\s+(\w+)", path.read_text(encoding="utf-8")))
+        """A module's key is the lane's test filter, so within the crate whose library the module's entry
+        declares, the one crate of the inventory that holds that target, no other module or fn name holds it."""
+        def names_of(crate):
+            source = ROOT / "crates" / crate / "src"
+            names = set()
+            for path in source.rglob("*.rs"):
+                names.update(path.relative_to(source).with_suffix("").parts)
+                names.update(re.findall(r"\b(?:mod|fn)\s+(\w+)", path.read_text(encoding="utf-8")))
+            return names
+
+        names = {}
         for module, declared in INVENTORY["loom"].items():
             with self.subTest(module=module):
+                crates = [crate for crate, held in INVENTORY["ordinary"].items() if declared["target"] in held["targets"]]
+                self.assertEqual(len(crates), 1, (declared["target"], crates))
+                held = names.setdefault(crates[0], names_of(crates[0]))
                 self.assertTrue(all(f"::{module}::" in f"::{name}" for name in declared["tests"]), declared["tests"])
-                self.assertEqual(sorted(name for name in names if module in name), [module])
+                self.assertEqual(sorted(name for name in held if module in name), [module])
+        self.assertEqual(set(names), {"kestrike", "kept-threads"})
 
     def test_a_loom_ignore_row_is_keyed_by_module(self):
         name = "storage::credit_model::dropping_both_fences_hides_a_credit"

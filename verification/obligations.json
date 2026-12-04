@@ -3661,6 +3661,47 @@
         }
       ],
       "reference": "storage/store/client/volume_memo.rs VolumeMemo::decoded, and storage/store/client.rs Client::read_volume and Client::fetch, which hands the decode the whole value of the item the store returned; failover/records.rs VolumeRecord::decode, which reads its argument and constants alone; each case's expected value is the record the test encoded or a decode of the stored bytes made outside the memo, and the decode count is the test build's count of the decodes a client makes of a volume record's stored bytes for a read; that an unchanged record reads equal bytes rests on the one encoding a record has, which the records volume-record-format-3-reader and volume-record-format-4-reader hold by test: where a record had two encodings a read of the other would decode again and return the same value; LIMITS: the count compiles into test builds of kestrike alone, so no case counts the memo's decodes over the production table: there, kestrike-aws dynamo::tests::a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_changes_its_value reads through Client::read_volume and the production Table over the in-memory table and counts, at the exchange below the store client, the reads that returned equal bytes and those that returned other bytes; no case runs against a live DynamoDB table; the View cases run an inline lane, which runs the job on the submitting thread, and the role-read cases run the wait loop over a client of the simulated store; no Verus or Kani artifact covers the volume codec or the memo"
+    },
+    {
+      "id": "kept-list-joins-each-finished-thread-once",
+      "property": "#2507 no-handle-dropped-unjoined",
+      "transition": "a join of a list's finished threads racing a keep on another thread and the ends of the kept threads, and two calls that each keep a thread and join the finished, over the list's lock and each thread's finished flag",
+      "invariant": "no kept handle drops unjoined, each kept thread's result reaches exactly one join, and repeated joins empty the list once every thread has finished",
+      "job": "loom",
+      "module": "kept_model",
+      "tests": [
+        "workers::kept_model::a_join_racing_a_keep_and_a_threads_end_joins_each_thread_once",
+        "workers::kept_model::two_keeps_that_join_the_finished_join_each_thread_once"
+      ],
+      "controls": [
+        {
+          "test": "workers::kept_model::negative_control_a_list_that_drops_with_a_handle_in_it_drops_it_unjoined",
+          "violation": "a handle dropped unjoined"
+        }
+      ],
+      "reference": "the model's count of handles dropped unjoined and the sum of the joined threads' results; a handle's finished flag, the count of unjoined drops and the channel are the stand-ins of crates/kept-threads/src/modeled.rs"
+    },
+    {
+      "id": "worker-set-drop-joins-or-keeps-each-worker",
+      "property": "#2507 no-handle-dropped-unjoined",
+      "transition": "an owner's drop of its worker set racing the end of a job, a second call's read of a worker's busy flag, a job held past the drop, and a second owner's drop, over the set's lock, each worker's busy flag and job channel, and the orphans' list",
+      "invariant": "the drop joins a worker that reads idle and keeps one that reads busy, so no worker's handle drops unjoined; each job a call took runs once and a refused job never; the drop returns without waiting for a job; later owners' joins empty the orphans' list",
+      "job": "loom",
+      "module": "kept_model",
+      "tests": [
+        "workers::kept_model::an_owner_that_drops_as_its_job_ends_joins_or_keeps_its_worker",
+        "workers::kept_model::a_second_call_takes_the_idle_worker_or_starts_one_and_the_drop_drops_neither",
+        "workers::kept_model::a_call_to_a_full_set_is_refused_or_takes_the_idle_worker",
+        "workers::kept_model::an_owners_drop_does_not_wait_for_a_job_and_a_later_owner_joins_its_worker",
+        "workers::kept_model::two_owners_that_drop_at_once_join_each_orphan_once"
+      ],
+      "controls": [
+        {
+          "test": "workers::kept_model::negative_control_a_drop_that_lets_a_busy_worker_go_drops_its_handle_unjoined",
+          "violation": "a handle dropped unjoined"
+        }
+      ],
+      "reference": "the model's count of handles dropped unjoined, each job's run count and the orphans' list; no thread panics in the kernel, so the path of a worker whose thread has ended is outside it, and two kernels run under preemption bounds of 5 and 4"
     }
   ]
 }

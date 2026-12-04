@@ -996,6 +996,30 @@ every figure of spend.
   the shared deadline. Giving every case its own count of waits was
   weighed and left: no other case waits more than a quarter of the shared
   deadline.
+- 2026-12-04 05:45. One workspace crate, `kept-threads`, holds the list of
+  thread handles that are kept and joined once their threads have finished
+  (`Kept<T>`), the worker sets on top of it (`Workers`), and what their
+  tests share behind the feature `test-support`: the count of detached
+  threads, the hold of a thread start, and the supervisor of a case that
+  runs alone in a child process under a deadline. The five lists
+  (`net::unjoined`, the worker sets' orphans, and the late threads of
+  `sim-host`, `campaign-monitor` and `campaign-supervisor`) and the four
+  copies of the detach counter stand on it. Reason: five copies of one loop
+  and four of one file had begun to differ, and no test showed that no
+  handle drops on every interleaving; one implementation is modelled once,
+  by the Loom kernel `kept_model`. A join gives each thread's result to its
+  caller, so each list keeps what it did with a panic's payload: two forget
+  it and three drop it. Each list's bound stays at its site: the drain at
+  256 handles in `net::unjoined`, the sixteen unfinished orphans in the
+  worker sets. `Workers` left `kestrike-aws` because the kernel compiles
+  it against stand-ins for a handle's `is_finished` and a channel's close,
+  which Loom 0.7.2 lacks, and the stand-ins stay private only where the set
+  and the list are one crate. The Loom lane takes a module's crate from the
+  inventory's `target`. The cost: `blotter` has a path dependency inside
+  the workspace; a test executable that links the feature defines
+  `pthread_detach` and `pthread_create`; and the kernel's verdict rests on
+  the stand-ins' account of a thread's end and a channel's close, and
+  reaches no thread that panics.
 - 2026-12-04 05:48. A decision is recorded as one new file,
   `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`, named by its UTC time, and a head
   leaves `docs/DECISIONS.md` as `main` holds it. `scripts/fold-decisions.py`
@@ -1035,4 +1059,52 @@ every figure of spend.
   that breaks it. One statement in the rule's home covers every sentence that
   names the record, those written later included, where a rewording of each
   guide would repeat the rule in each of them.
+- 2026-12-04 08:25. A join of a `Kept` list whose `outcome` panics puts the
+  handles it has taken out and not yet joined back into the list, from a
+  guard's drop, and the panic goes on to the caller. The other option was
+  to join the rest inside the guard and drop their results. Reason: a
+  join's result belongs to the caller's `outcome`, which has just
+  panicked, and dropping a result during the unwind runs the thread's own
+  destructors, where a second panic ends the process. Put back, each
+  handle stands as before the call, and the next join gives its result to
+  its caller. A join that ends normally forgets the guard, so it runs none
+  of the guard's code: in the release library the join's instructions on
+  that path are those of the loop without the guard. The loop dropped the handles behind a panic before, which
+  detached their threads; review of pull request #2958 raised it.
+- 2026-12-04 09:15. `kept-threads` has two test features: `child`, the
+  supervisor of a case that runs alone in a child process, and
+  `test-support`, which holds `child` and adds the count of detached
+  threads and the hold of a thread start. `kestrike` takes `child`
+  alone. Reason: the count and the hold define `pthread_detach` and
+  `pthread_create` for the executable that links them, and the one feature
+  of `docs/decisions/2026-12-04-0545-one-crate-keeps-the-thread-handles.md`
+  put both into every test target of `kestrike`.
+  Miri refuses a program that defines a symbol it has a shim for: the
+  command of the `miri` and `sweep` lanes stopped at the first thread
+  libtest started, with `found pthread_create symbol definition that
+  clashes with a built-in shim`. On Linux a sanitizer runtime's
+  interceptors are weak aliases, so the two definitions stand ahead of
+  them and the runtime registers no thread that starts through them; the
+  `asan` lane, the fuzz step's worker build and the TSan step build these
+  targets. That part is read from the runtimes and was not run. Those
+  lanes select `kestrike` alone, so no other member's `test-support`
+  reaches their builds. The other option was `cfg(not(miri))` on the two
+  definitions; it clears Miri and leaves the sanitizer lanes as they were.
+  The four crates that read a count or hold a start keep `test-support`.
+  Review of pull request #2958 raised it.
+- 2026-12-04 09:45. The child supervisor of `kept-threads` joins each of a child's two reader
+  threads at the child's end, once the drain of its pipe finds the reader's
+  sender gone, and keeps in its list only the handle of a reader whose pipe
+  stayed open past the drain or whose child dropped before its end. The
+  other option was to keep every reader's handle in the list and join it at
+  a later child's start, as
+  `docs/decisions/2026-12-04-0545-one-crate-keeps-the-thread-handles.md`
+  left it. Reason: the readers
+  of the last child a process starts then stayed finished and unjoined until
+  the process exited, which ThreadSanitizer's exit check reports as a thread
+  leak, and the TSan step runs cases of `kestrike` that start such
+  children. A sender that is gone means the reader's closure has returned,
+  so the join waits only for the thread's exit. Turning the exit check off
+  in the lane was not taken: it removes a check from the lane. The TSan step
+  was not run for this change; review of pull request #2958 raised it.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
