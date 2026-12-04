@@ -310,8 +310,8 @@ fn cold_entry(
         };
         let opened = (owner.readiness(), owner.volume_metadata_outcome());
         assert_eq!(opened, (Readiness::Live, MetadataOutcome::Open));
-        let mut reads = client(&store);
-        let key = crate::storage::store::Key::Shard(shard_now(&store).shard);
+        let mut reads = client(store);
+        let key = crate::storage::store::Key::Shard(shard_now(store).shard);
         let shard = reads.read::<ShardRecord>(key).expect("the shard record");
         let active = shard.value().active;
         let volume = reads.read::<VolumeRecord>(crate::storage::store::Key::Volume(active));
