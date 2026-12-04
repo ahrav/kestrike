@@ -5,15 +5,16 @@
 //! pure form, which drops empty and `.` components and keeps `..`, and writes the path into its
 //! sentence as its caller gave it.
 
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::compiled;
+use crate::classes::{NONSPACE, compiled};
+use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::ownership;
 use crate::paths;
@@ -33,37 +34,51 @@ pub(super) const ARTIFACT_FIELDS: [&str; 8] = [
     "source",
 ];
 
-pub(super) const RECORDED: [(&str, [(&str, &str); 2]); 2] = [
-    (
-        "record",
-        [
-            ("target", r"(?m)^Target: ([^\s\x1c-\x1f]+)\."),
-            ("header_digest", r"(?m)^Header digest: ([0-9a-f]{64})$"),
-        ],
-    ),
-    (
-        "bindings",
-        [
-            (
-                "generator_digest",
-                r"(?m)^// Generator digest: ([0-9a-f]{64})$",
-            ),
-            ("generator", r"(?m)^// (bindgen [^\n]*)$"),
-        ],
-    ),
-];
+/// A line a record or bindings file records: the field it fills and the pattern whose first capture
+/// gives the field's value.
+pub(super) struct Line {
+    pub(super) name: &'static str,
+    pub(super) pattern: Regex,
+}
+
+fn line(name: &'static str, pattern: &str) -> Line {
+    Line {
+        name,
+        pattern: compiled(pattern),
+    }
+}
+
+/// The kind word and the two lines of the install record and then of its bindings file, in the order
+/// [`recorded`] checks them.
+pub(super) static RECORDED: LazyLock<[(&str, [Line; 2]); 2]> = LazyLock::new(|| {
+    [
+        (
+            "record",
+            [
+                line("target", &format!(r"(?m)^Target: ({NONSPACE}+)\.")),
+                line("header_digest", r"(?m)^Header digest: ([0-9a-f]{64})$"),
+            ],
+        ),
+        (
+            "bindings",
+            [
+                line(
+                    "generator_digest",
+                    r"(?m)^// Generator digest: ([0-9a-f]{64})$",
+                ),
+                line("generator", r"(?m)^// (bindgen [^\n]*)$"),
+            ],
+        ),
+    ]
+});
 
 /// The line of an install record that names its generated output.
-pub(super) const OUTPUT: &str = r"(?m)^Output: ([^\s\x1c-\x1f]+)$";
+pub(super) static OUTPUT: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?m)^Output: ({NONSPACE}+)$")));
 
 /// A line of the controlled native build's lineage in an install record.
-pub(super) const LINEAGE_LINE: &str =
-    r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): ";
-
-static RECORDED_PATTERNS: LazyLock<[[Regex; 2]; 2]> =
-    LazyLock::new(|| RECORDED.map(|(_, lines)| lines.map(|(_, pattern)| compiled(pattern))));
-static OUTPUT_PATTERN: LazyLock<Regex> = LazyLock::new(|| compiled(OUTPUT));
-static LINEAGE_PATTERN: LazyLock<Regex> = LazyLock::new(|| compiled(LINEAGE_LINE));
+pub(super) static LINEAGE_LINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): "));
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
@@ -79,7 +94,9 @@ pub(super) struct Recorded {
 }
 
 /// An artifact reference whose members are each a nonempty text, with the committed install record it
-/// names and that record's bindings file, both as pure paths under the top.
+/// names under the top's installs directory and the bindings file of the output that record's
+/// `Output` line names, both as pure paths. The output's name joins the outputs directory as written,
+/// so an absolute name or a `..` step can place the bindings file outside the top.
 #[derive(Clone, Debug)]
 pub(super) struct Artifact {
     reference: Object,
@@ -89,8 +106,8 @@ pub(super) struct Artifact {
 
 impl Artifact {
     /// The members of [`ARTIFACT_FIELDS`], in that order.
-    pub(super) fn reference(&self) -> &Object {
-        &self.reference
+    pub(super) fn into_reference(self) -> Object {
+        self.reference
     }
 
     pub(super) fn record(&self) -> &Text {
@@ -174,55 +191,90 @@ fn os_path(path: &Text) -> Option<PathBuf> {
     (!os.as_bytes().contains(&0)).then(|| PathBuf::from(os))
 }
 
-/// Why a read of a file gave no text.
 enum Unread {
     Os(io::Error),
     Unencodable,
-    Undecoded,
+    /// An allocation failure of the read's buffer, which carries no errno.
+    Exhausted,
 }
 
 impl Unread {
-    /// The words behind the colon of a sentence that reports the read.
-    fn reason(&self) -> String {
+    fn of(error: io::Error) -> Self {
+        if exhausted(&error) {
+            Self::Exhausted
+        } else {
+            Self::Os(error)
+        }
+    }
+
+    /// `head` and the operating system's error text for a failed read, or the fault of a path the file
+    /// system cannot encode or of a buffer it could not allocate.
+    fn refusal(self, path: &Text, head: Text) -> Refusal {
         match self {
-            Self::Os(error) => error.to_string(),
-            Self::Unencodable => {
-                "the path holds a code point the file system cannot encode".to_owned()
-            }
-            Self::Undecoded => "the bytes are no UTF-8".to_owned(),
+            Self::Os(error) => Refusal::Sentence(text!(head, error.to_string())),
+            Self::Unencodable => WriterFault::Unencodable { path: path.clone() }.into(),
+            Self::Exhausted => WriterFault::Exhausted { path: path.clone() }.into(),
         }
     }
 }
 
+/// An allocation failure of a read's buffer carries no errno, where the system's `ENOMEM` carries one
+/// and reads as an ordinary failed read.
+pub(super) fn exhausted(error: &io::Error) -> bool {
+    error.raw_os_error().is_none() && error.kind() == io::ErrorKind::OutOfMemory
+}
+
+/// `read_whole` reads the file at `path` through one descriptor and closes it once; a failed close
+/// takes the place of the read's outcome.
+pub(super) fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let mut read = Vec::new();
+    let outcome = file.read_to_end(&mut read).map(|_| read);
+    close(file)?;
+    outcome
+}
+
 fn read_bytes(path: &Text) -> Result<Vec<u8>, Unread> {
     let opened = os_path(&pure(path)).ok_or(Unread::Unencodable)?;
-    fs::read(opened).map_err(Unread::Os)
+    read_whole(&opened).map_err(Unread::of)
 }
 
-fn read_text(path: &Text) -> Result<String, Unread> {
-    String::from_utf8(read_bytes(path)?)
-        .map(newlines)
-        .map_err(|_| Unread::Undecoded)
+/// `read_text` returns `None` where the bytes are no UTF-8 and translates the line ends of the rest.
+fn read_text(path: &Text) -> Result<Option<String>, Unread> {
+    Ok(String::from_utf8(read_bytes(path)?).map(newlines).ok())
 }
 
-/// The JSON value at `path`, or the sentence `unreadable <what> <path>: <reason>` for a file that
-/// is unread, is no UTF-8 or is no JSON.
+/// The JSON value at `path`, or the sentence `unreadable <what> <path>: <reason>` where the read fails
+/// with an OS error, the path is unencodable, or the bytes are no UTF-8 or no JSON. A buffer that
+/// cannot be allocated gives [`WriterFault::Exhausted`].
 pub(super) fn read_json(path: &Text, what: &str) -> Result<Value, Refusal> {
     let unreadable =
         |reason: String| Refusal::Sentence(text!("unreadable ", what, " ", path, ": ", reason));
-    let read = read_text(path).map_err(|unread| unreadable(unread.reason()))?;
+    let read = match read_text(path) {
+        Ok(Some(read)) => read,
+        Ok(None) => return Err(unreadable("the bytes are no UTF-8".to_owned())),
+        Err(Unread::Os(error)) => return Err(unreadable(error.to_string())),
+        Err(Unread::Unencodable) => {
+            return Err(unreadable(
+                "the path holds a code point the file system cannot encode".to_owned(),
+            ));
+        }
+        Err(Unread::Exhausted) => {
+            return Err(WriterFault::Exhausted { path: path.clone() }.into());
+        }
+    };
     json::parse(&read).map_err(|error| unreadable(error.to_string()))
 }
 
-/// `read_record` passes the operating system's error text to `unreadable` and refuses with the
-/// sentence it returns. A path the file system cannot encode and bytes that are no UTF-8 give
-/// [`WriterFault::Unencodable`] and [`WriterFault::Undecoded`].
-fn read_record(path: &Text, unreadable: impl FnOnce(String) -> Text) -> Result<String, Refusal> {
-    read_text(path).map_err(|unread| match unread {
-        Unread::Os(error) => Refusal::Sentence(unreadable(error.to_string())),
-        Unread::Unencodable => WriterFault::Unencodable { path: path.clone() }.into(),
-        Unread::Undecoded => WriterFault::Undecoded { path: path.clone() }.into(),
-    })
+/// `read_record` refuses with `unreadable <kind> <path>: <error>` where the read fails. A path the
+/// file system cannot encode, a buffer it could not allocate and bytes that are no UTF-8 give
+/// [`WriterFault::Unencodable`], [`WriterFault::Exhausted`] and [`WriterFault::Undecoded`].
+fn read_record(path: &Text, kind: &str) -> Result<String, Refusal> {
+    match read_text(path) {
+        Ok(Some(read)) => Ok(read),
+        Ok(None) => Err(WriterFault::Undecoded { path: path.clone() }.into()),
+        Err(unread) => Err(unread.refusal(path, text!("unreadable ", kind, " ", path, ": "))),
+    }
 }
 
 /// The SHA-256 of the bytes of `path`, read whole, as 64 lowercase hexadecimal digits.
@@ -230,19 +282,11 @@ fn read_record(path: &Text, unreadable: impl FnOnce(String) -> Text) -> Result<S
 /// # Errors
 ///
 /// `sha256` refuses with `unreadable <path>: <error>` where the read fails, and faults for a path the
-/// file system cannot encode.
+/// file system cannot encode and for a buffer it could not allocate.
 pub(super) fn sha256(path: &Text) -> Result<Text, Refusal> {
-    match read_bytes(path) {
-        Ok(bytes) => Ok(Text::from(hexdigest(&bytes))),
-        Err(Unread::Os(error)) => Err(Refusal::Sentence(text!(
-            "unreadable ",
-            path,
-            ": ",
-            error.to_string()
-        ))),
-        Err(Unread::Unencodable) => Err(WriterFault::Unencodable { path: path.clone() }.into()),
-        Err(Unread::Undecoded) => unreachable!("a read of bytes decodes nothing"),
-    }
+    read_bytes(path)
+        .map(|bytes| Text::from(hexdigest(&bytes)))
+        .map_err(|unread| unread.refusal(path, text!("unreadable ", path, ": ")))
 }
 
 /// Whether `path` in pure form, links followed, names a regular file. `is_file` returns `false` for a
@@ -261,6 +305,19 @@ pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
     })
 }
 
+/// The first capture of `line`'s pattern in `read`, or the sentence `<path> records no <name> line`.
+fn captured(read: &str, path: &Text, line: &Line) -> Result<Text, Refusal> {
+    match line.pattern.captures(read) {
+        Some(found) => Ok(Text::from(&found[1])),
+        None => Err(Refusal::Sentence(text!(
+            path,
+            " records no ",
+            line.name.replace('_', " "),
+            " line"
+        ))),
+    }
+}
+
 /// The lines of [`RECORDED`] in the install record at `record` and the bindings file at `bindings`,
 /// read in that order, each file's two lines in order.
 ///
@@ -270,35 +327,19 @@ pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
 /// `<path> records no <name> line` for the first line it misses, and faults where a file's bytes are
 /// no UTF-8.
 pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refusal> {
-    let mut found = Vec::with_capacity(4);
-    for (((kind, lines), patterns), path) in RECORDED
-        .iter()
-        .zip(RECORDED_PATTERNS.iter())
-        .zip([record, bindings])
-    {
-        let read = read_record(path, |error| {
-            text!("unreadable ", *kind, " ", path, ": ", error)
-        })?;
-        for ((name, _), pattern) in lines.iter().zip(patterns) {
-            let Some(line) = pattern.captures(&read) else {
-                return Err(Refusal::Sentence(text!(
-                    path,
-                    " records no ",
-                    name.replace('_', " "),
-                    " line"
-                )));
-            };
-            found.push(Text::from(&line[1]));
-        }
-    }
-    let [target, header_digest, generator_digest, generator] = found
-        .try_into()
-        .expect("RECORDED names two lines of each of two files");
+    let [
+        (record_kind, [target, header_digest]),
+        (bindings_kind, [generator_digest, generator]),
+    ] = &*RECORDED;
+    let read = read_record(record, record_kind)?;
+    let target = captured(&read, record, target)?;
+    let header_digest = captured(&read, record, header_digest)?;
+    let read = read_record(bindings, bindings_kind)?;
     Ok(Recorded {
         target,
         header_digest,
-        generator_digest,
-        generator,
+        generator_digest: captured(&read, bindings, generator_digest)?,
+        generator: captured(&read, bindings, generator)?,
     })
 }
 
@@ -306,10 +347,8 @@ pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refus
 /// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise. On a match,
 /// `lineage` reads the record again to compute the digest.
 pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
-    let read = read_record(record, |error| {
-        text!("unreadable record ", record, ": ", error)
-    })?;
-    let expected = if LINEAGE_PATTERN.is_match(&read) {
+    let read = read_record(record, "record")?;
+    let expected = if LINEAGE_LINE.is_match(&read) {
         sha256(record)?
     } else {
         Text::from("unrecorded")
@@ -329,10 +368,8 @@ pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
 }
 
 pub(super) fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
-    let read = read_record(record, |error| {
-        text!("unreadable record ", record, ": ", error)
-    })?;
-    let Some(line) = OUTPUT_PATTERN.captures(&read) else {
+    let read = read_record(record, "record")?;
+    let Some(line) = OUTPUT.captures(&read) else {
         return Err(Refusal::Sentence(text!(record, " records no output line")));
     };
     let output = Text::from(&line[1]);
@@ -403,8 +440,7 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
     let name = filled("generated");
     let installs = installs(top);
     let record = joined(&installs, name);
-    let named = parts(name).1.pop().unwrap_or_default();
-    if *name == "." || *name == ".." || named != *name || !is_file(&record)? {
+    if *name == "." || *name == ".." || name.as_bytes().contains(&b'/') || !is_file(&record)? {
         return Err(Refusal::Sentence(text!(
             "the artifact reference names install record ",
             name.repr(),
@@ -442,8 +478,8 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
 
 /// `checkout_path` returns the resolution of `path` relative to `top` where it lies under `top`, `.`
 /// for `top` itself, and `path` as given otherwise. The resolution reads `path` in pure form and
-/// follows links as [`paths::resolve_spelled`] does, and `checkout_path` compares it with `top` as
-/// supplied.
+/// follows links as [`paths::resolve_spelled_text`] does, keeping each component's spelling, and
+/// `checkout_path` compares its root and components with those of `top` code point for code point.
 ///
 /// # Errors
 ///
@@ -453,13 +489,16 @@ pub(super) fn checkout_path(path: &Text, top: &Path) -> Result<Text, Refusal> {
     if os_path(&spelled).is_none() {
         return Err(WriterFault::Unencodable { path: path.clone() }.into());
     }
-    let resolved = paths::resolve_spelled(&spelled).map_err(|error| WriterFault::Unresolved {
-        path: path.clone(),
-        error: error.to_string(),
-    })?;
-    Ok(match resolved.strip_prefix(top) {
-        Ok(inside) if inside.as_os_str().is_empty() => Text::from("."),
-        Ok(inside) => Text::from_os(inside.as_os_str()),
-        Err(_) => path.clone(),
+    let resolved =
+        paths::resolve_spelled_text(&spelled).map_err(|error| WriterFault::Unresolved {
+            path: path.clone(),
+            error: error.to_string(),
+        })?;
+    let top = Text::from_os(top.as_os_str());
+    let ((root, names), (top_root, top_names)) = (parts(&resolved), parts(&top));
+    Ok(match names.strip_prefix(top_names.as_slice()) {
+        Some([]) if root == top_root => Text::from("."),
+        Some(inside) if root == top_root => Text::join("/", inside),
+        _ => path.clone(),
     })
 }

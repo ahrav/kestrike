@@ -1,16 +1,7 @@
 //! An `asan` or `qemu` run returns either an envelope built from the run's arguments, the committed
-//! measurement, the install record and its bindings, or the refusal of the first check the run fails.
-//!
-//! If several checks fail, the earliest in the following order determines the refusal. For `asan`:
-//! the measurement, the runtime archive, the lineage, the record's and the bindings' lines, the
-//! target, the resolution of the record's path, the deadlines, the runtime's digest. For `qemu`: the
-//! measurement, the artifact reference, the lineage, the record's and the bindings' lines, the target,
-//! the resolution of the record's path, the deadlines, the host and then the guest settings, and the
-//! digests of the inputs file, the executable and the initrd. A relative path among the arguments is
-//! read from the working directory, and the install records, the outputs and the inventory under the
-//! top.
+//! measurement, the install record and its bindings, or the refusal of the first check the run fails,
+//! in the order [`envelope`] gives.
 
-use std::fs;
 use std::path::Path;
 
 use crate::json::{self, Integer, Object, Value};
@@ -21,7 +12,8 @@ use super::deadline::{FACTORS, deadline_gaps};
 use super::host::{guest_resource_gaps, host_gaps};
 use super::measurement::{Basis, Domain};
 use super::records::{
-    artifact_reference, checkout_path, is_file, lineage, parent, pure, read_json, recorded, sha256,
+    artifact_reference, checkout_path, is_file, lineage, parent, pure, read_json, read_whole,
+    recorded, sha256,
 };
 use super::refusal::Refusal;
 
@@ -46,6 +38,9 @@ pub struct AsanArgs {
     pub run_minutes: Integer,
 }
 
+/// The envelope writes the requested accelerator to `host.accel` and compares it with the measured
+/// host's accelerator. The names [`name`](Self::name) returns match
+/// [`ACCELERATORS`](super::ACCELERATORS).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Accel {
     Kvm,
@@ -58,6 +53,12 @@ impl Accel {
             Self::Kvm => "kvm",
             Self::Tcg => "tcg",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Kvm, Self::Tcg]
+            .into_iter()
+            .find(|accel| accel.name() == name)
     }
 }
 
@@ -88,7 +89,8 @@ pub enum Args {
     Qemu(QemuArgs),
 }
 
-/// The run's `GITHUB_RUN_ATTEMPT` and `GITHUB_RUN_ID`, `None` where the variable is unset.
+/// The run's `GITHUB_RUN_ATTEMPT` and `GITHUB_RUN_ID`, `None` where the variable is unset. The
+/// envelope writes `local` for a variable that is `None` or empty.
 #[derive(Clone, Debug, Default)]
 pub struct Run {
     pub attempt: Option<Text>,
@@ -96,19 +98,26 @@ pub struct Run {
 }
 
 /// `top` is the resolved checkout root, under which the install records, the generated outputs and
-/// the inventory lie, and `measurement` is the path of the committed measurement.
+/// the inventory lie, and `measurement` is the path of the committed measurement. `envelope` opens
+/// `measurement` and each path in `args` in pathlib's pure form, resolving a relative path from the
+/// working directory.
 ///
 /// # Errors
 ///
-/// `envelope` returns the sentence of the first check in the module's order that the run fails, or the
-/// fault of the check at which an input prevents evaluation.
+/// `envelope` returns the sentence of the first check the run fails, or the fault of the check at
+/// which an input prevents evaluation. The order for `asan`: the measurement, the runtime archive, the
+/// lineage, the record's and the bindings' lines, the target, the resolution of the record's path, the
+/// deadlines, the runtime's digest. For `qemu`: the measurement, the artifact reference, the lineage,
+/// the record's and the bindings' lines, the target, the resolution of the record's path, the
+/// deadlines, the host and then the guest settings, and the digests of the inputs file, the executable
+/// and the initrd. The deadline rule reports earlier gaps only if the inventory read succeeds.
 pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Result<Value, Refusal> {
     let domain = match args {
         Args::Asan(_) => Domain::Asan,
         Args::Qemu(_) => Domain::Qemu,
     };
-    let measured = read_json(measurement, "measurement")?;
-    let basis = Basis::new(&measured, domain).map_err(|gaps| {
+    let value = read_json(measurement, "measurement")?;
+    let basis = Basis::new(&value, domain).map_err(|gaps| {
         let gap = gaps
             .into_iter()
             .next()
@@ -117,17 +126,18 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
     })?;
     let measured = Measured {
         basis: &basis,
-        value: &measured,
+        value: &value,
     };
-    let written = match args {
+    let mut written = match args {
         Args::Asan(args) => asan_envelope(args, top, run, measured)?,
         Args::Qemu(args) => qemu_envelope(args, top, run, measured)?,
     };
+    written.insert("measured", value);
     Ok(Value::Object(written))
 }
 
-/// `envelope_text` matches `json.dumps(envelope, indent=2, sort_keys=True)` and renders a non-finite
-/// float as `NaN`, `Infinity` or `-Infinity`.
+/// `envelope_text` matches `json.dumps(envelope, indent=2, sort_keys=True)`. Its output ends at the
+/// final JSON token, and it renders a non-finite float as `NaN`, `Infinity` or `-Infinity`.
 pub fn envelope_text(envelope: &Value) -> String {
     json::indented_by_nonfinite(envelope, 2)
 }
@@ -210,7 +220,7 @@ fn core(
         ("generator", Value::String(found.generator)),
         ("native", Value::Object(shared.native)),
         ("deadlines", deadlines),
-        ("measured", measured.value.clone()),
+        ("measured", Value::Null),
     ]))
 }
 
@@ -242,7 +252,7 @@ fn deadlines(basis: &Basis<'_>, minutes: [&Integer; 2], top: &Path) -> Result<Va
 /// `inventory` returns the `qemu` member of the inventory under `top`. It reports a failed read,
 /// invalid UTF-8, malformed JSON, a non-object root and a missing `qemu` member.
 fn inventory(top: &Path) -> Result<Value, Text> {
-    let read = fs::read(top.join(INVENTORY))
+    let read = read_whole(&top.join(INVENTORY))
         .map_err(|error| text!(INVENTORY, " under the top is unread: ", error.to_string()))?;
     let decoded =
         String::from_utf8(read).map_err(|_| text!(INVENTORY, " holds bytes that are no UTF-8"))?;
@@ -320,7 +330,7 @@ fn qemu_envelope(
         minutes: [&args.handshake_minutes, &args.run_minutes],
     };
     let mut envelope = core(shared, top, run, measured)?;
-    envelope.insert("artifact", Value::Object(artifact.reference().clone()));
+    envelope.insert("artifact", Value::Object(artifact.into_reference()));
     let host = record([
         ("kernel", string(&args.host_kernel)),
         ("machine", string(&args.host_machine)),
