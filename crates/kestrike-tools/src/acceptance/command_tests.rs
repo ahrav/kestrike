@@ -1019,8 +1019,9 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
 /// the structural sources recorded in its `check_recorded.json`, so the case holds while those
 /// recordings satisfy the committed documents written over the tree. A committed frame that names an
 /// anchor the tree lacks makes `judge` exit with status 2, and a committed worksheet that names a
-/// structural input the tree lacks leaves the worksheet's refusal under `evidence.sizing`; either
-/// failure requires an updated recording of the worksheet's command and check documents.
+/// structural input the tree lacks leaves the worksheet's refusal under `evidence.sizing`. For a
+/// source the tree lacks, the module documentation of the worksheet's `check_support.rs` gives the
+/// members of `check_recorded.json` that take its text and the lister's reply.
 #[test]
 fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
     let tree = one_tree();

@@ -5,6 +5,12 @@
 //! the commands that recorded it. The planted tree holds the files that declare the structural
 //! inputs' constants, tracked by Git in a scratch repository, and the replaying lister answers each
 //! source of the tree from the recorded replies.
+//!
+//! The recorded input texts stay as recorded and may differ from the committed documents. Where
+//! `acceptance::command::tests::judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios`
+//! fails for an anchored source that the recorded tree lacks, that source's path and text join
+//! `files` of `check_recorded.json` and the lister's reply to that text joins `replies` under the
+//! text's SHA-256; every other member stands as recorded.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
