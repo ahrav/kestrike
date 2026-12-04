@@ -355,11 +355,13 @@ pub(crate) fn asking(scratch: &Path, mode: &str, seconds: f64) -> Asking {
     }
 }
 
-/// `Fast` reads the system's monotonic clock plus one second for each earlier reading, and sleeps
+/// `Fast` gives its first reading of the system's monotonic clock plus one second for each earlier
+/// reading, and sleeps
 /// one millisecond for each sleep. A reading past `cap` readings panics. Each sleep that finds the
 /// PID in the file `watched` reaped adds one to `behind_kill`.
 pub(crate) struct Fast {
     reads: std::cell::Cell<u64>,
+    origin: std::cell::Cell<Option<u64>>,
     pub(crate) cap: u64,
     pub(crate) watched: Option<PathBuf>,
     pub(crate) behind_kill: u32,
@@ -369,6 +371,7 @@ impl Default for Fast {
     fn default() -> Self {
         Self {
             reads: std::cell::Cell::new(0),
+            origin: std::cell::Cell::new(None),
             cap: 200_000,
             watched: None,
             behind_kill: 0,
@@ -381,7 +384,12 @@ impl Clocks for Fast {
         let reads = self.reads.get();
         assert!(reads < self.cap, "a wait read the clock {reads} times");
         self.reads.set(reads + 1);
-        Ok(System.monotonic_ns()? + reads * 1_000_000_000)
+        let origin = match self.origin.get() {
+            Some(origin) => origin,
+            None => System.monotonic_ns()?,
+        };
+        self.origin.set(Some(origin));
+        Ok(origin + reads * 1_000_000_000)
     }
 
     fn wall(&self) -> f64 {
@@ -1137,6 +1145,22 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
     let pid = guarded.0.pid();
     entry.insert("ready", Value::Null);
     let case = crate::hardware_run::lane::tests::case("0.3");
+    let other = Place::new("close-foreign");
+    let other_host = other.host(Path::new("/proc"), OsStr::new(""));
+    let mut foreign =
+        Lane::new(&other_host, role("owner", "{}"), &interrupt, System).expect("a lane");
+    foreign.running = Some(pid);
+    let before = entry.clone();
+    let refused = foreign.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
+    assert!(
+        matches!(&refused, Err(Error::Refused { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        entry, before,
+        "an open case of another lane is refused ahead of any step"
+    );
+    assert_eq!(state(pid), "S", "no signal reached the open case");
     fails.set(true);
     let failed = lane.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
     assert!(matches!(&failed, Err(Error::Clock(_))), "{failed:?}");
@@ -1152,20 +1176,6 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
     assert!(matches!(&spent, Err(Error::Refused { .. })), "{spent:?}");
     assert_eq!(entry, before, "a spent case is refused ahead of any step");
     lane.running = None;
-    let other = Place::new("close-foreign");
-    let host = other.host(Path::new("/proc"), OsStr::new(""));
-    let mut foreign = Lane::new(&host, role("owner", "{}"), &interrupt, System).expect("a lane");
-    foreign.running = Some(pid);
-    let refused = foreign.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
-    assert!(
-        matches!(&refused, Err(Error::Refused { .. })),
-        "{refused:?}"
-    );
-    assert!(
-        foreign.held().is_empty(),
-        "a foreign case is refused ahead of any step"
-    );
-    assert_eq!(entry, before);
 }
 
 #[test]
