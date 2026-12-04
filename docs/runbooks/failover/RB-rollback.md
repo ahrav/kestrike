@@ -154,6 +154,9 @@ generations only rise across it.
   and can stand `Held` on it, so such a host keeps running its build with the device attached (What
   the code does). A device that comes under the earlier artifact is refused under it ahead of any root read, with
   its roots unwritten by that artifact, and serves again only under an artifact that attaches its kind.
+  A color whose wave stands `Held` on a host that owns a shard of `Instance` or `Attached` reach does not read
+  done, so the rollback ends there in part: the hosts the wave restarted run the earlier artifact, that host runs
+  its own build, and a send for a later color is refused `order` (step 2's deviation).
   An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format
   stop. The second list's stop and the comparison in both directions still apply. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have
@@ -224,7 +227,10 @@ generations only rise across it.
   build fails the comparison and installed the release. Do not go on to step 3: stop the installed wave by
   [RB-emergency-stop](RB-emergency-stop.md); the drill ends there. `Accepted` with `Held` or `Halted`: the gate
   admits no restart while the hold or the halt
-  stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A hold on a zone
+  stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A `Held` with
+  `no-standby` on a host that owns a shard of `Instance` or `Attached` reach has no input that clears: the
+  rollback ends there in part (step 1's deviation); escalate to `{escalation_owner}` as RB-wave's step 4 does for
+  a hold that outlasts its bound. A hold on a zone
   input clears by itself, and the wave then admits restarts with no further command, so watch an accepted rollback
   from this tick on. Those admissions read neither list of step 1 again: the hold of this step's action stands
   through them. Do not send it again to move the state: a rollback sent again can clear whatever halt is
@@ -248,7 +254,9 @@ generations only rise across it.
   for the first color of
   its color order, since the new id carries no evidence of the old one (the target proof). `order` reads where a
   color ahead of the command's in the release's color order is not done under this release id (`Gate::start`):
-  send the release for that color first, behind the action's read of the two lists.
+  send the release for that color first, behind the action's read of the two lists. Where that color's wave
+  stands `Held` with `no-standby` on a host that owns a shard of `Instance` or `Attached` reach, a send for it
+  changes nothing: do not send, and escalate the held wave to `{escalation_owner}` ([RB-wave](RB-wave.md) step 4).
   A rollback clears the halt only when the gate installs it. A repeat of the installed release under the installed
   authorization, and a rollback of an earlier color of the installed release, read `Accepted` and change nothing, a
   latched halt included (`Gate::start`): the installed wave and its color stay. Read that halt by
