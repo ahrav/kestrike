@@ -338,13 +338,20 @@ constructs below no file is excluded: every file the declarations found
 would exclude counts as production, and the report names the first
 construct, by path and then by line, under `stop`. A link is named by
 its own path; a path attribute that names it is no construct by that.
+The survey holds a link whose name ends in `.rs` to the checkout and
+reads no file through it; the file it leads to is read where the
+listing gives it under its own name.
 In a source the token reading does not read, the construct is what
 keeps it from being read, at its line or, for a file that cannot be
 read, by its path alone, whatever else the source holds. The
 constructs: a symbolic link under `crates/kestrike/src`, whatever it
 leads to, and a link at `crates/kestrike/src` or at a directory above it
 in the tree, which leaves the sources unlisted; a directory that cannot
-be listed or searched;
+be listed, which is one whose listing is refused, one that holds an
+entry whose type cannot be read, and `crates/kestrike/src` itself where
+its status cannot be read for another reason than that no entry stands
+there; a directory that cannot be searched, which is one that lists an
+entry whose name ends in `.rs` and refuses the lookup of that entry;
 a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
@@ -640,9 +647,14 @@ test of a `kill` or an `unrun` entry; each such attribute of a module
 declared more than once is held. The classification holds each path
 attribute of the form `#[path = "..."] mod name;`, in every `.rs` file
 under `crates/kestrike/src` whose tokens it reads and in each module
-file it parses, to the checkout the same way; inside an inline module it
-holds the target from the file's directory and from the directory named
-by the file's stem, each extended by the inline modules' names. A file
+file it parses, to the checkout the same way. For such an attribute
+inside an inline module, the reading of the `.rs` files under
+`crates/kestrike/src` holds the target from the file's directory and
+from the directory named by the file's stem, each extended by the inline
+modules' names; for a file named `mod.rs`, `lib.rs` or `main.rs` both
+are the file's directory. The parse of a module file holds the target
+from one directory, the one that file's bare declarations load from,
+extended by the inline modules' names. A file
 that holds a carriage return with no line feed behind it, that the
 token reader refuses or that cannot be read is a construct of the stop,
 and the classification gives it that and leaves its attributes unheld.
@@ -721,7 +733,9 @@ it is not compared, so an empty directory that the copy lacks goes
 unseen. Each Git call of the run reads the
 repository's own objects, with replace entries off.
 It refuses a copy whose
-catalog `check` refuses, with the crate sources walked in the copy, or
+catalog `check` refuses, with the crate sources walked in the copy, and
+prints the report's refusals, or its error, followed by `; stop: ` and
+the report's `stop` line where the report holds one. It refuses a copy
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
 matched quotes. From that check on, the catalog, the GenMC declaration
 the run keeps, each scoped file's text and digest and the model source of

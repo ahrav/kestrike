@@ -5,7 +5,12 @@
 //!
 //! An included file stands as production when a chain of live declarations from a crate root (`mod.rs`,
 //! `lib.rs` or `main.rs` of the crate's source directory) loads it, and as excluded when every chain
-//! that loads it passes a test-only item. A bare `mod name;` loads `name.rs` or `name/mod.rs` from the
+//! that loads it passes a test-only item. The classifier determines a module file's standing by
+//! searching the files that declare it. A lookup of a file whose search is in progress yields an
+//! empty standing. The classifier keeps a standing only if its search received an empty standing
+//! from none of the files still under evaluation when that search returns. The classifier
+//! recomputes every other standing at its next lookup.
+//! A bare `mod name;` loads `name.rs` or `name/mod.rs` from the
 //! directory its module file's declarations load from: the crate's source directory for a root, `D` for
 //! `D/mod.rs` and for the sibling `D.rs`, and its own directory for a file a path attribute loads. A
 //! `#[path = "..."]` on a `mod` item loads that path from the module file's own directory, and inside
@@ -27,7 +32,11 @@
 //! [`Scope::stop`] names the first construct with its place. The constructs are a symbolic link
 //! under the source directory, whatever it leads to, and a link at the source directory or at a
 //! directory between it and the tree's top, which leaves the source directory unlisted; a
-//! directory that cannot be listed or searched; a `.rs` file that cannot be read, that holds a
+//! directory whose listing is refused or holds an entry whose type cannot be read, and the
+//! source directory where its status cannot be read for a reason other than a missing entry,
+//! each named as a directory that cannot be listed; a directory that lists an entry whose name
+//! ends in `.rs` and refuses the lookup of that entry, named as a directory that cannot be
+//! searched; a `.rs` file that cannot be read, that holds a
 //! lone `\r` or that the token reader refuses; a macro whose tokens hold `mod` or a path
 //! attribute, and the word `macro`; a `mod` keyword outside macro tokens that does not start a
 //! module declaration; a module declaration whose name holds a character outside ASCII; an
@@ -41,10 +50,13 @@
 //! holds neither a `mod` keyword nor an attribute with `path` before `=`; and, in a source under
 //! `bin` of the source directory, a `mod name;` declaration, an attribute with `path` before
 //! `=`, or an `include!`. A judged path attribute whose target leaves the checkout ends the
-//! classification in every source whose tokens it reads. Inside an inline module the
-//! classification resolves the target from the file's directory and from its stem directory,
-//! each extended by the inline modules' names, and a placement outside the checkout ends the
-//! classification.
+//! classification in every source the classifier tokenizes. For a judged attribute inside an
+//! inline module, [`scope_files`] scans the crate's source directory and resolves
+//! the target from the file's directory and from its stem directory, each extended by the inline
+//! modules' names, and a placement outside the checkout ends the classification; for a file
+//! named `mod.rs`, `lib.rs` or `main.rs` both directories are the file's own. The parse of a
+//! module file resolves such a target from the one directory that file's bare declarations load
+//! from, extended by the inline modules' names.
 //!
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. The confinement check
@@ -80,6 +92,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io;
+use std::mem;
 use std::num::NonZero;
 use std::ops::Range;
 use std::panic::resume_unwind;
@@ -2047,7 +2060,9 @@ struct Survey {
 
 /// `surveyed` lists the crate's source directory under `tree` once with [`seen`] and reads each
 /// regular file whose name ends in `.rs` once: it calls `read` with the path relative to `tree`, or
-/// `fs::read_to_string` on the source path when the relative path contains invalid UTF-8. A source
+/// `fs::read_to_string` on the source path when the relative path contains invalid UTF-8.
+/// `surveyed` checks a symbolic link whose name ends in `.rs` for confinement to `tree` and skips
+/// the read through it. It reads a target the walk lists separately as a regular `.rs` file. A source
 /// whose text holds a path attribute is a path holder. [`judged`] gives each source's [`Held`]
 /// value using at most `workers.max(1)` threads, including the calling thread, and [`aimed`] places
 /// each judged path attribute under the checkout `root` from the directory its declaration loads
@@ -2109,7 +2124,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             continue;
         }
         within(tree, &path).map_err(Outside::into_error)?;
-        if !is_file(&path)? {
+        if link || !is_file(&path)? {
             continue;
         }
         let relative = path.strip_prefix(tree).unwrap_or(&path);
@@ -2319,10 +2334,17 @@ fn held(text: &str) -> Held {
             };
         }
     };
-    let starts: BTreeSet<usize> = DECLARED
-        .find_iter(text)
-        .map(|whole| whole.start())
-        .collect();
+    // `pairs` reads `starts` only for a declaration that holds a path attribute, so the pattern
+    // runs over `text` where one does.
+    let pathed = read.items.iter().any(|item| !item.paths.is_empty());
+    let starts: BTreeSet<usize> = if pathed {
+        DECLARED
+            .find_iter(text)
+            .map(|whole| whole.start())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut judged = BTreeSet::new();
     let mut paths = Vec::new();
     for declaration in read.items.iter().filter(|item| readable(item)) {
@@ -2410,6 +2432,11 @@ fn held(text: &str) -> Held {
 
 /// The longest chain of module files, each declared by the next, that the classification follows.
 pub const CHAIN: usize = 400;
+
+/// The most searches of one classification that may read the empty standing of a file that stays
+/// open behind them. Module files that declare each other give such a search for each order in
+/// which the declarations reach them, and a classification past this count ends with an error.
+pub const PARTIAL: usize = 10_000;
 
 /// The standing a declaration gives an included file, in rank order: a file with several standings
 /// takes the first.
@@ -2504,8 +2531,15 @@ struct Classifier<'r> {
     /// The included file being classified, which a declaration through a link can load.
     included: String,
     scope: Scope,
-    /// `depth` counts the nested module files the classifier is resolving.
-    depth: usize,
+    /// The module files whose standing is being found, each with the count of files opened
+    /// before it.
+    open: BTreeMap<String, usize>,
+    /// The least count in `open` among the files whose empty standing the search in progress
+    /// has read, and `usize::MAX` when it has read none.
+    read_open: usize,
+    /// `partial` counts the searches that read the empty standing of a file that stayed open
+    /// behind them.
+    partial: usize,
 }
 
 impl Classifier<'_> {
@@ -2574,26 +2608,54 @@ impl Classifier<'_> {
     }
 
     /// The standing a bare declaration gives crate source `file` and the standing a path attribute
-    /// gives it. A file whose standing is being found has none.
+    /// gives it. A file whose standing is being found has none, and a search that reads that empty
+    /// answer is partial. `place` keeps a standing only where its search read no empty answer of a
+    /// file that stays open behind it, and computes every other standing again at the next
+    /// request, so a kept standing is the one a search of `file` alone gives.
+    ///
+    /// # Errors
+    ///
+    /// `place` returns an error when [`CHAIN`] files are open ahead of `file`, an error when
+    /// `file`'s search and [`PARTIAL`] searches before it each read the empty standing of a
+    /// file that stayed open behind them, and the errors of [`Classifier::declared`].
     fn place(&mut self, file: &str) -> io::Result<Standings> {
         if let Some(&found) = self.places.get(file) {
             return Ok(found);
         }
-        if self.depth == CHAIN {
+        if let Some(&opened) = self.open.get(file) {
+            self.read_open = self.read_open.min(opened);
+            return Ok([None, None]);
+        }
+        let opened = self.open.len();
+        if opened == CHAIN {
             return Err(io::Error::other(format!(
                 "module files chain more than {CHAIN} deep at {file}"
             )));
         }
-        self.places.insert(file.to_owned(), [None, None]);
-        self.depth += 1;
+        self.open.insert(file.to_owned(), opened);
+        let outer = mem::replace(&mut self.read_open, usize::MAX);
         let found = if self.roots.iter().any(|root| root == file) {
             Ok([Some(Standing::Production); 2])
         } else {
             self.declared(file).map(|(standings, _)| standings)
         };
-        self.depth -= 1;
+        self.open.remove(file);
+        let complete = self.read_open >= opened;
+        self.read_open = if complete {
+            outer
+        } else {
+            outer.min(self.read_open)
+        };
         let found = found?;
-        self.places.insert(file.to_owned(), found);
+        if complete {
+            self.places.insert(file.to_owned(), found);
+        } else if self.partial == PARTIAL {
+            return Err(io::Error::other(format!(
+                "module files declare each other in more than {PARTIAL} searches at {file}"
+            )));
+        } else {
+            self.partial += 1;
+        }
         Ok(found)
     }
 
@@ -2886,7 +2948,9 @@ pub fn scope_files(
         lexed: BTreeMap::new(),
         included: String::new(),
         scope: Scope::default(),
-        depth: 0,
+        open: BTreeMap::new(),
+        read_open: usize::MAX,
+        partial: 0,
     };
     let workers = thread::available_parallelism().map_or(1, NonZero::get);
     let survey = surveyed(tree, root, &confining, workers)?;

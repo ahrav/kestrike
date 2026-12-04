@@ -467,6 +467,7 @@ fn a_refused_catalog_or_declaration_stops_the_run() {
         "{}",
         ran.stderr
     );
+    assert!(!ran.stderr.contains("; stop: "), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
     let declaration = fixture.repo.join(GENMC);
     let mut declared = read_json(&declaration);
@@ -966,6 +967,12 @@ fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_t
             ran.stderr
         );
         assert!(ran.stderr.contains(&wanted), "{name}: {}", ran.stderr);
+        let stop = format!(
+            "]; stop: {file}:{line}: a source that holds a carriage return with no line feed behind \
+             it; no file is excluded, and each file the declarations would exclude counts as \
+             production\n"
+        );
+        assert!(ran.stderr.ends_with(&stop), "{name}: {}", ran.stderr);
         nothing_ran(&fixture, &ran);
         replace_entry(&fixture.repo, &file, committed.as_bytes());
         fixture.commit();

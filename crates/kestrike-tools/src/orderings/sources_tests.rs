@@ -2919,10 +2919,12 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
 /// The walk of the crate's path holders refuses a crate source that is a link to a file outside the
 /// tree before it reads it: the reader is never asked for the link, and the classification ends with
 /// the refusal, its reader asked for the one source the walk lists ahead of the link and for nothing
-/// else. In the control the link names the same text inside the tree, which holds a path attribute, so
-/// the walk reads it, lists it as a holder and the classification asks for it. A link to a directory
-/// outside the tree and one to a path outside it that does not exist are refused the same way,
-/// whatever stands where they lead.
+/// else. Links to out-of-tree directories and missing out-of-tree targets trigger the same
+/// refusal. Each control changes the link's target to a file inside the tree: one with the same
+/// text under the source directory, and one beside the crate whose path attribute names an
+/// absolute target. For both, `scope_files` succeeds, `path_holders` returns only
+/// `crates/kestrike/src/inside/held.rs`, and both readers receive requests only for that path
+/// and the root `mod.rs`.
 #[test]
 fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
     let scratch = Scratch::new("sources-outside-holder");
@@ -2935,6 +2937,8 @@ fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
     fs::write(scratch.0.join("outside.rs"), holder).expect("the file is written");
     fs::write(crate_dir.join("inside/held.rs"), holder).expect("the file is written");
     fs::write(crate_dir.join("mod.rs"), "").expect("the root is written");
+    let absolute = "#[path = \"/nowhere/x.rs\"]\nmod x;\n";
+    fs::write(root.join("beside.rs"), absolute).expect("the file is written");
     let link = "crates/kestrike/src/m.rs";
     let refusal = format!("{link} leaves the checkout through a link");
     let classify = |target: &Path| {
@@ -2957,15 +2961,15 @@ fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
         assert_eq!(scope, Err(refusal.clone()), "{target}");
         assert_eq!(asked, [ahead], "{target}: no holder is read again");
     }
-    let (holders, opened, scope, asked) = classify(&crate_dir.join("inside/held.rs"));
-    assert_eq!(holders, Ok(vec![ahead.to_owned(), link.to_owned()]));
-    assert!(opened.iter().any(|path| path == link), "{opened:?}");
-    assert_eq!(scope, Ok(()));
-    assert_eq!(
-        asked.iter().filter(|path| *path == link).count(),
-        1,
-        "the walk and the classification read the holder once between them: {asked:?}"
-    );
+    let read = [ahead, "crates/kestrike/src/mod.rs"];
+    for target in [crate_dir.join("inside/held.rs"), root.join("beside.rs")] {
+        let (holders, opened, scope, asked) = classify(&target);
+        let label = target.display();
+        assert_eq!(holders, Ok(vec![ahead.to_owned()]), "{label}");
+        assert_eq!(opened, read, "{label}: the walk asks for no link");
+        assert_eq!(scope, Ok(()), "{label}");
+        assert_eq!(asked, read, "{label}: the classification asks for no link");
+    }
 }
 
 /// The crate's source directory and the kernel package are held to the checkout before they are listed:
@@ -10025,4 +10029,145 @@ fn the_survey_gives_one_result_for_every_count_of_workers() {
     assert_eq!(placed("a/b/f.rs"), deep);
     assert_eq!(placed("a/f.rs"), shallow);
     assert_eq!(placed("a/b/f.rs"), deep);
+}
+
+/// `ordered` returns `(production, excluded, refusals, stop)` of the scratch checkout `root` for a
+/// package whose walk lists the files `included` in that order.
+fn ordered(
+    root: &Path,
+    included: &[&str],
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    fs::create_dir_all(root.join("package")).expect("the package is made");
+    let read = |path: &str| read_decoded(root, path);
+    let walk = |_: &Path, top: &Path| Ok(included.iter().map(|path| top.join(path)).collect());
+    let scope = scope_files(&root.join("package"), root, &read, root, &walk)
+        .expect("the classification completes");
+    let refusals = messages(scope.refusals())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (
+        scope.included().to_vec(),
+        scope.excluded().to_vec(),
+        refusals,
+        scope.stop().map(str::to_owned),
+    )
+}
+
+const CFG_ROOT: &str = "mod a;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n";
+const CFG_A: &str = "#[path = \"b.rs\"]\nmod b;\nmod g;\n";
+const CFG_B: &str = "mod leaf;\n#[cfg(any())]\n#[path = \"a.rs\"]\nmod back;\n";
+const PLAIN_ROOT: &str = "mod p;\nmod q;\n#[cfg(test)]\n#[path = \"p/y/leaf.rs\"]\nmod helper;\n";
+
+/// In each tree a live chain from the root loads both included files, and a module file on the
+/// leaf's chain declares a child whose declaration prompts a lookup of the parent's standing
+/// while the parent's search is open. Each included file is production in both orders of the
+/// package's files and alone. In the first tree the child's declaration of its parent is
+/// disabled, in the second the name search resolves a bare declaration to a file in the
+/// declarer's directory, and in the third the two files declare each other by live path
+/// attributes.
+#[test]
+fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
+    type Tree<'t> = (&'t str, &'t [(&'t str, &'t str)], [&'t str; 2]);
+    let trees: [Tree<'_>; 3] = [
+        (
+            "a declarer that a disabled path attribute of its child names",
+            &[
+                ("mod.rs", CFG_ROOT),
+                ("a.rs", CFG_A),
+                ("b.rs", CFG_B),
+                ("a/g.rs", ""),
+                ("leaf.rs", ""),
+            ],
+            ["a/g.rs", "leaf.rs"],
+        ),
+        (
+            "two module files of one directory that name each other",
+            &[
+                ("mod.rs", PLAIN_ROOT),
+                ("p/mod.rs", "#[path = \"x.rs\"]\nmod x;\n"),
+                ("p/x.rs", "mod y;\nmod other;\n"),
+                ("p/y.rs", "mod x;\nmod leaf;\n"),
+                ("p/y/x.rs", ""),
+                ("p/y/leaf.rs", ""),
+                ("p/other.rs", ""),
+                ("q/mod.rs", "#[path = \"y.rs\"]\nmod y;\n"),
+                ("q/y.rs", ""),
+            ],
+            ["p/other.rs", "p/y/leaf.rs"],
+        ),
+        (
+            "two module files that declare each other by live path attributes",
+            &[
+                ("mod.rs", CFG_ROOT),
+                ("a.rs", CFG_A),
+                ("b.rs", "mod leaf;\n#[path = \"a.rs\"]\nmod back;\n"),
+                ("a/g.rs", ""),
+                ("leaf.rs", ""),
+            ],
+            ["a/g.rs", "leaf.rs"],
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (label, files, included) in trees {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-kept-standing");
+        written(&crate_dir, files);
+        let [first, second] = included.map(|file| format!("{}/{file}", super::CRATE));
+        let orders = [
+            vec![&first, &second],
+            vec![&second, &first],
+            vec![&first],
+            vec![&second],
+        ];
+        for order in orders {
+            let paths: Vec<&str> = order.iter().map(|file| file.as_str()).collect();
+            let production: Vec<String> = order.iter().map(|file| (*file).clone()).collect();
+            found.push((label, paths.join(" then "), ordered(&root, &paths)));
+            expected.push((
+                label,
+                paths.join(" then "),
+                (production, vec![], vec![], None),
+            ));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// Module files that each declare every other by a live path attribute give one partial search
+/// for each order in which the declarations reach them. With six such files the classification
+/// completes and the leaf that the last of them declares is production beside a test-only
+/// alias; with ten files, classification fails because the number of partial searches exceeds
+/// [`super::PARTIAL`].
+#[test]
+fn module_files_that_all_declare_each_other_end_the_classification() {
+    let classify = |count: usize| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-kept-cycle");
+        let tested =
+            "#[path = \"f0.rs\"]\nmod f0;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n";
+        written(&crate_dir, &[("mod.rs", tested), ("leaf.rs", "")]);
+        for at in 0..count {
+            let mut text: String = (0..count)
+                .filter(|other| *other != at)
+                .map(|other| format!("#[path = \"f{other}.rs\"]\nmod m{other};\n"))
+                .collect();
+            if at + 1 == count {
+                text.push_str("mod leaf;\n");
+            }
+            written(&crate_dir, &[(&format!("f{at}.rs"), text.as_str())]);
+        }
+        fs::create_dir_all(root.join("package")).expect("the package is made");
+        let read = |path: &str| read_decoded(&root, path);
+        let walk = |_: &Path, top: &Path| Ok(vec![top.join(super::CRATE).join("leaf.rs")]);
+        scope_files(&root.join("package"), &root, &read, &root, &walk)
+            .map(|scope| (scope.included().to_vec(), scope.excluded().to_vec()))
+            .map_err(|error| error.to_string())
+    };
+    let leaf = format!("{}/leaf.rs", super::CRATE);
+    assert_eq!(classify(6), Ok((vec![leaf], vec![])));
+    let error = classify(10).expect_err("the searches pass the bound");
+    let bound = format!(
+        "module files declare each other in more than {} searches at ",
+        super::PARTIAL
+    );
+    assert!(error.starts_with(&bound), "{error}");
 }

@@ -695,10 +695,11 @@ fn checked_catalog(
         } else {
             member("error")
         };
-        return Err(Halt::stop(
-            2,
-            text!("check refuses the copy's catalog: ", str_of(&shown)),
-        ));
+        let mut reason = text!("check refuses the copy's catalog: ", str_of(&shown));
+        if let Value::String(stop) = member("stop") {
+            reason = text!(reason, "; stop: ", stop);
+        }
+        return Err(Halt::stop(2, reason));
     }
     let seen = reads.seen.into_inner();
     let source = match seen.get(CATALOG) {
