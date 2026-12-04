@@ -714,13 +714,6 @@ impl Member<'_> {
     }
 }
 
-/// `revived` reports `REVIVED` for the first live hit in `activation`'s
-/// tenure whose acquired key and label are a mapping `dropped`'s cut
-/// captured before the drop, unless that tenure holds the mapping behind `dropped`'s counted
-/// drop before the hit ([`Member::held`]). A publication holds the mapping
-/// before the hit unless real time or that tenure's clock orders the hit
-/// first, and a restore holds it when the restore responds before the hit
-/// is invoked.
 fn revived(
     rows: &[&Row],
     log: &ActivationLog,
