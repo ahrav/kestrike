@@ -351,6 +351,9 @@ impl Devices {
     pub fn read(bytes: &[u8]) -> Result<Devices, Refusal> {
         let listed = |reason: String| Refusal::Listed(reason);
         let text = std::str::from_utf8(bytes).map_err(|_| listed("is not UTF-8".to_owned()))?;
+        if text.starts_with('\u{feff}') {
+            return Err(listed("begins with a byte order mark".to_owned()));
+        }
         let Some(body) = text.strip_suffix('\n') else {
             return Err(listed(match text.is_empty() {
                 true => "holds no name".to_owned(),

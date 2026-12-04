@@ -60,9 +60,9 @@ option of the job file prevents that.
 fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does. The shape
 file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_bytes, table_depth
 and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices
-file holds 1 to 64 names, one a line, each ended by a line feed, each once, of at most 4,095 bytes
-and a word the rules of DEVICE admit with no '$', which fio expands in a job file.
-The job file holds the prefill, the read rate and the
+file begins with no byte order mark and holds 1 to 64 names, one a line, each ended by a line feed,
+each once, of at most 4,095 bytes and a word the rules of DEVICE admit with no '$', which fio
+expands in a job file. The job file holds the prefill, the read rate and the
 write rate, each one job a device, named by its section and the device's index; the first job of a
 section alone holds stonewall=1, so fio runs a section's jobs at once and the sections in turn; each
 job holds filename=DEVICE and description=workload_sha256=DIGEST shape_sha256=DIGEST, the SHA-256 of

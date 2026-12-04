@@ -3251,8 +3251,11 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
     assert_eq!(read.names().len(), DEVICES_MAX);
     assert_eq!(read.names()[63], "/dev/d63");
     let past = format!("{most}/dev/d64\n");
-    let cases: [(&[u8], &str); 15] = [
+    let cases: [(&[u8], &str); 18] = [
         (b"", "holds no name"),
+        (b"\xef\xbb\xbf/dev/a\n", "begins with a byte order mark"),
+        (b"\xef\xbb\xbf", "begins with a byte order mark"),
+        (b"\xef\xbb\xbf\n", "begins with a byte order mark"),
         (b"/dev/a\r\n", "line 1: \"/dev/a\\r\" names no one device"),
         (b"/dev/a${N}\n", "line 1: \"/dev/a${N}\" holds a $"),
         (b"/dev/a$b\n", "line 1: \"/dev/a$b\" holds a $"),
@@ -3295,8 +3298,9 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
         let refusal = Devices::read(text.as_bytes()).expect_err("4096 bytes are refused");
         assert_eq!(refusal.to_string(), "line 1: is above 4095 bytes", "{more}");
     }
-    let marked = Devices::read("\u{feff}/dev/a\n".as_bytes()).expect("the name reads");
-    assert_eq!(marked.names(), ["\u{feff}/dev/a"]);
+    let inner = "/dev/a\n\u{feff}/dev/b\n/dev/\u{feff}\n";
+    let read = Devices::read(inner.as_bytes()).expect("a mark past the file's start reads");
+    assert_eq!(read.names(), ["/dev/a", "\u{feff}/dev/b", "/dev/\u{feff}"]);
     let kept = [
         "/dev/a", "/dev/A", "./a", "a/../b", "/dev/a/", "//dev//a", "a b", "a.", "~a",
     ];

@@ -1104,8 +1104,13 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
         cases.push((workload.clone(), file, devices.clone(), reason, named));
     }
     let many: String = (0..65).map(|at| format!("/dev/d{at}\n")).collect();
-    let listed: [(&str, &[u8], &str); 5] = [
+    let listed: [(&str, &[u8], &str); 6] = [
         ("empty", b"", "holds no name"),
+        (
+            "marked",
+            b"\xef\xbb\xbfstand-in-0\nstand-in\\:1\n",
+            "begins with a byte order mark",
+        ),
         (
             "colon",
             b"stand-in-0\na:b\n",
@@ -1419,6 +1424,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
         } else {
             for sentence in [
                 "It exits 1 for a shape or devices file refused or unread, a buffer_bytes that is 0",
+                "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
                 "above 2,147,418,112 bytes or no divisor of the span",
             ] {
