@@ -32,6 +32,12 @@
 //!   process.
 //!   When the marker records members and no recorded member survives, [`held_custody`] removes the
 //!   marker if the live group leader's PID and start time match no recorded pair.
+//! - [`write_custody_marker`] writes one marker in place at its name and refuses an entry there that
+//!   is no regular file; the caller serializes it with the marker reads of the same reservation.
+//!   [`unmark_custody`] and [`unmark_sentinel`] remove a marker by its name.
+//! - [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and reports custody of the group
+//!   from the last walk of the process table it is given; a group that the walk shows gone gets no
+//!   marker and no row.
 //!
 //! The locks are `flock` locks of an open file description, which exclude each other across processes and
 //! threads on a local filesystem; where a filesystem emulates `flock` with POSIX record locks, as NFS

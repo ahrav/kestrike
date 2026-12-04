@@ -1,9 +1,9 @@
 //! Each case writes its own process table, boot identity and custody directory in a scratch directory
 //! and supplies a per-case clock for reads. A case that sends SIGSTOP starts its child as the leader
-//! of a group of its own, with its streams on the null device, and a guard kills that group and reaps
-//! the child on every exit.
+//! of a group of its own, with its streams on the null device, and holds it in a guard that kills that
+//! group and reaps the child on every exit while the child is still unreaped.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -11,19 +11,26 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Custody, Leader, Marked, StopError, group_alive, group_running, stopped};
-use crate::hardware_host::Clocks;
 use crate::hardware_host::marker::tests::{boot, files, listing, recorded, rows, text};
+use crate::hardware_host::{Clocks, CustodyError, POLL};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::process::tests::Held;
 use crate::text::Text;
 
-/// `Scripted` returns successive values from `readings`, then repeats the last value, and counts each
-/// reading and each sleep; a sleep returns at once.
+type Hook = Box<dyn FnMut(usize)>;
+
+/// `Scripted` returns successive values from `readings` and panics on a reading past them, so a proof
+/// that reads more often than its case expects fails where it would loop. It runs `on_read` before each
+/// reading and `on_sleep` at each sleep with the count so far, asserts that each sleep is [`POLL`]
+/// long on an unarmed record, and returns from a sleep at once.
 struct Scripted {
     readings: Vec<u64>,
     read: Cell<usize>,
     slept: usize,
+    on_read: RefCell<Hook>,
+    on_sleep: Hook,
 }
 
 impl Scripted {
@@ -32,6 +39,8 @@ impl Scripted {
             readings: readings.to_vec(),
             read: Cell::new(0),
             slept: 0,
+            on_read: RefCell::new(Box::new(|_| {})),
+            on_sleep: Box::new(|_| {}),
         }
     }
 }
@@ -40,7 +49,39 @@ impl Clocks for Scripted {
     fn monotonic_ns(&self) -> io::Result<u64> {
         let at = self.read.get();
         self.read.set(at + 1);
-        Ok(self.readings[at.min(self.readings.len() - 1)])
+        (self.on_read.borrow_mut())(at);
+        let reading = self.readings.get(at).copied();
+        Ok(reading.unwrap_or_else(|| panic!("reading {at} lies past the script")))
+    }
+
+    fn wall(&self) -> f64 {
+        0.0
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        assert_eq!(length, POLL, "each sleep is one poll");
+        assert!(!record.is_armed(), "the proof's record stays unarmed");
+        (self.on_sleep)(self.slept);
+        self.slept += 1;
+        Ok(())
+    }
+}
+
+/// `Failing` gives `good` readings of 0 and then fails each reading with `EINVAL`.
+struct Failing {
+    good: Cell<usize>,
+    slept: usize,
+}
+
+impl Clocks for Failing {
+    fn monotonic_ns(&self) -> io::Result<u64> {
+        match self.good.get() {
+            0 => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+            left => {
+                self.good.set(left - 1);
+                Ok(0)
+            }
+        }
     }
 
     fn wall(&self) -> f64 {
@@ -70,12 +111,12 @@ fn short(proc: &Path, pid: u32, state: &str, pgid: u32, tasks: &[&str]) {
     }
 }
 
-/// `full` writes a 23-field member record to `<proc>/<pid>/stat`: the state, the group and the start
-/// time at fields 3, 5 and 22, and the same record as its one task.
-fn full(proc: &Path, pid: u32, state: &str, pgid: u32, start: u64) {
-    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
+/// `spelled` writes a 23-field member record to `<proc>/<pid>/stat` with `group` and `start` as the
+/// text of fields 5 and 22, and the same record as its one task.
+fn spelled(proc: &Path, pid: u32, state: &str, group: &str, start: &str) {
+    let mut fields = vec![state.to_owned(), "1".to_owned(), group.to_owned()];
     fields.extend(std::iter::repeat_n("0".to_owned(), 16));
-    fields.extend([start.to_string(), "0".to_owned()]);
+    fields.extend([start.to_owned(), "0".to_owned()]);
     let record = format!("{pid} (sleep) {}\n", fields.join(" "));
     let task = proc
         .join(pid.to_string())
@@ -84,6 +125,10 @@ fn full(proc: &Path, pid: u32, state: &str, pgid: u32, start: u64) {
     fs::create_dir_all(&task).expect("the task directory is made");
     fs::write(task.join("stat"), &record).expect("the task record is written");
     fs::write(proc.join(pid.to_string()).join("stat"), record).expect("the record is written");
+}
+
+fn full(proc: &Path, pid: u32, state: &str, pgid: u32, start: u64) {
+    spelled(proc, pid, state, &pgid.to_string(), &start.to_string());
 }
 
 fn integers(values: &[u32]) -> Vec<Integer> {
@@ -181,7 +226,7 @@ fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that
     let proc = scratch.0.join("proc");
     assert!(matches!(
         group_running(7, &proc),
-        Err(crate::hardware_host::CustodyError::Processes(_))
+        Err(CustodyError::Processes(_))
     ));
     short(&proc, 7, "T", 7, &[]);
     fs::remove_dir(proc.join("7/task")).expect("removed");
@@ -190,13 +235,50 @@ fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that
         [],
         "the stopped record alone"
     );
+    short(&proc, 10, "R", 7, &[]);
+    fs::remove_dir(proc.join("10/task")).expect("removed");
+    short(&proc, 11, "X", 7, &["X"]);
+    assert_eq!(
+        group_running(7, &proc).expect("read"),
+        integers(&[10]),
+        "a running record whose tasks cannot be listed runs, and a dead member does not"
+    );
     fs::write(proc.join("8"), "").expect("written");
     fs::create_dir_all(proc.join("9")).expect("made");
     fs::write(proc.join("9/stat"), b"9 (\xff) R 1 7\n").expect("written");
     assert!(matches!(
         group_running(7, &proc),
-        Err(crate::hardware_host::CustodyError::Undecodable(_))
+        Err(CustodyError::Undecodable(_))
     ));
+}
+
+#[test]
+fn a_group_field_that_is_no_integer_is_an_error_and_one_of_unicode_digits_reads_as_python_s_int() {
+    let scratch = Scratch::new("stop-number");
+    let proc = scratch.0.join("proc");
+    fs::create_dir_all(proc.join("9")).expect("made");
+    fs::write(proc.join("9/stat"), "9 (k) R 1 \u{667}\n").expect("written");
+    assert_eq!(group_running(7, &proc).expect("read"), integers(&[9]));
+    assert!(group_alive(7, 7, &proc).expect("read"));
+    fs::write(proc.join("9/stat"), "9 (k) R 1 x\n").expect("written");
+    for failed in [
+        group_running(7, &proc).map(|_| ()),
+        group_alive(7, 7, &proc).map(|_| ()),
+    ] {
+        assert!(
+            matches!(&failed, Err(CustodyError::Number(field)) if *field == "x"),
+            "{failed:?}"
+        );
+    }
+    for empty in [
+        group_running(7, Path::new("")).map(|_| ()),
+        group_alive(7, 7, Path::new("")).map(|_| ()),
+    ] {
+        assert!(
+            matches!(&empty, Err(CustodyError::Processes(error)) if error.kind() == io::ErrorKind::InvalidInput),
+            "{empty:?}"
+        );
+    }
 }
 
 type Row<'a> = (u32, &'a str, u32, &'a [&'a str]);
@@ -264,7 +346,13 @@ fn the_proof_reads_once_ahead_of_the_first_walk_and_once_behind_each_walk_that_f
         (4, 2),
         "the walk ends at the deadline"
     );
-    let mut clocks = Scripted::new(&[5 * SECOND]);
+    let mut clocks = Scripted::new(&[0, 11 * SECOND]);
+    let past = stopped(7, limit, &proc, &mut clocks).expect("walked");
+    assert_eq!(
+        (past, clocks.read.get(), clocks.slept),
+        (integers(&[8]), 2, 0)
+    );
+    let mut clocks = Scripted::new(&[5 * SECOND, 5 * SECOND]);
     let zero = stopped(7, Duration::ZERO, &proc, &mut clocks).expect("walked");
     assert_eq!(
         (zero, clocks.read.get(), clocks.slept),
@@ -272,20 +360,40 @@ fn the_proof_reads_once_ahead_of_the_first_walk_and_once_behind_each_walk_that_f
     );
 }
 
-struct Failing;
-
-impl Clocks for Failing {
-    fn monotonic_ns(&self) -> io::Result<u64> {
-        Err(io::Error::from_raw_os_error(libc::EINVAL))
-    }
-
-    fn wall(&self) -> f64 {
-        0.0
-    }
-
-    fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
-        Ok(())
-    }
+#[test]
+fn each_walk_reads_the_table_as_it_stands_then() {
+    let scratch = Scratch::new("stop-walks");
+    let proc = scratch.0.join("proc");
+    short(&proc, 7, "T", 7, &["T"]);
+    short(&proc, 8, "R", 7, &["R"]);
+    let limit = Duration::from_secs(10);
+    let table = proc.clone();
+    let mut clocks = Scripted::new(&[0, SECOND]);
+    clocks.on_sleep = Box::new(move |_| {
+        let _ = fs::remove_dir_all(table.join("8"));
+        short(&table, 8, "T", 7, &[]);
+    });
+    assert_eq!(stopped(7, limit, &proc, &mut clocks).expect("walked"), []);
+    assert_eq!(
+        (clocks.read.get(), clocks.slept),
+        (2, 1),
+        "a second walk sees the stop"
+    );
+    short(&proc, 9, "R", 7, &["R"]);
+    fs::remove_dir_all(proc.join("8")).expect("removed");
+    short(&proc, 8, "R", 7, &["R"]);
+    let table = proc.clone();
+    let mut clocks = Scripted::new(&[0, SECOND, 10 * SECOND]);
+    clocks.on_sleep = Box::new(move |_| {
+        let _ = fs::remove_dir_all(table.join("8"));
+        short(&table, 8, "T", 7, &[]);
+    });
+    assert_eq!(
+        stopped(7, limit, &proc, &mut clocks).expect("walked"),
+        integers(&[9]),
+        "the last walk's list"
+    );
+    assert_eq!((clocks.read.get(), clocks.slept), (3, 1));
 }
 
 #[test]
@@ -293,16 +401,38 @@ fn a_failed_reading_of_the_clock_is_an_error() {
     let scratch = Scratch::new("stop-failing-clock");
     let proc = scratch.0.join("proc");
     short(&proc, 7, "T", 7, &["T"]);
-    let failed = stopped(7, Duration::from_secs(10), &proc, &mut Failing);
+    let mut clocks = Failing {
+        good: Cell::new(0),
+        slept: 0,
+    };
+    let failed = stopped(7, Duration::from_secs(10), &proc, &mut clocks);
     assert!(matches!(failed, Err(StopError::Clock(_))), "{failed:?}");
+    short(&proc, 8, "R", 7, &["R"]);
+    let mut clocks = Failing {
+        good: Cell::new(1),
+        slept: 0,
+    };
+    let failed = stopped(7, Duration::from_secs(10), &proc, &mut clocks).expect_err("failed");
+    assert!(matches!(failed, StopError::Clock(_)), "{failed:?}");
+    assert_eq!(
+        clocks.slept, 0,
+        "a failed reading behind a walk ends the proof"
+    );
+    assert_eq!(
+        failed.to_string(),
+        format!(
+            "the monotonic clock cannot be read: {}",
+            io::Error::from_raw_os_error(libc::EINVAL)
+        )
+    );
 }
 
 fn custody(scratch: &Scratch, boot: &Path, proc: &Path) -> Custody {
     let (episode, profile, role) = ("proof", "spdk-volume", "owner");
     Custody::new(
         &scratch.0.join("custody"),
-        boot,
         proc,
+        boot,
         Text::from(episode),
         Text::from(profile),
         Text::from(role),
@@ -330,6 +460,15 @@ fn replaced(entry: &Object, from: &str, to: &str) -> Object {
     out
 }
 
+fn case(custody: Option<&str>) -> Object {
+    let mut case = Object::new();
+    case.insert("id", Value::String(Text::from("the::case")));
+    if let Some(custody) = custody {
+        case.insert("custody", Value::String(Text::from(custody)));
+    }
+    case
+}
+
 #[test]
 fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences() {
     let document = recorded();
@@ -349,8 +488,7 @@ fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences() {
             directory.to_str().expect("UTF-8"),
             boot.to_str().expect("UTF-8"),
         );
-        let mut case = Object::new();
-        case.insert("id", Value::String(Text::from("the::case")));
+        let mut case = case(None);
         if row.get("custody") == Some(&Value::Null) {
             case.insert("custody", Value::String(Text::from("held: x")));
         }
@@ -392,9 +530,7 @@ fn a_listing_of_the_table_that_fails_is_named_in_the_entry_s_custody() {
     let scratch = Scratch::new("stop-unlisted");
     let proc = scratch.0.join("no-proc");
     let held = custody(&scratch, &boot(&scratch), &proc);
-    let mut case = Object::new();
-    case.insert("id", Value::String(Text::from("the::case")));
-    case.insert("custody", Value::String(Text::from("held: x")));
+    let mut case = case(Some("held: x"));
     assert_eq!(
         held.mark_custody(7, &mut case, None).expect("marked"),
         Marked::Noted
@@ -411,35 +547,88 @@ fn a_listing_of_the_table_that_fails_is_named_in_the_entry_s_custody() {
     assert!(!scratch.0.join("custody").exists(), "no marker is written");
 }
 
-/// `Guarded` sends SIGKILL to the group whose ID is the child's PID and to the child, then reaps the
-/// child, on drop.
-struct Guarded(Child);
-
-impl Drop for Guarded {
-    fn drop(&mut self) {
-        if let Ok(pgid) = libc::pid_t::try_from(self.0.id()) {
-            // SAFETY: `killpg` reads its two integer arguments alone. The child's PID stays reserved
-            // until the `wait` below reaps it, so `pgid` names the child's group or no group.
-            unsafe { libc::killpg(pgid, libc::SIGKILL) };
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+fn marker(scratch: &Scratch, pgid: u32) -> Object {
+    let path = scratch.0.join(format!("custody/{pgid}.json"));
+    let text = fs::read_to_string(path).expect("the marker reads");
+    match crate::json::parse(&text).expect("the marker is JSON") {
+        Value::Object(marker) => marker,
+        other => panic!("the marker is an object, not {other:?}"),
     }
 }
 
-/// Starts `program` with its streams on the null device, in a group whose ID is its PID when `own`
-/// holds.
-fn started(program: &str, arguments: &[&str], own: bool) -> Guarded {
+#[test]
+fn the_marker_records_each_member_of_the_group_that_is_no_zombie_with_its_start_time() {
+    let scratch = Scratch::new("stop-census");
+    let proc = scratch.0.join("proc");
+    full(&proc, 7, "T", 7, 100);
+    full(&proc, 8, "S", 7, 200);
+    full(&proc, 9, "Z", 7, 250);
+    full(&proc, 10, "S", 11, 260);
+    spelled(&proc, 12, "T", "\u{667}", "\u{663}\u{660}\u{660}");
+    let held = custody(&scratch, &boot(&scratch), &proc);
+    let mut case = case(Some("held: x"));
+    assert_eq!(
+        held.mark_custody(7, &mut case, None).expect("marked"),
+        Marked::Written
+    );
+    let mut members = Object::new();
+    for (pid, start) in [("12", 300_u64), ("7", 100), ("8", 200)] {
+        members.insert(pid, Value::Integer(Integer::from(start)));
+    }
+    assert_eq!(
+        marker(&scratch, 7).get("members"),
+        Some(&Value::Object(members))
+    );
+}
+
+#[test]
+fn an_entry_with_no_id_or_custody_where_one_is_read_is_an_error() {
+    let scratch = Scratch::new("stop-entry");
+    let proc = scratch.0.join("proc");
+    fs::create_dir(&proc).expect("an empty table");
+    let readable = custody(&scratch, &boot(&scratch), &proc);
+    let unbooted = custody(&scratch, &scratch.0.join("no-boot"), &proc);
+    let unlisted = custody(&scratch, &boot(&scratch), &scratch.0.join("no-proc"));
+    let given = Text::from("held: y");
+    let mut no_id = Object::new();
+    no_id.insert("custody", Value::String(Text::from("held: x")));
+    let mut listed = case(None);
+    listed.insert("custody", Value::Array(Vec::new()));
+    let cases: [(&Custody, Object, Option<&Text>, &str); 4] = [
+        (&readable, case(None), None, "custody"),
+        (&readable, no_id, None, "id"),
+        (&unbooted, listed, None, "custody"),
+        (&unlisted, Object::new(), Some(&given), "id"),
+    ];
+    for (held, mut entry, given, member) in cases {
+        let failed = held.mark_custody(7, &mut entry, given);
+        assert!(
+            matches!(failed, Err(StopError::Entry(name)) if name == member),
+            "{member}: {failed:?}"
+        );
+    }
+    let empty = custody(&scratch, &boot(&scratch), Path::new(""));
+    let failed = empty.mark_custody(7, &mut case(Some("held: x")), None);
+    assert!(
+        matches!(&failed, Err(StopError::Processes(CustodyError::Processes(error))) if error.kind() == io::ErrorKind::InvalidInput),
+        "{failed:?}"
+    );
+    assert!(!scratch.0.join("custody").exists(), "no marker is written");
+}
+
+/// Starts `program` with its streams on the null device, in the process group `group`: 0 makes a
+/// group whose ID is the child's PID.
+fn started(program: &str, arguments: &[&str], group: Option<libc::pid_t>) -> Held {
     let mut command = Command::new(program);
     command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if own {
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    if let Some(group) = group {
+        std::os::unix::process::CommandExt::process_group(&mut command, group);
     }
-    Guarded(command.spawn().expect("the child starts"))
+    Held(command.spawn().expect("the child starts"))
 }
 
 fn pid_t(pid: u32) -> libc::pid_t {
@@ -447,9 +636,9 @@ fn pid_t(pid: u32) -> libc::pid_t {
 }
 
 /// Polls `waitid` with `WNOWAIT` for an event of `flags` from `pid`. A matching event remains
-/// waitable, and `waited` returns `Some(info.si_code)`; once `bound` has elapsed on the monotonic
-/// clock, a poll that finds no event returns `None`.
-fn waited(pid: u32, flags: libc::c_int, bound: Duration) -> Option<libc::c_int> {
+/// waitable, and `waited` returns its `si_code` and `si_status`; once `bound` has elapsed on the
+/// monotonic clock, a poll that finds no event returns `None`.
+fn waited(pid: u32, flags: libc::c_int, bound: Duration) -> Option<(libc::c_int, libc::c_int)> {
     let end = Instant::now() + bound;
     loop {
         // SAFETY: An all-zero bit pattern is valid for `siginfo_t`.
@@ -467,7 +656,8 @@ fn waited(pid: u32, flags: libc::c_int, bound: Duration) -> Option<libc::c_int> 
         assert_eq!(done, 0, "the child is waitable");
         // SAFETY: `waitid` filled `info` for a child event or left it zeroed.
         if unsafe { info.si_pid() } == pid_t(pid) {
-            return Some(info.si_code);
+            // SAFETY: `waitid` filled `info` for this child's event.
+            return Some((info.si_code, unsafe { info.si_status() }));
         }
         if Instant::now() >= end {
             return None;
@@ -475,6 +665,8 @@ fn waited(pid: u32, flags: libc::c_int, bound: Duration) -> Option<libc::c_int> 
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+const STOPPED: Option<(libc::c_int, libc::c_int)> = Some((libc::CLD_STOPPED, libc::SIGSTOP));
 
 fn hold_row(document: &Object, outcome: &str) -> Object {
     rows(document, "hold")
@@ -491,26 +683,24 @@ fn masked(text: &str, pid: u32, start: u64) -> String {
 
 const START: u64 = 4_321;
 
-/// Runs `hold` for `child` using `proc` and clock readings from `readings`, then checks the entry, the
-/// held list and the files against the recorded `outcome`.
+/// Runs `hold` for `child` using `proc` and `clocks`, then checks the entry, the held list and the
+/// custody directory's files against the recorded `outcome`.
 fn held_as_recorded(
     scratch: &Scratch,
     child: &Child,
     proc: &Path,
-    readings: &[u64],
+    clocks: &mut Scripted,
     outcome: &str,
-) -> Scripted {
+) {
     let document = recorded();
     let row = hold_row(&document, outcome);
     let pid = child.id();
     let boot = boot(scratch);
     let directory = scratch.0.join("custody");
-    let _ = fs::remove_dir_all(&directory);
-    let mut clocks = Scripted::new(readings);
-    let (mut case, mut held) = (Object::new(), Vec::new());
-    case.insert("id", Value::String(Text::from("the::case")));
+    let (mut case, mut held) = (case(None), Vec::new());
+    let leader = Leader::new(child).expect("the child leads its group");
     custody(scratch, &boot, proc)
-        .hold(&Leader::new(child), &mut case, &mut held, &mut clocks)
+        .hold(&leader, &mut case, &mut held, clocks)
         .expect("held");
     let expected = entry(&row, "entry");
     let next = (pid + 1).to_string();
@@ -544,7 +734,6 @@ fn held_as_recorded(
         files,
         "the marker of {outcome}"
     );
-    clocks
 }
 
 fn own_group(child: &Child) -> bool {
@@ -558,112 +747,232 @@ fn own_group(child: &Child) -> bool {
 #[test]
 fn a_hold_proves_the_group_stopped_before_it_reports_custody() {
     let scratch = Scratch::new("stop-hold");
-    let guarded = started("/bin/sleep", &["600"], true);
-    let child = &guarded.0;
+    let child = started("/bin/sleep", &["600"], Some(0));
     assert!(
-        own_group(child),
+        own_group(&child),
         "the child leads a group other than the test process's"
     );
     let pid = child.id();
     let proc = scratch.0.join("proc");
-    full(&proc, pid, "T", pid, START);
-    let clocks = held_as_recorded(&scratch, child, &proc, &[0], "held");
+    full(&proc, pid, "R", pid, START);
+    let starting = Text::from(format!("running: process group {pid} started the::case"));
+    let early = custody(&scratch, &boot(&scratch), &proc).mark_custody(
+        pid,
+        &mut case(None),
+        Some(&starting),
+    );
+    assert_eq!(
+        early.expect("marked"),
+        Marked::Written,
+        "the case's start marker"
+    );
+    let (table, directory) = (proc.clone(), scratch.0.join("custody"));
+    let mut clocks = Scripted::new(&[0]);
+    clocks.on_read = RefCell::new(Box::new(move |at| {
+        if at == 0 {
+            let stop = waited(pid, libc::WSTOPPED, Duration::from_secs(10));
+            assert_eq!(
+                stop, STOPPED,
+                "SIGSTOP reached the child ahead of the proof"
+            );
+            let marker = fs::read_to_string(directory.join(format!("{pid}.json"))).expect("read");
+            assert!(marker.contains("running: process group"), "{marker}");
+            full(&table, pid, "T", pid, START);
+        }
+    }));
+    held_as_recorded(&scratch, &child, &proc, &mut clocks, "held");
     assert_eq!(
         (clocks.read.get(), clocks.slept),
         (1, 0),
         "one walk under the limit"
     );
-    let stop = waited(pid, libc::WSTOPPED, Duration::from_secs(10));
-    assert_eq!(
-        stop,
-        Some(libc::CLD_STOPPED),
-        "the child stopped and stays waitable"
-    );
     assert_eq!(group_running(pid, &proc).expect("read"), []);
     short(&proc, pid + 1, "R", pid, &["R"]);
-    let clocks = held_as_recorded(&scratch, child, &proc, &[0, 10 * SECOND], "unknown");
+    let mut clocks = Scripted::new(&[0, 10 * SECOND - 1, 10 * SECOND]);
+    held_as_recorded(&scratch, &child, &proc, &mut clocks, "unknown");
     assert_eq!(
         (clocks.read.get(), clocks.slept),
-        (2, 0),
-        "the limit passed behind one walk"
+        (3, 1),
+        "a reading under 10 s walks again and the reading at 10 s ends the proof"
     );
-    let mut guarded = guarded;
-    assert!(
-        guarded
-            .0
-            .try_wait()
-            .expect("the child is waitable")
-            .is_none(),
-        "hold reaps nothing"
+    let stop = waited(pid, libc::WSTOPPED, Duration::ZERO);
+    assert_eq!(
+        stop, STOPPED,
+        "hold reaps nothing and the child stays waitable"
     );
 }
 
 #[test]
 fn a_group_that_ended_gets_no_custody_no_marker_and_no_row() {
     let scratch = Scratch::new("stop-gone");
-    let guarded = started("/bin/true", &[], true);
-    let pid = guarded.0.id();
+    let child = started("/bin/true", &[], Some(0));
+    let pid = child.id();
+    let exited = Some((libc::CLD_EXITED, 0));
     let exit = waited(pid, libc::WEXITED, Duration::from_secs(10));
-    assert_eq!(
-        exit,
-        Some(libc::CLD_EXITED),
-        "the child exited and stays unreaped"
-    );
+    assert_eq!(exit, exited, "the child exited and stays unreaped");
     let proc = scratch.0.join("proc");
     full(&proc, pid, "Z", pid, START);
-    held_as_recorded(&scratch, &guarded.0, &proc, &[0], "gone");
+    held_as_recorded(&scratch, &child, &proc, &mut Scripted::new(&[0]), "gone");
     assert!(!scratch.0.join("custody").exists(), "no marker is written");
+    let exit = waited(pid, libc::WEXITED, Duration::ZERO);
+    assert_eq!(exit, exited, "hold leaves the exited leader unreaped");
 }
 
 #[test]
-fn the_stop_reaches_the_group_the_held_child_leads_and_no_other() {
-    for own in [true, false] {
-        let scratch = Scratch::new("stop-reach");
-        let guarded = started("/bin/sleep", &["600"], own);
-        assert_eq!(own_group(&guarded.0), own);
-        let proc = scratch.0.join("proc");
-        fs::create_dir(&proc).expect("an empty table");
-        let (mut case, mut held) = (Object::new(), Vec::new());
-        case.insert("id", Value::String(Text::from("the::case")));
-        custody(&scratch, &boot(&scratch), &proc)
-            .hold(
-                &Leader::new(&guarded.0),
-                &mut case,
-                &mut held,
-                &mut Scripted::new(&[0]),
-            )
-            .expect("held");
-        let bound = Duration::from_millis(if own { 10_000 } else { 500 });
-        let stop = waited(guarded.0.id(), libc::WSTOPPED, bound);
-        assert_eq!(stop, own.then_some(libc::CLD_STOPPED), "own group: {own}");
-        assert!(held.is_empty(), "an empty table shows no group");
-    }
+fn the_stop_reaches_the_group_the_held_child_leads_and_a_child_that_leads_none_is_refused() {
+    let scratch = Scratch::new("stop-reach");
+    let proc = scratch.0.join("proc");
+    fs::create_dir(&proc).expect("an empty table");
+    let leader = started("/bin/sleep", &["600"], Some(0));
+    assert!(own_group(&leader));
+    let (mut case, mut held) = (case(None), Vec::new());
+    let holder = custody(&scratch, &boot(&scratch), &proc);
+    let admitted = Leader::new(&leader).expect("the child leads its group");
+    holder
+        .hold(&admitted, &mut case, &mut held, &mut Scripted::new(&[0]))
+        .expect("held");
+    let stop = waited(leader.id(), libc::WSTOPPED, Duration::from_secs(10));
+    assert_eq!(stop, STOPPED, "the leader's group stops");
+    assert!(held.is_empty(), "an empty table shows no group");
+    let disposable = started("/bin/sleep", &["600"], Some(0));
+    let group = pid_t(disposable.id());
+    let member = started("/bin/sleep", &["600"], Some(group));
+    // SAFETY: `getpgid` takes its pid by value; `getpgrp` takes no arguments.
+    let (joined, ours) = unsafe { (libc::getpgid(pid_t(member.id())), libc::getpgrp()) };
+    assert_eq!(joined, group, "the member joined the disposable group");
+    assert_ne!(
+        joined, ours,
+        "the disposable group is another than the test process's"
+    );
+    assert_ne!(joined, pid_t(member.id()), "the member leads no group");
+    let refused = Leader::new(&member).expect_err("a member that leads no group is refused");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the child {} is in the process group {group}, which it does not lead",
+            member.id()
+        )
+    );
+    let bound = Duration::from_millis(500);
+    assert_eq!(
+        waited(member.id(), libc::WSTOPPED, bound),
+        None,
+        "the member runs"
+    );
+    assert_eq!(
+        waited(disposable.id(), libc::WSTOPPED, bound),
+        None,
+        "its leader runs"
+    );
+}
+
+#[test]
+fn an_empty_path_of_the_process_table_is_refused_before_any_signal() {
+    let scratch = Scratch::new("stop-empty-proc");
+    let child = started("/bin/sleep", &["600"], Some(0));
+    let (mut case, mut held) = (case(None), Vec::new());
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let failed = custody(&scratch, &boot(&scratch), Path::new("")).hold(
+        &leader,
+        &mut case,
+        &mut held,
+        &mut Scripted::new(&[]),
+    );
+    assert!(
+        matches!(&failed, Err(StopError::Processes(CustodyError::Processes(error))) if error.kind() == io::ErrorKind::InvalidInput),
+        "{failed:?}"
+    );
+    let bound = Duration::from_millis(500);
+    assert_eq!(
+        waited(child.id(), libc::WSTOPPED, bound),
+        None,
+        "no stop is sent"
+    );
+}
+
+fn held_over(
+    scratch: &Scratch,
+    child: &Child,
+    proc: &Path,
+    boot: &Path,
+    case: &mut Object,
+) -> Vec<(u32, Text)> {
+    let mut held = Vec::new();
+    let leader = Leader::new(child).expect("the child leads its group");
+    custody(scratch, boot, proc)
+        .hold(&leader, case, &mut held, &mut Scripted::new(&[0]))
+        .expect("held");
+    held
+}
+
+fn held_text(pid: u32) -> Text {
+    Text::from(format!(
+        "held: process group {pid} stopped until an operator contains it"
+    ))
 }
 
 #[test]
 fn a_leader_that_reads_z_beside_a_stopped_thread_is_held_with_no_member() {
     let scratch = Scratch::new("stop-first-thread");
-    let guarded = started("/bin/sleep", &["600"], true);
-    assert!(own_group(&guarded.0));
-    let pid = guarded.0.id();
+    let child = started("/bin/sleep", &["600"], Some(0));
+    assert!(own_group(&child));
+    let pid = child.id();
     let proc = scratch.0.join("proc");
     full(&proc, pid, "Z", pid, START);
     let thread = proc.join(format!("{pid}/task/{}", pid + 1));
     fs::create_dir_all(&thread).expect("made");
     let record = format!("{} (sleep) T 1 {pid} {pid} 0 -1\n", pid + 1);
     fs::write(thread.join("stat"), record).expect("written");
-    let (mut case, mut held) = (Object::new(), Vec::new());
-    case.insert("id", Value::String(Text::from("the::case")));
-    custody(&scratch, &boot(&scratch), &proc)
-        .hold(
-            &Leader::new(&guarded.0),
-            &mut case,
-            &mut held,
-            &mut Scripted::new(&[0]),
-        )
-        .expect("held");
-    let custody = format!("held: process group {pid} stopped until an operator contains it");
-    assert_eq!(held, [(pid, Text::from(custody.as_str()))]);
-    let marker = fs::read_to_string(scratch.0.join(format!("custody/{pid}.json"))).expect("read");
-    assert!(marker.contains(r#""members": {}"#), "{marker}");
+    let mut case = case(None);
+    case.insert("stopped", Value::String(Text::from("an earlier sentence")));
+    let held = held_over(&scratch, &child, &proc, &boot(&scratch), &mut case);
+    assert_eq!(held, [(pid, held_text(pid))]);
+    assert_eq!(
+        case.get("stopped"),
+        Some(&Value::String(Text::from("an earlier sentence")))
+    );
+    assert_eq!(
+        marker(&scratch, pid).get("members"),
+        Some(&Value::Object(Object::new()))
+    );
+}
+
+#[test]
+fn a_zombie_member_beside_an_exited_leader_is_held_with_no_member() {
+    let scratch = Scratch::new("stop-zombies");
+    let child = started("/bin/sleep", &["600"], Some(0));
+    let pid = child.id();
+    let proc = scratch.0.join("proc");
+    full(&proc, pid, "Z", pid, START);
+    full(&proc, pid + 1, "Z", pid, START + 1);
+    let mut case = case(None);
+    let held = held_over(&scratch, &child, &proc, &boot(&scratch), &mut case);
+    assert_eq!(held, [(pid, held_text(pid))]);
+    let stopped = Text::from("every member stopped before custody was reported");
+    assert_eq!(case.get("stopped"), Some(&Value::String(stopped)));
+    assert_eq!(
+        marker(&scratch, pid).get("members"),
+        Some(&Value::Object(Object::new()))
+    );
+}
+
+#[test]
+fn a_marker_that_cannot_be_written_is_named_in_the_held_row() {
+    let scratch = Scratch::new("stop-unwritten");
+    let child = started("/bin/sleep", &["600"], Some(0));
+    let pid = child.id();
+    let proc = scratch.0.join("proc");
+    full(&proc, pid, "T", pid, START);
+    let boot = scratch.0.join("no-boot");
+    let mut case = case(None);
+    let held = held_over(&scratch, &child, &proc, &boot, &mut case);
+    let custody = format!(
+        "held: process group {pid} stopped until an operator contains it; its marker could not be written under {} (the boot identity at {} is unreadable, so no custody marker can be written), so take this host offline",
+        scratch.0.join("custody").display(),
+        boot.display()
+    );
+    let custody = Text::from(custody);
+    assert_eq!(held, [(pid, custody.clone())]);
+    assert_eq!(case.get("custody"), Some(&Value::String(custody)));
+    assert!(!scratch.0.join("custody").exists(), "no directory is made");
 }

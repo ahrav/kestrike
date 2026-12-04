@@ -144,15 +144,9 @@ fn held(
     boot: &Path,
     markers: impl FnOnce() -> Result<Vec<PathBuf>, CustodyError>,
 ) -> Result<Vec<Text>, CustodyError> {
-    if proc.as_os_str().is_empty() {
-        return Err(CustodyError::Processes(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the path of the process table is empty",
-        )));
-    }
+    let proc = process_root(proc)?;
     let mut held = Vec::new();
     let current = boot_id(boot);
-    let proc = pure(proc);
     for marker in markers()? {
         match judged(&marker, current.as_ref(), &proc, boot)? {
             Some(holding) => held.push(holding),
@@ -267,7 +261,7 @@ pub(super) fn pure(path: &Path) -> PathBuf {
 
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
 /// given; a failed close fails the read.
-pub(super) fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
+fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
@@ -275,7 +269,7 @@ pub(super) fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     read.and(closed).map(|()| bytes)
 }
 
-fn listed(directory: &Path) -> io::Result<Vec<OsString>> {
+pub(super) fn listed(directory: &Path) -> io::Result<Vec<OsString>> {
     fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect()
@@ -422,13 +416,7 @@ pub(super) fn group_census(
     proc: &Path,
     pgid: &Integer,
 ) -> Result<Vec<(Integer, Integer)>, CustodyError> {
-    let names: Vec<OsString> = fs::read_dir(proc)
-        .and_then(|listing| {
-            listing
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect()
-        })
-        .map_err(CustodyError::Processes)?;
+    let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut census = Vec::new();
     for name in names {
         let text = Text::from_os(&name);
@@ -440,14 +428,26 @@ pub(super) fn group_census(
         };
         if fields.len() >= 20 && number(&fields[2])? == *pgid && !ended(&fields[0]) {
             let started = number(&fields[19])?;
-            let pid = text
-                .to_str()
-                .and_then(|digits| python::decimal(digits).ok())
-                .ok_or_else(|| CustodyError::Number(text.clone()))?;
-            census.push((pid, started));
+            census.push((pid(&text)?, started));
         }
     }
     Ok(census)
+}
+
+pub(super) fn pid(name: &Text) -> Result<Integer, CustodyError> {
+    name.to_str()
+        .and_then(|digits| python::decimal(digits).ok())
+        .ok_or_else(|| CustodyError::Number(name.clone()))
+}
+
+pub(super) fn process_root(proc: &Path) -> Result<PathBuf, CustodyError> {
+    if proc.as_os_str().is_empty() {
+        return Err(CustodyError::Processes(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path of the process table is empty",
+        )));
+    }
+    Ok(pure(proc))
 }
 
 /// The fields after the command of a `stat` record, split at Python's whitespace, or none when the
@@ -472,7 +472,11 @@ pub(super) fn ended(state: &Text) -> bool {
 }
 
 pub(super) fn number(field: &Text) -> Result<Integer, CustodyError> {
-    python::int(&Value::String(field.clone())).map_err(|_| CustodyError::Number(field.clone()))
+    let digits = field.to_str().map_or_else(
+        || field.clone(),
+        |text| Text::from(python::ascii_digits(text)),
+    );
+    python::int(&Value::String(digits)).map_err(|_| CustodyError::Number(field.clone()))
 }
 
 #[cfg(test)]

@@ -4,12 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{
     MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
 };
+use crate::hardware_host::within::{fifo, within};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -285,16 +288,6 @@ fn a_malformed_current_boot_identity_holds_every_marker_and_writes_none() {
     assert_eq!(names, ["4194304.json"]);
 }
 
-fn fifo(path: &Path) {
-    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL");
-    // SAFETY: `name` is a NUL-terminated path that outlives the call, and `mkfifo` reads it alone.
-    assert_eq!(
-        unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
-        0,
-        "the FIFO is made"
-    );
-}
-
 #[test]
 fn a_marker_name_that_holds_no_regular_file_is_refused_and_left_as_it_stands() {
     let scratch = Scratch::new("marker-irregular");
@@ -306,11 +299,16 @@ fn a_marker_name_that_holds_no_regular_file_is_refused_and_left_as_it_stands() {
     symlink(scratch.0.join("nowhere"), custody.join("dangling.json")).expect("linked");
     fs::create_dir(custody.join("directory.json")).expect("made");
     fifo(&custody.join("fifo.json"));
-    fs::write(custody.join("regular.json"), "a longer earlier text\n").expect("written");
+    let earlier = format!("{{\"an earlier record\": \"{}\"}}\n", "x".repeat(80));
+    fs::write(custody.join("regular.json"), &earlier).expect("written");
     let record = held(&[("pgid", Value::Null)]);
     for name in ["link", "dangling", "directory", "fifo"] {
         let path = custody.join(format!("{name}.json"));
-        let error = write_custody_marker(&custody, name, &record, &boot).expect_err(name);
+        let (directory, written, identity) = (custody.clone(), record.clone(), boot.clone());
+        let error = within(name, move || {
+            write_custody_marker(&directory, name, &written, &identity)
+        })
+        .expect_err(name);
         assert!(
             matches!(error, MarkerError::Irregular(_)),
             "{name}: {error:?}"
@@ -333,10 +331,67 @@ fn a_marker_name_that_holds_no_regular_file_is_refused_and_left_as_it_stands() {
             .expect("stands")
             .is_symlink()
     );
+    let regular = custody.join("regular.json");
+    let before = fs::metadata(&regular).expect("stands").ino();
     write_custody_marker(&custody, "regular", &record, &boot).expect("a regular file is rewritten");
+    let rewritten = format!("{{\"boot\": \"{BOOT}\", \"pgid\": null}}\n");
+    assert!(
+        earlier.len() > rewritten.len(),
+        "the earlier text is longer"
+    );
+    assert_eq!(fs::read_to_string(&regular).expect("read"), rewritten);
     assert_eq!(
-        fs::read_to_string(custody.join("regular.json")).expect("read"),
-        format!("{{\"boot\": \"{BOOT}\", \"pgid\": null}}\n")
+        fs::metadata(&regular).expect("stands").ino(),
+        before,
+        "in place"
+    );
+}
+
+#[test]
+fn a_fifo_with_its_other_end_open_is_refused_by_the_opened_descriptor_s_status() {
+    let scratch = Scratch::new("marker-open-fifo");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("made");
+    let marker = custody.join("4242.json");
+    fifo(&marker);
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&marker)
+        .expect("the read end opens");
+    let record = held(&[("pgid", number(4242))]);
+    let error = write_custody_marker(&custody, "4242", &record, &boot).expect_err("refused");
+    assert!(matches!(error, MarkerError::Irregular(_)), "{error:?}");
+    let mut queued = Vec::new();
+    let _ = reader.read_to_end(&mut queued);
+    assert!(queued.is_empty(), "nothing is written into the pipe");
+    let sentinel = custody.join("starting-5.json");
+    fifo(&sentinel);
+    let mut held_open = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&sentinel)
+        .expect("the read end opens");
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .open(&sentinel)
+        .expect("the write end opens");
+    writer
+        .write_all(br#"{"case": "piped::case"}"#)
+        .expect("queued");
+    drop(writer);
+    let (label, episode, died) = (Text::from("p/r"), Text::from("e"), Text::from("c"));
+    assert_eq!(
+        mark_dead_supervisor(&custody, &label, 5, &episode, &died, &boot),
+        None
+    );
+    assert_eq!(parsed(&custody.join("supervisor-5.json")).get("case"), None);
+    assert!(!sentinel.exists(), "the sentinel's name is removed");
+    let mut left = Vec::new();
+    held_open.read_to_end(&mut left).expect("drained");
+    assert_eq!(
+        left, br#"{"case": "piped::case"}"#,
+        "the queued bytes stay unread"
     );
 }
 
@@ -396,4 +451,92 @@ fn an_unmark_removes_its_marker_alone_and_passes_over_a_failed_removal() {
         .into_iter()
         .collect();
     assert_eq!(names, ["4343.json", "9.json", "starting-8.json"]);
+}
+
+#[test]
+fn a_name_that_holds_a_slash_writes_and_removes_nothing_outside_the_directory() {
+    let scratch = Scratch::new("marker-slash");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    let outside = scratch.0.join("outside.json");
+    fs::write(&outside, "kept\n").expect("written");
+    let record = held(&[("pgid", Value::Null)]);
+    for name in [
+        "../outside",
+        outside.with_extension("").to_str().expect("UTF-8"),
+    ] {
+        let error = write_custody_marker(&custody, name, &record, &boot).expect_err(name);
+        assert!(matches!(error, MarkerError::Name(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{} holds a '/', so no custody marker is written under it",
+                Text::from(name).repr()
+            )
+        );
+        unmark_sentinel(&custody, name);
+    }
+    assert!(!custody.exists(), "no directory is made");
+    assert_eq!(fs::read_to_string(&outside).expect("kept"), "kept\n");
+    write_custody_marker(&custody, "inside", &record, &boot).expect("a plain name is written");
+    unmark_sentinel(&scratch.0, "outside");
+    assert!(!outside.exists(), "a plain sentinel name is removed");
+}
+
+#[test]
+fn a_directory_under_a_regular_file_is_a_system_error_that_names_it() {
+    let scratch = Scratch::new("marker-system");
+    let boot = boot(&scratch);
+    fs::write(scratch.0.join("file"), "").expect("written");
+    let custody = scratch.0.join("file/custody");
+    let record = held(&[("pgid", Value::Null)]);
+    let error = write_custody_marker(&custody, "4242", &record, &boot).expect_err("refused");
+    assert!(matches!(error, MarkerError::System(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        format!("[Errno 20] Not a directory: '{}'", custody.display())
+    );
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    let line = mark_dead_supervisor(&custody, &label, 3, &episode, &Text::from("c"), &boot);
+    let expected = format!(
+        "- p/r: the custody marker could not be written under {}: {error}",
+        custody.display()
+    );
+    assert_eq!(line, Some(Text::from(expected.as_str())));
+}
+
+#[test]
+fn a_boot_path_that_is_no_utf_8_keeps_its_bytes_in_the_returned_line() {
+    let scratch = Scratch::new("marker-boot-bytes");
+    let custody = scratch.0.join("custody");
+    let boot = scratch.0.join(std::ffi::OsStr::from_bytes(b"no-boot-\xff"));
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    let line = mark_dead_supervisor(&custody, &label, 3, &episode, &Text::from("c"), &boot);
+    let expected = Text::from("- p/r: the custody marker could not be written under ");
+    let mut expected = expected;
+    expected.push_text(&Text::from_os(custody.as_os_str()));
+    expected.push_text(&Text::from(": the boot identity at "));
+    expected.push_text(&Text::from_os(boot.as_os_str()));
+    expected.push_text(&Text::from(
+        " is unreadable, so no custody marker can be written",
+    ));
+    assert_eq!(line, Some(expected));
+    assert!(!custody.exists(), "no directory is made");
+}
+
+#[test]
+fn a_sentinel_nested_within_the_parser_s_depth_names_its_case() {
+    let scratch = Scratch::new("marker-deep-sentinel");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("made");
+    let depth = crate::json::MAX_DEPTH - 2;
+    let nested = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let sentinel = format!("{{\"deep\": {nested}, \"case\": \"deep::case\"}}");
+    fs::write(custody.join("starting-6.json"), sentinel).expect("written");
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    assert_eq!(
+        mark_dead_supervisor(&custody, &label, 6, &episode, &Text::from("c"), &boot),
+        None
+    );
+    let marker = parsed(&custody.join("supervisor-6.json"));
+    assert_eq!(marker.get("case"), Some(&string("deep::case")));
 }

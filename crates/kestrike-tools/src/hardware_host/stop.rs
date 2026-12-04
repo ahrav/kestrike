@@ -1,8 +1,9 @@
-//! Every signal of this module goes to the group of a [`Leader`], a child that its caller holds
-//! unreaped as the leader of a group of its own. [`Custody::hold`] sends SIGSTOP alone.
+//! [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and walks the process table it is
+//! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
+//! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
+//! own.
 
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -10,7 +11,9 @@ use std::time::Duration;
 
 use super::POLL;
 use super::clock::Clocks;
-use super::custody::{CustodyError, ended, group_census, is_pid_name, number, pure, stat_fields};
+use super::custody::{
+    CustodyError, ended, group_census, is_pid_name, listed, number, pid, process_root, stat_fields,
+};
 use super::marker::write_custody_marker;
 use crate::fis_controller::SystemError;
 use crate::hardware_lane::STOP_SECONDS;
@@ -19,31 +22,63 @@ use crate::json::{Integer, Object, Value};
 use crate::python::{self, repr_float};
 use crate::text::{Text, text};
 
+/// The child whose process group [`Custody::hold`] stops, admitted by [`Leader::new`].
 #[derive(Debug)]
 pub struct Leader<'a> {
     child: &'a Child,
 }
 
 impl<'a> Leader<'a> {
-    /// `child` must be unreaped and lead a process group whose ID equals its PID: each earlier
-    /// `try_wait` on it returned `Ok(None)`. The shared borrow keeps `wait` and `try_wait` off `child`
-    /// while the `Leader` stands, so the unreaped child keeps its group's ID from reuse.
-    pub fn new(child: &'a Child) -> Self {
-        Self { child }
+    /// Admits `child` where its process group ID equals its PID. An exited child that is still unreaped
+    /// is admitted. The caller is the child's one waiter and holds it unreaped while the `Leader`
+    /// stands, so its PID names its group: the shared borrow keeps `wait` and `try_wait` of `child`
+    /// off it, and a wait elsewhere, an any-child wait among them, is the caller's to exclude. The
+    /// group is read once; a child that moves to another group behind the check leaves `hold` to stop
+    /// the group it led.
+    ///
+    /// # Errors
+    ///
+    /// [`StopError::Refused`] where SIGCHLD is ignored or carries `SA_NOCLDWAIT`, under which the
+    /// kernel reaps each child as it ends, where the child's process group cannot be read, and where
+    /// that group's ID differs from the child's PID.
+    pub fn new(child: &'a Child) -> Result<Self, StopError> {
+        crate::process::refuse_ignored_sigchld().map_err(StopError::Refused)?;
+        let id = child.id();
+        let pid = libc::pid_t::try_from(id)
+            .map_err(|_| StopError::Refused(format!("the pid {id} is out of range")))?;
+        // SAFETY: `getpgid` takes `pid` by value and reads no memory of the caller.
+        let group = unsafe { libc::getpgid(pid) };
+        if group == pid {
+            return Ok(Self { child });
+        }
+        Err(StopError::Refused(if group < 0 {
+            let error = io::Error::last_os_error();
+            format!("the process group of the child {id} cannot be read: {error}")
+        } else {
+            format!("the child {id} is in the process group {group}, which it does not lead")
+        }))
     }
 
+    /// The child's PID, which equaled its process group ID when `Leader::new` admitted it.
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
 }
 
-/// [`Custody::hold`] and [`Custody::mark_custody`] report failures through `StopError`.
+/// [`Leader::new`], [`Custody::hold`] and [`Custody::mark_custody`] report failures through
+/// `StopError`.
 #[derive(Debug)]
 pub enum StopError {
+    /// `Leader::new` refuses the child with this sentence.
+    Refused(String),
     /// The kernel refused SIGSTOP with an error other than `ESRCH`.
     Signal(io::Error),
+    /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 or a
+    /// malformed integer field.
     Processes(CustodyError),
+    /// A reading of the monotonic clock failed.
     Clock(io::Error),
+    /// The [`Clocks`] implementation's sleep returned a signal.
     Interrupted(Interrupted),
     /// `Entry` names the missing member or identifies `custody` when its value has a type other than
     /// text.
@@ -53,6 +88,7 @@ pub enum StopError {
 impl fmt::Display for StopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Refused(sentence) => write!(f, "{sentence}"),
             Self::Signal(error) => write!(f, "SIGSTOP to the case's process group failed: {error}"),
             Self::Processes(error) => write!(f, "{error}"),
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
@@ -64,6 +100,8 @@ impl fmt::Display for StopError {
 
 impl std::error::Error for StopError {}
 
+/// The outcome of [`Custody::mark_custody`].
+#[must_use = "a failed marker write is reported through this value alone"]
 #[derive(Debug, PartialEq)]
 pub enum Marked {
     Written,
@@ -74,7 +112,7 @@ pub enum Marked {
     Failed(Text),
 }
 
-/// The members of the group `pgid` under the process table `proc` with a task in a state other than
+/// `group_running` returns the PIDs of `pgid` members in `proc` with a task in a state other than
 /// `T`, `t`, `Z` or `X`, by ascending pid. A process is a member where its `stat` record holds three
 /// fields or more behind the command and the third is `pgid`. The scan checks the state in the
 /// member's own `stat` and in readable task records under `<pid>/task/`. If the task listing fails,
@@ -82,13 +120,13 @@ pub enum Marked {
 ///
 /// # Errors
 ///
-/// [`CustodyError::Processes`] for a listing of `proc` that fails, [`CustodyError::Undecodable`],
-/// and [`CustodyError::Number`] if parsing a group field or a running member's name as an integer
-/// fails.
+/// [`CustodyError::Processes`] for an empty `proc` or a failed `proc` listing,
+/// [`CustodyError::Undecodable`] for invalid UTF-8, and [`CustodyError::Number`] if parsing a group
+/// field or a running member's name as an integer fails.
 pub fn group_running(pgid: u32, proc: &Path) -> Result<Vec<Integer>, CustodyError> {
     let pgid = Integer::from(u64::from(pgid));
     let mut running = Vec::new();
-    for (text, entry, fields) in group(&pure(proc), &pgid)? {
+    for (text, entry, fields) in group(&process_root(proc)?, &pgid)? {
         let tasks = tasks(&entry)?;
         let runs = std::iter::once(&fields)
             .chain(tasks.iter().flatten())
@@ -102,15 +140,16 @@ pub fn group_running(pgid: u32, proc: &Path) -> Result<Vec<Integer>, CustodyErro
     Ok(running)
 }
 
-/// Walks [`group_running`] until no member runs or `limit` has passed on the monotonic clock, and
-/// returns the last walk's list. One reading ahead of the first walk sets the deadline and one reading
-/// follows each walk that found a member running; a sleep of [`POLL`] separates two walks. A walk runs
-/// whole once started, so the return can lie one sleep and one walk past `limit`.
+/// `stopped` calls [`group_running`] until a walk finds no running member or the elapsed monotonic
+/// time reaches `limit`, and returns the last walk's list. One reading ahead of the first walk sets
+/// the deadline and one reading follows each walk that found a member running; a sleep of [`POLL`]
+/// separates two walks. A walk runs whole once started, so the return can lie one sleep and one walk
+/// past `limit`.
 ///
 /// # Errors
 ///
-/// The errors of [`group_running`] as [`StopError::Processes`], a failed reading as
-/// [`StopError::Clock`], and a signal the sleep returns as [`StopError::Interrupted`].
+/// `stopped` maps errors from [`group_running`] to [`StopError::Processes`], a failed clock reading
+/// to [`StopError::Clock`], and a signal the sleep returns to [`StopError::Interrupted`].
 pub fn stopped(
     pgid: u32,
     limit: Duration,
@@ -119,7 +158,7 @@ pub fn stopped(
 ) -> Result<Vec<Integer>, StopError> {
     let start = clocks.monotonic_ns().map_err(StopError::Clock)?;
     let deadline = u128::from(start) + limit.as_nanos();
-    // The record stays unarmed, so a delivered signal waits for the caller and the sleep runs whole.
+    // The record stays unarmed, so a delivered signal waits for the caller.
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     loop {
@@ -137,20 +176,21 @@ pub fn stopped(
     }
 }
 
-/// Whether the process table `proc` shows a member of the group `pgid`, by the membership rule of
-/// [`group_running`]. Every member other than `leader` counts in any state. The member `leader` counts
-/// while its `stat` record or one of its tasks reads a state other than `Z` or `X`: a thread group
-/// whose first thread ended keeps its other threads running under a leader that reads `Z`.
+/// `group_alive` returns `true` when at least one member of `pgid` in `proc` counts under the rules
+/// below. It identifies members by the membership rule of [`group_running`]. Every member other than
+/// `leader` counts in any state. The member `leader` counts while its `stat` record or one of its
+/// tasks reads a state other than `Z` or `X`: a thread group whose first thread ended keeps its other
+/// threads running under a leader that reads `Z`.
 ///
 /// # Errors
 ///
-/// The errors of [`group_running`].
+/// `group_alive` can return the same errors as [`group_running`].
 pub fn group_alive(pgid: u32, leader: u32, proc: &Path) -> Result<bool, CustodyError> {
     let (pgid, leader) = (
         Integer::from(u64::from(pgid)),
         Integer::from(u64::from(leader)),
     );
-    for (text, entry, fields) in group(&pure(proc), &pgid)? {
+    for (text, entry, fields) in group(&process_root(proc)?, &pgid)? {
         if pid(&text)? != leader {
             return Ok(true);
         }
@@ -166,16 +206,10 @@ pub fn group_alive(pgid: u32, leader: u32, proc: &Path) -> Result<bool, CustodyE
     Ok(false)
 }
 
-/// Each entry of `proc` whose name is a pid and whose `stat` record holds three fields or more behind
-/// the command with `pgid` third: its name, its path and those fields.
+/// `group` returns the name, the path and the fields of each PID entry in `proc` whose `stat` record
+/// has at least three fields after the command, the third equal to `pgid`.
 fn group(proc: &Path, pgid: &Integer) -> Result<Vec<(Text, PathBuf, Vec<Text>)>, CustodyError> {
-    let names = fs::read_dir(proc)
-        .and_then(|listing| {
-            listing
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect::<io::Result<Vec<_>>>()
-        })
-        .map_err(CustodyError::Processes)?;
+    let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut members = Vec::new();
     for name in names {
         let text = Text::from_os(&name);
@@ -193,13 +227,8 @@ fn group(proc: &Path, pgid: &Integer) -> Result<Vec<(Text, PathBuf, Vec<Text>)>,
     Ok(members)
 }
 
-/// The fields of each `stat` record under `<entry>/task/`, or an empty list if the task listing fails.
 fn tasks(entry: &Path) -> Result<Vec<Option<Vec<Text>>>, CustodyError> {
-    let Ok(names) = fs::read_dir(entry.join("task")).and_then(|listing| {
-        listing
-            .map(|task| task.map(|task| task.file_name()))
-            .collect::<io::Result<Vec<_>>>()
-    }) else {
+    let Ok(names) = listed(&entry.join("task")) else {
         return Ok(Vec::new());
     };
     names
@@ -208,60 +237,46 @@ fn tasks(entry: &Path) -> Result<Vec<Option<Vec<Text>>>, CustodyError> {
         .collect()
 }
 
-/// Whether a state field is a substring of `TtZX`: stopped, stopped by a tracer, a zombie or dead.
+/// `stopped_state` returns true when the state is a substring of `TtZX` (`T` stopped, `t` stopped by
+/// a tracer, `Z` a zombie, `X` dead).
 fn stopped_state(state: &Text) -> bool {
     state.to_str().is_some_and(|state| "TtZX".contains(state))
 }
 
-fn pid(name: &Text) -> Result<Integer, CustodyError> {
-    name.to_str()
-        .and_then(|digits| python::decimal(digits).ok())
-        .ok_or_else(|| CustodyError::Number(name.clone()))
-}
-
-/// `listed` formats all `pids` in order using Python's list `repr`.
-fn listed(pids: &[Integer]) -> Text {
-    let mut text = Text::from("[");
-    for (at, pid) in pids.iter().enumerate() {
-        if at > 0 {
-            text.push_str(", ");
-        }
-        text.push_str(&pid.to_string());
-    }
-    text.push_str("]");
-    text
-}
-
+/// The custody directory, the process table and the boot identity's path that [`Custody::hold`] and
+/// [`Custody::mark_custody`] read, and the `episode`, `profile` and `role` that each marker records.
 #[derive(Debug)]
 pub struct Custody {
     directory: PathBuf,
-    boot: PathBuf,
     proc: PathBuf,
+    boot: PathBuf,
     episode: Text,
     profile: Text,
     role: Text,
 }
 
 impl Custody {
+    /// `directory` holds the markers, `proc` is the root of the process table and `boot` the path of
+    /// the boot identity; `new` stores the three paths as given and opens none of them.
     pub fn new(
         directory: &Path,
-        boot: &Path,
         proc: &Path,
+        boot: &Path,
         episode: Text,
         profile: Text,
         role: Text,
     ) -> Self {
         Self {
             directory: directory.to_owned(),
-            boot: boot.to_owned(),
             proc: proc.to_owned(),
+            boot: boot.to_owned(),
             episode,
             profile,
             role,
         }
     }
 
-    /// Sends SIGSTOP to the group of `leader`, then runs [`stopped`] with a limit of
+    /// `hold` sends SIGSTOP to `leader`'s process group, then calls [`stopped`] with a limit of
     /// [`STOP_SECONDS`]. Where `entry` holds no `stopped`, it gains `members <list> still running 10.0 s
     /// after SIGSTOP` or `every member stopped before custody was reported`. Where [`group_alive`]
     /// returns `Ok(true)`, `hold` sets `custody` according to whether `running` is nonempty, to
@@ -272,9 +287,13 @@ impl Custody {
     ///
     /// # Errors
     ///
-    /// `hold` returns [`StopError::Signal`] if SIGSTOP fails with an error other than `ESRCH`. It wraps
+    /// `hold` returns [`StopError::Processes`] for an empty process table path before it sends
+    /// SIGSTOP, and [`StopError::Signal`] if SIGSTOP fails with an error other than `ESRCH`. It wraps
     /// [`group_alive`] errors in [`StopError::Processes`] and propagates errors from [`stopped`] and
-    /// [`Custody::mark_custody`].
+    /// [`Custody::mark_custody`]. On error, `hold` leaves `held` as it stood and the group as the send
+    /// left it, which may be stopped; `entry` may already hold `stopped`, and `custody` once the group
+    /// read as alive. After an error, the caller keeps the group's marker until it reads the group as
+    /// ended.
     pub fn hold(
         &self,
         leader: &Leader<'_>,
@@ -283,10 +302,12 @@ impl Custody {
         clocks: &mut impl Clocks,
     ) -> Result<(), StopError> {
         let pgid = leader.pid();
+        process_root(&self.proc).map_err(StopError::Processes)?;
         stop(leader)?;
         let limit = Duration::from_secs_f64(STOP_SECONDS);
         let running = stopped(pgid, limit, &self.proc, clocks)?;
-        let members = listed(&running);
+        let pids = running.iter().cloned().map(Value::Integer).collect();
+        let members = python::repr(&Value::Array(pids));
         if entry.get("stopped").is_none() {
             let line = if running.is_empty() {
                 Text::from("every member stopped before custody was reported")
@@ -322,7 +343,9 @@ impl Custody {
             )
         };
         entry.insert("custody", Value::String(custody));
-        self.mark_custody(pgid, entry, None)?;
+        // Because `entry` holds a text `custody`, `mark_custody` records a failed write there and
+        // returns `Marked::Noted`.
+        let _ = self.mark_custody(pgid, entry, None)?;
         let Some(Value::String(custody)) = entry.get("custody") else {
             return Err(StopError::Entry("custody"));
         };
@@ -334,17 +357,17 @@ impl Custody {
     /// string maps to its integer start time), `episode`, `profile`, `role`, `case` (the entry's `id`)
     /// and `custody` (the argument's text for `Some`, the entry's `custody` value for `None`). If the
     /// process-table listing or the write fails, the entry's custody gains `; its marker could not be
-    /// written under <directory> (<error>), so take this host offline`. If the entry lacks `custody`,
-    /// `mark_custody` returns `Marked::Failed` containing `<id>'s custody marker could not be written
-    /// under <directory>: <error>`.
+    /// written under <directory> (<error>), so take this host offline`. Where `custody` is `Some` and
+    /// the entry holds no `custody`, such a failure returns `Marked::Failed` containing `<id>'s custody
+    /// marker could not be written under <directory>: <error>`.
     ///
     /// # Errors
     ///
     /// `mark_custody` returns [`StopError::Entry`] if the census succeeds and the entry lacks `id`, if
     /// `custody` is `None` and the entry lacks `custody`, or if the process-table listing or marker
     /// write fails and the entry's `custody` value is not text. `mark_custody` returns
-    /// [`StopError::Processes`] if the census encounters an invalid UTF-8 process record or an
-    /// unparseable integer field.
+    /// [`StopError::Processes`] for an empty process table path, and if the census encounters an
+    /// invalid UTF-8 process record or an unparseable integer field.
     pub fn mark_custody(
         &self,
         pgid: u32,
@@ -359,9 +382,11 @@ impl Custody {
                 .ok_or(StopError::Entry("custody"))?,
         };
         let group = Integer::from(u64::from(pgid));
-        let proc = pure(&self.proc);
+        let proc = process_root(&self.proc).map_err(StopError::Processes)?;
         let failure = match group_census(&proc, &group) {
-            Err(CustodyError::Processes(error)) => SystemError::of(&error, &[&proc]).to_string(),
+            Err(CustodyError::Processes(error)) => {
+                Text::from(SystemError::of(&error, &[&proc]).to_string())
+            }
             Err(error) => return Err(StopError::Processes(error)),
             Ok(census) => {
                 let case = entry.get("id").cloned().ok_or(StopError::Entry("id"))?;
@@ -380,7 +405,7 @@ impl Custody {
                 let name = pgid.to_string();
                 match write_custody_marker(&self.directory, &name, &record, &self.boot) {
                     Ok(()) => return Ok(Marked::Written),
-                    Err(error) => error.to_string(),
+                    Err(error) => error.sentence(),
                 }
             }
         };
@@ -416,8 +441,9 @@ fn stop(leader: &Leader<'_>) -> Result<(), StopError> {
     let pgid = libc::pid_t::try_from(leader.pid())
         .map_err(|_| StopError::Signal(io::Error::from_raw_os_error(libc::EINVAL)))?;
     // SAFETY: `killpg` reads its two integer arguments alone. `pgid` is the pid of the child `leader`
-    // borrows. The child leads its own group and stays unreaped throughout the borrow, preventing
-    // reuse of `pgid` before `killpg` signals the group.
+    // borrows, which `Leader::new` admitted as its group's leader. The caller, as the child's one
+    // waiter, holds it unreaped while the borrow stands, so `pgid` stays reserved and names that
+    // group or, once every member ended, no group.
     if unsafe { libc::killpg(pgid, libc::SIGSTOP) } == 0 {
         return Ok(());
     }

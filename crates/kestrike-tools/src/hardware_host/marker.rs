@@ -28,19 +28,33 @@ pub enum MarkerError {
     System(SystemError),
     /// The entry at this path is a link, a directory, a FIFO, a socket or a device.
     Irregular(Text),
+    /// `write_custody_marker` refuses a `name` that holds `/` after the boot check and before it makes
+    /// any directory.
+    Name(Text),
 }
 
 impl fmt::Display for MarkerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.sentence())
+    }
+}
+
+impl MarkerError {
+    pub fn sentence(&self) -> Text {
         match self {
-            Self::Boot(path) => write!(
-                f,
-                "the boot identity at {path} is unreadable, so no custody marker can be written"
+            Self::Boot(path) => text!(
+                "the boot identity at ",
+                path,
+                " is unreadable, so no custody marker can be written"
             ),
-            Self::System(error) => write!(f, "{error}"),
-            Self::Irregular(path) => write!(
-                f,
-                "{path} is no regular file, so no custody marker is written there"
+            Self::System(error) => Text::from(error.to_string()),
+            Self::Irregular(path) => text!(
+                path,
+                " is no regular file, so no custody marker is written there"
+            ),
+            Self::Name(name) => text!(
+                &name.repr(),
+                " holds a '/', so no custody marker is written under it"
             ),
         }
     }
@@ -57,7 +71,9 @@ impl std::error::Error for MarkerError {}
 ///
 /// The function returns [`MarkerError::Boot`] if the boot identity is unreadable and
 /// [`MarkerError::Irregular`] for a link, directory, FIFO, socket or device at the marker path.
-/// Directory creation and marker I/O failures yield [`MarkerError::System`].
+/// Directory creation and marker I/O failures yield [`MarkerError::System`], an open that the kernel
+/// refuses at an entry of any type among them, and a `name` that holds `/` yields
+/// [`MarkerError::Name`].
 pub fn write_custody_marker(
     directory: &Path,
     name: &str,
@@ -67,6 +83,9 @@ pub fn write_custody_marker(
     let Some(identity) = boot_id(boot) else {
         return Err(MarkerError::Boot(Text::from_os(boot.as_os_str())));
     };
+    if name.contains('/') {
+        return Err(MarkerError::Name(Text::from(name)));
+    }
     let directory = pure(directory);
     fs::create_dir_all(&directory)
         .map_err(|error| MarkerError::System(SystemError::of(&error, &[&directory])))?;
@@ -77,7 +96,7 @@ pub fn write_custody_marker(
     }
     let mut line = json::line_sorted(&Value::Object(marker));
     line.push('\n');
-    let path = directory.join(format!("{name}.json"));
+    let path = pure(&directory.join(format!("{name}.json")));
     let mut file = opened(
         &path,
         OpenOptions::new().write(true).create(true).mode(0o666),
@@ -98,7 +117,10 @@ pub fn write_custody_marker(
 /// of the boot identity.
 ///
 /// The function returns the line `- <label>: the custody marker could not be written under
-/// <directory>: <error>` where the write fails, and leaves the sentinel in place then.
+/// <directory>: <error>` on write failure and leaves the sentinel in place. `None` indicates that the
+/// write succeeded. The function then attempts to remove the sentinel and returns `None` even if
+/// removal fails.
+#[must_use = "the line is the one report of a failed write"]
 pub fn mark_dead_supervisor(
     directory: &Path,
     label: &Text,
@@ -108,7 +130,7 @@ pub fn mark_dead_supervisor(
     boot: &Path,
 ) -> Option<Text> {
     let (profile, role) = label.partition(b'/');
-    let sentinel = pure(directory).join(format!("starting-{supervisor}.json"));
+    let sentinel = pure(&directory.join(format!("starting-{supervisor}.json")));
     let mut record = Object::new();
     record.insert("pgid", Value::Null);
     record.insert(
@@ -136,7 +158,7 @@ pub fn mark_dead_supervisor(
             ": the custody marker could not be written under ",
             directory,
             ": ",
-            &error.to_string()
+            &error.sentence()
         ));
     }
     let _ = fs::remove_file(&sentinel);
@@ -145,12 +167,15 @@ pub fn mark_dead_supervisor(
 
 /// Removes `<directory>/<pgid>.json`; a removal that fails leaves the entry as it stands.
 pub fn unmark_custody(directory: &Path, pgid: u32) {
-    let _ = fs::remove_file(pure(directory).join(format!("{pgid}.json")));
+    let _ = fs::remove_file(pure(&directory.join(format!("{pgid}.json"))));
 }
 
-/// Removes `<directory>/<sentinel>.json`; a removal that fails leaves the entry as it stands.
+/// Removes `<directory>/<sentinel>.json`; a removal that fails leaves the entry as it stands, and a
+/// `sentinel` that holds `/` removes nothing.
 pub fn unmark_sentinel(directory: &Path, sentinel: &str) {
-    let _ = fs::remove_file(pure(directory).join(format!("{sentinel}.json")));
+    if !sentinel.contains('/') {
+        let _ = fs::remove_file(pure(&directory.join(format!("{sentinel}.json"))));
+    }
 }
 
 /// The text `case` of the sentinel at `path`, or none where the sentinel cannot be read, is no regular
@@ -170,14 +195,16 @@ fn sentinel_case(path: &Path) -> Option<Text> {
     }
 }
 
-/// Opens `path` with `options`, `O_NOFOLLOW` and `O_NONBLOCK`. `O_NOFOLLOW` turns a link at the name
-/// into `ELOOP`, and `O_NONBLOCK` turns a FIFO with no reader into `ENXIO` for a write, so the open
-/// returns at once; `EISDIR`, `ELOOP` and `ENXIO`, and a descriptor whose status is no regular file,
-/// give [`MarkerError::Irregular`].
+/// Opens `path` with `options`, `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. `O_NOFOLLOW` turns a link
+/// at the name into `ELOOP`, and `O_NONBLOCK` turns a FIFO with no reader into `ENXIO` for a write, so
+/// the open returns at once; `EISDIR`, `ELOOP` and `ENXIO`, and a descriptor whose status is no
+/// regular file, give [`MarkerError::Irregular`]. `O_NOCTTY` keeps a terminal at the name from
+/// becoming the caller's controlling terminal. A file lease that another process holds fails the open
+/// with `EWOULDBLOCK`: a read or write lease for a write, a write lease for a read.
 fn opened(path: &Path, options: &mut OpenOptions) -> Result<File, MarkerError> {
     let irregular = || MarkerError::Irregular(Text::from_os(path.as_os_str()));
     let file = match options
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
     {
         Ok(file) => file,
@@ -197,7 +224,6 @@ fn opened(path: &Path, options: &mut OpenOptions) -> Result<File, MarkerError> {
     if status.is_file() {
         Ok(file)
     } else {
-        let _ = close(file);
         Err(irregular())
     }
 }
