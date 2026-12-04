@@ -1,0 +1,114 @@
+//! The tests replay the `frontier` rows in `observer_recorded.json` against the Rust observer. The
+//! rows capture the append behavior of `scripts/hardware-lane.py`. Each row uses a separate scratch
+//! directory for its log, and each append reads the system's clocks, whose readings and the node
+//! name the rows leave out.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::time::Duration;
+
+use super::{EventError, Observer, ObserverError};
+use crate::hardware_host::System;
+use crate::host_stop::{Delivered, Record};
+use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+const VOLATILE: [&str; 3] = ["monotonic_ns", "wall_diagnostic", "host"];
+
+fn rows() -> Vec<Object> {
+    let document = json::parse(include_str!("observer_recorded.json")).expect("the rows are JSON");
+    let Value::Object(document) = document else {
+        panic!("the recorded file is an object");
+    };
+    let Some(Value::Array(rows)) = document.get("frontier") else {
+        panic!("the recorded file holds the frontier rows");
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("a row is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+fn text(row: &Object, name: &str) -> String {
+    match row.get(name) {
+        Some(Value::String(text)) => text.to_str().expect("a recorded text is UTF-8").to_owned(),
+        other => panic!("the row's {name} is a text, not {other:?}"),
+    }
+}
+
+fn stable(event: &Object) -> Object {
+    let mut event = event.clone();
+    for member in VOLATILE {
+        event.remove(member);
+    }
+    event
+}
+
+/// `fault` maps the script's exception `class` and message `said` to the expected `EventError`.
+fn fault(class: &str, said: &str) -> EventError {
+    match (class, said) {
+        ("AttributeError", _) => EventError::NotObject(json::parse("[1]").expect("JSON")),
+        ("KeyError", "'role'") => EventError::Missing("role"),
+        ("KeyError", "'ordinal'") => EventError::Missing("ordinal"),
+        ("TypeError", _) => EventError::Role(json::parse("[\"owner\"]").expect("JSON")),
+        other => panic!("no fault maps the script's {other:?}"),
+    }
+}
+
+/// The script accepts a numeric role as a frontier key and writes the key as text. Rust requires a
+/// text role; both implementations reject list roles.
+const NUMBER_ROLE: &str = "a role that is a number";
+
+#[test]
+fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
+    for row in rows() {
+        let name = text(&row, "name");
+        let scratch = Scratch::new("observer-frontier");
+        let log = scratch.0.join("e1.jsonl");
+        let before = text(&row, "log");
+        fs::write(&log, &before).expect("the log is written");
+        let observer = Observer::new(
+            scratch.0.as_os_str(),
+            OsStr::new("e1"),
+            Text::from("host-pair"),
+            Text::from("client"),
+            Duration::from_secs(5),
+        );
+        let mut fields = Object::new();
+        fields.insert("name", Value::String(Text::from("n")));
+        fields.insert("detail", Value::String(Text::from("d")));
+        fields.insert("case", Value::String(Text::from("the::case")));
+        if let Some(Value::Object(extra)) = row.get("fields") {
+            for (key, value) in extra.iter() {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let appended = observer.append_after(&mut System, &mut record, "observed", fields);
+        let expected = match (row.get("result"), row.get("raises")) {
+            _ if name == NUMBER_ROLE => Err(EventError::Role(Value::Integer(7_u64.into()))),
+            (Some(Value::Object(event)), _) => Ok(event.clone()),
+            (_, Some(Value::String(class))) => {
+                Err(fault(class.to_str().expect("UTF-8"), &text(&row, "text")))
+            }
+            other => panic!("{name}: the row holds a result or a fault, not {other:?}"),
+        };
+        let written = fs::read_to_string(&log).expect("the log reads");
+        match (appended, expected) {
+            (Ok(Some(event)), Ok(expected)) => {
+                assert_eq!(stable(&event), expected, "{name}");
+                let line = json::line_sorted(&Value::Object(event));
+                assert_eq!(written, format!("{before}{line}\n"), "{name}: the line");
+            }
+            (Err(ObserverError::Event(error)), Err(expected)) => {
+                assert_eq!(error, expected, "{name}");
+                assert_eq!(written, before, "{name}: a refused append writes nothing");
+            }
+            (appended, expected) => panic!("{name}: {appended:?} where the row gives {expected:?}"),
+        }
+    }
+}

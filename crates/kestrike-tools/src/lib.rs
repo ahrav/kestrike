@@ -22,6 +22,8 @@ pub mod git;
 #[cfg(target_os = "linux")]
 pub mod hardware_host;
 pub mod hardware_lane;
+#[cfg(target_os = "linux")]
+pub mod hardware_run;
 #[cfg(test)]
 mod heap;
 #[cfg(target_os = "linux")]

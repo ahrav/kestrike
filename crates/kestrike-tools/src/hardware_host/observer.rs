@@ -100,6 +100,7 @@ pub enum EventError {
     NotObject(Value),
     /// The event lacks this member.
     Missing(&'static str),
+    Role(Value),
     /// [`Observer::ready`] orders an event's `ordinal` against the frontier when both are strings or
     /// both are numbers. For every other operand pair, it returns this error, whose fields name each
     /// operand's JSON type.
@@ -156,6 +157,13 @@ impl fmt::Display for EventError {
                 write!(f, "an observer event is no object: {}", python::repr(event))
             }
             Self::Missing(member) => write!(f, "an observer event has no member {member:?}"),
+            Self::Role(role) => {
+                write!(
+                    f,
+                    "an observer event's role is no text: {}",
+                    python::repr(role)
+                )
+            }
             Self::Unordered { ordinal, frontier } => write!(
                 f,
                 "an observer event's ordinal, of type {ordinal}, has no order beside its frontier, of \
@@ -273,12 +281,82 @@ impl Observer {
         self.append_with(clocks, record, kind, fields, json::line_sorted)
     }
 
+    /// `append_after` appends as [`Observer::append`] does. Before it builds the event, it sets
+    /// `fields["after"]` to the frontier, which replaces a caller's `after`. The frontier maps the
+    /// `role` of each earlier event whose `profile` is this observer's text profile and whose `role`
+    /// differs from this observer's role to that event's `ordinal`; for each role the last such event
+    /// gives the value. `append_after` computes the frontier under the exclusive lock, after it parses
+    /// every nonblank line and before it reads the clock.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Observer::append`]; [`ObserverError::Event`] with [`EventError::NotObject`]
+    /// when an earlier line parses as a JSON scalar or array, with [`EventError::Missing`] for an
+    /// event of this profile that lacks `role`, or another role's event that lacks `ordinal`, and with
+    /// [`EventError::Role`] when an event of this profile has a null, boolean, number, array or object
+    /// as its `role`; and [`ObserverError::Depth`] for a frontier that nests [`json::MAX_DEPTH`]
+    /// levels or more.
+    pub fn append_after(
+        &self,
+        clocks: &mut impl Clocks,
+        record: &mut Record<'_>,
+        kind: &str,
+        mut fields: Object,
+    ) -> Result<Option<Object>, ObserverError> {
+        if fields.get("after").is_some() {
+            fields.insert("after", Value::Null);
+        }
+        self.appended(
+            clocks,
+            record,
+            kind,
+            fields,
+            Frontier::After,
+            json::line_sorted,
+        )
+    }
+
+    /// `role_events` returns, in order, the events of `events` whose `profile` is this observer's
+    /// text profile and whose `role` equals the text `role`. It reads only the given `events`.
+    ///
+    /// # Errors
+    ///
+    /// [`ObserverError::Event`] with [`EventError::NotObject`] at the first event that is a JSON
+    /// scalar or array, and with [`EventError::Missing`] for `role` at the first event of this profile
+    /// that lacks it.
+    pub fn role_events(&self, events: &[Value], role: &Text) -> Result<Vec<Object>, ObserverError> {
+        let profile = Value::String(self.profile.clone());
+        let role = Value::String(role.clone());
+        let mut ours = Vec::new();
+        for event in events {
+            let Value::Object(event) = event else {
+                return Err(ObserverError::Event(EventError::NotObject(event.clone())));
+            };
+            if event.get("profile") == Some(&profile) && member(event, "role")? == &role {
+                ours.push(event.clone());
+            }
+        }
+        Ok(ours)
+    }
+
     fn append_with(
         &self,
         clocks: &mut impl Clocks,
         record: &mut Record<'_>,
         kind: &str,
         fields: Object,
+        format: impl FnOnce(&Value) -> String,
+    ) -> Result<Option<Object>, ObserverError> {
+        self.appended(clocks, record, kind, fields, Frontier::None, format)
+    }
+
+    fn appended(
+        &self,
+        clocks: &mut impl Clocks,
+        record: &mut Record<'_>,
+        kind: &str,
+        mut fields: Object,
+        frontier: Frontier,
         format: impl FnOnce(&Value) -> String,
     ) -> Result<Option<Object>, ObserverError> {
         let deep = fields
@@ -310,15 +388,28 @@ impl Observer {
         file.stream_position().map_err(ObserverError::Open)?;
         self.lock(&file, Share::Exclusive, log, clocks, record)?;
         let mut count: usize = 0;
+        let mut earlier = Vec::new();
         for line in read_text(&mut file, log)?.split('\n') {
             if strip_str(line).is_empty() {
                 continue;
             }
-            json::parse(line).map_err(|error| ObserverError::Line {
+            let event = json::parse(line).map_err(|error| ObserverError::Line {
                 log: log.text.clone(),
                 error,
             })?;
             count += 1;
+            if let Frontier::After = frontier {
+                earlier.push(event);
+            }
+        }
+        if let Frontier::After = frontier {
+            let after = Value::Object(self.frontier(earlier)?);
+            if nesting(&after) >= json::MAX_DEPTH {
+                return Err(ObserverError::Depth {
+                    key: Text::from("after"),
+                });
+            }
+            fields.insert("after", after);
         }
         let monotonic = clocks.monotonic_ns().map_err(ObserverError::Clock)?;
         let wall = clocks.wall();
@@ -344,6 +435,32 @@ impl Observer {
             .map_err(ObserverError::Write)?;
         close(file).map_err(ObserverError::Write)?;
         Ok(Some(event))
+    }
+
+    /// `frontier` maps each other role of this profile among `earlier` to its last ordinal. For an
+    /// event of this profile it reads `role`, and reads `ordinal` only where that role is another's.
+    fn frontier(&self, earlier: Vec<Value>) -> Result<Object, ObserverError> {
+        let profile = Value::String(self.profile.clone());
+        let own = Value::String(self.role.clone());
+        let mut after = Object::new();
+        for event in earlier {
+            let Value::Object(event) = event else {
+                return Err(ObserverError::Event(EventError::NotObject(event)));
+            };
+            if event.get("profile") != Some(&profile) {
+                continue;
+            }
+            let role = member(&event, "role")?;
+            if role == &own {
+                continue;
+            }
+            let ordinal = member(&event, "ordinal")?;
+            let Value::String(role) = role else {
+                return Err(ObserverError::Event(EventError::Role(role.clone())));
+            };
+            after.insert(role.clone(), ordinal.clone());
+        }
+        Ok(after)
     }
 
     /// `ready` returns, in log order, the earliest event that matches the observer's `profile`, the
@@ -512,6 +629,12 @@ enum Share {
     Exclusive,
 }
 
+#[derive(Clone, Copy)]
+enum Frontier {
+    None,
+    After,
+}
+
 /// The whole file from its start as UTF-8, with `\r\n` and `\r` read as `\n`.
 fn read_text(file: &mut File, log: &Log) -> Result<String, ObserverError> {
     let mut bytes = Vec::new();
@@ -615,3 +738,7 @@ fn integer_float(integer: &Integer, float: f64) -> Option<Ordering> {
 #[cfg(test)]
 #[path = "observer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "observer_frontier_tests.rs"]
+mod frontier;

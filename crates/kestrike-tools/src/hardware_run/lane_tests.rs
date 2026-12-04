@@ -1,0 +1,481 @@
+//! These cases cover lane state, waiting for predecessor readiness, and relay behavior. Each case
+//! assigns custody and observer paths and creates a boot identity file and a process table in a
+//! scratch directory; the table's `self/status` holds the `NStgid` line of this process. The rows of
+//! `supervise_recorded.json` were recorded from `scripts/hardware-lane.py`.
+
+use std::cell::Cell;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::{Case, Error, Host, Lane, Role};
+use crate::hardware_host::{Clocks, EventError, ObserverError, System};
+use crate::host_stop::{Interrupted, Record};
+use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
+use crate::process::Interrupt;
+use crate::test_run::REJECTED;
+use crate::text::Text;
+
+pub(crate) const BOOT: &str = "0123abcd-0000-4000-8000-00000000beef";
+
+const VOLATILE: [&str; 3] = ["monotonic_ns", "wall_diagnostic", "host"];
+
+/// Each `Place` names the custody directory, a process table whose `self/status` holds this
+/// process's one id, the boot identity and the observer directory.
+pub(crate) struct Place {
+    pub(crate) scratch: Scratch,
+    pub(crate) custody: PathBuf,
+    pub(crate) proc: PathBuf,
+    pub(crate) boot: PathBuf,
+    pub(crate) observer: PathBuf,
+    out: PathBuf,
+    err: PathBuf,
+}
+
+impl Place {
+    pub(crate) fn new(label: &str) -> Self {
+        let scratch = Scratch::new(label);
+        let proc = scratch.0.join("proc");
+        fs::create_dir_all(proc.join("self")).expect("the table is made");
+        let status = format!("Name:\tcase\nNStgid:\t{}\n", std::process::id());
+        fs::write(proc.join("self/status"), status).expect("the status is written");
+        let boot = scratch.0.join("boot_id");
+        fs::write(&boot, format!("{BOOT}\n")).expect("the boot identity is written");
+        Self {
+            custody: scratch.0.join("custody"),
+            observer: scratch.0.join("observer"),
+            out: scratch.0.join("out"),
+            err: scratch.0.join("err"),
+            proc,
+            boot,
+            scratch,
+        }
+    }
+
+    pub(crate) fn stdout(&self) -> &Path {
+        &self.out
+    }
+
+    pub(crate) fn stderr(&self) -> &Path {
+        &self.err
+    }
+
+    pub(crate) fn host<'p>(&'p self, proc: &'p Path, observer: &'p OsStr) -> Host<'p> {
+        Host {
+            custody: &self.custody,
+            proc,
+            boot: &self.boot,
+            observer,
+        }
+    }
+
+    /// `markers` returns custody entry names in ascending order. It returns an empty vector if
+    /// `read_dir` fails.
+    pub(crate) fn markers(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.custody) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|entry| {
+                let entry = entry.expect("an entry lists");
+                entry.file_name().to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+pub(crate) fn role(name: &str, declaration: &str) -> Role {
+    let Value::Object(declaration) = json::parse(declaration).expect("a declaration is JSON")
+    else {
+        panic!("a declaration is an object");
+    };
+    Role::new(
+        OsStr::new("e1"),
+        Text::from("host-pair"),
+        Text::from(name),
+        &declaration,
+    )
+    .expect("the declaration is admitted")
+}
+
+pub(crate) fn case(deadline: &str) -> Case {
+    let case = format!("{{\"id\": \"the::case\", \"deadline\": {deadline}}}");
+    let Value::Object(case) = json::parse(&case).expect("a case is JSON") else {
+        panic!("a case is an object");
+    };
+    Case::new(&case).expect("the case is admitted")
+}
+
+pub(crate) fn entry() -> Object {
+    let mut entry = Object::new();
+    entry.insert("id", Value::String(Text::from("the::case")));
+    entry
+}
+
+/// `Hooked` reads the system's clocks. Before each `System.monotonic_ns()` call, `Hooked` passes the
+/// zero-based monotonic read index to `on_read`, and before each sleep the count of earlier sleeps to
+/// `on_sleep`; the sleep runs on the system's clock where `sleeps` holds and returns at once
+/// elsewhere.
+pub(crate) struct Hooked<'h> {
+    pub(crate) reads: Cell<usize>,
+    pub(crate) slept: usize,
+    pub(crate) sleeps: bool,
+    pub(crate) on_read: Box<dyn Fn(usize) + 'h>,
+    pub(crate) on_sleep: Box<dyn FnMut(usize) + 'h>,
+}
+
+impl Hooked<'_> {
+    pub(crate) fn new() -> Self {
+        Self {
+            reads: Cell::new(0),
+            slept: 0,
+            sleeps: true,
+            on_read: Box::new(|_| {}),
+            on_sleep: Box::new(|_| {}),
+        }
+    }
+}
+
+impl Clocks for Hooked<'_> {
+    fn monotonic_ns(&self) -> io::Result<u64> {
+        let at = self.reads.get();
+        self.reads.set(at + 1);
+        (self.on_read)(at);
+        System.monotonic_ns()
+    }
+
+    fn wall(&self) -> f64 {
+        System.wall()
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        (self.on_sleep)(self.slept);
+        self.slept += 1;
+        if self.sleeps {
+            System.sleep(record, length)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn lane_in<'a, C: Clocks>(
+    place: &Place,
+    role: Role,
+    interrupt: &'a Interrupt,
+    clocks: C,
+) -> Lane<'a, C> {
+    let host = place.host(&place.proc, place.observer.as_os_str());
+    match Lane::new(&host, role, interrupt, clocks) {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    }
+}
+
+pub(crate) fn recorded(name: &str) -> Vec<Object> {
+    let document = json::parse(include_str!("supervise_recorded.json")).expect("the rows are JSON");
+    let Value::Object(document) = document else {
+        panic!("the recorded file is an object");
+    };
+    let Some(Value::Array(rows)) = document.get(name) else {
+        panic!("the recorded file holds {name}");
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("a row of {name} is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+pub(crate) fn text_of(row: &Object, name: &str) -> String {
+    match row.get(name) {
+        Some(Value::String(text)) => text.to_str().expect("a recorded text is UTF-8").to_owned(),
+        other => panic!("the row's {name} is a text, not {other:?}"),
+    }
+}
+
+fn stable(event: &Object) -> Value {
+    let mut event = event.clone();
+    for member in VOLATILE {
+        event.remove(member);
+    }
+    Value::Object(event)
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("a hex byte"))
+        .collect()
+}
+
+fn append(path: &Path, data: &[u8]) {
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .expect("the stream opens");
+    file.write_all(data).expect("the piece is written");
+}
+
+fn observed(entry: &Object) -> Vec<Value> {
+    match entry.get("observed") {
+        Some(Value::Array(events)) => events.clone(),
+        None => Vec::new(),
+        other => panic!("the entry's observed is a list, not {other:?}"),
+    }
+}
+
+/// `seen` gives the `name`, `detail`, `case` and `after` of each event, the members a relay row
+/// records.
+fn seen(events: &[Value]) -> Vec<Value> {
+    events
+        .iter()
+        .map(|event| {
+            let Value::Object(event) = event else {
+                panic!("an observed event is an object");
+            };
+            let member = |name: &str| event.get(name).cloned().unwrap_or(Value::Null);
+            Value::Array(vec![
+                member("name"),
+                member("detail"),
+                member("case"),
+                member("after"),
+            ])
+        })
+        .collect()
+}
+
+#[test]
+fn a_readiness_published_just_before_the_end_still_acknowledges() {
+    let place = Place::new("lane-snapshot");
+    let log = place.observer.join("e1.jsonl");
+    let mut clocks = Hooked::new();
+    clocks.sleeps = false;
+    let directory = place.observer.clone();
+    clocks.on_sleep = Box::new(move |slept| {
+        if slept == 0 {
+            fs::create_dir_all(&directory).expect("the observer directory is made");
+            let ready =
+                r#"{"profile": "host-pair", "role": "owner", "kind": "ready", "ordinal": 1}"#;
+            let end = r#"{"profile": "host-pair", "role": "owner", "kind": "end", "ordinal": 2}"#;
+            fs::write(&log, format!("{ready}\n{end}\n")).expect("the log is written");
+        }
+    });
+    let interrupt = Interrupt::new();
+    let waiter = role("client", r#"{"after": "owner"}"#);
+    let mut lane = lane_in(&place, waiter, &interrupt, clocks);
+    let ack = match lane.wait_after(&case("5"), Duration::from_secs(5)) {
+        Ok(Some(ack)) => ack,
+        other => panic!("the readiness the log holds is acknowledged, not {other:?}"),
+    };
+    assert_eq!(ack.get("acknowledges"), Some(&Value::Integer(1_u64.into())));
+    assert_eq!(ack.get("kind"), Some(&Value::String(Text::from("ack"))));
+    assert_eq!(
+        lane.clocks.slept, 1,
+        "the first snapshot is empty and the second holds the readiness and the end"
+    );
+}
+
+#[test]
+fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault() {
+    for row in recorded("wait_after") {
+        let name = text_of(&row, "name");
+        let place = Place::new("lane-wait");
+        fs::create_dir_all(&place.observer).expect("the observer directory is made");
+        let log = place.observer.join("e1.jsonl");
+        fs::write(&log, text_of(&row, "log")).expect("the log is written");
+        let interrupt = Interrupt::new();
+        let waiter = role("client", r#"{"after": "owner"}"#);
+        let mut lane = lane_in(&place, waiter, &interrupt, Hooked::new());
+        let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
+        match (waited, row.get("result"), row.get("text")) {
+            (Ok(None), Some(Value::Null), _) => {}
+            (Ok(Some(ack)), Some(expected), _) => assert_eq!(stable(&ack), *expected, "{name}"),
+            (
+                Err(Error::Observer(ObserverError::Event(EventError::Missing(member)))),
+                None,
+                Some(Value::String(said)),
+            ) => assert_eq!(*said, format!("'{member}'").as_str(), "{name}"),
+            (waited, result, said) => {
+                panic!("{name}: {waited:?} where the row gives {result:?} and {said:?}")
+            }
+        }
+        if let Some(Value::Integer(snapshots)) = row.get("snapshots") {
+            let read = Value::Integer((lane.clocks.slept + 1).into());
+            assert_eq!(
+                read,
+                Value::Integer(snapshots.clone()),
+                "{name}: the snapshots"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_recorded_relay_row_gives_the_script_s_offsets_and_observations() {
+    for row in recorded("relay") {
+        let name = text_of(&row, "name");
+        let place = Place::new("lane-relay");
+        let streams = [
+            place.scratch.0.join("case.stdout"),
+            place.scratch.0.join("case.stderr"),
+        ];
+        for stream in &streams {
+            fs::write(stream, "").expect("the stream is made");
+        }
+        let interrupt = Interrupt::new();
+        let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+        let mut relayed: Vec<(PathBuf, u64)> =
+            streams.iter().map(|path| (path.clone(), 0)).collect();
+        let mut entry = Object::new();
+        let Some(Value::Array(polls)) = row.get("polls") else {
+            panic!("{name}: the row holds its polls");
+        };
+        for poll in polls {
+            let Value::Object(poll) = poll else {
+                panic!("a poll is an object");
+            };
+            let Some(Value::Array(writes)) = poll.get("writes") else {
+                panic!("a poll holds its writes");
+            };
+            for (stream, piece) in streams.iter().zip(writes) {
+                let Value::String(piece) = piece else {
+                    panic!("a write is hex");
+                };
+                append(stream, &bytes(piece.to_str().expect("hex")));
+            }
+            let before = observed(&entry).len();
+            if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
+                panic!("{name}: the relay records each observation: {error}");
+            }
+            let offsets: Vec<Value> = relayed
+                .iter()
+                .map(|(_, offset)| Value::Integer((*offset).into()))
+                .collect();
+            assert_eq!(Some(&Value::Array(offsets)), poll.get("offsets"), "{name}");
+            let fresh = seen(&observed(&entry)[before..]);
+            assert_eq!(Some(&Value::Array(fresh)), poll.get("observed"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn invalid_bytes_and_a_line_written_in_pieces_relay_each_observation_once_whole() {
+    let place = Place::new("lane-pieces");
+    let (out, err) = (
+        place.scratch.0.join("case.stdout"),
+        place.scratch.0.join("case.stderr"),
+    );
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    let mut relayed = vec![(out.clone(), 0), (err, 0)];
+    let mut entry = entry();
+    let pieces: [&[u8]; 4] = [
+        b"\xff\xfe diagnostic\n",
+        b"observe: torn \xc2",
+        b"\xb5s whole\n",
+        b"observe: after the pieces\n",
+    ];
+    for piece in pieces {
+        append(&out, piece);
+        if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
+            panic!("the relay records each observation: {error}");
+        }
+    }
+    let pairs: Vec<(Value, Value)> = observed(&entry)
+        .into_iter()
+        .map(|event| {
+            let Value::Object(event) = event else {
+                panic!("an event is an object");
+            };
+            let member = |name: &str| event.get(name).cloned().expect("a member");
+            (member("name"), member("detail"))
+        })
+        .collect();
+    let text = |text: &str| Value::String(Text::from(text));
+    assert_eq!(
+        pairs,
+        [
+            (text("torn"), text("\u{b5}s whole")),
+            (text("after"), text("the pieces"))
+        ]
+    );
+}
+
+#[test]
+fn a_process_table_of_another_pid_namespace_is_refused_before_any_file() {
+    let place = Place::new("lane-view");
+    let foreign = place.scratch.0.join("foreign");
+    fs::create_dir_all(foreign.join("self")).expect("the table is made");
+    let status = format!("NStgid:\t{}\t1\n", std::process::id());
+    fs::write(foreign.join("self/status"), status).expect("the status is written");
+    let interrupt = Interrupt::new();
+    let host = place.host(&foreign, place.observer.as_os_str());
+    match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            let reason = reason.to_string();
+            assert!(reason.contains(&foreign.display().to_string()), "{reason}");
+            assert!(reason.contains("another PID namespace"), "{reason}");
+        }
+        Err(error) => panic!("the table is refused, not failed: {error}"),
+        Ok(_) => panic!("a table that shows two ids is refused"),
+    }
+    assert!(!place.custody.exists(), "the refusal writes no marker");
+    let own = place.host(&place.proc, place.observer.as_os_str());
+    assert!(
+        Lane::new(&own, role("owner", "{}"), &interrupt, System).is_ok(),
+        "a table whose NStgid line holds this process's one id is admitted"
+    );
+}
+
+#[test]
+fn a_declaration_or_a_case_of_another_shape_is_refused() {
+    for declaration in [
+        r#"{"ready": 1}"#,
+        r#"{"kill": "1"}"#,
+        r#"{"kill": null}"#,
+        r#"{"after": 3}"#,
+    ] {
+        let Value::Object(declaration) = json::parse(declaration).expect("JSON") else {
+            panic!("an object");
+        };
+        let made = Role::new(
+            OsStr::new("e1"),
+            Text::from("p"),
+            Text::from("r"),
+            &declaration,
+        );
+        assert!(
+            matches!(made, Err(Error::Refused { code: REJECTED, .. })),
+            "{declaration:?}: {made:?}"
+        );
+    }
+    let admitted = role("r", r#"{"ready": "", "kill": 1, "after": null}"#);
+    assert_eq!(
+        (admitted.ready, admitted.kill, admitted.after),
+        (None, Some(1.0), None)
+    );
+    for case in [
+        r#"{"deadline": 1}"#,
+        r#"{"id": "c", "deadline": "1"}"#,
+        r#"{"id": "c", "deadline": true}"#,
+    ] {
+        let Value::Object(case) = json::parse(case).expect("JSON") else {
+            panic!("an object");
+        };
+        let made = Case::new(&case);
+        assert!(
+            matches!(made, Err(Error::Refused { code: REJECTED, .. })),
+            "{case:?}: {made:?}"
+        );
+    }
+    assert_eq!(case("1.5").deadline, 1.5);
+}
