@@ -30,6 +30,8 @@ pub enum Check {
 /// checkout's top level in place of the worktree's own target directory.
 /// Where the plan names a base for `Check::Admit`, `--base` and that commit follow the row's argument
 /// vector.
+/// A row with `image` set starts the hook's own running image with the worktree's path and the words
+/// that follow [`LAUNCHER`] in its argument vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub check: Check,
