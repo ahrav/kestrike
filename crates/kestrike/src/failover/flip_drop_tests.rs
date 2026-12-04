@@ -396,19 +396,21 @@ fn floor_holds() -> Result<(), String> {
     }
     // A client reopened from the owner's log holds no observed record, so the adopted checkpoint in the log alone
     // refuses an older one behind the clear.
-    put(
-        &store,
-        ShardRecord {
-            checkpoint: Some(older),
-            ..cleared
-        },
-    );
-    let mut heir = Client::open(store.clone(), owner_log).unwrap();
-    let read = heir.read::<ShardRecord>(key()).map(drop);
-    if read != Err(StoreError::Regression(Regression::Checkpoint(shard()))) {
-        return Err(format!(
-            "the owner reopened from its log: {older:?} behind the clear read {read:?}"
-        ));
+    for named in [older, reslotted, resized] {
+        put(
+            &store,
+            ShardRecord {
+                checkpoint: Some(named),
+                ..cleared
+            },
+        );
+        let mut heir = Client::open(store.clone(), owner_log.clone()).unwrap();
+        let read = heir.read::<ShardRecord>(key()).map(drop);
+        if read != Err(StoreError::Regression(Regression::Checkpoint(shard()))) {
+            return Err(format!(
+                "the owner reopened from its log: {named:?} behind the clear read {read:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -1243,6 +1245,61 @@ fn a_record_that_names_an_older_checkpoint_than_the_one_last_observed_withdraws_
         reslotted, refused,
         "the observed capture under another slot"
     );
+    let variants = [
+        (
+            "an earlier capture of the observed session",
+            NamedCheckpoint {
+                capture: NEWER.capture - 1,
+                ..NEWER
+            },
+        ),
+        (
+            "the observed capture under another unit count",
+            NamedCheckpoint {
+                units: NEWER.units + 1,
+                ..NEWER
+            },
+        ),
+    ];
+    for (row, variant) in variants {
+        assert!(
+            (variant.session, variant.capture) > (NAMED.session, NAMED.capture),
+            "{row}: later than the adopted checkpoint"
+        );
+        let above = a_read_behind_an_observed_newer_checkpoint(|store, renamed, _| {
+            let standby = Some(Host::new(78).unwrap());
+            put(
+                store,
+                ShardRecord {
+                    checkpoint: Some(variant),
+                    standby,
+                    ..renamed
+                },
+            );
+        });
+        assert_eq!(above, refused, "{row}");
+    }
+    let at_the_version = a_read_behind_an_observed_newer_checkpoint(|store, renamed, before| {
+        let marked = store.0.borrow().current(&key()).cloned().unwrap().version;
+        *store.0.borrow_mut() = before;
+        let other = NamedCheckpoint {
+            slot: NEWER.slot + 1,
+            ..NEWER
+        };
+        put(
+            store,
+            ShardRecord {
+                checkpoint: Some(other),
+                ..renamed
+            },
+        );
+        let item = store.0.borrow().current(&key()).cloned().unwrap();
+        assert_eq!(item.version, marked, "the observed record's version");
+    });
+    assert_eq!(
+        at_the_version, refused,
+        "the observed capture under another slot at the marked version"
+    );
 }
 
 /// The controls of the comparison with the last observed checkpoint: a repeated read of the same record, a later
@@ -1336,8 +1393,12 @@ impl History {
     }
 
     fn publish(&mut self) -> NamedCheckpoint {
+        let capture = Self::own_capture(self.written().value());
+        self.publish_of(capture)
+    }
+
+    fn publish_of(&mut self, capture: NamedCheckpoint) -> NamedCheckpoint {
         let read = self.written();
-        let capture = Self::own_capture(read.value());
         let next = ShardRecord {
             checkpoint: Some(capture),
             ..*read.value()
@@ -1409,6 +1470,27 @@ fn a_record_that_names_the_cleared_checkpoint_behind_an_observed_flip_withdraws_
         history.read(),
         withdrawn(),
         "a session below (g + 1)·2^32, named behind the observed unnamed record of g + 1 at E = 0"
+    );
+    let mut history = History::behind_an_acknowledged_clear();
+    let generation = history.mark.value().generation.get();
+    let displaced = NamedCheckpoint {
+        session: (generation << 32) | 200,
+        ..NAMED
+    };
+    let floor = (generation << 32) | u64::from(2 * history.mark.value().attempts);
+    assert!(displaced.session >= floor, "at or above the clear's floor");
+    history.flip();
+    history.observe();
+    history.raw(|flipped| ShardRecord {
+        standby: Some(Host::new(78).unwrap()),
+        ..flipped
+    });
+    history.raw(naming(displaced));
+    assert_eq!(history.gain(), 3, "the name, two versions above the flip");
+    assert_eq!(
+        history.read(),
+        withdrawn(),
+        "a session of generation g that the clear's floor admits, behind the observed flip"
     );
 }
 
@@ -1507,7 +1589,7 @@ fn a_flip_that_names_a_checkpoint_one_version_above_an_observed_unnamed_record_w
 #[test]
 fn control_each_first_name_a_writer_commits_above_an_observed_record_is_admitted() {
     type Steps = fn(&mut History);
-    let rows: [(&str, Steps); 8] = [
+    let rows: [(&str, Steps); 9] = [
         ("the dropping attempt's publication, adjacent", |h| {
             h.publish();
         }),
@@ -1544,6 +1626,18 @@ fn control_each_first_name_a_writer_commits_above_an_observed_record_is_admitted
             h.publish();
         }),
         (
+            "an observed flip, then a first name of its generation's lowest session",
+            |h| {
+                h.flip();
+                let base = h.observe().generation.get() << 32;
+                let lowest = NamedCheckpoint {
+                    session: base,
+                    ..NAMED
+                };
+                assert_eq!(h.publish_of(lowest).session, base);
+            },
+        ),
+        (
             "an observed publication, then a flip, a bump and a publication",
             |h| {
                 h.publish();
@@ -1567,5 +1661,14 @@ fn control_each_first_name_a_writer_commits_above_an_observed_record_is_admitted
         history.read(),
         ADMITTED,
         "behind an observed name: a flip, a bump and a publication"
+    );
+    let mut history = History::behind_an_observed_name();
+    history.bump();
+    assert_eq!(stored(&history.store).checkpoint, Some(NAMED));
+    assert_eq!(history.gain(), 1, "the bump's commit");
+    assert_eq!(
+        history.read(),
+        ADMITTED,
+        "behind an observed name: a bump that carries the checkpoint"
     );
 }
