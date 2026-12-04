@@ -103,7 +103,7 @@ fn count(value: &Value) -> Option<u64> {
 /// names a field that is missing or of another kind than the condition reads.
 /// A preservation `obligation` of type array or object yields the refusal `preservation names no
 /// catalog obligation`. `check` faults if the cell case's `witnesses` is no list, or if a non-text
-/// member precedes the first match for the interface's witness.
+/// member precedes the first match for the interface's witness, or stands in a list with no match.
 pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal> {
     let Value::Object(top) = document else {
         return Err(fault(format!(

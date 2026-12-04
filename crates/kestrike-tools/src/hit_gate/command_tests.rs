@@ -12,7 +12,8 @@ use super::{
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::hit_gate::run_support::{
-    Arranged as Campaign, EPISODE, as_object as members, counts, integer_value as integer, text,
+    Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, counts,
+    integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, top};
 use crate::hit_gate::{
@@ -687,25 +688,20 @@ static LANE_RUN: LazyLock<Object> = LazyLock::new(|| {
 });
 
 fn lane_receipts(dir: &Path, label: &str, instances: [&str; 2]) -> Value {
-    let place = dir.to_str().expect("the scratch path is UTF-8");
+    let quoted = json::line(&text(dir.to_str().expect("the scratch path is UTF-8")));
+    let place = &quoted[1..quoted.len() - 1];
+    let [owner, client] = items(at(&LANE_RUN, "receipts")) else {
+        panic!("the recorded run holds the owner's and the client's receipts");
+    };
     let mut paths = Vec::new();
-    for ((role, receipt), instance) in ["owner", "client"]
+    for ((role, receipt), instance) in [("owner", owner), ("client", client)]
         .into_iter()
-        .zip(items(at(&LANE_RUN, "receipts")))
         .zip(instances)
     {
         let placed = json::line(receipt).replace("@scratch@", place);
         let mut receipt = json::parse_unique(&placed).expect("the placed receipt is JSON");
-        let Value::Object(members) = &mut receipt else {
-            panic!("a receipt is an object");
-        };
-        let Some(Value::Object(hardware)) = members.get_mut("hardware") else {
-            panic!("a receipt holds its hardware section");
-        };
-        let Some(Value::Object(host)) = hardware.get_mut("host") else {
-            panic!("a hardware section holds its host");
-        };
-        host.insert("instance", text(instance));
+        as_object_mut(at_mut(at_mut(&mut receipt, "hardware"), "host"))
+            .insert("instance", text(instance));
         let path = dir.join(format!("{label}-{role}.json"));
         file(&path, json::line(&receipt).as_bytes());
         paths.push(text(path.to_str().expect("the scratch path is UTF-8")));

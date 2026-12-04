@@ -9,29 +9,35 @@
 //! commands `check`, `schedule` and `judge`. The predeclared qualification is the `qualification`
 //! object of the manifest at [`MANIFEST`], so every lane receipt's `manifest_sha256` binds the
 //! protocol it ran under, and `judge` credits a run only through
-//! [`crate::hardware_lane::judge_profile`] under the current manifest digest. Every command first
-//! reads the manifest with [`read_document`], which checks the whole manifest with
-//! [`crate::hardware_lane::check_manifest`]. `check` checks the qualification with [`check`] and
-//! prints the open items that keep a judgment from passing. `schedule` prints the campaign id and
-//! the workload seed every run of a declared cell uses, then the cell's run order. `judge` writes a
-//! receipt whose `verdict` is `pass`, `fail`, `inconclusive` or `handoff`, and [`run`] returns 0
-//! for `pass` and 1 for any other verdict. [`run`] returns 2 and writes no receipt for a refused
-//! input: a usage fault, a malformed manifest, obligation catalog, campaign file or run coordinate,
-//! or a failed receipt write; a file already at `--output` then stays as it was, so only an exit of
-//! 0 or 1 shows that the file is this invocation's receipt. [`run`] returns 120 where a write of
+//! [`crate::hardware_lane::judge_profile`] under the current manifest digest. Each of the three
+//! commands, once its arguments parse, first reads the manifest with [`read_document`], which
+//! checks the whole manifest with [`crate::hardware_lane::check_manifest`]. `check` checks the
+//! qualification with [`check`] and prints the open items that keep a judgment from passing.
+//! `schedule` prints the campaign id and the workload seed every run of a declared cell uses, then
+//! the cell's run order. `judge` writes a receipt whose `verdict` is `pass`, `fail`, `inconclusive`
+//! or `handoff`, and [`run`] returns 0 for `pass` and 1 for any other verdict. [`run`] returns 2
+//! and writes no receipt for a refused input: a usage fault, a malformed manifest, obligation
+//! catalog, campaign file or run coordinate, or a failed receipt write; a file already at
+//! `--output` stays as it was, so for a `judge` run whose `--output` names a file, only an exit
+//! of 0 or 1 shows that the file is this invocation's receipt. [`run`] returns 120 where a write of
 //! standard output or standard error fails. A malformed, unreadable or unbound lane receipt or
 //! samples file makes only its cell inconclusive, with the refusal as the cell's reason.
 //!
 //! # The gate receipt
 //!
-//! The gate receipt holds the envelope [`ENVELOPE`], `manifest_sha256`, `campaign_sha256` (the
-//! SHA-256 of the campaign file's bytes), `judge_sha256`, the campaign id, revisions and seed, the
-//! open items, one result per cell with the run ids and samples digests it admitted and, as
-//! `bound`, the host instances and volumes of the runs it admitted, kept when the cell refuses a
-//! later run, the pacing selection, the recovery result, the preservation handoff when there is
-//! one, and the verdict. [`judge`] records the `judge_sha256` its caller passes, and [`run`] passes
-//! the hit gate judge's build-time digest, [`crate::judges::digest`] of `hit_gate`: the SHA-256
-//! over the SHA-256 of each production file of `src/hit_gate/`.
+//! The gate receipt holds the envelope [`ENVELOPE`], `manifest_sha256`, `campaign_sha256`,
+//! `judge_sha256`, the campaign id, revisions and seed, the open items, the cell results as
+//! `cells`, the pacing selection, the recovery result, the preservation handoff when there is one,
+//! and the verdict. `cells` keys a cell's result by its workload, phase and share joined by `/`,
+//! the declared cells first, and a cell whose key an earlier cell holds replaces that result for
+//! the receipt and for every rule below that reads the results. A cell judged run by run lists, as
+//! `bound`, the host instances and volumes of each run [`admit`] returned before the cell's first
+//! refusal, and, where its judgment returns, the run ids and samples digests it admitted as `runs`.
+//! [`judge`] records the `campaign_sha256` and `judge_sha256` its caller passes, null for an absent
+//! campaign digest. [`run`] passes the SHA-256 of the campaign file's bytes and the hit gate
+//! judge's build-time digest, [`crate::judges::digest`] of `hit_gate`: the SHA-256 of one line per
+//! production file of `src/hit_gate/` in ascending byte order of the paths, each line the file's
+//! SHA-256, two spaces, the path `src/hit_gate/<file>` and a line feed.
 //!
 //! # The campaign file
 //!
@@ -43,17 +49,18 @@
 //! and the object's teardown and residue lists, come from the driver's declaration.
 //!
 //! - `campaign`: `hit-gate-` and the seed in 16 hexadecimal digits, as [`campaign_id`] writes it
-//!   and `schedule` prints it. Each run's lane episode is the interface's `run_identity` built from
-//!   the campaign id, and the receipts bind that episode. One manifest and revision pair therefore
-//!   has one campaign, and a retry of a campaign with the same manifest and revisions takes a
-//!   reviewed manifest change that alters the digest. The hardware lane's sweep refuses an episode
-//!   whose log its observer directory holds, a directory its caller names; the driver attests that
-//!   each run identity ran once. A run whose identity repeats an earlier run's makes the judgment
-//!   inconclusive.
+//!   and `schedule` prints it. Each run's lane episode is the interface's `run_identity` rendered
+//!   with the campaign id, and the receipts bind that episode. One manifest and revision pair
+//!   therefore has one campaign, and a retry of a campaign with the same manifest and revisions
+//!   takes a reviewed manifest change that alters the digest. The hardware lane's sweep refuses an
+//!   episode whose log its observer directory holds, a directory its caller names; the driver
+//!   attests that each run identity ran once. A run whose identity repeats an earlier run's adds a
+//!   reason and an `inconclusive` verdict to the verdicts [`worst`] combines.
 //! - `main`, `candidate`: the pinned main and candidate revisions, distinct non-empty texts; every
 //!   receipt of an arm must name its arm's revision.
-//! - `safety`: `tag` {key, value = campaign}, `owner`, `budget_usd`, `deadline` (UTC,
-//!   `YYYY-MM-DDTHH:MM:SSZ`), `teardown_on_failure` true, `preexisting` (the ids the campaign must
+//! - `safety`: `tag` {key, value = campaign}, `owner`, `budget_usd`, `deadline` (a UTC calendar
+//!   second, `YYYY-MM-DDTHH:MM:SSZ`, as [`safety_gaps`] reads it), `teardown_on_failure` true,
+//!   `preexisting` (the ids the campaign must
 //!   leave untouched), `resources` (each {id, tags}, whose tags map the tag key to the campaign id
 //!   and `owner` to the safety `owner`), `teardown` (ids), `standing` (the ids of the hosts and
 //!   volumes the campaign runs on from earlier infrastructure, an empty list when it created them
@@ -89,9 +96,9 @@
 //! must carry the manifest's workload, records and weights, the offered rate, the request count and
 //! the derived workload seed; each sample's intended send must follow the fixed-interval arrival
 //! schedule from the first one, and its record must be the seeded draw ([`draw`]) for its index. A
-//! run's `previous` header field names the digest of the run before it in schedule order, `none`
-//! for the first, so each run's samples file was written after its predecessor's, and two runs of a
-//! cell must hold different sample lines.
+//! run's `previous` header field names the digest of the samples file of the run before it in the
+//! cell's schedule order, `none` for the first, and two runs of a cell must hold different sample
+//! lines.
 //!
 //! # The hardware
 //!
@@ -109,8 +116,9 @@
 //! each revision one dependency set, and every run must have built under the qualification's
 //! `build_environment`, which pins the Cargo profile's optimization level ([`OPT_LEVEL`]). The
 //! cells that admit their runs must match on each role's host instance, volumes, PCI functions and
-//! ENI address, on the toolchain and on each revision's dependency set across the campaign; a
-//! campaign whose admitted cells differ in any of them is inconclusive.
+//! ENI address, on the toolchain and on each revision's dependency set across the campaign; where
+//! the admitted cells differ in any of them, the campaign gains a reason and an `inconclusive`
+//! verdict.
 //!
 //! # The latencies
 //!
@@ -120,9 +128,8 @@
 //! whole microseconds ([`latency_us`]), so queueing behind the client's slots counts. The gate
 //! pools the hits of the run's routed owner, its header `source`; samples tagged with any other
 //! source are residual traffic, which [`arm_stats`] counts by stratum apart from the pooled
-//! figures. The idle phase's activity interval is the whole run. The other phases need an activity
-//! interval that a credited receipt binds; the manifest marks each phase without such an interval
-//! as blocked, [`check`] refuses one that is unblocked, and their cells stay inconclusive.
+//! figures. The idle phase's activity interval is the whole run. [`check`] requires a non-empty
+//! `blocked` reason of every other phase, and the cells of a blocked phase stay inconclusive.
 //!
 //! For each block, [`compare`] computes one observation d = (Q(B1) + Q(B2) - Q(A1) - Q(A2)) / 2 for
 //! each gated quantile, where Q is the quantile of one position's pooled repeats, so an additive
@@ -133,17 +140,18 @@
 //! at most null_blocks / (null_blocks + 1). The band applies to the candidate blocks on the
 //! assumption that they share the null blocks' noise: it is the campaign's measured A/A spread,
 //! which correlated EBS tails can exceed. The comparison passes when every candidate block's d plus
-//! the band is at most the tolerance, fails when every block's d minus the band exceeds it, and is
-//! inconclusive otherwise, when the band itself exceeds the tolerance, or when a declared block is
-//! missing.
+//! the band is at most the tolerance, fails when every candidate block's d minus the band exceeds
+//! it, and is inconclusive otherwise, when the band itself exceeds the tolerance, or when a
+//! declared block is missing.
 //!
 //! # The verdict
 //!
 //! A cell's verdict ([`judge_cell`]) takes measurement validity first. A run in which any request's
 //! first attempt comes more than the protocol's `max_lag_us` after its intended send is
 //! generator-limited, and its cell is inconclusive whatever its latencies show. The wait from the
-//! first attempt to the admission is time behind the client's slots, which the owner's responses
-//! cause; it stays in the latency and is reported as `wait`. Otherwise two bounds bind on the
+//! first attempt to the admission is time behind the client's slots; it stays in the latency, and
+//! each arm reports its p99 and maximum over the arm's routed samples, in milliseconds, as
+//! `pooled_wait_p99` and `wait_max`. Otherwise two bounds bind on the
 //! candidate arm whatever the comparison says. The quantiles cover hits only, so a GET the owner
 //! refuses or misses, or one the client times out, leaves them; the protocol's `max_non_hits` is
 //! the most routed-owner samples other than hits that an arm may pool over the candidate blocks,
@@ -158,12 +166,15 @@
 //! Pacing ([`pacing`]) takes the manifest's publish-share ladder in order: it selects the first
 //! share at which every workload's publish cell passes, moves to the next share only after a failed
 //! gate, stops inconclusive at a share without a verdict, and returns the publish path's
-//! architecture as the blocker when every share fails. Publish cells enter the verdict only through
-//! this selection. Recovery is inconclusive: [`check`] requires the manifest's recovery object,
-//! which predeclares its bounds, to name its blocker until a declared recovery case prints a record
-//! that a credited receipt binds. A failed preservation qualification makes the verdict `handoff`
-//! whatever was measured. A missing declared cell, a safety gap or any absent evidence is
-//! `inconclusive`, and [`worst`] gives `pass` only where every verdict is `pass`.
+//! architecture as the blocker when every share fails. The verdicts of the declared publish cells
+//! enter the campaign's verdicts only through this selection, and a cell outside the manifest, of
+//! any phase, adds its `inconclusive` to them directly. Recovery is inconclusive: [`check`]
+//! requires the manifest's recovery object, which predeclares its bounds, to name its blocker, and
+//! [`judge`] writes that blocker as the recovery result's reason and adds an `inconclusive`
+//! verdict. A failed preservation qualification makes the verdict `handoff` whatever was measured.
+//! A missing declared cell or any absent evidence leaves its cell `inconclusive`, and a safety gap
+//! adds a reason and an `inconclusive` verdict. [`worst`] combines the verdicts: `handoff`, then
+//! `fail`, then `inconclusive`, and `pass` only where there is a verdict and every one is `pass`.
 
 mod admission;
 pub(crate) mod binding;
