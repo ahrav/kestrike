@@ -274,10 +274,14 @@ reads() {
 root="$(pwd -P)"
 export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target"
 clean "$root"
-cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
+listed="$(cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
   | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
       $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
-  | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u | cmp - "$kind/closure.txt"
+  | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u)"
+whole="$(sha256sum <<<"$listed")"
+printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
+grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+  | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
@@ -402,6 +406,13 @@ sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt"
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
   repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
+- A later build prints the SHA-256 of its whole listing and then takes one line out of it ahead of the `cmp`,
+  by a whole-line, fixed-text filter: `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`
+  is the one line a later tree may hold beyond the first build's listing, since that crate is the `#[test]`
+  attribute of the library's unit-test targets, a dev-dependency with no dependency of its own, which the
+  start commit's manifest does not name; another version, path or feature of that crate, or a dependency it
+  gains, leaves a line the filter does not take, so the `cmp` ends the build there, and such a change asks a
+  ruling of its own. The first block and a further tree of the start form compare the whole listing.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
   candidate is built only with a record that names each package that differs.

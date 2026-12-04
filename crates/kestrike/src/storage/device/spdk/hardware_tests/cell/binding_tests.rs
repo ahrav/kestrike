@@ -920,6 +920,7 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_use
 
 const VARIABLE: &str = "KESTRIKE_MEASURE_INSTALL_RUN";
 const FOUND: &str = "install_run found ";
+const FILTER: &str = r#"grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \"#;
 const LISTING: &str = concat!(
     "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
@@ -988,6 +989,13 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch""#,
             "overlaid --ignored",
         ]);
+    } else {
+        keys.extend([
+            r#"whole="$(sha256sum <<<"$listed")""#,
+            r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
+            FILTER,
+            r#"  | cmp - "$kind/closure.txt""#,
+        ]);
     }
     keys.extend([
         r#"lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \"#,
@@ -1021,6 +1029,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     }
     if block.matches(VARIABLE).count() != 2 {
         return Err("the variable stands in another place".to_owned());
+    }
+    if block.matches("grep -v").count() != usize::from(!first) {
+        return Err("a filter of the listing stands in another place".to_owned());
     }
     let resolving = |line: &&str| line.contains("cargo metadata ");
     let unlocked = |line: &&str| line.contains("cargo ") && !line.contains(" --locked ");
@@ -1095,6 +1106,30 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         refused.starts_with("a Cargo command stands ahead"),
         "{refused}"
     );
+    let listing = "  listing | cmp - \"$kind/closure.txt\"\n";
+    let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
+    for (block, first, old, planted, refusal) in [
+        (
+            later,
+            false,
+            "grep -v -x -F",
+            "grep -v -F",
+            "the block's key lines",
+        ),
+        (
+            later,
+            false,
+            "v0.1.0 (proc-macro)",
+            "v0.2.0 (proc-macro)",
+            "the block's key lines",
+        ),
+        (first, true, listing, filtered, "a filter of the listing"),
+    ] {
+        let changed = block.replacen(old, planted, 1);
+        assert_ne!(changed, block, "{old}");
+        let refused = sequenced(&changed, first).unwrap_err();
+        assert!(refused.starts_with(refusal), "{old}: {refused}");
+    }
     for name in ["built", "bound", "clean", "reads"] {
         assert_eq!(function(first, name), function(later, name), "{name}");
     }
