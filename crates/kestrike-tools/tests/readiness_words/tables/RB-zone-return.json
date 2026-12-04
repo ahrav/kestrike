@@ -258,5 +258,15 @@
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3"}, {"after": "**Precondition:**"}, {"before": "- **Target proof:**"}],
    "in": ["names `CensusFull` before it tries a candidate",
-          "the raise is irreversible"]}
+          "the raise is irreversible"]},
+  {"case": "a_committed_return_stops_on_an_active_volume_the_joined_listing_does_not_read_available",
+   "document": "docs/runbooks/failover/RB-zone-return.md",
+   "region": [{"step": "2", "field": "Deviation"}],
+   "in": ["The loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads no loss state and no `VolumeImpaired`: for a start or a step in flight over the volume the plan makes the work idle, keeps the enrollment's state and supplies `ControlPlaneUnavailable` where the enrollment gave no blocker, and work that is already idle gets no such mark (`assess` in `failover/zone_loop/plan.rs`).", "The lost count leaves the volume out and `zones.volumes.unknown` of the sealed status alone counts it."],
+   "out": ["reads as a healthy one does", "as it would over a healthy volume"]},
+  {"case": "a_committed_return_stops_on_an_active_volume_the_joined_listing_does_not_read_available",
+   "document": "docs/runbooks/failover/RB-zone-return.md",
+   "region": [{"step": "2", "field": "Deviation"}],
+   "in": ["For a record of `Shared` reach behind such a row, which that section's step A1 does not admit and its escalation does not cover, escalate to `{escalation_owner}` with the row, the record and the listing."],
+   "out": ["that section's escalation speaks of single reach"]}
 ]}
