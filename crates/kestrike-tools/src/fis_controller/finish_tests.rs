@@ -838,10 +838,11 @@ fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
     let refused = found.expect("the read returns within its deadline");
     reader.join().expect("the reader returns");
     assert!(refused, "the FIFO reads as no receipt");
-    let mut queued = Vec::new();
-    io::Read::read_to_end(&mut &holder, &mut queued).expect("the holder reads the queue");
+    let mut queued = vec![0; receipt.len() + 1];
+    let read = io::Read::read(&mut &holder, &mut queued).expect("the holder reads the queue");
     assert_eq!(
-        queued, receipt,
+        &queued[..read],
+        receipt,
         "the refused FIFO held a whole credited receipt"
     );
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
