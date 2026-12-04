@@ -9,8 +9,9 @@
 //! commands `check`, `schedule` and `judge`. The predeclared qualification is the `qualification`
 //! object of the manifest at [`MANIFEST`], so every lane receipt's `manifest_sha256` binds the
 //! protocol it ran under, and `judge` credits a run only through
-//! [`crate::hardware_lane::judge_profile`] under the current manifest digest. Each of the three
-//! commands, once its arguments parse, first reads the manifest with [`read_document`], which
+//! [`crate::hardware_lane::judge_profile`] under the current manifest digest. For a help request,
+//! [`run`] prints the help text and returns 0, the manifest unread and each file as it was. For
+//! any other arguments that parse, [`run`] first reads the manifest with [`read_document`], which
 //! checks the whole manifest with [`crate::hardware_lane::check_manifest`]. `check` checks the
 //! qualification with [`check`] and prints the open items that keep a judgment from passing.
 //! `schedule` prints the campaign id and the workload seed every run of a declared cell uses, then
@@ -18,7 +19,8 @@
 //! or `handoff`, and [`run`] returns 0 for `pass` and 1 for any other verdict. [`run`] returns 2
 //! and writes no receipt for a refused input: a usage fault, a malformed manifest, obligation
 //! catalog, campaign file or run coordinate, or a failed receipt write; a file already at
-//! `--output` stays as it was, so for a `judge` run whose `--output` names a file, only an exit
+//! `--output` stays as it was, so where `judge` judges a campaign and its
+//! `--output` is neither empty nor exactly `--`, only an exit
 //! of 0 or 1 shows that the file is this invocation's receipt. [`run`] returns 120 where a write of
 //! standard output or standard error fails. A malformed, unreadable or unbound lane receipt or
 //! samples file makes only its cell inconclusive, with the refusal as the cell's reason.
