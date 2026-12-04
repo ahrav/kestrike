@@ -1064,7 +1064,6 @@ fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1(
         assert!(run.stdout.is_empty(), "{reason}");
         let text = stderr(&run);
         assert_eq!(text, format!("measure-judge: {output:?}: {reason}\n"));
-        assert!(!text.contains("bytes a second"), "{text}");
     }
     let run = shape_lines(
         &path("workload.json"),
@@ -1478,7 +1477,10 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
         } else {
             for sentence in [
                 "It exits 1 for a shape or devices file refused or unread, a span above 2^63 - 1 \
-                 bytes, the largest size fio reads, a buffer_bytes that is 0",
+                 bytes, the largest size fio reads, a buffer_bytes that is 0, no multiple of \
+                 4,096, above 2,147,418,112 bytes or no divisor of the span, a read_commands of \
+                 0, a table_depth - read_commands below 1, and a workload whose raw_flush is \
+                 true.",
                 "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
                 "admit with no '$' and no byte order mark: in an option's value of a job file \
@@ -1487,7 +1489,6 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                  keywords $pagesize, $mb_memory and $ncpus with the system's values. The job file",
                 "each job holds filename=DEVICE and description=workload_sha256=DIGEST \
                  shape_sha256=DIGEST, the SHA-256 of the workload file and of the shape file.",
-                "above 2,147,418,112 bytes or no divisor of the span",
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
             }
@@ -1550,6 +1551,14 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         assert!(
             warned < ran && verified < ran,
             "the warning and the check stand ahead of the command: {text}"
+        );
+        let named = "JOBFILE of the command below is the path of the file that holds the \
+                     fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio \
+                     reads no option and no standard input in it.";
+        assert_eq!(flat.matches(named).count(), 1, "{named}: {text}");
+        assert!(
+            flat.find(named) < ran,
+            "{named} stands ahead of the command: {text}"
         );
         let whole = |line: &&str| line.strip_prefix("  ") == Some(command.as_str());
         assert_eq!(

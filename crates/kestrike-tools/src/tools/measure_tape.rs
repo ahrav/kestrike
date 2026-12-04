@@ -77,6 +77,8 @@ durations.saturation_s uncapped. It exits 1 for a shape or devices file refused 
 above 2^63 - 1 bytes, the largest size fio reads, a buffer_bytes that is 0, no multiple of 4,096,
 above 2,147,418,112 bytes or no divisor of the span, a
 read_commands of 0, a table_depth - read_commands below 1, and a workload whose raw_flush is true.
+JOBFILE of the command below is the path of the file that holds the fio-shape-job text, with ./
+ahead of it or as an absolute path, so that fio reads no option and no standard input in it.
 fio truncates the file it is given under --output before it reads the job file, so the operator
 names a new regular file in a directory the operator controls, and no path that resolves to a
 device, to the workload, shape or devices file, or to a file to keep. fio runs the job file with no

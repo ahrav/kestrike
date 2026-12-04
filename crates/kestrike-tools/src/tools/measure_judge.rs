@@ -121,7 +121,9 @@ workload, shape and devices files and prints raw-shape-read-rate and raw-shape-w
 sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
 sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
 least and greatest window, no measured bound of the sum. Standard error holds one note for each
-device of each rate section with its word and rate. fio truncates the file it is given under
+device of each rate section with its word and rate. JOBFILE of the command below is the path of the
+file that holds the fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio
+reads no option and no standard input in it. fio truncates the file it is given under
 --output before it reads the job file, so the operator names a new regular file in a directory the
 operator controls, and no path that resolves to a device, to the workload, shape or devices file, or
 to a file to keep. The output is the file fio writes under --output, with no --filename: each job
