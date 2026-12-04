@@ -2,6 +2,7 @@
 //! the refusals the rules give.
 
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -152,24 +153,24 @@ fn entered(top: &OsStr) -> Result<(), Unjudged> {
         // Joining `.` adds one byte where `top` ends in `/` and two otherwise, so a `top` that fits
         // the path length limit can still give `ENAMETOOLONG` here; a `top` that resolves to a
         // directory then goes to `git -C`.
-        Err(error)
-            if error.raw_os_error() == Some(libc::ENAMETOOLONG)
-                && std::fs::metadata(top).is_ok_and(|status| status.is_dir()) =>
-        {
-            Ok(())
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => {
+            match std::fs::metadata(top) {
+                Ok(status) if status.is_dir() => Ok(()),
+                Ok(_) => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
+                Err(own) => Err(own),
+            }
         }
-        Err(error) => {
-            let top = Text::from_os(top);
-            let shown = if top.is_printable() {
-                top.to_string()
-            } else {
-                top.repr()
-            };
-            Err(Unjudged::Uncaught(format!(
-                "the work tree's top {shown}: {error}"
-            )))
-        }
+        Err(error) => Err(error),
     }
+    .map_err(|error| {
+        let top = Text::from_os(top);
+        let shown = if top.is_printable() {
+            top.to_string()
+        } else {
+            top.repr()
+        };
+        Unjudged::Uncaught(format!("the work tree's top {shown}: {error}"))
+    })
 }
 
 /// `top` strips the answer of `git rev-parse --show-cdup` as `str.strip` strips its `surrogateescape`

@@ -563,7 +563,8 @@ Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by clas
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
 or a refused command line. Exit 1 with one line on standard error is also Git that cannot start or
 whose wait fails, a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
-top that cannot be entered, or a `git grep` record of no form Git writes. Exit 120 is a write that
+top that cannot be entered, or a `git grep` record of no form Git writes, where a counted line's number
+is ASCII digits behind an optional `-`, as Git's `%d` writes a line past `i32::MAX`. Exit 120 is a write that
 failed: after a failed write to standard output the tool tries one line on standard error, and after a
 failed write to standard error it writes nothing more. A path that holds a
 character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate

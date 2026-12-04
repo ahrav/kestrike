@@ -120,13 +120,20 @@ fn a_line_number_past_i32_max_takes_the_sign_git_writes() {
     let feature = format!("{HASH}![feature(test)]");
     let mut records = record("abc", b"a.rs", "-2147483648", bench.as_bytes());
     records.extend(record("abc", b"b.rs", "-2147483648", feature.as_bytes()));
+    records.extend(record("abc", b"c.rs", "-1", bench.as_bytes()));
     let marked = attribute_lines(&records, "abc").expect("the records are of Git's form");
-    let paths = [b"a.rs".to_vec(), b"b.rs".to_vec(), b"perf.data".to_vec()];
+    let paths = [
+        b"a.rs".to_vec(),
+        b"b.rs".to_vec(),
+        b"c.rs".to_vec(),
+        b"perf.data".to_vec(),
+    ];
     assert_eq!(
         lines(&findings(&paths, &marked)),
         [
             "refuses bench-line:a.rs line -2147483648 holds #[bench]\n",
             "refuses bench-line:b.rs line -2147483648 holds #![feature(test)]\n",
+            "refuses bench-line:c.rs line -1 holds #[bench]\n",
             "refuses profile-output:perf.data is named as perf data\n",
         ]
     );
