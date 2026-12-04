@@ -378,6 +378,103 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     }
 }
 
+/// The suite tool's row runs its cases by a `cargo test` filter, built into the launcher's target
+/// directory. A change at or under the tool's directory or the cases' directory runs them at any tip. The
+/// cases run the tool over the committed selection judge, so the judge and each file it loads runs them at
+/// a tip that holds them; the judge's own self-test, the lane script, a guide and a record the judge does
+/// not load never do.
+#[test]
+fn a_suite_script_input_runs_its_self_test_at_a_tip_that_holds_it() {
+    assert_eq!(
+        argv(Check::Suite),
+        [
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "suite_with_selection::",
+        ]
+    );
+    let row = &kestrike_tools::hook::ORDER[Check::Suite as usize];
+    assert_eq!(row.check, Check::Suite);
+    assert!(row.tools_target);
+    assert_eq!(
+        row.held,
+        Some("crates/kestrike-tools/tests/suite_with_selection/mod.rs")
+    );
+    let own = [
+        "crates/kestrike-tools/src/tools/suite_with_selection",
+        "crates/kestrike-tools/src/tools/suite_with_selection/mod.rs",
+        "crates/kestrike-tools/tests/suite_with_selection",
+        "crates/kestrike-tools/tests/suite_with_selection/mod.rs",
+    ];
+    let judge = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"),
+    )
+    .expect("the selection judge reads");
+    let loaded = [
+        ("INVENTORY", "scripts/test-inventory.json"),
+        ("REGISTRY", "scripts/test-registry.json"),
+        ("CATALOG", "verification/obligations.json"),
+    ];
+    for (name, path) in loaded {
+        let assigned: Vec<&str> = judge
+            .lines()
+            .filter_map(|line| line.strip_prefix(&format!("{name} = ")))
+            .collect();
+        assert_eq!(assigned.len(), 1, "{name}");
+        let file = Path::new(path)
+            .file_name()
+            .and_then(|file| file.to_str())
+            .expect("the path ends in a name");
+        assert!(assigned[0].contains(&format!("\"{file}\")")), "{name}");
+    }
+    let inputs = [
+        "scripts/select-tests.py",
+        loaded[0].1,
+        loaded[1].1,
+        loaded[2].1,
+    ];
+    for path in own.into_iter().chain(inputs) {
+        assert!(
+            selected(path, Held::default()).contains(&Check::Suite),
+            "{path}"
+        );
+    }
+    let unheld = Held {
+        suite: false,
+        ..Held::default()
+    };
+    for path in inputs {
+        assert!(!selected(path, unheld).contains(&Check::Suite), "{path}");
+    }
+    // A source of the tools crate also selects the links check, which reads the crate's library.
+    for path in own {
+        let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
+            &[Check::Links, Check::Suite]
+        } else {
+            &[Check::Suite]
+        };
+        assert_eq!(selected(path, unheld), expected, "{path}");
+    }
+    for path in [
+        "scripts/test-select-tests.py",
+        "scripts/rust-lane.sh",
+        "docs/agents/ci.md",
+        "verification/control-less.json",
+        "crates/kestrike-tools/src/tools/suite_with_selection_other.rs",
+        "crates/kestrike-tools/tests/suite_with_selection.rs.orig",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::Suite),
+            "{path}"
+        );
+    }
+}
+
 fn fleet_bound_paths() -> Vec<String> {
     let path = "crates/kestrike-tools/src/gameday/constants.rs";
     let text =
@@ -474,7 +571,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
             .all(|other| other.tools_target
                 == matches!(
                     other.check,
-                    Check::HostStop | Check::Gameday | Check::LinksSelfTest
+                    Check::HostStop | Check::Gameday | Check::Suite | Check::LinksSelfTest
                 ))
     );
     let own = [

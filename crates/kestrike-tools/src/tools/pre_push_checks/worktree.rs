@@ -601,6 +601,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Gameday => Some(
             "the game-day judge's cases run on Linux alone, so this host runs none of them; the workspace job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then",
         ),
+        Check::Suite => {
+            Some("the suite tool's cases run on Linux alone, so this host runs none of them")
+        }
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }

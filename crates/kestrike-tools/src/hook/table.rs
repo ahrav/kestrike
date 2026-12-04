@@ -1,4 +1,4 @@
-//! The hook's ten checks in run order, the paths whose change selects each, and the selection itself.
+//! The hook's eleven checks in run order, the paths whose change selects each, and the selection itself.
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
@@ -23,6 +23,7 @@ pub enum Check {
     Judges,
     Gameday,
     HostStop,
+    Suite,
 }
 
 /// One check: its argument vector, run in a worktree of the tip, the path whose presence at the tip the
@@ -50,6 +51,8 @@ const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
+/// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
+const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
 /// The root of the links tool, whose presence at a tip with no comparison base and no registry runs the
 /// links check.
 const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
@@ -57,7 +60,7 @@ const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// The checks in run order; the row of `check` stands at index `check as usize`.
-pub const ORDER: [Row; 10] = [
+pub const ORDER: [Row; 11] = [
     Row {
         check: Check::SelectTests,
         argv: &["python3", "scripts/test-select-tests.py"],
@@ -172,6 +175,22 @@ pub const ORDER: [Row; 10] = [
             "host_stop_support::",
         ],
         held: Some(HOST_STOP),
+        tools_target: true,
+        image: false,
+    },
+    Row {
+        check: Check::Suite,
+        argv: &[
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "suite_with_selection::",
+        ],
+        held: Some(SUITE),
         tools_target: true,
         image: false,
     },
@@ -309,6 +328,34 @@ const HOST_STOP_READS: [&str; 3] = [
     "crates/kestrike/src/failover/standbys.rs",
 ];
 
+/// The directories of the suite tool and of its cases, a change at or under which runs the cases at any
+/// tip.
+const SUITE_OWN: [&str; 2] = [
+    "crates/kestrike-tools/src/tools/suite_with_selection/",
+    "crates/kestrike-tools/tests/suite_with_selection/",
+];
+
+/// The files of the tree the suite tool's cases read: the committed selection judge, which the tool
+/// starts, and the inventory, the registry and the catalog that judge loads.
+const SUITE_READS: [&str; 4] = [
+    "scripts/select-tests.py",
+    "scripts/test-inventory.json",
+    "scripts/test-registry.json",
+    "verification/obligations.json",
+];
+
+/// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
+/// suite tool's cases at any tip.
+pub(super) fn suite_own(path: &str) -> bool {
+    at_or_under(&SUITE_OWN, path)
+}
+
+/// `suite_input` holds for a path the suite tool's cases read from the tree, whose change runs them at a
+/// tip that holds them.
+pub(super) fn suite_input(path: &str) -> bool {
+    SUITE_READS.contains(&path)
+}
+
 pub(super) fn gameday_input(path: &str) -> bool {
     at_or_under(&JUDGE_DIRS, path)
         || JUDGE_READS.contains(&path)
@@ -358,6 +405,7 @@ pub struct Held {
     pub replay: bool,
     pub gameday: bool,
     pub host_stop: bool,
+    pub suite: bool,
 }
 
 impl Default for Held {
@@ -367,6 +415,7 @@ impl Default for Held {
             replay: false,
             gameday: true,
             host_stop: true,
+            suite: true,
         }
     }
 }
@@ -379,6 +428,8 @@ impl Default for Held {
 /// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
+/// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
+/// the cases' directory, and at a tip that holds them for a change to a file they read.
 /// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
 /// path at or under the directory of [`LINKS_RULES`] selects `Check::Links`.
 pub fn checks_for<S: AsRef<str>>(
@@ -430,6 +481,9 @@ pub fn checks_for<S: AsRef<str>>(
     }
     if any(&host_stop_own) || held.host_stop && any(&host_stop_input) {
         checks.push(Check::HostStop);
+    }
+    if any(&suite_own) || held.suite && any(&suite_input) {
+        checks.push(Check::Suite);
     }
     checks
 }

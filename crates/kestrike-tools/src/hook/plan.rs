@@ -18,6 +18,7 @@ use super::reads::{
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
+    suite_input, suite_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -332,7 +333,7 @@ fn unbased_checks(
     if holds_check(reads, local, Check::Contract)? {
         checks.extend([Check::Contract, Check::Replay]);
     }
-    for check in [Check::Judges, Check::Gameday, Check::HostStop] {
+    for check in [Check::Judges, Check::Gameday, Check::HostStop, Check::Suite] {
         if holds_check(reads, local, check)? {
             checks.push(check);
         }
@@ -360,6 +361,7 @@ fn based_checks(
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,
+        suite: !any(suite_own) && any(suite_input) && holds_check(reads, local, Check::Suite)?,
     };
     Ok(checks_for(
         paths,
