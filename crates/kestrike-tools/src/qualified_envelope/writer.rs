@@ -99,8 +99,8 @@ pub struct Run {
 
 /// `top` is the resolved checkout root, under which the install records, the generated outputs and
 /// the inventory lie, and `measurement` is the path of the committed measurement. `envelope` opens
-/// `measurement` and each path in `args` as supplied, resolving a relative path from the working
-/// directory, and a sentence writes each as supplied.
+/// `measurement` and each path in `args` in pathlib's pure form, resolving a relative path from the
+/// working directory.
 ///
 /// # Errors
 ///
