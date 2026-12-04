@@ -110,9 +110,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `AWS_EC2_INSTANCE_AUTO_RECOVERY_FAILURE`, `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_SUCCESS` or
   `AWS_EC2_SIMPLIFIED_AUTO_RECOVERY_FAILURE`); the command that reads those events reads
   `TBD - BLOCKS EXECUTION`. The provider documents that its Health API answers an account enrolled in a Business
-  Support+, Enterprise Support or Unified Operations plan, or, where the account has not moved to those plans, a
-  Business, Enterprise On-Ramp or Enterprise Support plan, and that a call from any other account returns
-  `SubscriptionRequiredException`: such a reply is an event history that cannot be read. Where `{zone_baseline}` holds the shard
+  Support+, Enterprise Support or Unified Operations plan, or, in a Region that offers none of those plans or for
+  an account that has not moved to them, a Business, Enterprise On-Ramp or Enterprise Support plan, and that a
+  call from any other account returns `SubscriptionRequiredException`; it keeps each event readable for up to 90
+  days, in the console and in the API. A `SubscriptionRequiredException` reply, and a read of `{zone_baseline}`
+  more than 90 days back, are each an event history that cannot be read. Where `{zone_baseline}` holds the shard
   records alone, with no instance id and launch time for the owner's host, the comparison cannot be made, which
   counts as a failed read. Where an entry of the shard's owner stands at the record's
   tenure in a fresh report, read it as step 4 does. Where the listing holds no row for the device of such a

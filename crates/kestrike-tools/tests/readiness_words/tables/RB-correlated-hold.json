@@ -87,7 +87,7 @@
   {"case": "a_committed_hold_runbook_ends_the_route_of_a_held_row_whose_volume_reads_no_value",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "1", "field": "Deviation"}],
-   "in": ["Step A1 sends a row that reads `ReplacementHeld` back to this step, so that route has its end here: where the row that led here reads `ReplacementHeld` and a volume of its set still reads no value after those reads, the row stays in this runbook and nothing is released: escalate to `{escalation_owner}` with the row, the receipt as step 2 reads it and the listing."],
+   "in": ["Step A1 sends a row that reads `ReplacementHeld` back to this step, so for such a row that route ends here in place of that section: where the row that led here reads `ReplacementHeld` and a volume of its set still reads no value after those reads, the row stays in this runbook and nothing is released: escalate to `{escalation_owner}` with the row, the receipt as step 2 reads it and the listing, and to `{escalation_provider}` with the listing."],
    "order": ["#a-volume-lost-alone)",
              "as for a record of `Shared` reach whose row reads no loss state",
              "Step A1 sends a row that reads `ReplacementHeld` back to this step"]}

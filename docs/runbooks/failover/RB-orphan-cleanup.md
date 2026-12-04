@@ -78,16 +78,15 @@
 - **Timeout:** none.
 - **Deviation:** two or more volumes under one token value: a forgotten token. Once the receipt has recorded one of
   them, each other one is a candidate: an orphan when no volume record names it, a volume left `Provisioning` when its
-  record reads so (step 2). A stale attempt's repeat makes a volume under a token of its own, which no receipt
+  record reads so (step 2). A volume under its token, alone or beside others, is a candidate the same way where the
+  receipt of its token's shard reads `Created` at the token's own generation and attempt with another volume.
+  A stale attempt's repeat makes a volume under a token of its own, which no receipt
   records: a token whose generation is below the receipt's, or whose attempt is below the receipt's current attempt
   at the same generation, marks such a candidate. A volume alone under its token is a candidate too where the
   receipt of its token's shard records it as created, that receipt is superseded (its generation is at or below
   the shard record's; step 2) and the shard record names the volume in no role. The create step writes `Created`
   before its last read of the shard record (`create_at`), so a flip between the two leaves the receipt over a
-  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so. A volume alone
-  under its token is a candidate as well where the receipt of its token's shard reads `Created` at the token's own
-  generation and attempt with another volume: step 2 proves it an orphan, or a volume left `Provisioning` when its
-  record reads so. A volume,
+  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so. A volume,
   alone under its token or beside a duplicate, is a candidate as well where, by the two records the Action
   reads, the receipt of its token's shard records it as created at a generation above the shard record's and
   that record states single reach (`Reach::Instance` or `Reach::Attached`): no step of the loop settles that

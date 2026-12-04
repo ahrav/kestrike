@@ -87,10 +87,11 @@ pending receipt step 2 admits, does not wait for it.
   take it to [a volume lost alone](#a-volume-lost-alone), whose escalation applies. Where that section's step A1
   does not admit the row and its escalation does not cover the case, as for a record of `Shared` reach whose row
   reads no loss state, escalate to `{escalation_owner}` with the row, the record and the listing.
-  Step A1 sends a row that reads `ReplacementHeld` back to this step, so that route has its end here: where the
-  row that led here reads `ReplacementHeld` and a volume of its set still reads no value after those reads, the
-  row stays in this runbook and nothing is released: escalate to `{escalation_owner}` with the row, the receipt as
-  step 2 reads it and the listing.
+  Step A1 sends a row that reads `ReplacementHeld` back to this step, so for such a row that route ends here in
+  place of that section: where the row that led here reads `ReplacementHeld` and a volume of its set still reads
+  no value after those reads, the row stays in this runbook and nothing is released: escalate to
+  `{escalation_owner}` with the row, the receipt as step 2 reads it and the listing, and to `{escalation_provider}`
+  with the listing.
   `unnamed_volumes` reads null: the tick's count is incomplete; read a later tick before
   any further step, and where `loss_ticks` (2) further reads in a row still read null, escalate to
   `{escalation_owner}` with `complete` as each read showed it. Only the held volume reads impaired or lost, or no volume of the set does, and

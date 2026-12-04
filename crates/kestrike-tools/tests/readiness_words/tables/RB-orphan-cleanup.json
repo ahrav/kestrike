@@ -71,7 +71,7 @@
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
    "region": [{"step": "1", "field": "Deviation"}],
    "starts": "two or more volumes under one token value: a forgotten token. Once the receipt has recorded one of them, each other one is a candidate:",
-   "in": ["A volume alone under its token is a candidate as well where the receipt of its token's shard reads `Created` at the token's own generation and attempt with another volume: step 2 proves it an orphan, or a volume left `Provisioning` when its record reads so."],
+   "in": ["(step 2). A volume under its token, alone or beside others, is a candidate the same way where the receipt of its token's shard reads `Created` at the token's own generation and attempt with another volume."],
    "out": ["the other is the candidate"]},
   {"case": "a_committed_cleanup_names_every_volume_under_a_forgotten_token",
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
