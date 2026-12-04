@@ -11,7 +11,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::cpuinfo::{cpu_features, cpu_identity, cpu_model};
 use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
-use crate::ownership::status;
+use crate::ownership::{Opened, open_regular, status};
 use crate::paths;
 use crate::python::{iterated, truthy, type_name};
 use crate::text::{Text, newlines};
@@ -215,11 +215,14 @@ impl std::error::Error for FactsError {}
 
 /// `read` opens `path` in its pure POSIX form, with empty and `.` components dropped, and decodes the
 /// bytes as UTF-8, replacing each invalid sequence with U+FFFD. It converts `\r\n` and `\r` to `\n`
-/// and strips Python whitespace from both ends. It returns `None` when the open, the read or the
-/// close fails.
+/// and strips Python whitespace from both ends. The open follows links in nonblocking mode. `read`
+/// returns `None` for a non-regular target, a FIFO or a directory included, and when the open, the
+/// read or the close fails.
 pub fn read(path: &Path) -> Option<Text> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
-    let mut file = File::open(OsStr::from_bytes(&pure)).ok()?;
+    let Ok(Opened::File(mut file)) = open_regular(Path::new(OsStr::from_bytes(&pure))) else {
+        return None;
+    };
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     let closed = close(file);
@@ -353,6 +356,10 @@ fn optional(text: Option<Text>) -> Value {
 /// `vfio` is `noiommu` for a `vfio_noiommu` of `Y`, else `iommu` for a count above 0, else
 /// `unavailable`; `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
 ///
+/// `host_facts` normalizes each root lexically: it drops empty and `.` components and preserves `..`
+/// and symbolic-link names. Status checks, directory listings and reads use the normalized root, and
+/// an error's path shows it.
+///
 /// # Errors
 ///
 /// `host_facts` checks for errors in the order `iommu_groups`, `hugepage_size`, `devices`,
@@ -364,6 +371,12 @@ pub fn host_facts(
     kernel: &Kernel,
     row: &Value,
 ) -> Result<Object, FactsError> {
+    let pure = |root: &Path| {
+        PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(
+            root.as_os_str().as_bytes(),
+        )))
+    };
+    let (proc, sys) = (&pure(proc), &pure(sys));
     let meminfo = read(&proc.join("meminfo")).unwrap_or_default();
     let groups = sys.join("kernel/iommu_groups");
     let cpuinfo = read(&proc.join("cpuinfo")).unwrap_or_default();

@@ -772,7 +772,7 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 29] = [
+const ITEMS: [(&str, &str); 31] = [
     ("fixtures", "close"),
     ("git", "command"),
     ("host_stop", "DELIVERED"),
@@ -797,8 +797,10 @@ const ITEMS: [(&str, &str); 29] = [
     ("host_stop_controller", "list_repr"),
     ("host_stop_controller", "os_error_class"),
     ("host_stop_controller", "pure"),
+    ("ownership", "Opened"),
     ("ownership", "ignored"),
     ("ownership", "is_dir"),
+    ("ownership", "open_regular"),
     ("ownership", "self"),
     ("ownership", "status"),
     ("plants", "files"),

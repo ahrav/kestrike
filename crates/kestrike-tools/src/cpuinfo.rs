@@ -3,11 +3,15 @@
 //! lines come from [`identity_lines`].
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::string::FromUtf8Error;
 
 use crate::hardware_lane::{IDENTITY_LINES, identity_lines};
+use crate::ownership::{Opened, open_regular};
+use crate::paths;
 use crate::text::{Text, is_space, newlines};
 
 /// The processor records of `text`, each a list of its keys and values in line order.
@@ -127,8 +131,9 @@ pub fn cpu_identity(text: &Text, machine: &Text) -> Option<Vec<(&'static str, Te
     Some(identity)
 }
 
-/// When `text` is `None`, `cpu_model` reads `<proc>/cpuinfo` as UTF-8 and converts `\r\n` and `\r` to
-/// `\n`; a failed open or read gives the empty text. The error is the file's invalid UTF-8.
+/// When `text` is `None`, `cpu_model` reads `<proc>/cpuinfo` in its pure POSIX form as UTF-8 and
+/// converts `\r\n` and `\r` to `\n`. The open follows links in nonblocking mode; a non-regular target,
+/// a failed open and a failed read each give the empty text. The error is the file's invalid UTF-8.
 pub fn cpu_model(
     text: Option<&Text>,
     proc: &Path,
@@ -139,9 +144,16 @@ pub fn cpu_model(
     let text = match text {
         Some(text) => text,
         None => {
-            read = match fs::read(proc.join("cpuinfo")) {
-                Ok(bytes) => Text::from(newlines(String::from_utf8(bytes)?)),
-                Err(_) => Text::new(),
+            let pure = paths::pure_bytes(proc.join("cpuinfo").as_os_str().as_bytes());
+            let mut bytes = Vec::new();
+            let whole = match open_regular(Path::new(OsStr::from_bytes(&pure))) {
+                Ok(Opened::File(mut file)) => file.read_to_end(&mut bytes).is_ok(),
+                _ => false,
+            };
+            read = if whole {
+                Text::from(newlines(String::from_utf8(bytes)?))
+            } else {
+                Text::new()
             };
             &read
         }

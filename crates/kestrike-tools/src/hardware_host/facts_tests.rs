@@ -1,15 +1,18 @@
 //! Each case builds its `/proc` and `/sys` trees in a scratch directory and its [`Kernel`] from fixed
 //! values. The recorded rows hold the values the Python lane gave for the same trees and values.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
+use crate::hardware_host::within::{fifo, partner, released};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -81,28 +84,58 @@ struct Tree {
 
 impl Tree {
     fn new(entries: &[Value]) -> Self {
+        Self::build(entries).unwrap_or_else(|refused| panic!("{refused}"))
+    }
+
+    /// `build` creates every directory itself, one level at a time, and keeps the set it created. It
+    /// rejects an entry when `components()` yields a non-`Normal` component, when the spelling ends in
+    /// `/` or `/.`, or when an ancestor matches a previously recorded link entry. It also rejects mode
+    /// entries outside the set of directories it created; a refusal precedes every change of a mode.
+    fn build(entries: &[Value]) -> Result<Self, String> {
         let scratch = Scratch::new("host-facts");
-        let mut later = Vec::new();
+        let mut made = BTreeSet::from([scratch.0.clone()]);
+        let (mut links, mut later) = (Vec::new(), Vec::new());
         for entry in entries {
             let entry = items(entry);
-            let below = PathBuf::from(text(&entry[0]).to_os().expect("a path of bytes"));
-            assert!(
-                below
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_))),
-                "{below:?} names a path below the root"
-            );
-            let path = scratch.0.join(below);
+            let spelled = text(&entry[0]).to_os().expect("a path of bytes");
+            let below = PathBuf::from(&spelled);
+            let plain = below
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
+            let raw = spelled.as_bytes();
+            if !plain || raw.ends_with(b"/") || raw.ends_with(b"/.") {
+                return Err(format!("{below:?} spells no path of plain names"));
+            }
+            if below
+                .ancestors()
+                .skip(1)
+                .any(|above| links.contains(&above.to_owned()))
+            {
+                return Err(format!("{below:?} lies below a link entry"));
+            }
+            let path = scratch.0.join(&below);
             let kind = text(&entry[1]);
             if kind == "mode" {
                 later.push((path, number(&entry[2])));
                 continue;
             }
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(path.parent().expect("a path below the root"))
-                .expect("the parent is made");
+            let directories = if kind == "dir" {
+                below.as_path()
+            } else {
+                below.parent().expect("a path below the root")
+            };
+            let mut directory = scratch.0.clone();
+            for name in directories.components() {
+                directory.push(name);
+                match DirBuilder::new().mode(0o700).create(&directory) {
+                    Ok(()) => drop(made.insert(directory.clone())),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("{directory:?} is made: {error}"),
+                }
+            }
+            if !made.contains(&directory) {
+                return Err(format!("{directory:?} is no directory the tree made"));
+            }
             if kind == "file" {
                 OpenOptions::new()
                     .write(true)
@@ -110,25 +143,21 @@ impl Tree {
                     .open(&path)
                     .and_then(|mut file| file.write_all(&bytes(&text(&entry[2]))))
                     .expect("the file is written");
-            } else if kind == "dir" {
-                DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&path)
-                    .expect("the directory is made");
             } else if kind == "link" {
                 symlink(text(&entry[2]).to_str().expect("a UTF-8 target"), &path)
                     .expect("the link is made");
-            } else {
+                links.push(below);
+            } else if kind != "dir" {
                 panic!("an entry of kind {kind:?}");
             }
+        }
+        if let Some((path, _)) = later.iter().find(|(path, _)| !made.contains(path)) {
+            return Err(format!("{path:?} is no directory the tree made"));
         }
         let mut modes = Vec::new();
         let mut bypassed = false;
         for (path, mode) in later {
             let mode = u32::try_from(mode).expect("a mode");
-            let status = fs::symlink_metadata(&path).expect("the mode's target stands");
-            assert!(status.is_dir(), "{path:?} is a directory the tree made");
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
             modes.push(path.clone());
             let refused = |result: io::Result<()>| match result {
@@ -144,11 +173,11 @@ impl Tree {
                 bypassed |= refused(fs::read_dir(&path).map(drop));
             }
         }
-        Self {
+        Ok(Self {
             scratch,
             modes,
             bypassed,
-        }
+        })
     }
 
     fn root(&self) -> &Path {
@@ -668,4 +697,134 @@ fn a_uname_field_reads_up_to_its_first_nul_with_each_other_byte_escaped() {
     assert_eq!(word(&field(b"\xffa\0after")), escaped);
     assert_eq!(word(&field(b"no nul")), "no nul");
     assert_eq!(word(&field("\u{e9}t\u{e9}\0".as_bytes())), "\u{e9}t\u{e9}");
+}
+
+fn spelled(root: &Path, tail: &str) -> PathBuf {
+    let mut path = OsString::from(root);
+    path.push(tail);
+    PathBuf::from(path)
+}
+
+/// A FIFO with no writer stands at a fact file's name. `read` returns `None` for each spelling of
+/// the name and for a link to a character device, and `cpu_model` returns the fallback `"word"`
+/// while the `cpuinfo` FIFO has no writer.
+#[test]
+fn a_read_of_a_target_that_is_no_regular_file_gives_no_text() {
+    let tree = Scratch::new("host-facts-fifo");
+    let name = tree.0.join("f");
+    fifo(&name);
+    for tail in ["/f", "/f/", "/f/."] {
+        let (path, held) = (spelled(&tree.0, tail), name.clone());
+        let found = released(
+            "the read of a FIFO",
+            move || read(&path),
+            move || partner(&held),
+        );
+        assert_eq!(found, None, "{tail}");
+    }
+    symlink("/dev/null", tree.0.join("device")).expect("the link is made");
+    assert_eq!(read(&tree.0.join("device")), None);
+    let proc = tree.0.join("proc");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&proc)
+        .expect("proc is made");
+    let cpuinfo = proc.join("cpuinfo");
+    fifo(&cpuinfo);
+    let model = released(
+        "the model's read of a FIFO",
+        move || cpu_model(None, &proc, &Text::from("aarch64"), &Text::from("word")),
+        move || partner(&cpuinfo),
+    );
+    assert_eq!(model.expect("no byte is decoded"), "word");
+}
+
+/// Each padded root holds enough `/.` components to exceed `PATH_MAX`, so the kernel refuses every
+/// path spelled under it; the facts equal those of the plain roots and the recorded ones. A root with
+/// a name longer than `NAME_MAX` is refused, and the error's sentence shows the root's pure form.
+#[test]
+fn host_facts_reads_each_root_in_its_pure_form() {
+    let whole = &recorded("host_facts")[0];
+    assert_eq!(text(field(whole, "label")), "whole");
+    let tree = Tree::new(items(field(whole, "tree")));
+    let (kernel, row) = (
+        kernel(field(whole, "kernel")),
+        placed(field(whole, "row"), &tree),
+    );
+    let (proc, sys) = (tree.root().join("proc"), tree.root().join("sys"));
+    let padded = |name: &str| spelled(tree.root(), &format!("{}/{name}/./", "/.".repeat(2100)));
+    let limit = usize::try_from(libc::PATH_MAX).expect("a positive limit");
+    assert!(padded("sys").as_os_str().len() > limit);
+    let plain = host_facts(&proc, &sys, &kernel, &row).expect("the plain roots are read");
+    let found = host_facts(&padded("proc"), &padded("sys"), &kernel, &row)
+        .expect("the padded roots are read");
+    assert_eq!(found, plain);
+    judged(whole, Ok(Value::Object(found)), &tree, "").expect("the recorded facts");
+
+    let long = "n".repeat(300);
+    let refused = host_facts(
+        &proc,
+        &spelled(tree.root(), &format!("/./{long}//")),
+        &kernel,
+        &Value::Null,
+    )
+    .expect_err("a name past NAME_MAX has no status");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "iommu_groups: the status of {}/{long}/kernel/iommu_groups cannot be read: File name too \
+             long (os error 36)",
+            tree.root().display()
+        )
+    );
+}
+
+/// A link entry can point outside the tree, here at a witness directory of mode 0710 in another
+/// scratch directory. `Tree::build` refuses every entry spelled at or through the link. The witness
+/// retains mode `0710` and stays empty. `Tree::build` rejects a `mode` entry for a tree-created
+/// directory when its path ends in `/` or `/.`. The control verifies that `Tree::build` accepts a
+/// `dir` entry at `kept/inner` and a `mode` entry at `kept`.
+#[test]
+fn a_tree_changes_nothing_behind_a_link_entry() {
+    let outside = Scratch::new("host-facts-witness");
+    let witness = outside.0.join("witness");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&witness)
+        .expect("the witness is made");
+    fs::set_permissions(&witness, fs::Permissions::from_mode(0o710)).expect("the mode is set");
+    let mode = |path: &str| {
+        Value::Array(vec![
+            Value::String(Text::from(path)),
+            Value::String(Text::from("mode")),
+            Value::Integer(json::Integer::from(0o500_usize)),
+        ])
+    };
+    let door = texts(&["door", "link", witness.to_str().expect("a UTF-8 path")]);
+    let refused = [
+        mode("door"),
+        mode("door/"),
+        mode("door/."),
+        mode("door/inner"),
+        texts(&["door/inner", "dir"]),
+        texts(&["door/inner", "file", ""]),
+        texts(&["door/inner", "link", "elsewhere"]),
+    ];
+    for entry in refused {
+        let built = Tree::build(&[door.clone(), entry.clone()]);
+        assert!(built.is_err(), "{entry:?} is refused");
+        let status = fs::metadata(&witness).expect("the witness stands");
+        assert_eq!(status.permissions().mode() & 0o7777, 0o710, "{entry:?}");
+        let entries = fs::read_dir(&witness).expect("the witness lists").count();
+        assert_eq!(entries, 0, "{entry:?}");
+    }
+    for tail in ["kept/", "kept/."] {
+        let built = Tree::build(&[texts(&["kept", "dir"]), mode(tail)]);
+        assert!(built.is_err(), "{tail} is refused");
+    }
+    let control = Tree::build(&[texts(&["kept/inner", "dir"]), mode("kept")])
+        .expect("a directory the tree made takes an entry and a mode");
+    let kept = fs::metadata(control.root().join("kept")).expect("the directory stands");
+    assert_eq!(kept.permissions().mode() & 0o7777, 0o500);
+    assert!(control.root().join("kept/inner").is_dir());
 }
