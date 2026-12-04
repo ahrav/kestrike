@@ -287,5 +287,21 @@
    "document": "crates/kestrike/src/storage/device/spdk/disk.rs",
    "region": [],
    "in": ["&& crate::storage::device::attaches_kind(mapped.kind, mapped.pci);\n    if !single {\n        return Err(SpdkAttachError::Authority(AdmissionError::Binding));",
-          "if acceptance.unsupplied() {\n            return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));"]}
+          "if acceptance.unsupplied() {\n            return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));"]},
+  {"case": "a_committed_document_of_the_blocker_rows_holds_no_html_comment",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [],
+   "out": ["<!--"]},
+  {"case": "a_committed_document_of_the_blocker_rows_holds_no_html_comment",
+   "document": "crates/kestrike/src/storage/device/acceptance.rs",
+   "region": [],
+   "out": ["<!--"]},
+  {"case": "a_committed_document_of_the_blocker_rows_holds_no_html_comment",
+   "document": "crates/kestrike/src/host/fencer.rs",
+   "region": [],
+   "out": ["<!--"]},
+  {"case": "a_committed_document_of_the_blocker_rows_holds_no_html_comment",
+   "document": "crates/kestrike/src/storage/device/spdk/disk.rs",
+   "region": [],
+   "out": ["<!--"]}
 ]}
