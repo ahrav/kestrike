@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{Finding, attribute_lines, findings, tree_paths};
+use super::{Entry, Finding, attribute_lines, findings, tree_entries};
 use crate::text::Text;
 
 /// The tests assemble attributes at run time, so no source line of this file opens with one the scan
@@ -22,12 +22,49 @@ fn lines(found: &[Finding]) -> Vec<String> {
     found.iter().map(Finding::line).collect()
 }
 
+fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> {
+    let entries: Vec<Entry> = paths
+        .iter()
+        .map(|path| Entry {
+            path: path.clone(),
+            regular: true,
+            id: None,
+            size: None,
+        })
+        .collect();
+    findings(&entries, marked, &[], &[])
+}
+
 #[test]
 fn a_listing_record_without_a_tab_names_the_empty_path_and_an_empty_record_names_none() {
-    let listing = b"100644 blob 1\ta/b.rs\0\0no tab\x00040000 tree 2\tc\td\0";
+    let listing = b"100644 blob 1      12\ta/b.rs\0\0no tab\x00040000 tree 2       -\tc\td\0\
+                    160000 commit 3 -\tm\x00100755 blob 4     BAD\tx\0";
+    let found = tree_entries(listing);
     assert_eq!(
-        tree_paths(listing),
-        vec![b"a/b.rs".to_vec(), Vec::new(), b"c\td".to_vec()]
+        found
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            b"a/b.rs".to_vec(),
+            Vec::new(),
+            b"c\td".to_vec(),
+            b"m".to_vec(),
+            b"x".to_vec()
+        ]
+    );
+    assert_eq!(
+        found
+            .iter()
+            .map(|entry| (entry.regular, entry.id.clone(), entry.size))
+            .collect::<Vec<_>>(),
+        vec![
+            (true, Some(b"1".to_vec()), Some(12)),
+            (false, None, None),
+            (false, Some(b"2".to_vec()), None),
+            (false, Some(b"3".to_vec()), None),
+            (true, Some(b"4".to_vec()), None),
+        ]
     );
 }
 
@@ -107,7 +144,7 @@ fn each_class_judges_a_path_by_whole_components() {
     .map(|path| path.as_bytes().to_vec())
     .collect();
     assert_eq!(
-        lines(&findings(&paths, &HashMap::new())),
+        lines(&judged(&paths, &HashMap::new())),
         [
             "refuses bench-path:docs/benchmarks has a component named benchmarks\n",
             "refuses bench-path:src/bench/mod.rs has a component named bench\n",
@@ -127,7 +164,7 @@ fn a_byte_that_is_no_utf8_is_one_character_of_a_profiler_s_name_and_sorts_as_a_s
         b"heaptrack.\xff.gz".to_vec(),
     ];
     assert_eq!(
-        lines(&findings(&paths, &HashMap::new())),
+        lines(&judged(&paths, &HashMap::new())),
         [
             "refuses benches-path:'benches/\\udcff.rs' lies under a benches directory\n",
             "refuses benches-path:benches/\u{1f600}.rs lies under a benches directory\n",
@@ -140,7 +177,7 @@ fn a_byte_that_is_no_utf8_is_one_character_of_a_profiler_s_name_and_sorts_as_a_s
 #[test]
 fn a_line_feed_ends_no_profiler_s_name_and_a_path_that_holds_one_prints_quoted() {
     let paths = vec![b"a\nb.folded".to_vec(), b"benches/a\nb".to_vec()];
-    let found = findings(&paths, &HashMap::new());
+    let found = judged(&paths, &HashMap::new());
     assert_eq!(
         lines(&found),
         ["refuses benches-path:'benches/a\\nb' lies under a benches directory\n"]
@@ -153,7 +190,7 @@ fn one_path_refused_by_several_classes_gives_a_line_for_each() {
     let path = b"src/bench/benches/perf.data".to_vec();
     let marked = HashMap::from([(path.clone(), "line 1 holds #[bench]".to_owned())]);
     assert_eq!(
-        lines(&findings(&[path], &marked)),
+        lines(&judged(&[path], &marked)),
         [
             "refuses bench-line:src/bench/benches/perf.data line 1 holds #[bench]\n",
             "refuses bench-path:src/bench/benches/perf.data has a component named bench\n",

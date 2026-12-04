@@ -3,7 +3,7 @@
 //! [`findings`] compares a path's components and base name as bytes. A [`Finding`] holds the path as a
 //! [`Text`], whose order is code point order with each byte that is no UTF-8 read as a surrogate.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::LazyLock;
@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use regex::bytes::Regex as BytesRegex;
 
+use super::admissions::{Admission, Build, covers};
+use super::manifests::Manifest;
 use crate::classes::{SPACE, compiled, compiled_bytes};
 use crate::text::{Text, strip_str};
 
@@ -58,27 +60,63 @@ pub struct Finding {
 
 impl Finding {
     pub fn line(&self) -> String {
-        let shown = if self.path.is_printable() {
-            self.path.to_string()
-        } else {
-            self.path.repr()
-        };
-        format!("refuses {}:{shown} {}\n", self.class, self.detail)
+        format!(
+            "refuses {}:{} {}\n",
+            self.class,
+            shown(&self.path),
+            self.detail
+        )
     }
 }
 
-/// `tree_paths` returns the path of each record of `git ls-tree -r -z` output: the bytes behind the
-/// record's first tab, or no bytes where the record holds no tab. An empty record names no path.
-pub fn tree_paths(listing: &[u8]) -> Vec<Vec<u8>> {
+pub fn shown(text: &Text) -> String {
+    if text.is_printable() {
+        text.to_string()
+    } else {
+        text.repr()
+    }
+}
+
+/// One record of `git ls-tree -r -z -l`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The bytes behind the record's first tab, or no bytes where the record holds no tab.
+    pub path: Vec<u8>,
+    /// The record opens with `100`, the mode of a regular file.
+    pub regular: bool,
+    /// `id` holds the third space-separated field ahead of the first tab when present.
+    pub id: Option<Vec<u8>>,
+    /// The fourth field ahead of the tab where it is a run of ASCII digits that fits `u64`: Git
+    /// writes `-` for a submodule and `BAD` for a blob its object store lacks.
+    pub size: Option<u64>,
+}
+
+/// `tree_entries` returns one [`Entry`] per nonempty NUL-delimited record in `listing`, and treats
+/// runs of ASCII spaces ahead of the first tab as field separators.
+pub fn tree_entries(listing: &[u8]) -> Vec<Entry> {
     listing
         .split(|&byte| byte == 0)
         .filter(|record| !record.is_empty())
-        .map(
-            |record| match record.iter().position(|&byte| byte == b'\t') {
-                Some(tab) => record[tab + 1..].to_vec(),
-                None => Vec::new(),
-            },
-        )
+        .map(|record| {
+            let (head, path) = match record.iter().position(|&byte| byte == b'\t') {
+                Some(tab) => (&record[..tab], record[tab + 1..].to_vec()),
+                None => (record, Vec::new()),
+            };
+            let mut fields = head
+                .split(|&byte| byte == b' ')
+                .filter(|field| !field.is_empty());
+            let id = fields.nth(2).map(<[u8]>::to_vec);
+            let size = fields
+                .next()
+                .filter(|size| size.iter().all(u8::is_ascii_digit))
+                .and_then(|size| std::str::from_utf8(size).ok()?.parse().ok());
+            Entry {
+                path,
+                regular: head.starts_with(b"100"),
+                id,
+                size,
+            }
+        })
         .collect()
 }
 
@@ -143,42 +181,127 @@ fn attribute(line: &str) -> Option<&'static str> {
     }
 }
 
-/// `findings` judges each path of `paths`, split at `/` into its directories and its base name, and
-/// returns the refusals sorted: `benches-path` where a directory is `benches`; `bench-path` for `bench`,
-/// then `benchmarks`, where any component of the path equals that name; `bench-line` with the detail
-/// `marked` holds for the path; and `profile-output` for each row of [`PROFILE_OUTPUT`] that matches the
-/// whole base name.
-pub fn findings(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> {
+/// `findings` returns the refusals of the tree sorted. Each manifest of `manifests` gives
+/// `bench-target` for each target lacking an [`Admission::Target`] with the same manifest and name,
+/// with the target's name or `(unnamed)`. Each path of `entries`, split at `/` into its directories
+/// and its base name, gives `benches-path` where a directory is `benches`; `bench-path` for `bench`,
+/// then `benchmarks`, where any component of the path equals that name; and `bench-line` with the
+/// detail `marked` holds for the path. `findings` suppresses these three classes when an admission
+/// [`covers`] the regular file and marks each covering admission as used. Every path also gives
+/// `profile-output` for each row of [`PROFILE_OUTPUT`] that matches the whole base name. A harness
+/// crate gives `bench-crate` if its table starts with `workspace.` or its manifest lacks a used
+/// target admission. Each unused admission gives `stale-admission`.
+pub fn findings(
+    entries: &[Entry],
+    marked: &HashMap<Vec<u8>, String>,
+    admitted: &[Admission],
+    manifests: &[(Text, Manifest)],
+) -> Vec<Finding> {
     let mut found = Vec::new();
-    for path in paths {
-        let shown = Text::from_os(OsStr::from_bytes(path));
-        let mut refuse = |class, detail: String| {
-            found.push(Finding {
-                class,
-                path: shown.clone(),
-                detail,
+    let mut used = HashSet::new();
+    let mut builds = HashMap::new();
+    for (manifest, read) in manifests {
+        let mut declared = HashMap::new();
+        for (name, source) in &read.targets {
+            let name = name.clone().map(Text::from);
+            declared.insert(name.clone(), source.clone().map(Text::from));
+            let entry = name.as_ref().and_then(|name| {
+                admitted.iter().position(|admission| {
+                    matches!(admission, Admission::Target { manifest: home, name: own }
+                        if home == manifest && own == name)
+                })
             });
-        };
+            match entry {
+                Some(at) => {
+                    used.insert(at);
+                }
+                None => found.push(Finding {
+                    class: "bench-target",
+                    path: manifest.clone(),
+                    detail: name.map_or_else(|| "(unnamed)".to_owned(), |name| shown(&name)),
+                }),
+            }
+        }
+        let finds = read.finds;
+        builds.insert(manifest.clone(), Build { declared, finds });
+    }
+    for entry in entries {
+        let path = &entry.path;
+        let shown_path = Text::from_os(OsStr::from_bytes(path));
         let components: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
         let (base, directories) = components
             .split_last()
             .expect("a split yields at least one component");
+        let mut refused = Vec::new();
         if directories.contains(&BENCHES) {
-            refuse("benches-path", "lies under a benches directory".to_owned());
+            refused.push(("benches-path", "lies under a benches directory".to_owned()));
         }
         for name in BENCH_COMPONENTS {
             if components.contains(&name.as_bytes()) {
-                refuse("bench-path", format!("has a component named {name}"));
+                refused.push(("bench-path", format!("has a component named {name}")));
             }
         }
         if let Some(detail) = marked.get(path) {
-            refuse("bench-line", detail.clone());
+            refused.push(("bench-line", detail.clone()));
+        }
+        if !refused.is_empty() && entry.regular {
+            let covering: Vec<usize> = (0..admitted.len())
+                .filter(|&at| covers(&admitted[at], &shown_path, &builds))
+                .collect();
+            if !covering.is_empty() {
+                used.extend(covering);
+                refused.clear();
+            }
         }
         for (kind, pattern) in PROFILES.iter() {
             if pattern.is_match(base) {
-                refuse("profile-output", format!("is named as {kind}"));
+                refused.push(("profile-output", format!("is named as {kind}")));
             }
         }
+        found.extend(refused.into_iter().map(|(class, detail)| Finding {
+            class,
+            path: shown_path.clone(),
+            detail,
+        }));
+    }
+    let homes: HashSet<&Text> = used
+        .iter()
+        .filter_map(|&at| match &admitted[at] {
+            Admission::Target { manifest, .. } => Some(manifest),
+            Admission::Path(_) => None,
+        })
+        .collect();
+    for (manifest, read) in manifests {
+        for (name, table) in &read.crates {
+            if !homes.contains(manifest) || table.starts_with("workspace.") {
+                found.push(Finding {
+                    class: "bench-crate",
+                    path: manifest.clone(),
+                    detail: format!(
+                        "{} in {}",
+                        shown(&Text::from(name.as_str())),
+                        shown(&Text::from(table.as_str()))
+                    ),
+                });
+            }
+        }
+    }
+    for (at, admission) in admitted.iter().enumerate() {
+        if used.contains(&at) {
+            continue;
+        }
+        found.push(match admission {
+            Admission::Target { manifest, name } => Finding {
+                class: "stale-admission",
+                path: manifest.clone(),
+                detail: format!("{} admits no bench target and no path", shown(name)),
+            },
+            Admission::Path(path) => Finding {
+                class: "stale-admission",
+                path: path.clone(),
+                detail: "admits no path the scan refuses".to_owned(),
+            },
+        });
     }
     found.sort();
     found

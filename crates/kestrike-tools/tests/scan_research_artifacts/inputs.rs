@@ -65,7 +65,7 @@ fn an_annotated_tag_is_scanned_as_its_commit_and_a_negated_head_gives_no_verdict
             Some(2),
             "",
             format!(
-                "{TOOL}: git ls-tree -r -z --full-tree ^{commit}: fatal: Not a valid object name \
+                "{TOOL}: git ls-tree -r -z -l --full-tree ^{commit}: fatal: Not a valid object name \
                  ^{commit}\n"
             )
         )

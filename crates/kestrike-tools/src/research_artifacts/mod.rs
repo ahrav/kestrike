@@ -1,21 +1,25 @@
-//! The research-artifact scan judges the tree of one commit, read through Git, by four classes:
-//! `benches-path`, `bench-path`, `bench-line` and `profile-output`. [`command`] reads the tool's
-//! arguments and calls [`scan`], which returns the exit code.
+//! The research-artifact scan judges the tree of one commit, read through Git, by seven classes:
+//! `bench-target`, `bench-crate`, `benches-path`, `bench-path`, `bench-line`, `profile-output` and
+//! `stale-admission`, with the entries of [`admissions::ADMISSIONS`] admitting an end-to-end
+//! benchmark. [`command`] reads the tool's arguments and calls [`scan`], which returns the exit code.
 
+mod admissions;
 mod command;
+mod manifests;
 mod rules;
 
 use std::ffi::{CString, OsStr, OsString};
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 
+use admissions::{ADMISSIONS, admissions};
 pub use command::command;
-use rules::{Finding, attribute_lines, findings, tree_paths};
+use rules::{Entry, Finding, attribute_lines, findings, tree_entries};
 
 use crate::environ::{Environ, get, set};
 use crate::git;
 use crate::stream::emit;
-use crate::text::strip_str;
+use crate::text::{Text, strip_str};
 
 pub const TOOL: &str = "scan-research-artifacts";
 
@@ -42,16 +46,16 @@ struct Unjudged {
 }
 
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
-/// for a Git command that failed, 1 for Git that cannot start or a `git grep` record of no form Git
-/// writes, and 120 for a write that failed. When the tree holds no refusal, `scan` returns 0 without
-/// writing. Otherwise it joins the refusal lines, writes them to `refusals`, then writes the summary
-/// to `summary`. The line of a scan with no verdict goes to `summary`, and so does the error of a
-/// failed write to `refusals`.
+/// for a Git command that failed or a manifest or an admissions file the scan cannot read, 1 for Git
+/// that cannot start or a `git grep` record of no form Git writes, and 120 for a write that failed.
+/// When the tree holds no refusal, `scan` returns 0 without writing. Otherwise it joins the refusal
+/// lines, writes them to `refusals`, then writes the summary to `summary`. The line of a scan with no
+/// verdict goes to `summary`, and so does the error of a failed write to `refusals`.
 ///
 /// Git starts in [`with_utf8_ctype`] of `environ` and the process's working directory, with
 /// `--no-replace-objects`. `head` peels to a commit even when it names a tag. The scan holds the tree's
-/// whole listing and the whole output of `git grep` in memory, with no size limit. It judges every tree
-/// by the four classes, the same for a tree with or without a manifest or an admissions file.
+/// whole listing and the whole output of `git grep` in memory, with no size limit, and reads the
+/// admissions file and then each manifest, one blob at a time, each of at most [`BOUND`] bytes.
 ///
 /// The caller catches or ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`
 /// and `scan` returns 120.
@@ -138,9 +142,32 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
     let listing = read(
         environ,
         None,
-        &["ls-tree", "-r", "-z", "--full-tree", &commit],
+        &["ls-tree", "-r", "-z", "-l", "--full-tree", &commit],
         &[0],
     )?;
+    let entries = tree_entries(&listing);
+    let admitted = match entries
+        .iter()
+        .find(|entry| entry.path == ADMISSIONS.as_bytes())
+    {
+        Some(entry) => admissions(&blob_text(environ, entry)?).map_err(unread)?,
+        None => Vec::new(),
+    };
+    let mut manifests = Vec::new();
+    for entry in &entries {
+        if entry.path.rsplit(|&byte| byte == b'/').next() != Some(b"Cargo.toml") {
+            continue;
+        }
+        let path = Text::from_os(OsStr::from_bytes(&entry.path));
+        let read = manifests::read(&blob_text(environ, entry)?)
+            .map_err(|error| {
+                unread(format!(
+                    "{path}: the manifest's reader thread does not start: {error}"
+                ))
+            })?
+            .map_err(|error| unread(format!("{path} is not TOML: {error}")))?;
+        manifests.push((path, read));
+    }
     let cdup = read(environ, None, &["rev-parse", "--show-cdup"], &[0])?;
     let top = strip_str(&String::from_utf8_lossy(&cdup)).to_owned();
     let top = (!top.is_empty()).then(|| OsString::from(top));
@@ -161,7 +188,58 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         fault: Fault::Uncaught,
         text: format!("git grep: the record at byte {at} is of no form Git writes"),
     })?;
-    Ok((commit, findings(&tree_paths(&listing), &marked)))
+    Ok((commit, findings(&entries, &marked, &admitted, &manifests)))
+}
+
+/// The scan accepts a manifest or an admissions file of up to this many bytes, by the size the
+/// listing gives and by the size read.
+const BOUND: u64 = 1 << 20;
+
+fn unread(text: String) -> Unjudged {
+    Unjudged {
+        fault: Fault::Failed,
+        text,
+    }
+}
+
+/// `blob_text` reads the blob of `entry` by its object id and returns its text. It refuses, in this
+/// order, a non-regular entry, a listed size above [`BOUND`], a missing object id, a failed read, a
+/// blob above [`BOUND`], and invalid UTF-8. Each error displays the path as [`Text`]'s `Display`
+/// writes it.
+fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
+    let path = Text::from_os(OsStr::from_bytes(&entry.path));
+    if !entry.regular {
+        return Err(unread(format!(
+            "{path} is a link or a submodule, and no regular file"
+        )));
+    }
+    let over = |size: u64| {
+        unread(format!(
+            "{path} holds {size} bytes, over the {BOUND} the scan reads"
+        ))
+    };
+    if let Some(size) = entry.size.filter(|&size| size > BOUND) {
+        return Err(over(size));
+    }
+    let Some(id) = &entry.id else {
+        return Err(unread(format!(
+            "git ls-tree: the record of {path} is of no form Git writes"
+        )));
+    };
+    let words = [
+        OsStr::new("cat-file"),
+        OsStr::new("blob"),
+        OsStr::from_bytes(id),
+    ];
+    let bytes = read(environ, None, &words, &[0]).map_err(|mut error| {
+        error.text = format!("{path}: {}", error.text);
+        error
+    })?;
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if size > BOUND {
+        return Err(over(size));
+    }
+    String::from_utf8(bytes).map_err(|error| unread(format!("{path}: {}", error.utf8_error())))
 }
 
 /// `read` returns the standard output of `git --no-replace-objects [-C top] <words>` where Git exits
