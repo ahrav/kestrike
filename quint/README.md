@@ -205,7 +205,7 @@ so `pins` refuses both.
 The scheduled lane runs the cases in two shard jobs, and its `quint` job
 judges both raw artifacts into one receipt, the join. To re-derive a join
 outside its workflow attempt, as `scripts/verify-receipts.py credit --receipt
---read-only`, `scripts/acceptance.py judge` and `scripts/readiness.py judge`
+--read-only`, `bash scripts/tool.sh acceptance judge` and `bash scripts/tool.sh readiness judge`
 do, use a checkout at the run's revision and:
 
 1. Extract the `evidence-quint-RUN-ATTEMPT` artifact into a directory at any
