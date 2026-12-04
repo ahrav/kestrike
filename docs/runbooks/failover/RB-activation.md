@@ -318,34 +318,43 @@ and approvals.
 - **Precondition:** the change ships an owner process.
 - **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it.
-- **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
-  `Duties::requesting`, and ends the tenure before it serves when `Duties::capturing` refuses the policy
-  (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes checkpoints, and a tenure bound
-  starts one cooperative same-host restart where the record names a standby (R1 and D22 of #255). No code
-  enforces the builders that make this hold: `Duties::new` builds serving duties with none of the three, each
-  builder is optional, and duties without one serve. What duties built without one of them do
-  (`host/duties_roll.rs`):
+- **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
+  `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
+  `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
+  checkpoints, and a tenure bound starts one cooperative same-host restart where the record names a standby (R1
+  and D22 of #255). No code enforces the builders that make this hold: `Duties::new` builds serving duties with
+  none of the four, each builder is optional, and duties without one serve. What duties built without one of them
+  do (`host/duties_roll.rs`):
   - No capture policy: the tenure publishes no checkpoint and completes no planned exit. It starts no bound roll
     (ROLL-START), and a requested restart or transfer resumes `cut` before any drain stage (REQUEST-START). At a
     suffix bound it sets `entries.roll_due` (`stepped` in `host/duties.rs`), refuses mutations before their
     acknowledgment and serves hits. No turn of the tenure lowers the flag. A restart of the owner lowers the flag
-    and leaves the bound: the next tenure reports the flag unavailable until a suffix step samples its log, and
-    it records no mutation past the bound, since only a Publish raises the floor its capacity counts from. A
-    Publish by a tenure with a capture policy moves the bound. While the flag reads true the deploy gate refuses the
-    restart of the standby's host with `roll` (`Reason::Roll`, `failover/rollout/gate.rs`).
+    and leaves the bound, since only a Publish raises the floor its capacity counts from. Where the next tenure's
+    suffix reservation is refused, as it is after every due publication (`reserve_suffix` in
+    `storage/checkpoint.rs`), that tenure's open stops (`settle` in `host/duties.rs`): it runs no suffix step,
+    reports the flag unavailable on every report, and its log stays closed and refuses each mutation. Where the
+    reservation is admitted, the next tenure reports the flag unavailable until a suffix step samples its log, and
+    it records no mutation past the bound. A Publish by a tenure with a capture policy moves the bound. While the
+    flag reads true the deploy gate refuses the restart of the standby's host with `roll` (`Reason::Roll`,
+    `failover/rollout/gate.rs`); it refuses nothing for a flag that reads unavailable (`owner_ready`).
   - No roll cap: the tenure starts no bound roll, whatever its capture policy (`roll_starts`). At a due handoff,
-    a capture start with no free checkpoint slot or a stage refused for placement it sets `entries.roll_due`,
-    refuses mutations at the bound and serves hits, and the gate refuses the restart of its standby's host with
-    `roll` for as long as the flag reads true.
+    a capture start with no free checkpoint slot or a stage refused for placement it sets `entries.roll_due` and
+    serves hits, its log refuses a mutation only at its own bound (`record` in `storage/recovery/suffix.rs`), and
+    the gate refuses the restart of its standby's host with `roll` for as long as the flag reads true.
   - No request intake: a planned request changes nothing on the tenure (`admit_request`), so it starts neither
     the deploy gate's restart nor a transfer.
-- **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders.
+  - No link: the turn drains no inbox and publishes no status (`inbound` and `publish` in
+    `host/duties_status.rs`). No planned request reaches the intake that `Duties::requesting` sets, so the deploy
+    gate's restart and a transfer start nothing, and no peer read time reaches the owner's authority. The host's
+    agent receives no status of the serving tenure, and reads the process silent once its last status is older
+    than `RESTART_GRACE_US` (HOST-HEALTH, step 1).
+- **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders.
 - **Timeout:** none.
-- **Deviation:** a place builds serving duties without one of the three builders, or lets a tenure serve after
+- **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** each place that builds serving duties, with its three builder calls and what it does with
+- **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
   `Uncaptured`.
 
 ### Step 10: A change of the report schema has a stated rollout

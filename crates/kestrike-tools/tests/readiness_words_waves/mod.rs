@@ -34,7 +34,7 @@ const TABLES: [&str; 7] = [
 
 const RETIRE: &str =
     "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards";
-const BUILDERS: &str = "a_committed_activation_asks_all_three_builders_of_every_owner_and_no_sequence_arena_of_every_host";
+const BUILDERS: &str = "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host";
 const SCHEMA: &str = "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change";
 const STORE: &str =
     "a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_alone";
@@ -60,7 +60,7 @@ const NAMED: &str =
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 24] = [
+const READ: [(&str, &str, &str, &[&str]); 27] = [
     (
         "RB-activation",
         RETIRE,
@@ -105,6 +105,21 @@ const READ: [(&str, &str, &str, &[&str]); 24] = [
         BUILDERS,
         "named",
         &["directory", "suffix", "skip", "word", "comment", "lines"],
+    ),
+    (
+        "RB-activation",
+        BUILDERS,
+        "link names",
+        &[
+            "directory",
+            "prefix",
+            "suffix",
+            "skip",
+            "comment",
+            "words",
+            "with",
+            "lines",
+        ],
     ),
     (
         "RB-activation",
@@ -181,6 +196,27 @@ const READ: [(&str, &str, &str, &[&str]); 24] = [
         &["document", "id", "cells", "out"],
     ),
     ("runbooks", DEPLOY, "anchor", &["document", "anchor"]),
+    (
+        "runbooks",
+        DEPLOY,
+        "blocker anchor",
+        &["document", "anchor"],
+    ),
+    (
+        "runbooks",
+        DEPLOY,
+        "phased",
+        &[
+            "directory",
+            "prefix",
+            "suffix",
+            "skip",
+            "comment",
+            "words",
+            "with",
+            "lines",
+        ],
+    ),
     (
         "runbooks",
         DEPLOY,
@@ -1174,11 +1210,12 @@ fn roll_fields(words: &Value) {
 }
 
 #[test]
-fn a_committed_activation_asks_all_three_builders_of_every_owner_and_no_sequence_arena_of_every_host()
+fn a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host()
  {
     builders_decide();
     anchored(&words("RB-activation", BUILDERS, "anchor"));
     builders_named();
+    worded(&words("RB-activation", BUILDERS, "link names"));
 }
 
 fn builders_decide() {
@@ -1236,6 +1273,54 @@ fn builders_named() {
     assert_eq!(found, asked, "{directory}");
 }
 
+/// Whether `line` holds `word` between two characters that are no letter, digit or underscore, the
+/// line's ends counting as such a character.
+fn bounded(line: &str, word: &str) -> bool {
+    let inner = |each: char| each.is_alphanumeric() || each == '_';
+    line.match_indices(word).any(|(at, found)| {
+        let ahead = line[..at].chars().next_back();
+        let behind = line[at + found.len()..].chars().next();
+        !ahead.is_some_and(inner) && !behind.is_some_and(inner)
+    })
+}
+
+/// The hand row `words` lists every line of code that names one of its `words`: each line of the files
+/// of `directory` whose names start with `prefix` and end with `suffix`, the names that end with `skip`
+/// left out, that holds one of `words` as [`bounded`] reads it and, where `with` holds a mark, one of
+/// those marks too, and that does not start with `comment` behind its indentation. Those lines, each
+/// with its file's name and without the space around it, equal `lines` in the order of the file names
+/// and of the lines.
+fn worded(words: &Value) {
+    let directory = string(at(words, "directory"));
+    let (prefix, suffix) = (string(at(words, "prefix")), mark(at(words, "suffix")));
+    let (skip, comment) = (mark(at(words, "skip")), mark(at(words, "comment")));
+    let named = marks(at(words, "words"));
+    let with = strings(at(words, "with"));
+    let mut found = Vec::new();
+    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
+        if !name.starts_with(prefix) || name.ends_with(skip) {
+            continue;
+        }
+        for line in lines(&read(&format!("{directory}/{name}"))) {
+            let stripped = text::strip_str(&line);
+            let names = named.iter().any(|word| bounded(&line, word));
+            let holds = with.is_empty() || with.iter().any(|mark| line.contains(mark));
+            if names && holds && !stripped.starts_with(comment) {
+                found.push((name.clone(), stripped.to_owned()));
+            }
+        }
+    }
+    let asked: Vec<(String, String)> = items(at(words, "lines"))
+        .iter()
+        .map(|pair| match strings(pair)[..] {
+            [file, line] => (file.to_owned(), line.to_owned()),
+            _ => panic!("{} is no pair", json::line(pair)),
+        })
+        .collect();
+    assert!(!asked.is_empty(), "{directory}: the hand row lists no line");
+    assert_eq!(found, asked, "{directory}");
+}
+
 #[test]
 fn a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change() {
     let schema = words("RB-activation", SCHEMA, "schema step");
@@ -1281,6 +1366,8 @@ fn a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_ro
         assert!(!cells.contains(mark), "{path}: the row holds {mark:?}");
     }
     anchored(&words("runbooks", DEPLOY, "anchor"));
+    anchored(&words("runbooks", DEPLOY, "blocker anchor"));
+    worded(&words("runbooks", DEPLOY, "phased"));
     roll_fields(&words("runbooks", DEPLOY, "roll fields"));
 }
 
