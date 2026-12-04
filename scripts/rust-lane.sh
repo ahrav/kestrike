@@ -1255,8 +1255,6 @@ kani() {
   # 32-vCPU Graviton4 share: 829 and 833 seconds and a peak of 7.1 GiB in
   # two with the build cached, 931 seconds and 8.6 GiB in one that built
   # the crate.
-  # With the single-reach generation proof at weight 1 and the budget of 42,
-  # the profile's 46 harnesses run in four batches of 16, 4, 14 and 12.
   # The scheduled profile's 222 harnesses at three workers under the quota
   # with a 40 GiB maximum: 32,267 CPU-seconds, 184 minutes with the build and
   # a peak of 14.6 GiB. In the 35 weighted batches the declaration cut on
