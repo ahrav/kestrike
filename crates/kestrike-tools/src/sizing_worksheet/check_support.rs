@@ -7,6 +7,9 @@
 //! source of the tree from the recorded replies.
 //!
 //! The recorded input texts stay as recorded and may differ from the committed documents.
+//! The acceptance library's sizing case builds its tree through `one_tree_under` of
+//! `command_support.rs` for the committed frame. `one_tree_under` plants each anchor the frame adds
+//! to the recorded tree.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
