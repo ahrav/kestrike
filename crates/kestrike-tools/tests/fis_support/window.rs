@@ -2,10 +2,15 @@
 //! [`ROLE`] names the window's start directory.
 //! A window that claims its start runs the part of the case that the directory's name gives.
 
+use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use crate::restart::{Start, started_again, without_token, without_token_with};
+use crate::restart::{
+    Start, started_again, waitable, without_token, without_token_under, without_token_with,
+};
 
 pub(crate) const ROLE: &str = "KESTRIKE_FIS_WINDOW";
 
@@ -58,7 +63,7 @@ pub(crate) fn window_with_input(
         .envs(env.iter().copied())
         .stdin(stdin);
     let start = Start::named(&mut command, ROLE, role);
-    let output = command.output().expect("the window starts");
+    let output = waited(command, name, role);
     if role != WHOLE {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
@@ -69,6 +74,64 @@ pub(crate) fn window_with_input(
         );
     }
     output
+}
+
+const WINDOW: Duration = Duration::from_secs(300);
+
+fn waited(mut command: Command, name: &str, role: &str) -> Output {
+    let shown = format!("the window {role} of {name}");
+    if let Err(reason) = waitable() {
+        panic!("{shown} is not started: {reason}");
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the window starts");
+    let drain = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().expect("piped")));
+    let stderr = drain(Box::new(child.stderr.take().expect("piped")));
+    let begun = Instant::now();
+    let status = loop {
+        let ended = child.try_wait().expect("the window is waited for");
+        if let Some(status) = ended
+            && stdout.is_finished()
+            && stderr.is_finished()
+        {
+            break status;
+        }
+        if begun.elapsed() > WINDOW {
+            let killed = ended.is_none().then(|| child.kill());
+            let until = Instant::now() + Duration::from_secs(30);
+            let mut end = ended;
+            while end.is_none() && Instant::now() < until {
+                end = child.try_wait().ok().flatten();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let streams = (stdout.is_finished(), stderr.is_finished());
+            std::thread::spawn(move || child.wait());
+            panic!(
+                "{shown} ran past {WINDOW:?}; kill {killed:?}, end {end:?}, streams ended {streams:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let read = |reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        reader
+            .join()
+            .expect("the reader ends")
+            .expect("the window's stream reads")
+    };
+    Output {
+        status,
+        stdout: read(stdout),
+        stderr: read(stderr),
+    }
 }
 
 /// `passed` fails the case unless the window's run passed its one test.
@@ -118,7 +181,70 @@ pub(crate) fn nocldwait() {
     assert!(!ignores(libc::SIGCHLD), "SIGCHLD keeps its default action");
 }
 
-const PARENTS: [&str; 17] = [
+/// The count of SIGCHLD signals [`note_child`] handled.
+static CHILDREN: AtomicUsize = AtomicUsize::new(0);
+
+/// The `si_code` of the last SIGCHLD that [`note_child`] handled.
+static CHILD_CODE: AtomicI32 = AtomicI32::new(0);
+
+/// The `si_status` of the last SIGCHLD that [`note_child`] handled.
+static CHILD_STATUS: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn note_child(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    // SAFETY: the kernel passes a handler installed with `SA_SIGINFO` a valid `siginfo_t`, and for
+    // SIGCHLD that record holds the child's status. The handler stores into atomics alone.
+    let (code, status) = unsafe { ((*info).si_code, (*info).si_status()) };
+    CHILD_CODE.store(code, Ordering::SeqCst);
+    CHILD_STATUS.store(status, Ordering::SeqCst);
+    CHILDREN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// `watch_children` installs [`note_child`] as the process-wide SIGCHLD handler and leaves each
+/// child waitable. A case calls `watch_children` inside a window because the handler applies
+/// process-wide.
+pub(crate) fn watch_children() {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The
+    // handler has the signature `SA_SIGINFO` names and stays for the life of the process, and the
+    // null old action makes `sigaction` write nothing back.
+    let status = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = note_child as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_NOCLDSTOP;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+    };
+    assert_eq!(
+        status,
+        0,
+        "SIGCHLD's handler is installed: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// The count of children [`note_child`] has seen end.
+pub(crate) fn children() -> usize {
+    CHILDREN.load(Ordering::SeqCst)
+}
+
+/// `child_ended` waits up to 60 s for [`children`] to pass `seen`, then returns the `si_code` and
+/// the `si_status` of the last child that ended. The caller starts one child at a time, so that
+/// child is the one counted.
+pub(crate) fn child_ended(seen: usize) -> (i32, i32) {
+    let begun = Instant::now();
+    while children() <= seen {
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "no child ended behind the {seen} seen before"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (
+        CHILD_CODE.load(Ordering::SeqCst),
+        CHILD_STATUS.load(Ordering::SeqCst),
+    )
+}
+
+const PARENTS: [&str; 18] = [
     "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
     "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
     "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
@@ -135,6 +261,7 @@ const PARENTS: [&str; 17] = [
     "fis_controller::cleanup::cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start",
     "fis_controller::close_out::a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
     "fis_controller::tool::the_tool_s_root_leaves_sigterm_and_sigint_caught_and_sigxfsz_ignored",
+    "fis_controller::entry_lines::a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_revision",
     OWN,
 ];
 
@@ -182,5 +309,28 @@ fn the_window_variable_without_a_token_still_starts_each_window() {
         let stdout = ran.passed();
         assert_eq!(stdout.matches(PASSED).count(), 1, "{}", ran.shown);
         assert!(!stdout.contains(CLAIMED), "{}", ran.shown);
+    }
+}
+
+#[test]
+fn a_case_started_with_sigchld_ignored_fails_ahead_of_its_first_child_and_names_sigchld() {
+    let rows: [(&str, &[&str], &str); 2] = [
+        (
+            PARENTS[12],
+            &[ROLE],
+            "is not started: SIGCHLD is ignored, so the kernel reaps the child",
+        ),
+        (
+            "fis_controller::entry::the_stand_ins_named_to_aws_and_lane_split_back_to_their_whole_paths",
+            &[],
+            "is not written: SIGCHLD is ignored, so the kernel reaps the child",
+        ),
+    ];
+    for (case, variables, sentence) in rows {
+        let ran = without_token_under(case, variables, &["--ignore-signal=CHLD"]);
+        assert_eq!(ran.output.status.code(), Some(101), "{}", ran.shown);
+        assert!(ran.shown.contains(sentence), "{}", ran.shown);
+        let control = without_token_under(case, variables, &["--default-signal=CHLD"]);
+        control.succeeded();
     }
 }

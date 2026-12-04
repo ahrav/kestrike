@@ -182,8 +182,9 @@ fn index(len: usize, at: &crate::json::Integer) -> usize {
         .unwrap_or_else(|| panic!("the index {at} lies outside an array of {len}"))
 }
 
-/// `step` returns the member of `value` that `key` names: an object's member under a text key or an
-/// array's member at an integer index that [`index`] resolves.
+/// `step` returns the member of `value` that `key` names: an object's member under a UTF-8 text key
+/// or an array's member at an integer index that [`index`] resolves. It panics on a text key that
+/// contains invalid UTF-8.
 pub(crate) fn step<'v>(value: &'v mut Value, key: &Value) -> &'v mut Value {
     match (value, key) {
         (Value::Object(object), Value::String(key)) => object
@@ -279,4 +280,101 @@ pub(crate) fn names_context(values: &Object) {
         Value::Object(expected),
         "the context the values file names"
     );
+}
+
+pub(crate) fn starts(lines: &[Text], prefix: &str) -> bool {
+    lines
+        .iter()
+        .any(|line| line.starts_with(&Text::from(prefix)))
+}
+
+/// `Listed` holds lines that `check` lists for the committed acceptance record: fourteen gates by
+/// their whole text, two gates by their opening words, the words of a line that the unrun domains
+/// take from the owners' open items, eighteen unrun domains by their opening words, and the cold
+/// class's retention line, which the unrun domains omit. The recorded context of
+/// `context_recorded.json` and the twin's copies of the committed documents each give these lines.
+/// When an expected line changes, update `Listed` and that recording together.
+pub(crate) struct Listed;
+
+impl Listed {
+    const GATES: [&str; 14] = [
+        "class controller-reset has no frame stratum or policy budget row, so its quantitative members \
+         read unscored",
+        "25 budget rows hold no accepted budget and read unscored",
+        "the policy names no readiness-review class list",
+        "the frame names no frozen population manifest",
+        "F declares no accepted budget_ms",
+        "F declares no accepted percentile",
+        "the policy declares no fill_band",
+        "the statistics version declares no horizon block count",
+        "the package interface declares no repeat count",
+        "package CR-1 declares no injection authority",
+        "Conditional: #123 records no ST1 to ST8 qualification",
+        "platform row x86_64-nitro-ebs is unsupported",
+        "4 model cases are blocked on AQ-15",
+        "the protocol declares no blocks",
+    ];
+    const GATE_PREFIXES: [&str; 2] = [
+        "preservation takeover-history-suffix-damage-qualification-failure is unqualified",
+        "no native class and credit interface: #30",
+    ];
+    const LEG: &str = " leg ";
+    const OWNED: [&str; 3] = ["the reopen claim", "phase ", "recovery is"];
+    const UNRUN_PREFIXES: [&str; 18] = [
+        "power-loss: ",
+        "provider-phenomena: ",
+        "store-restore: ",
+        "trace-replay: ",
+        "package-retention: ",
+        "package PK-1 leg reboot: ",
+        "hit-gate phase publish: ",
+        "hit-gate phase takeover: ",
+        "hit-gate phase scan: ",
+        "recovery qualification: ",
+        "certified_cut is no comparison row",
+        "eligible_exclusions is no comparison row",
+        "interruption_ancestry is no comparison row",
+        "first_correct_recovered_hit is no comparison row",
+        "class same-host-restart model: ",
+        "class host-loss cites no hardware evidence under safety",
+        "the reopen claim is closed: no namespace record of #123",
+        "the reopen claim is closed: no coverage record of #123",
+    ];
+    const COLD: &str = "class actual-volume-loss cites no hardware evidence under retention";
+
+    /// `owned` is true where a line of `gates` holds [`Self::LEG`] or opens with one of
+    /// [`Self::OWNED`]: such a line belongs to the unrun domains.
+    pub(crate) fn owned(gates: &[Text]) -> bool {
+        gates.iter().any(|gate| {
+            gate.contains(&Text::from(Self::LEG))
+                || Self::OWNED
+                    .iter()
+                    .any(|&prefix| gate.starts_with(&Text::from(prefix)))
+        })
+    }
+
+    /// `asserted` requires `gates` to hold every line of [`Self::GATES`], a line opening with each of
+    /// [`Self::GATE_PREFIXES`] and no line that [`Self::owned`] takes, and `unrun` to hold a line
+    /// opening with each of [`Self::UNRUN_PREFIXES`] and no [`Self::COLD`] line; it panics at the
+    /// first requirement that fails.
+    pub(crate) fn asserted(gates: &[Text], unrun: &[Text]) {
+        for item in Self::GATES {
+            assert!(gates.contains(&Text::from(item)), "the gates hold {item}");
+        }
+        for prefix in Self::GATE_PREFIXES {
+            assert!(starts(gates, prefix), "a gate starts {prefix}");
+        }
+        assert!(
+            !Self::owned(gates),
+            "the gates hold no line the unrun domains take"
+        );
+        for prefix in Self::UNRUN_PREFIXES {
+            assert!(starts(unrun, prefix), "an unrun domain starts {prefix}");
+        }
+        assert!(
+            !unrun.contains(&Text::from(Self::COLD)),
+            "the unrun domains omit {}",
+            Self::COLD
+        );
+    }
 }

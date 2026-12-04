@@ -1,5 +1,7 @@
-//! The producer keeps one [`RecoveryStatus`] per volume for the writer's boot, marks each recovery attempt's start
-//! and end on it, and copies [`RecoveryStatus::recovery`] into the entry's recovery part.
+//! The producer keeps one [`RecoveryStatus`] per volume for the writer's boot and copies
+//! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
+//! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
+//! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
 
 use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
 use crate::failover::{fresh, restart, single_reach, takeover};
@@ -54,8 +56,9 @@ impl RecoveryStatus {
         });
     }
 
-    /// `lineage` marks a running restart attempt as the lineage arm's, keeping its count and start: the caller calls it
-    /// once the restart completed through that arm ([`restart::Restarted::lineage`]), and
+    /// `lineage` marks a running restart attempt as the lineage arm's, keeping its count and start: the host
+    /// composition calls it once the tenure of a restart that went through that arm
+    /// ([`restart::Restarted::lineage`]) is built, ahead of [`RecoveryStatus::complete`], and
     /// [`RecoveryStatus::refuse`] calls it for a refusal at the arm's full-table check, its Register, its preempt, its
     /// Report #2 command or a Report #2 the arm refused as unreadable, each before any fencing boundary. It changes no
     /// other attempt.
@@ -231,8 +234,10 @@ fn single_reach_check(
         C::Ready(_) | C::Mint => (R::Ready, None),
         C::Bump(error) => (R::Bump, Some(error)),
         C::Confirm(error) | C::Reread(error) => (R::Confirm, Some(error)),
-        C::Named => (R::Named, None),
+        C::Named | C::Unconfirmed => (R::Named, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+        C::Hold(_) => (R::Hold, None),
+        C::Release(_) => (R::Release, None),
     }
 }
 

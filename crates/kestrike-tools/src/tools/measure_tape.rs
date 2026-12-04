@@ -32,7 +32,30 @@ than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, with standard ou
 where a write of the tape or the duplication of standard output returns an error; standard output
 may then hold part of the tape.
 fio-job exits with the same statuses for its job file, and with 1 also for a workload whose job file
-cannot run as stated.
+cannot run as stated. The job file writes the whole span of DEVICE, the prefill first; its data is
+lost. fio truncates the file it is given under --output. fio runs the job file on DEVICE as
+  fio --filename='DEVICE' --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
+where BYTES is sizes.volume_gib * 2^30 in decimal digits, OUTPUT is the file measure-judge fio reads
+and JOBFILE is the path of the file that holds the fio-job text. That path stands with ./ ahead of
+it, or as an absolute path without the ./, so that fio reads no option and no standard input in it.
+OUTPUT stands with ./ ahead of it, or as an absolute path, as JOBFILE does: measure-judge fio
+refuses a value of its own --output that begins with two dashes.
+The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio receives each
+quoted word byte for byte, a backslash of DEVICE included. In such a shell a single quote inside a
+word is written as '\\'' (the quote closed, an escaped quote, the quote opened again). DEVICE
+is the word fio takes as its file name, and it names one path: each colon of the path takes one
+added backslash right before it, also where the path already holds a backslash there, and fio takes
+out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
+byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the
+word into its JSON as it is, with one backslash added ahead of a backslash and a double quote, and
+measure-judge fio refuses an output that is not UTF-8. measure-judge fio refuses an output whose
+file name breaks these rules of form. It checks that one name alone and no identity of the device
+behind it. DEVICE is a block device or an existing regular file: the job file makes no file at an
+absent path, and the prefill extends a regular file that is shorter than the span. measure-judge fio
+judges the output of fio 3.32 alone: its fio version reads exactly fio-3.32. DEVICE and every
+directory of its path exist before fio starts: fio makes the missing directories of the path, with
+mode 0700 less the bits that the process's umask clears, before it fails on an absent file, and no
+option of the job file prevents that.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of

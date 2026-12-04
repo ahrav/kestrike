@@ -157,7 +157,7 @@ fn a_set_sharing_bit_in_the_scripted_namespace_page_ends_a_cd01_attach_unsupplie
     let mut refused_verdicts = accepted;
     refused_verdicts[2] = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
     for (index, nmic) in [0u8, 0b1, 0b10].into_iter().enumerate() {
-        let bdf = format!("0000:5d:1b.{index}");
+        let bdf = format!("0000:5d:16.{index}");
         let setup = recorded_attach(1, Live::Recorded, &bdf);
         SCRIPT.with_borrow_mut(|script| {
             let namespace = script.namespace_data.as_mut().unwrap();
@@ -1570,7 +1570,7 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     use super::connect::{admit_fresh, connect_single_fresh};
     use crate::bind::authority_tests::Placement;
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::tests::{Locals, fresh_for, fresh_store, single};
+    use crate::failover::single_reach::tests::{fresh_for, fresh_store, single};
     use crate::host::fencer::{Admitted, Fencer, Kept, Release};
     use crate::storage::store_tests::client;
     let bdf = "0000:5e:12.7";
@@ -1589,10 +1589,12 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
     );
     let gate = crate::host::HostGate::qualified();
     let before = calls().len();
+    let holds = || crate::bind::authority_tests::hold_files(&setup);
     let connect = Admitted(|kept: Kept| {
         let Kept::Admission(admitted) = kept else {
             panic!("the fresh sequence runs its admission");
         };
+        assert_eq!(holds(), 1, "the attach runs under the hold");
         ready_reads(4);
         connect_single_fresh::<Scripted>(
             setup.host(),
@@ -1609,15 +1611,24 @@ fn a_single_reach_fresh_sequence_over_an_attached_device_reaches_fb_through_its_
         &entry,
         (
             connect,
-            Box::new(|reach| admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)),
+            Box::new(|reach| {
+                assert_eq!(holds(), 1, "the admission runs under the hold");
+                admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)
+            }),
         ),
         &arena,
     )
     .expect("hdd on 1d0f:8061 is recorded as single-reach");
+    let mut records = crate::bind::authority_tests::owner_records(&setup);
     let run = fresh_for(Reach::Attached)
-        .run(&mut client(&store), &mut Locals::default(), &mut fencer)
+        .run(&mut client(&store), &mut records, &mut fencer)
         .map(drop)
         .map_err(|refused| refused.check);
+    assert_eq!(
+        holds(),
+        0,
+        "the hold is released behind the confirming write"
+    );
     let Release::Driver(disk) = fencer.release() else {
         panic!("the fresh connect attached the driver: {run:?}");
     };
@@ -2152,7 +2163,14 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
 }
 
 #[test]
-fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_device_lock() {
+fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_or_the_all_namespaces_id_before_the_device_lock()
+ {
+    entry_points_refuse_namespace(0, ["0000:5e:12.1", "0000:5e:12.2"]);
+    SCRIPT.take();
+    entry_points_refuse_namespace(u32::MAX, ["0000:5e:13.6", "0000:5e:13.7"]);
+}
+
+fn entry_points_refuse_namespace(nsid: u32, [restart_bdf, fresh_bdf]: [&str; 2]) {
     use super::checks::IdentityPart;
     use super::connect::admit_fresh;
     use crate::bind::authority_tests::{Placement, owner_setup};
@@ -2161,13 +2179,13 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
     let zeroed = |setup: &Setup, kind: DeviceKind, pci: (u16, u16), bdf: &str| {
         let mut mappings = setup.lock.mappings().unwrap();
         let nvme = mappings.nvme.as_mut().unwrap();
-        (nvme.kind, nvme.pci, nvme.bdf, nvme.nsid) = (kind, pci, bdf.into(), 0);
+        (nvme.kind, nvme.pci, nvme.bdf, nvme.nsid) = (kind, pci, bdf.into(), nsid);
         mappings.write(&setup.state.join("mappings")).unwrap();
     };
     let _assumed = assume_supplies(DeviceKind::Hdd);
     let attached = (DeviceKind::Hdd, (0x1d0f, 0x8061));
 
-    let bdf = "0000:5e:12.1";
+    let bdf = restart_bdf;
     let setup = recorded_attach(3, Live::Recorded, bdf);
     zeroed(&setup, attached.0, attached.1, bdf);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -2188,7 +2206,11 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
         limits(),
     )
     .map(drop);
-    assert_eq!(restart, Err(unnamed.clone()), "the restart's attach");
+    assert_eq!(
+        restart,
+        Err(unnamed.clone()),
+        "the restart's attach at namespace ID {nsid:#x}"
+    );
     assert_eq!(
         calls()[before..].to_vec(),
         Vec::<Call>::new(),
@@ -2197,7 +2219,7 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 
-    let bdf = "0000:5e:12.2";
+    let bdf = fresh_bdf;
     SCRIPT.take();
     let setup = owner_setup();
     zeroed(&setup, attached.0, attached.1, bdf);
@@ -2213,7 +2235,7 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
         )
         .map(drop),
         Err(unnamed.clone()),
-        "the fresh admission"
+        "the fresh admission at namespace ID {nsid:#x}"
     );
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
     let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
@@ -2231,7 +2253,11 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
         limits(),
     )
     .map(drop);
-    assert_eq!(fresh, Err(unnamed), "the fresh attach");
+    assert_eq!(
+        fresh,
+        Err(unnamed),
+        "the fresh attach at namespace ID {nsid:#x}"
+    );
     assert_eq!(
         calls()[before..].to_vec(),
         Vec::<Call>::new(),
@@ -2239,4 +2265,182 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
     );
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn the_fresh_admission_refuses_a_mapping_its_connect_refuses_on_the_build_or_the_recorded_serial() {
+    use super::checks::IdentityPart;
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:13.4";
+    let setup = owner_setup();
+    let remap = |serial: Option<&str>| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci, nvme.bdf) = (DeviceKind::Hdd, (0x1d0f, 0x8061), bdf.into());
+        if let Some(serial) = serial {
+            nvme.serial = serial.into();
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    remap(None);
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let admit = || {
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Attached,
+        )
+        .map(drop)
+    };
+    assert_eq!(
+        admit(),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "outside the assumed supplies the build attaches no hdd, and the admission refuses as the attach does"
+    );
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    assert_eq!(
+        admit(),
+        Ok(()),
+        "control: under the supplies the mapping's own serial is admitted"
+    );
+    remap(Some("vol0fedcba9876543210"));
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        super::checks::recorded_identity(&entry).map(drop),
+        Err(IdentityPart::SerialRule),
+        "premise: the connect refuses the serial of another volume"
+    );
+    assert_eq!(
+        admit(),
+        Err(SpdkAttachError::Identity(IdentityPart::SerialRule)),
+        "the admission refuses the recorded serial ahead of its token"
+    );
+}
+
+fn restart_crosses(
+    row: usize,
+    kind: DeviceKind,
+    bdf: &str,
+    (own, other): (
+        crate::failover::records::Reach,
+        crate::failover::records::Reach,
+    ),
+) {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let setup = recorded_attach(row, Live::Recorded, bdf);
+    let _assumed = assume_supplies(kind);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(crate::bind::identity_reach(mapped.kind, mapped.pci), own);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let mut attach = |config: crate::storage::SpdkConfig, reach: Reach| {
+        let before = calls().len();
+        let restart = SpdkDisk::<Scripted>::attach_single_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            config,
+            (crate::failover::assignment_tests::record(), reach, &mapped),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "{reach:?}: no native call"
+        );
+        restart
+    };
+    let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    assert_eq!(
+        attach(CONFIG, own),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "premise: under the mapped entry's reach {own:?} the restart reaches the device lock the test holds"
+    );
+    assert_eq!(
+        attach(CONFIG, other),
+        binding,
+        "a record of {other:?} reach over the built entry of {own:?} reach"
+    );
+    let invalid = crate::storage::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert!(
+        !invalid.is_valid(),
+        "premise: a zero queue depth is invalid"
+    );
+    assert_eq!(
+        attach(invalid, own),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under the mapped entry's reach {own:?}"
+    );
+    assert_eq!(
+        attach(invalid, other),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under the other single reach {other:?}: the configuration check comes first"
+    );
+    assert_eq!(
+        attach(invalid, Reach::Shared),
+        binding,
+        "a shared reach under an invalid configuration, over an entry of {own:?} reach"
+    );
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead_of_the_configuration()
+ {
+    use crate::failover::records::Reach;
+    let (attached, instance) = (Reach::Attached, Reach::Instance);
+    restart_crosses(3, DeviceKind::Hdd, "0000:5e:13.3", (attached, instance));
+    restart_crosses(1, DeviceKind::Nvme, "0000:5e:13.5", (instance, attached));
+}
+
+#[test]
+fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::Placement;
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let setup = Setup::new();
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        Reach::Shared,
+        "premise: the mapping is of shared reach, so the reach comparison passes a shared reach"
+    );
+    assert!(
+        (setup.lock.prepare_authority(setup.host(), &Placement)).is_ok(),
+        "premise: the admission passes, so the shared guard alone refuses a valid configuration"
+    );
+    let invalid = crate::storage::SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert!(
+        !invalid.is_valid(),
+        "premise: a zero queue depth is invalid"
+    );
+    let admit =
+        |config, reach| admit_fresh(setup.host(), &setup.lock, &Placement, config, reach).map(drop);
+    assert_eq!(
+        admit(CONFIG, Reach::Shared),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "premise: a valid configuration under a shared reach meets the shared guard"
+    );
+    assert_eq!(
+        admit(invalid, Reach::Shared),
+        Err(SpdkAttachError::Config),
+        "an invalid configuration under a shared reach: the configuration check comes first"
+    );
 }

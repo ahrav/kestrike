@@ -699,53 +699,200 @@ fn equal_and_same_follow_python_for_decoded_values() {
     }
 }
 
-/// The classes [`python::DIGIT`] and [`python::WORD`] leave out each range of later digits from its
-/// first code point to its last and nothing beside it: both ends of a range are outside both classes,
-/// and the code point on either side of a range is in a class exactly where the crate's own class
-/// holds it.
+/// The zero of each run of ten decimal digits of Unicode 13.0: the 65 code points `c` for which
+/// Python 3.9.25 gives `int(chr(c)) == 0`. A code point is a digit of that interpreter where it
+/// stands in a run.
+#[rustfmt::skip]
+pub(crate) const ZEROS: [u32; 65] = [
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+    0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+    0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+    0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+    0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16b50,
+    0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
+];
+
+/// Each decimal digit of the crate's tables stands in the compiled classes [`python::DIGIT`] and
+/// [`python::WORD`] exactly where [`ZEROS`] holds its run, and is a later digit exactly where it
+/// holds none: 650 digits are in both classes and 110 in neither. A code point that is no digit of
+/// the crate is outside [`python::DIGIT`] and is no later digit.
 #[test]
-fn the_digit_and_word_classes_leave_out_each_range_of_later_digits_to_its_ends() {
-    use crate::classes::{compiled, is_digit, is_word};
+fn the_digit_and_word_classes_hold_each_digit_of_the_recorded_runs_and_no_other() {
+    use crate::classes::{compiled, is_digit};
     let digit = compiled(&format!("^{}$", *python::DIGIT));
     let word = compiled(&format!("^{}$", *python::WORD));
-    for (low, high) in super::LATER_DIGITS {
-        for end in [low, high] {
-            let c = char::from_u32(end).expect("a code point");
-            assert!(
-                is_digit(c) && is_word(c),
-                "U+{end:X} is a digit of the crate"
-            );
-            assert!(python::is_later_digit(end), "U+{end:X}");
-            assert!(!digit.is_match(&c.to_string()), "U+{end:X} as a digit");
-            assert!(
-                !word.is_match(&c.to_string()),
-                "U+{end:X} as a word character"
-            );
-        }
-        for beside in [low - 1, high + 1] {
-            let c = char::from_u32(beside).expect("a code point");
-            assert!(!python::is_later_digit(beside), "U+{beside:X}");
+    let (mut held, mut later) = (0, 0);
+    for code in 0..=0x10_ffff_u32 {
+        let Some(c) = char::from_u32(code) else {
+            continue;
+        };
+        let text = c.to_string();
+        let recorded = ZEROS.iter().any(|&zero| (zero..zero + 10).contains(&code));
+        assert_eq!(digit.is_match(&text), recorded, "U+{code:X} as a digit");
+        if is_digit(c) {
             assert_eq!(
-                digit.is_match(&c.to_string()),
-                is_digit(c),
-                "U+{beside:X} as a digit"
+                word.is_match(&text),
+                recorded,
+                "U+{code:X} as a word character"
             );
-            assert_eq!(
-                word.is_match(&c.to_string()),
-                is_word(c),
-                "U+{beside:X} as a word character"
-            );
+            assert_eq!(python::is_later_digit(code), !recorded, "U+{code:X}");
+            if recorded {
+                held += 1;
+            } else {
+                later += 1;
+            }
+        } else {
+            assert!(!recorded, "U+{code:X} is a digit of the crate");
+            assert!(!python::is_later_digit(code), "U+{code:X}");
         }
     }
-    for (c, in_digit, in_word) in [
-        ('7', true, true),
-        ('\u{663}', true, true),
-        ('a', false, true),
-        ('_', false, true),
-        ('-', false, false),
+    assert_eq!((held, later), (650, 110));
+}
+
+/// `census` returns the count of the code points `member` holds for, the count of their ranges of
+/// adjacent code points, and the SHA-256 of the ranges, one line `low-high` of lowercase hexadecimal
+/// each. `census` calls `member` once per Unicode scalar value in ascending order.
+fn census(mut member: impl FnMut(char) -> bool) -> (usize, usize, String) {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    let mut members = 0;
+    for code in 0..=0x10_ffff_u32 {
+        if !char::from_u32(code).is_some_and(&mut member) {
+            continue;
+        }
+        members += 1;
+        match ranges.last_mut() {
+            Some((_, high)) if *high + 1 == code => *high = code,
+            _ => ranges.push((code, code)),
+        }
+    }
+    let lines: String = ranges
+        .iter()
+        .map(|(low, high)| format!("{low:x}-{high:x}\n"))
+        .collect();
+    (members, ranges.len(), python::hexdigest(lines.as_bytes()))
+}
+
+/// The members of [`python::WORD`] are the members of `\w` in a `str` pattern of Python 3.9.25, whose
+/// tables are Unicode 13.0's: 133,023 code points in 707 ranges, and the SHA-256 of the ranges, one
+/// line `low-high` of lowercase hexadecimal each, is the digest that interpreter gives for its own.
+/// [`python::is_word`] holds for the same code points.
+#[test]
+fn the_word_class_holds_the_word_characters_of_python_3_9() {
+    let word = crate::classes::compiled(&format!("^{}$", *python::WORD));
+    let (members, ranges, digest) = census(|c| {
+        let member = word.is_match(&c.to_string());
+        assert_eq!(python::is_word(c), member, "U+{:X}", u32::from(c));
+        member
+    });
+    assert_eq!((members, ranges), (133_023, 707));
+    assert_eq!(
+        digest,
+        "98b007349f8e8383a4835b0f0baa09b85c9800eba1d6aed83a0ba6662119304f"
+    );
+}
+
+/// [`python::starts_identifier`] returns `true` exactly when Python 3.9.25 evaluates
+/// `chr(c).isidentifier()` to `True`: 131,460 code points in 630 ranges, and the SHA-256 of the
+/// ranges (one lowercase hexadecimal `low-high` pair per line) matches Python 3.9.25's digest of
+/// the same ranges. `_` and U+00E9 are members. U+00B7, U+0301, U+0663 and U+203F, which continue
+/// an identifier, and U+0870, assigned after Unicode 13.0, are outside the class.
+#[test]
+fn the_identifier_start_class_holds_the_first_characters_of_python_3_9() {
+    let (members, ranges, digest) = census(python::starts_identifier);
+    assert_eq!((members, ranges), (131_460, 630));
+    assert_eq!(
+        digest,
+        "fedee5563b8f32c3cd2ebd6c8b7703932b876ea3bd535e2e06a3978b9d73f5b8"
+    );
+    for member in ['a', 'Z', '_', '\u{e9}'] {
+        assert!(
+            python::starts_identifier(member),
+            "U+{:X}",
+            u32::from(member)
+        );
+    }
+    for outside in [
+        '7', '-', '\u{b7}', '\u{301}', '\u{663}', '\u{203f}', '\u{870}',
     ] {
-        assert_eq!(digit.is_match(&c.to_string()), in_digit, "{c}");
-        assert_eq!(word.is_match(&c.to_string()), in_word, "{c}");
+        assert!(
+            !python::starts_identifier(outside),
+            "U+{:X}",
+            u32::from(outside)
+        );
+    }
+}
+
+/// [`python::continues_identifier`] returns `true` exactly when Python 3.9.25 evaluates
+/// `('a' + chr(c)).isidentifier()` to `True`: 134,415 code points in 737 ranges, and the SHA-256
+/// of the ranges (one lowercase hexadecimal `low-high` pair per line) matches Python 3.9.25's
+/// digest of the same ranges. U+00B7, U+0301 and U+203F are members. U+200C, U+200D, U+30FB and
+/// U+FF65, assigned by Unicode 13.0, and U+0870, assigned after it, are outside the class.
+#[test]
+fn the_identifier_class_holds_the_continuing_characters_of_python_3_9() {
+    let (members, ranges, digest) = census(python::continues_identifier);
+    assert_eq!((members, ranges), (134_415, 737));
+    assert_eq!(
+        digest,
+        "2fc0a8a380004c5bf76d50e3069304638a347ba2d0b68df6fffdb0685cb6e609"
+    );
+    for member in ['a', '7', '_', '\u{b7}', '\u{301}', '\u{203f}', '\u{663}'] {
+        assert!(
+            python::continues_identifier(member),
+            "U+{:X}",
+            u32::from(member)
+        );
+    }
+    for outside in [
+        '-',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{30fb}',
+        '\u{ff65}',
+        '\u{870}',
+        '\u{11f50}',
+    ] {
+        assert!(
+            !python::continues_identifier(outside),
+            "U+{:X}",
+            u32::from(outside)
+        );
+    }
+}
+
+/// The class of an age holds the code points assigned in that version of Unicode or in one before it,
+/// so [`python::WORD`] holds a letter of Unicode 1.1, of 12.0 and of 13.0 and a digit and a number
+/// of 13.0 or before, and holds no letter of 14.0, of 15.0 or of 16.0, no number of 15.0 and no
+/// digit of 15.0. Python 3.9.25 gives the same answer for each row. Every row but `-` is a word
+/// character of the crate's own class.
+#[test]
+fn the_word_class_holds_a_code_point_assigned_in_unicode_13_or_before() {
+    let word = crate::classes::compiled(&format!("^{}$", *python::WORD));
+    for (c, assigned, member) in [
+        ('a', "1.1", true),
+        ('_', "1.1", true),
+        ('7', "1.1", true),
+        ('\u{663}', "1.1", true),
+        ('\u{2160}', "1.1", true),
+        ('\u{1e2c0}', "12.0", true),
+        ('\u{8be}', "13.0", true),
+        ('\u{1fbf0}', "13.0", true),
+        ('\u{a7c0}', "14.0", false),
+        ('\u{a7c1}', "14.0", false),
+        ('\u{1e290}', "14.0", false),
+        ('\u{1e4d0}', "15.0", false),
+        ('\u{1d2c0}', "15.0", false),
+        ('\u{11f50}', "15.0", false),
+        ('\u{1e5d0}', "16.0", false),
+        ('-', "1.1", false),
+    ] {
+        let code = u32::from(c);
+        assert_eq!(
+            word.is_match(&c.to_string()),
+            member,
+            "U+{code:X} of {assigned}"
+        );
+        assert_eq!(python::is_word(c), member, "U+{code:X} of {assigned}");
+        assert!(crate::classes::is_word(c) || c == '-', "U+{code:X}");
     }
 }
 

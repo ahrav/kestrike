@@ -24,6 +24,11 @@ pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
 
 const LIMIT: Duration = Duration::from_secs(600);
 
+/// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
+/// where Cargo, the lister and the Python command start, the environment of each child, the Cargo
+/// and Python commands, the timeout that `with_limit` sets and the limit of a blob. [`tracked`] and
+/// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
+/// and the rows of each distinct source.
 pub struct Sources {
     root: PathBuf,
     build: PathBuf,
@@ -63,6 +68,8 @@ impl Sources {
         self
     }
 
+    /// `with_limit` sets the timeout, measured from when spawn returns, for Cargo, the lister, the
+    /// Python command and Git's listing of tracked files, and clears both caches.
     pub fn with_limit(mut self, limit: Duration) -> Self {
         self.limit = limit;
         self.emptied()
@@ -162,11 +169,7 @@ pub fn git_show(
     if stripped(&kind.stdout) != b"blob" || !sized.status.success() {
         return Err(at(" is no readable blob"));
     }
-    let size = std::str::from_utf8(&sized.stdout)
-        .ok()
-        .filter(|size| size.is_ascii())
-        .and_then(|size| int(&Value::String(Text::from(size))).ok());
-    let Some(size) = size else {
+    let Some(size) = blob_size(&sized.stdout) else {
         return Err(Refusal::fault(text!(
             "the size of ",
             path,
@@ -191,7 +194,7 @@ pub fn git_show(
     Ok(Some(read.stdout))
 }
 
-/// `prior_log` returns `Ok(None)` when `base` names a commit without a revision log.
+/// `prior_log` returns `Ok(None)` where [`git_show`] gives `Ok(None)` for the log's path at `base`.
 ///
 /// # Errors
 ///
@@ -226,15 +229,19 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// by [`git::git_command`] and run by [`command_within`] under the
 /// limit of `sources`, in the caller's working directory. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
-/// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`.
+/// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
+/// `SA_NOCLDWAIT` clear in both cases.
 ///
 /// # Errors
 ///
 /// `tracked` refuses with `the tracked files cannot be listed: <reason>` a Git that does not start,
-/// that the runner stops at the limit (`git ls-files timed out after <limit> seconds`) or that
-/// exits other than 0, a listing whose last record has no NUL behind it, and a record that starts
-/// with `/`. A fault of [`command_within`] passes through.
+/// a listing for which [`command_within`] returns [`Ended::Passed`] (`git ls-files timed out after
+/// <limit> seconds`), a Git that exits other than 0, a listing whose last record has no NUL behind
+/// it, and a record that starts with `/`. The runner returns [`Ended::Passed`] when a clock reading
+/// reaches the limit while an output stream of Git is still open, which includes a Git that has
+/// exited while a descendant still holds a stream open, or before a look finds Git ended. After
+/// both streams end, the runner looks for Git's exit before it reads the clock, so it accepts an
+/// exit first seen in the turn that reaches the limit. A fault of [`command_within`] passes through.
 pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     if let Some(tracked) = &sources.tracked {
         return Ok(Arc::clone(tracked));
@@ -252,7 +259,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     let mut git = git::git_command(&sources.environ);
     git.args(args);
     let limit = sources.limit;
-    let done = match command_within(git, None, limit)? {
+    let done = match command_within(git, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
         Ended::Passed(_) => {
@@ -272,27 +279,44 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
             lossy(&done.stderr).strip()
         )));
     }
-    if done.stdout.last().is_some_and(|&last| last != 0) {
-        let unended = "git ls-files ended its last record with no NUL";
-        return Err(unlisted(Text::from(unended)));
-    }
-    let mut found = Tracked::new();
-    for path in done.stdout.split(|&byte| byte == 0) {
-        if path.is_empty() {
-            continue;
-        }
-        if path.starts_with(b"/") {
-            let rooted = "git ls-files listed a record that starts with `/`";
-            return Err(unlisted(Text::from(rooted)));
-        }
-        let (folder, name) = Text::from_os(OsStr::from_bytes(path)).rpartition(b'/');
-        found.entry(folder).or_default().insert(name);
-    }
+    let found = grouped(&done.stdout).map_err(|reason| unlisted(Text::from(reason)))?;
     let found = Arc::new(found);
     sources.tracked = Some(Arc::clone(&found));
     Ok(found)
 }
 
+/// `grouped` reads the records of `git ls-files -z`, each ended by a NUL, into the file names of each
+/// directory, with the empty text as the key of the root.
+///
+/// # Errors
+///
+/// `grouped` returns the reason for a last record with no NUL behind it and for a record that starts
+/// with `/`.
+fn grouped(listing: &[u8]) -> Result<Tracked, &'static str> {
+    if listing.last().is_some_and(|&last| last != 0) {
+        return Err("git ls-files ended its last record with no NUL");
+    }
+    let mut found = Tracked::new();
+    for path in listing.split(|&byte| byte == 0) {
+        if path.is_empty() {
+            continue;
+        }
+        if path.starts_with(b"/") {
+            return Err("git ls-files listed a record that starts with `/`");
+        }
+        let (folder, name) = Text::from_os(OsStr::from_bytes(path)).rpartition(b'/');
+        found.entry(folder).or_default().insert(name);
+    }
+    Ok(found)
+}
+
+/// `test_code` holds when `parts`, the components of a repository-relative path, place a file in test
+/// code: a component is `tests` or `tests.rs` or ends in `_tests` or `_tests.rs`, or the last
+/// component starts with `test-`.
+///
+/// # Errors
+///
+/// `test_code` returns a fault for `parts` without a component.
 pub fn test_code(parts: &[Text]) -> Result<bool, Refusal> {
     let Some(last) = parts.last() else {
         return Err(Refusal::fault(Text::from(
@@ -334,6 +358,16 @@ fn argument(text: &Text) -> Result<OsString, Refusal> {
             " cannot be encoded for git"
         ))
     })
+}
+
+/// `blob_size` reads Git's reply to `cat-file -s` as a decimal number in ASCII. `int` strips white
+/// space outside ASCII from both ends of a text, so the reply passes to it only when every byte is
+/// ASCII.
+fn blob_size(reply: &[u8]) -> Option<Integer> {
+    std::str::from_utf8(reply)
+        .ok()
+        .filter(|size| size.is_ascii())
+        .and_then(|size| int(&Value::String(Text::from(size))).ok())
 }
 
 /// `stripped` drops the bytes Python's `bytes.strip()` drops at both ends: space, tab, line feed,

@@ -3,11 +3,13 @@
 
 import contextlib
 import copy
+import functools
 import importlib.util
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -521,6 +523,204 @@ def put_census_problems(registry, sources):
     return problems
 
 
+# The architectures of the hosts that run the workspace lane.
+LANE_ARCHES = ("x86_64", "aarch64")
+# The cfg options the workspace lane's test build sets or leaves unset on a 64-bit Linux host of either
+# architecture, and the values of its key-value options but `target_arch`: the dev profile with its debug
+# assertions, under no model checker or interpreter.
+LANE_OPTIONS = {"test": True, "debug_assertions": True, "miri": False, "loom": False}
+LANE_VALUES = {"target_os": {"linux"}, "target_pointer_width": {"64"}, "target_has_atomic": {"8", "16", "32", "64", "ptr"}}
+# The values one architecture's build holds beside those: aarch64 has 128-bit atomics.
+LANE_ARCH_VALUES = {"aarch64": {"target_has_atomic": {"128"}}}
+CFG_ATTRIBUTE = re.compile(r"#!?\[\s*cfg\s*\(")
+INNER_ATTRIBUTE = re.compile(r"^[ \t]*(" + RECEIPTS.ATTRIBUTE.replace("#", "#!", 1) + ")", re.M)
+
+
+def lane_values(name, arch):
+    """The values the workspace lane's test build on a host of `arch` holds for the key-value option `name`."""
+    return LANE_VALUES[name] | LANE_ARCH_VALUES.get(arch, {}).get(name, set())
+
+
+def cfg_holds(predicate, arch):
+    """Whether the cfg predicate `predicate` holds in the workspace lane's test build on a host of `arch`: `all`,
+    `any` and `not` over the options of `LANE_OPTIONS`, the key-value options of `LANE_VALUES` and `target_arch`.
+    A predicate that names another option, or that does not parse, raises ValueError."""
+    tokens = re.findall(r'\w+|"[^"]*"|[(),=]|\S', predicate)
+
+    def parse(at):
+        name = tokens[at]
+        if name in ("all", "any", "not") and tokens[at + 1] == "(":
+            values, at = [], at + 2
+            while tokens[at] != ")":
+                value, at = parse(at)
+                values.append(value)
+                if tokens[at] not in (",", ")"):
+                    raise ValueError(f"cfg({predicate}) does not parse")
+                at += tokens[at] == ","
+            if name == "not" and len(values) != 1:
+                raise ValueError(f"not() takes one predicate in cfg({predicate})")
+            return (not values[0] if name == "not" else all(values) if name == "all" else any(values)), at + 1
+        if tokens[at + 1:at + 2] == ["="]:
+            value = tokens[at + 2]
+            if not value.startswith('"'):
+                raise ValueError(f"cfg({predicate}) does not parse")
+            if name != "target_arch" and name not in LANE_VALUES:
+                raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
+            return (value[1:-1] == arch if name == "target_arch" else value[1:-1] in lane_values(name, arch)), at + 3
+        if name not in LANE_OPTIONS:
+            raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
+        return LANE_OPTIONS[name], at + 1
+
+    try:
+        value, at = parse(0)
+    except IndexError:
+        raise ValueError(f"cfg({predicate}) does not parse") from None
+    if at != len(tokens):
+        raise ValueError(f"cfg({predicate}) does not parse")
+    return value
+
+
+def attributes_hold(attributes, arch):
+    """Whether every `cfg` attribute of the attribute text `attributes` holds on a host of `arch`, as `cfg_holds`
+    reads each. Another attribute that names `target_arch` or holds a `cfg(...)`, as a `cfg_attr` that applies one
+    does, raises ValueError: this reader does not evaluate it."""
+    held, rest, at = True, "", 0
+    for opened in CFG_ATTRIBUTE.finditer(attributes):
+        depth, end = 1, opened.end()
+        while depth and end < len(attributes):
+            depth += {"(": 1, ")": -1}.get(attributes[end], 0)
+            end += 1
+        held = cfg_holds(attributes[opened.end():end - 1], arch) and held
+        rest, at = rest + attributes[at:opened.start()], end
+    rest += attributes[at:]
+    if "target_arch" in rest:
+        raise ValueError(f"an attribute that is no cfg names target_arch: {' '.join(attributes.split())}")
+    if re.search(r"\bcfg\s*\(", rest):
+        raise ValueError(f"an attribute that is no cfg applies one: {' '.join(attributes.split())}")
+    return held
+
+
+def outside_blocks(masked, at):
+    """Whether the offset `at` of a scope's masked code stands outside every brace block of the scope."""
+    return masked.count("{", 0, at) == masked.count("}", 0, at)
+
+
+@functools.lru_cache(maxsize=None)
+def scope_views(root, directory, names):
+    """Return the code and the masked code, as `rust_views` gives them, of the one module scope the module path
+    `names` leads to from the crate root text `root`, whose modules resolve under `directory`, and the text of each
+    inner attribute the scope holds outside every brace block: one inside an inline `mod` block or a fn body is
+    that item's. A path that leads to no scope, or to scopes of differing text, raises LookupError."""
+    scopes = {scope for scope, left in RECEIPTS.module_texts(root, directory, names) if not left}
+    if len(scopes) != 1:
+        raise LookupError(f"the module path {'::'.join(names)!r} resolves to {len(scopes)} module scopes")
+    code, masked, _ = RECEIPTS.rust_views(scopes.pop(), "::".join(names))
+    inner = tuple(code[found.start(1):found.end(1)] for found in INNER_ATTRIBUTE.finditer(masked)
+                  if outside_blocks(masked, found.start()))
+    return code, masked, inner
+
+
+def lane_compiles(root, directory, test, arch, module=False):
+    """Whether the workspace lane's test build on a host of `arch` compiles the fn that the test ID `test` names
+    from the crate root text `root`, whose modules resolve under `directory`, or with `module` the module the path
+    names: every `cfg` on the way holds there. The way is the inner attributes of each scope from the root to the
+    last module, and the outer attributes of one declaration of each `mod` item and of the fn: a name declared
+    twice counts where either declaration's attributes hold. A declaration stands outside every brace block of
+    its scope, so a method of the fn's name is none. A name the scope before it does not declare directly raises
+    LookupError."""
+    names = test.split("::")
+    for depth in range(len(names) + module):
+        code, masked, inner = scope_views(root, directory, tuple(names[:depth]))
+        if not all([attributes_hold(attributes, arch) for attributes in inner]):
+            return False
+        if depth == len(names):
+            break
+        kind = "mod" if module or depth < len(names) - 1 else "fn"
+        declared = [code[found.start(1):found.end(1)]
+                    for found in RECEIPTS.direct_matches(masked, (0, len(masked)), kind, names[depth])
+                    if outside_blocks(masked, found.start())]
+        if not declared:
+            raise LookupError(f"{'::'.join(names[:depth]) or 'the crate root'} declares no {kind} {names[depth]} for {test}")
+        if not any([attributes_hold(attributes, arch) for attributes in declared]):
+            return False
+    return True
+
+
+def libtest_roots():
+    """Yield `(crate, target, root text, module directory)` for each ordinary target that requires witnesses and
+    runs libtest: the crate's library, read as `crate_roots` reads it, or the integration test `tests/TARGET.rs`.
+    A custom-harness target names its cases in a table of its own, which `lane_compiles` does not read."""
+    for crate, declared in INVENTORY["ordinary"].items():
+        custom = select_tests.custom_harnesses(crate)
+        for target in declared.get("required", {}):
+            source = ROOT / "crates" / crate
+            if target in custom:
+                continue
+            if target == crate.replace("-", "_"):
+                yield (crate, target, *RECEIPTS.crate_roots(source / "src")[0])
+            else:
+                yield crate, target, (source / "tests" / f"{target}.rs").read_text(encoding="utf-8"), source / "tests"
+
+
+TEST_ATTRIBUTE = re.compile(r"^[ \t]*#\[test\]", re.M)
+
+
+def lane_witness(root, directory, module, arch):
+    """Return the ID of one test that the workspace lane's test build on a host of `arch` compiles at or below the
+    module `module`, from the crate root text `root` whose modules resolve under `directory`, or None where the
+    reader finds none. The tests read are the `#[test]` fns that the module's scope and then the scopes of the
+    modules below it declare directly, outside every brace block and under no `#[cfg(any())]`, and the one
+    returned is the first that `lane_compiles` holds. A scope `scope_views` cannot read and a test whose `cfg`
+    `lane_compiles` cannot read are passed over, and a test a macro declares, as `include!` does, is not read:
+    None says that the reader found no test, not that the build compiles none."""
+    pending = [tuple(module.split("::"))]
+    for path in pending:
+        try:
+            code, masked, _ = scope_views(root, directory, path)
+        except LookupError:
+            continue
+        for (kind, name), matches in RECEIPTS.item_index(masked).items():
+            direct = [code[found.start(1):found.end(1)] for found in matches
+                      if outside_blocks(masked, found.start()) and not RECEIPTS.UNBUILT.search(found[1])]
+            test = "::".join((*path, name))
+            if kind == "mod":
+                pending.append((*path, name))
+            elif any(TEST_ATTRIBUTE.search(attributes) for attributes in direct):
+                try:
+                    if lane_compiles(root, directory, test, arch):
+                        return test
+                except ValueError:
+                    continue
+    return None
+
+
+def lane_listing(crate, target, root, directory, arch, required=None):
+    """Return the runnable names the workspace lane lists for `target` on a host of `arch`, as far as its witnesses
+    `required` go, the target's own unless given: each required control that host's build compiles, and the test
+    `lane_witness` finds under each required module, or no name where it finds none. A module the witnesses
+    declare unbuilt for `arch` adds no name where a `cfg` on the way to it keeps it from that build, which holds
+    for every test under it. Where the build compiles the module, the listing holds the test `lane_witness` finds
+    under it, and where it finds none this raises ValueError, since the reader cannot tell a module with no
+    compiled test from one whose tests a macro declares. Each name stands once."""
+    required = INVENTORY["ordinary"][crate]["required"][target] if required is None else required
+    names = [name for name in required["tests"] if lane_compiles(root, directory, name, arch)]
+    names += [lane_witness(root, directory, module, arch) for module in required["modules"]]
+    for module in required.get("unbuilt", {}).get(arch, []):
+        if lane_compiles(root, directory, module, arch, module=True):
+            names.append(lane_witness(root, directory, module, arch))
+            if names[-1] is None:
+                raise ValueError(f"the build for {arch} compiles the module {module}, declared unbuilt for it, and "
+                                 "the reader finds no test under it: gate the module, since a test a macro declares is not read")
+    return [name for name in dict.fromkeys(names) if name is not None]
+
+
+def lane_ignores(crate, target, root, directory, arch, ignored=None):
+    """Return the ignored names the workspace lane lists for `target` on a host of `arch`: each test of `ignored`,
+    the ones the registry ignores for the target unless given, that the host's build compiles."""
+    ignored = INVENTORY["ordinary"][crate]["ignored"].get(target, []) if ignored is None else ignored
+    return [name for name in ignored if lane_compiles(root, directory, name, arch)]
+
+
 def listing(names, header=None):
     lines = [header] if header else []
     lines += [f"{name}: test" for name in names]
@@ -622,18 +822,208 @@ class SelectTests(unittest.TestCase):
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args)
 
-    def ordinary(self, runnable=ORDINARY_RUNNABLE, ignored=None, output=None, exit_code=0):
+    def ordinary(self, runnable=ORDINARY_RUNNABLE, ignored=None, output=None, exit_code=0, arch=None):
         declared = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
         ignored = declared if ignored is None else ignored
         args = [
             "run" if output is not None else "listing", "--cfg", "ordinary", "--crate", "kestrike",
-            "--target", "kestrike",
+            "--target", "kestrike", *(["--arch", arch] if arch else []),
             "--list", self.file("list", listing(runnable + ignored, ORDINARY_HEADER)),
             "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
         ]
         if output is not None:
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args)
+
+    def judged(self, *args, inventory=None):
+        """The judge's exit code and report for `args`, run in this process, against `inventory` in the committed
+        one's place when given."""
+        path = select_tests.INVENTORY if inventory is None else self.file("inventory.json", json.dumps(inventory))
+        with unittest.mock.patch.object(select_tests, "INVENTORY", path), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
+            code = select_tests.main(list(args))
+        try:
+            return code, json.loads(stdout.getvalue())
+        except ValueError:
+            self.fail(f"no JSON report: {stdout.getvalue()!r}")
+
+    def test_an_aarch64_listing_omits_the_controls_of_its_unbuilt_modules_and_no_other(self):
+        """`--arch aarch64` requires no control under the modules an inventory declares unbuilt there and refuses a
+        listed test of them; no `--arch`, and `--arch x86_64`, require every control. The module declared here holds
+        anchors that no catalog record cites; a declaration that holds every test of a record is refused for it, and
+        one the sources contradict is refused by the listing they compile. The committed inventory declares no
+        module unbuilt, so `--arch` requires every control of it."""
+        modules = ["bind::uptime_tests"]
+        declared = copy.deepcopy(COMMITTED)
+        declared["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": modules}
+        gated = sorted(name for name in REQUIRED["tests"] if name.startswith(modules[0] + "::"))
+        kept = [name for name in ORDINARY_RUNNABLE if name not in gated]
+        self.assertTrue(gated and set(gated) < set(ORDINARY_RUNNABLE), gated)
+        ignored = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+
+        def ordinary(runnable, arch, output=None):
+            return self.judged(
+                "run" if output else "listing", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike",
+                *(["--arch", arch] if arch else []),
+                "--list", self.file("list", listing(runnable + ignored, ORDINARY_HEADER)),
+                "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
+                *(["--output", self.file("output", output), "--exit", "0"] if output else []),
+                inventory=declared,
+            )
+
+        code, report = ordinary(kept, "aarch64", output=ordinary_run(runnable=kept))
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["targets"]["kestrike"]["witnesses"]["controls"], sorted(set(REQUIRED["tests"]) - set(gated)))
+        for arch in (None, "x86_64"):
+            code, report = ordinary(kept, arch)
+            self.assertEqual(code, 1, report)
+            self.assertIn(f"omits required controls {gated}", report["reason"])
+        code, report = ordinary(kept + gated[:1], "aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated[:1]}", report["reason"])
+        for unbuilt in ({"riscv64": modules}, {"aarch64": []}, {"aarch64": modules * 2}, [modules]):
+            broken = copy.deepcopy(COMMITTED)
+            broken["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = unbuilt
+            with self.subTest(unbuilt=unbuilt), self.assertRaisesRegex(select_tests.Refusal, "malformed inventory"):
+                select_tests.load_inventory(self.file("inventory.json", json.dumps(broken)))
+        bare = copy.deepcopy(COMMITTED)
+        bare["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": ["entropy::syscall_tests"]}
+        catalog = copy.deepcopy(CATALOG)
+        catalog["records"] += [
+            {"id": "another-job", "job": "loom", "tests": ["entropy::syscall_tests::a_test"], "controls": []},
+            {"id": "cites-nothing", "job": "workspace", "tests": [], "controls": []},
+            "no record",
+        ]
+        registry = select_tests.load_registry(select_tests.REGISTRY, COMMITTED["baseline"])
+        with self.assertRaises(select_tests.Refusal) as refused:
+            select_tests.declare(bare, registry, catalog)
+        self.assertEqual(refused.exception.code, 1)
+        self.assertEqual(str(refused.exception), (
+            "crate kestrike declares unbuilt for aarch64 every runnable test of the catalog workspace records "
+            "['boot-nonce-requires-complete-entropy', 'entropy-progress-after-finite-interruptions'] in kestrike"))
+        root, directory = RECEIPTS.crate_roots(ROOT / "crates/kestrike/src")[0]
+        compiled = lane_listing("kestrike", "kestrike", root, directory, "aarch64")
+        code, report = self.lane_judgment("kestrike", "kestrike", compiled, ignored, "aarch64", inventory=declared)
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated}", report["reason"])
+        code, report = self.ordinary(runnable=kept + gated, arch="aarch64")
+        self.assertEqual(code, 0, report)
+        code, report = self.ordinary(runnable=kept, arch="aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"omits required controls {gated}", report["reason"])
+        result = subprocess.run([sys.executable, str(SCRIPT), "listing", "--cfg", "ordinary", "--arch", "riscv64",
+                                 "--list", self.file("l", ""), "--ignored", self.file("i", "")],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("argument --arch: invalid choice: 'riscv64'", result.stderr)
+
+    def test_a_declaration_is_refused_for_a_record_no_runnable_test_would_hold(self):
+        """A record of the target's catalog job is held on an architecture by a cited test that a listing of that
+        architecture must hold as runnable. A cited test under the target's unbuilt modules is none, nor is one the
+        registry ignores for the target, nor one another target requires and declares unbuilt there, whether or not
+        the target of the catalog job declares a module itself."""
+        module, ignore = "bind::uptime_tests", ORDINARY_IGNORED[0]
+        worker = WORKER_REQUIRED["tests"][0]
+        cited = f"{module}::a_cited_test"
+        self.assertFalse(ignore.startswith(module + "::") or worker.startswith(module + "::"))
+        catalog = copy.deepcopy(CATALOG)
+        catalog["records"] += [
+            {"id": "cites-an-ignore", "job": "workspace", "tests": [cited, ignore], "controls": []},
+            {"id": "cites-outside", "job": "workspace", "tests": [cited, "bind::beside_tests::a_cited_test"], "controls": []},
+            {"id": "cites-another-target", "job": "workspace", "tests": [cited, worker], "controls": []},
+            {"id": "cites-only-another-target", "job": "workspace", "tests": [worker], "controls": []},
+        ]
+        registry = select_tests.load_registry(select_tests.REGISTRY, COMMITTED["baseline"])
+
+        def refusal(**unbuilt):
+            declared = copy.deepcopy(COMMITTED)
+            for target, modules in unbuilt.items():
+                declared["ordinary"]["kestrike"]["required"][target]["unbuilt"] = {"aarch64": modules}
+            with self.assertRaises(select_tests.Refusal) as refused:
+                select_tests.declare(declared, registry, catalog)
+            return str(refused.exception)
+
+        reason = "crate kestrike declares unbuilt for aarch64 every runnable test of the catalog workspace records {} in kestrike"
+        self.assertEqual(refusal(kestrike=[module]), reason.format(["cites-an-ignore"]))
+        self.assertEqual(refusal(sim_worker=[worker.rsplit("::", 1)[0]]), reason.format(["cites-only-another-target"]))
+        self.assertEqual(refusal(kestrike=[module], sim_worker=[worker.rsplit("::", 1)[0]]),
+                         reason.format(["cites-an-ignore", "cites-another-target", "cites-only-another-target"]))
+        catalog["records"] = [record for record in catalog["records"]
+                              if not isinstance(record, dict) or record["id"] != "cites-an-ignore"]
+        declared = copy.deepcopy(COMMITTED)
+        declared["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": [module]}
+        select_tests.declare(declared, registry, catalog)
+
+    def test_an_aarch64_listing_owes_no_runnable_test_of_a_required_module_it_does_not_build(self):
+        """A module under `modules` that the inventory also declares unbuilt for aarch64, or that lies below such a
+        module, holds no test in an aarch64 build: `--arch aarch64` requires no runnable test of it. No `--arch`,
+        and `--arch x86_64`, require one, and a module whose name only begins with an unbuilt module's stays required.
+        The committed inventory declares no module unbuilt, so the entry judged here declares one of its own."""
+        unbuilt = "bind::uptime_tests"
+        self.assertNotIn("unbuilt", REQUIRED)
+        self.assertNotIn(unbuilt, REQUIRED["modules"])
+        kept = [name for name in ORDINARY_RUNNABLE if not name.startswith(unbuilt + "::")]
+        declared = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+        names = select_tests.parse_listing(listing(kept + declared, ORDINARY_HEADER), "--list")
+        ignored = select_tests.parse_listing(listing(declared, ORDINARY_HEADER), "--ignored")
+
+        def judged(arch, *modules):
+            required = dict(REQUIRED, unbuilt={"aarch64": [unbuilt]}, modules=REQUIRED["modules"] + list(modules))
+            entry = {"required": {"kestrike": required}, "ignored": {}}
+            report, _ = select_tests.judge_ordinary(INVENTORY, ["kestrike"], ["kestrike"], names, ignored, entry, arch)
+            return sorted(report["kestrike"]["witnesses"]["runnable_modules"])
+
+        self.assertEqual(judged("aarch64", unbuilt, unbuilt + "::inner"), sorted(REQUIRED["modules"]))
+        for arch in (None, "x86_64"):
+            with self.subTest(arch=arch), self.assertRaises(select_tests.Refusal) as refused:
+                judged(arch, unbuilt)
+            self.assertIn(f"lists no runnable test of required modules {[unbuilt]}", str(refused.exception))
+        with self.assertRaises(select_tests.Refusal) as refused:
+            judged("aarch64", unbuilt, unbuilt + "_beside")
+        self.assertIn(f"lists no runnable test of required modules {[unbuilt + '_beside']}", str(refused.exception))
+
+    def test_an_aarch64_listing_owes_no_ignore_of_a_module_it_does_not_build(self):
+        """A test the registry ignores under a module an inventory declares unbuilt for aarch64 is in no aarch64
+        listing: `--arch aarch64` owes no ignore of that module, in the listing and in the run, and refuses a
+        listing that holds one as a test of an unbuilt module. No `--arch`, and `--arch x86_64`, owe every ignore.
+        The sources compile the module declared here on aarch64, so the listing they compile is refused under it."""
+        module = "storage::device::arena_tests"
+        declared = copy.deepcopy(COMMITTED)
+        declared["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = {"aarch64": [module]}
+        ignores = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+        gated = sorted(name for name in ignores if name.startswith(module + "::"))
+        kept = [name for name in ignores if name not in gated]
+        self.assertTrue(gated and kept and not any(name.startswith(module + "::") for name in ORDINARY_RUNNABLE), gated)
+
+        def ordinary(ignored, arch, output=None):
+            return self.judged(
+                "run" if output else "listing", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike",
+                *(["--arch", arch] if arch else []),
+                "--list", self.file("list", listing(ORDINARY_RUNNABLE + ignored, ORDINARY_HEADER)),
+                "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
+                *(["--output", self.file("output", output), "--exit", "0"] if output else []),
+                inventory=declared,
+            )
+
+        code, report = ordinary(kept, "aarch64", output=ordinary_run(ignored=kept))
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["targets"]["kestrike"]["declared_ignored"], len(kept))
+        for arch in (None, "x86_64"):
+            code, report = ordinary(kept, arch)
+            self.assertEqual(code, 1, report)
+            self.assertIn(f"declares ignores absent from the --ignored listing {gated}", report["reason"])
+            code, report = ordinary(ignores, arch, output=ordinary_run())
+            self.assertEqual(code, 0, report)
+        code, report = ordinary(kept + gated[:1], "aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated[:1]}", report["reason"])
+        root, directory = RECEIPTS.crate_roots(ROOT / "crates/kestrike/src")[0]
+        compiled = lane_listing("kestrike", "kestrike", root, directory, "aarch64")
+        listed = lane_ignores("kestrike", "kestrike", root, directory, "aarch64")
+        self.assertEqual(listed, ignores)
+        code, report = self.lane_judgment("kestrike", "kestrike", compiled, listed, "aarch64", inventory=declared)
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated}", report["reason"])
 
     def test_accepts_the_declared_loom_module_and_its_run(self):
         code, report = self.loom(output=loom_run())
@@ -729,6 +1119,217 @@ class SelectTests(unittest.TestCase):
         for name in REQUIRED["tests"]:
             function = name.rsplit("::", 1)[-1]
             self.assertRegex(RECEIPTS.module_file(name, "kestrike")[0], rf"\bfn {function}\(", name)
+
+    def lane_judgment(self, crate, target, names, ignored, arch, inventory=None):
+        """The judge's exit code and report, under `--arch` when `arch` names one, for a listing of `target` that
+        holds `names` beside the ignored tests `ignored`, against `inventory` when given."""
+        source = "unittests src/lib.rs" if target == crate.replace("-", "_") else f"tests/{target}.rs"
+        header = f"     Running {source} (target/debug/deps/{target}-0123abcd)"
+        return self.judged(
+            "listing", "--cfg", "ordinary", "--crate", crate, "--target", target, *(["--arch", arch] if arch else []),
+            "--list", self.file("list", listing(names + ignored, header)),
+            "--ignored", self.file("ignored", listing(ignored, header)),
+            inventory=inventory,
+        )
+
+    def test_each_lane_architecture_lists_every_required_control(self):
+        """The listing each architecture's build compiles, its required witnesses beside the tests the registry
+        ignores, is credited under `--arch`, so a module is declared unbuilt for an architecture exactly where the
+        sources keep it from that build, and that listing with one control renamed is refused for the control.
+        Where the target declares no module unbuilt for the architecture, a lane, which passes no `--arch`,
+        credits the listing too."""
+        for arch in LANE_ARCHES:
+            for crate, target, root, directory in libtest_roots():
+                required = INVENTORY["ordinary"][crate]["required"][target]
+                names = lane_listing(crate, target, root, directory, arch)
+                ignored = lane_ignores(crate, target, root, directory, arch)
+                control = next(name for name in names if name in required["tests"])
+                renamed = [f"{name}_renamed" if name == control else name for name in names]
+                with self.subTest(arch=arch, target=target):
+                    code, report = self.lane_judgment(crate, target, names, ignored, arch)
+                    self.assertEqual(code, 0, f"a listing of {arch}: {report['reason']}")
+                    code, report = self.lane_judgment(crate, target, renamed, ignored, arch)
+                    self.assertEqual((code, report["reason"]), (1, f"{target} omits required controls ['{control}']"))
+                    if arch not in required.get("unbuilt", {}):
+                        code, report = self.lane_judgment(crate, target, names, ignored, None)
+                        self.assertEqual(code, 0, f"a lane's listing on {arch}: {report['reason']}")
+
+    def test_a_cfg_on_the_way_to_a_control_keeps_it_from_the_architecture_it_excludes(self):
+        (self.dir / "scripted.rs").write_text("#[test]\nfn held() {}\n")
+        (self.dir / "inner.rs").write_text('#![cfg(not(target_arch = "x86_64"))]\n\n#[test]\nfn held() {}\n')
+        (self.dir / "twice.rs").write_text("#[test]\nfn held() {}\n")
+        root = (
+            '#[cfg(all(test, target_os = "linux", any(miri, not(target_arch = "aarch64"))))]\nmod scripted;\n'
+            "mod inner;\n"
+            '#[cfg(all(test, target_arch = "x86_64"))]\nmod twice;\n#[cfg(all(test, target_arch = "aarch64"))]\nmod twice;\n'
+            'mod ghost;\n#[path = "scripted.rs"]\nmod split;\n#[path = "inner.rs"]\nmod split;\n'
+            "#[cfg(test)]\nmod tests {\n"
+            '    #[cfg(target_arch = "aarch64")]\n    #[test]\n    fn gated() {}\n'
+            "    #[test]\n    fn free() {}\n"
+            '    #[cfg(target_arch = "aarch64")]\n    #[cfg(test)]\n    #[test]\n    fn gated_first() {}\n'
+            '    mod deeper {\n        #![cfg(target_arch = "x86_64")]\n\n        #[test]\n        fn held() {}\n    }\n'
+            '    #[cfg_attr(target_arch = "aarch64", ignore = "x")]\n    #[test]\n    fn ignored_on_one() {}\n'
+            '    #[cfg(feature = "wide")]\n    #[test]\n    fn featured() {}\n'
+            "    #[cfg_attr(test, cfg(any()))]\n    #[test]\n    fn wrapped() {}\n"
+            "    #[cfg_attr(test, allow(dead_code))]\n    #[test]\n    fn allowed() {}\n"
+            "}\n"
+        )
+        compiled = {
+            "scripted::held": (True, False), "inner::held": (False, True), "twice::held": (True, True),
+            "tests::gated": (False, True), "tests::free": (True, True), "tests::deeper::held": (True, False),
+            "tests::gated_first": (False, True), "tests::allowed": (True, True),
+        }
+        for test, expected in compiled.items():
+            with self.subTest(test=test):
+                self.assertEqual(tuple(lane_compiles(root, self.dir, test, arch) for arch in LANE_ARCHES), expected)
+        modules = {"scripted": (True, False), "inner": (False, True), "tests::deeper": (True, False), "tests": (True, True)}
+        for module, expected in modules.items():
+            with self.subTest(module=module):
+                self.assertEqual(tuple(lane_compiles(root, self.dir, module, arch, module=True) for arch in LANE_ARCHES), expected)
+        gated_root = '#![cfg(target_arch = "aarch64")]\n' + root
+        self.assertEqual([lane_compiles(gated_root, self.dir, "tests::free", arch) for arch in LANE_ARCHES], [False, True])
+        for test, error, text in (
+            ("tests::ignored_on_one", ValueError, "an attribute that is no cfg names target_arch"),
+            ("tests::featured", ValueError, "names feature, which the workspace lane's build declares no value for"),
+            ("tests::wrapped", ValueError, "an attribute that is no cfg applies one"),
+            ("tests::absent", LookupError, "tests declares no fn absent"),
+            ("absent::held", LookupError, "the crate root declares no mod absent"),
+            ("ghost::held", LookupError, "the module path 'ghost' resolves to 0 module scopes"),
+            ("split::held", LookupError, "the module path 'split' resolves to 2 module scopes"),
+        ):
+            with self.subTest(test=test), self.assertRaisesRegex(error, re.escape(text)):
+                lane_compiles(root, self.dir, test, "aarch64")
+
+    def test_a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture(self):
+        """For a required module `lane_listing` names a test the sources declare at or below it that the
+        architecture's build compiles, and no name where they hold none: a module that
+        compiles while each of its tests is excluded gives the judge nothing to credit the module by. An ignored
+        test is listed where the architecture's build compiles it. A module declared unbuilt for the architecture
+        adds no name where a `cfg` on the way to it keeps it from the build. Where the build compiles the module
+        it is listed by a test the build compiles under it, so that the judge refuses the declaration, and where
+        the reader finds no such test it raises: a test a macro declares, as `include!` does, is not read."""
+        (self.dir / "outer.rs").write_text(
+            '#[cfg(target_arch = "x86_64")]\n#[test]\nfn only_x86() {}\n\nfn helper() {}\n'
+            'mod nested {\n    #[cfg(target_arch = "aarch64")]\n    #[test]\n    fn only_aarch64() {}\n}\n'
+        )
+        (self.dir / "cases.rs").write_text("#[test]\nfn compiled() {}\n")
+        root = (
+            "mod outer;\n"
+            "#[cfg(test)]\nmod hollow {\n"
+            '    #[cfg(target_arch = "x86_64")]\n    #[test]\n    fn only_x86() {}\n'
+            "    fn helper() {}\n"
+            "}\n"
+            "#[cfg(test)]\nmod mixed {\n"
+            '    #[cfg(feature = "wide")]\n    #[test]\n    fn featured() {}\n'
+            "    #[test]\n    fn plain() {}\n"
+            "}\n"
+            "mod bare {\n    fn helper() {}\n    mod deeper {\n        fn helper() {}\n    }\n}\n"
+            '#[cfg(not(target_arch = "aarch64"))]\nmod gone {\n    #[test]\n    fn held() {}\n}\n'
+            "mod ghost;\n"
+            "mod above {\n    mod ghost;\n    mod below {\n        #[test]\n        fn held() {}\n    }\n}\n"
+            "mod spare {\n    #[cfg(any())]\n    #[test]\n    fn never() {}\n    #[cfg(any())]\n    mod never {}\n"
+            "    #[test]\n    fn compiled() {}\n}\n"
+            "mod void {\n    #[cfg(any())]\n    mod never {\n        #[test]\n        fn held() {}\n    }\n}\n"
+            'mod included {\n    include!("cases.rs");\n}\n'
+        )
+        witnesses = {
+            "hollow": ("hollow::only_x86", None), "outer": ("outer::only_x86", "outer::nested::only_aarch64"),
+            "outer::nested": (None, "outer::nested::only_aarch64"), "mixed": ("mixed::plain", "mixed::plain"),
+            "bare": (None, None), "gone": ("gone::held", None), "ghost": (None, None),
+            "above": ("above::below::held", "above::below::held"), "spare": ("spare::compiled", "spare::compiled"),
+            "void": (None, None), "included": (None, None),
+        }
+        for module, expected in witnesses.items():
+            with self.subTest(module=module):
+                self.assertEqual(tuple(lane_witness(root, self.dir, module, arch) for arch in LANE_ARCHES), expected)
+        required = {"modules": ["hollow", "mixed", "outer", "outer::nested"], "tests": ["mixed::plain"]}
+        listings = [lane_listing("kestrike", "kestrike", root, self.dir, arch, required) for arch in LANE_ARCHES]
+        self.assertEqual(listings, [["mixed::plain", "hollow::only_x86", "outer::only_x86"],
+                                    ["mixed::plain", "outer::nested::only_aarch64"]])
+        for names, module in zip(listings, ("outer::nested", "hollow")):
+            with self.assertRaises(select_tests.Refusal) as refused:
+                select_tests.check_witnesses("kestrike", set(names), required, {"kestrike": {}})
+            self.assertEqual(str(refused.exception), f"kestrike lists no runnable test of required modules ['{module}']")
+        declared = dict(required, unbuilt={"aarch64": ["gone", "spare", "above", "mixed"]})
+        self.assertEqual([lane_listing("kestrike", "kestrike", root, self.dir, arch, declared) for arch in LANE_ARCHES],
+                         [listings[0], listings[1] + ["spare::compiled", "above::below::held"]])
+        declared = dict(declared, tests=["spare::compiled", "mixed::plain"])
+        self.assertEqual(lane_listing("kestrike", "kestrike", root, self.dir, "aarch64", declared),
+                         ["spare::compiled", "mixed::plain", "outer::nested::only_aarch64", "above::below::held"])
+        for module, error, text in (
+            ("included", ValueError, "the build for aarch64 compiles the module included, declared unbuilt for it"),
+            ("void", ValueError, "the build for aarch64 compiles the module void, declared unbuilt for it"),
+            ("absent", LookupError, "the crate root declares no mod absent"),
+        ):
+            with self.subTest(unbuilt=module), self.assertRaisesRegex(error, re.escape(text)):
+                lane_listing("kestrike", "kestrike", root, self.dir, "aarch64", dict(required, unbuilt={"aarch64": [module]}))
+        ignored = ["hollow::only_x86", "mixed::plain"]
+        self.assertEqual([lane_ignores("kestrike", "kestrike", root, self.dir, arch, ignored) for arch in LANE_ARCHES],
+                         [ignored, ignored[1:]])
+
+    def test_an_inner_attribute_of_a_block_is_no_attribute_of_its_module(self):
+        """An inner attribute inside a fn body or another brace block of a module's scope is none of the module's:
+        rustc applies it to the fn. A test beside that fn compiles wherever the way to it holds. A fn of the
+        test's name inside a brace block, as a method of an `impl`, is no declaration of the test."""
+        (self.dir / "filed.rs").write_text(
+            '#![cfg(not(target_arch = "x86_64"))]\n\nfn helper() {\n    #![cfg(target_arch = "x86_64")]\n}\n\n'
+            "#[test]\nfn held() {}\n"
+        )
+        root = (
+            "mod filed;\n"
+            "#[cfg(test)]\nmod tests {\n"
+            '    fn helper() {\n        #![cfg(target_arch = "aarch64")]\n    }\n'
+            '    impl Shape {\n        fn method(&self) {\n            #![cfg(target_arch = "aarch64")]\n        }\n    }\n'
+            "    #[test]\n    fn held() {}\n"
+            '    mod inner {\n        #![cfg(target_arch = "x86_64")]\n\n        #[test]\n        fn held() {}\n    }\n'
+            "}\n"
+            "#[cfg(test)]\nmod shadowed {\n"
+            "    struct Shape;\n    impl Shape {\n        fn held(&self) {}\n    }\n"
+            '    #[cfg(target_arch = "x86_64")]\n    #[test]\n    fn held() {}\n'
+            "}\n"
+        )
+        compiled = {"tests::held": (True, True), "tests::inner::held": (True, False), "filed::held": (False, True),
+                    "shadowed::held": (True, False)}
+        for test, expected in compiled.items():
+            with self.subTest(test=test):
+                self.assertEqual(tuple(lane_compiles(root, self.dir, test, arch) for arch in LANE_ARCHES), expected)
+
+    def test_a_cfg_predicate_is_read_under_the_workspace_lanes_build(self):
+        held = {
+            "test": (True, True), "debug_assertions": (True, True), "miri": (False, False), "not(loom)": (True, True),
+            'target_os = "linux"': (True, True), 'target_os = "macos"': (False, False),
+            'target_pointer_width = "64"': (True, True), 'target_has_atomic = "64"': (True, True),
+            'target_arch = "aarch64"': (False, True), 'not(target_arch = "aarch64")': (True, False),
+            'target_has_atomic = "128"': (False, True),
+            "all()": (True, True), "any()": (False, False), 'all(test, target_arch = "x86_64")': (True, False),
+            'any(miri, target_arch = "x86_64")': (True, False), 'all(test, any(miri, not(target_arch = "aarch64")),)': (True, False),
+        }
+        for predicate, expected in held.items():
+            with self.subTest(predicate=predicate):
+                self.assertEqual(tuple(cfg_holds(predicate, arch) for arch in LANE_ARCHES), expected)
+        for predicate in ("kani", 'feature = "wide"', "all(test", "not(test, miri)", "test miri", "all(test miri)",
+                          "all(test))", "target_os = linux", "target_os =", ""):
+            with self.subTest(predicate=predicate), self.assertRaises(ValueError):
+                cfg_holds(predicate, "aarch64")
+
+    def test_the_lane_values_are_the_ones_rustc_prints_for_each_architecture(self):
+        """The values the reader holds for the key-value `cfg` options of each architecture's build are the ones
+        `rustc --print cfg` prints for that architecture's Linux target. Skipped where no rustc is installed."""
+        rustc = shutil.which("rustc")
+        if rustc is None:
+            self.skipTest("no rustc on PATH")
+        for arch in LANE_ARCHES:
+            printed = subprocess.run([rustc, "--print", "cfg", "--target", f"{arch}-unknown-linux-gnu"],
+                                     capture_output=True, text=True, check=True).stdout
+            values = {}
+            for line in printed.splitlines():
+                name, valued, value = line.partition("=")
+                if valued:
+                    values.setdefault(name, set()).add(value.strip('"'))
+            with self.subTest(arch=arch):
+                self.assertEqual(values["target_arch"], {arch})
+                self.assertEqual({name: lane_values(name, arch) for name in LANE_VALUES},
+                                 {name: values[name] for name in LANE_VALUES})
 
     def test_rejects_an_omitted_put_module_while_unrelated_tests_remain(self):
         for module in REQUIRED["modules"]:

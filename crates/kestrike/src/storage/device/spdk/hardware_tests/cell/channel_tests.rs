@@ -66,6 +66,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             version,
             bytes,
             at_us,
+            judged_error: false,
         } = remote.call(asked(Op::Get, key, 0)).unwrap().replied
         else {
             panic!("the filled key misses");
@@ -130,6 +131,61 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
 }
 
 #[test]
+fn a_remote_read_the_owner_judged_an_error_settles_as_an_error_and_keeps_its_bytes_for_a_call() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let base = base(&dir);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let key = 5;
+    let content = pattern().content(key, 1);
+    assert!(!content.is_empty());
+    for (seed, settled) in [(SEED, Outcome::Hit), (SEED ^ 1, Outcome::Error)] {
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
+        let session = record.session.unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let (ended, there, ids) = (Arc::clone(&done), dir.clone(), base.clone());
+        let client = std::thread::spawn(move || {
+            struct Done(Arc<AtomicBool>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let _done = Done(ended);
+            let ids = (ids.run.as_str(), ids.cycle, session);
+            let mut remote = Remote::connect(&there, ids, 200_256, (clock_us, LIMIT)).unwrap();
+            if seed == SEED {
+                let acked = remote.call(asked(Op::Fill, key, 1)).unwrap();
+                assert_eq!(acked.replied, Replied::Acked);
+            }
+            assert_eq!(remote.start(0, asked(Op::Get, key, 0)), None);
+            let mut ended = Vec::new();
+            remote.step(&mut ended);
+            let raw = remote.call(asked(Op::Get, key, 0)).unwrap().replied;
+            (ended, raw)
+        });
+        let served = serve(
+            &mut rig,
+            &dir,
+            (&shape(), seed),
+            (&base.run, base.cycle),
+            tenure.unwrap(),
+            || done.load(Ordering::Relaxed),
+            (clock_us, || true, 60),
+        );
+        assert_eq!(served.unwrap().session, session);
+        let (ended, raw) = client.join().unwrap();
+        assert_eq!(ended, [(0, settled)], "the owner's seed is {seed}");
+        let Replied::Hit { version, bytes, .. } = raw else {
+            panic!("the owner's seed is {seed}: {raw:?}");
+        };
+        assert_eq!((version, bytes), (1, content.clone()), "seed {seed}");
+    }
+}
+
+#[test]
 fn an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_client_drops() {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
@@ -165,6 +221,7 @@ fn an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_cl
         version: 1,
         bytes: pattern().content(5, 1),
         at_us: None,
+        judged_error: false,
     };
     let read = client.join().unwrap();
     assert_eq!(read.map(|reply| reply.replied), Ok(hit));
@@ -232,7 +289,8 @@ fn a_reply_of_another_id_form_or_shape_is_refused() {
             Replied::Hit {
                 version: 1,
                 bytes,
-                at_us: Some(7)
+                at_us: Some(7),
+                judged_error: false,
             }
         )
     );
@@ -720,9 +778,8 @@ fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
     assert_eq!(peer.join().unwrap().len(), 2);
 }
 
-/// When the reply for id 0 arrives after the deadline, `step` reports `Outcome::Error` and `Remote` locally rejects the next call that uses id 0.
 #[test]
-fn a_step_past_its_limit_ends_the_remote_for_a_later_call_of_the_same_id() {
+fn a_step_past_its_limit_ends_the_remote_for_a_later_call() {
     let scratch = Scratch::new();
     let (clock, shift) = shifted();
     let past = 2 * u64::try_from(LIMIT.as_micros()).unwrap();
@@ -966,6 +1023,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
         version: 2,
         bytes: vec![1, 2],
         at_us: Some(7),
+        judged_error: true,
     };
     assert_eq!(parse_reply(mismatched.trim_end(), 3).unwrap().replied, hit);
     assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
@@ -986,6 +1044,7 @@ fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_er
             version: 2,
             bytes: vec![1, 2],
             at_us: None,
+            judged_error: false,
         },
         "a verified read with no clock reading is a hit"
     );
@@ -1230,18 +1289,37 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 #[test]
 fn a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit() {
     let scratch = Scratch::new();
-    let hit = |bytes: &str| {
-        let line = told(0, 9, "hit").replace('}', "");
+    let read = |outcome: &str, bytes: &str| {
+        let line = told(0, 9, outcome).replace('}', "");
         format!("{line},\"version\":1,\"bytes\":\"{bytes}\"}}\n").into_bytes()
     };
-    let peer = peer(scratch.path(), vec![hit(""), hit("0a")]);
+    let judged_error = read("error", "0a");
+    let replies = vec![
+        read("hit", ""),
+        read("hit", "0a"),
+        judged_error.clone(),
+        judged_error,
+    ];
+    let peer = peer(scratch.path(), replies);
     let mut ended = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let mut read = remote(scratch.path());
         assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
         read.step(&mut ended);
     }
-    assert_eq!(ended, [(0, Outcome::Error), (0, Outcome::Hit)]);
+    assert_eq!(
+        ended,
+        [(0, Outcome::Error), (0, Outcome::Hit), (0, Outcome::Error)],
+        "a hit with no bytes, a hit with one byte, an error with that byte"
+    );
+    let completed = remote(scratch.path()).call(asked(Op::Get, 1, 0));
+    let judged = Replied::Hit {
+        version: 1,
+        bytes: vec![0x0a],
+        at_us: None,
+        judged_error: true,
+    };
+    assert_eq!(completed.map(|reply| reply.replied), Ok(judged));
     peer.join().unwrap();
 }
 
@@ -1389,40 +1467,92 @@ fn a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial() {
 }
 
 #[test]
-fn a_fill_whose_owner_repeats_an_acknowledgment_ends_with_the_ledger_at_its_one_row() {
+fn a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_the_first_request() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
-    let peer = std::thread::spawn(move || {
-        let (stream, mut reader) = probed_under(&listener, ACTIVATED);
-        let acked = format!("{}\n", told(0, ACTIVATED, "acked"));
-        let mut heard = Vec::new();
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            heard.push(std::mem::take(&mut line));
-            let _ = (&stream).write_all(acked.as_bytes());
+    for ops_first in [false, true] {
+        let scratch = Scratch::new();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let peer = std::thread::spawn(move || {
+            let (stream, mut reader) = probed_under(&listener, ACTIVATED);
+            let acked = format!("{}\n", told(0, ACTIVATED, "acked"));
+            let mut heard = Vec::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                heard.push(std::mem::take(&mut line));
+                let _ = (&stream).write_all(acked.as_bytes());
+            }
+            heard.len()
+        });
+        let ids = ("run", 4, ACTIVATED);
+        let mut remote = Remote::connect(scratch.path(), ids, 8, (clock_us, LIMIT)).unwrap();
+        if ops_first {
+            assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+            let mut ended = Vec::new();
+            remote.step(&mut ended);
+            assert_eq!(ended, [(0, Outcome::Acked)]);
         }
-        heard.len()
-    });
-    let ids = ("run", 4, ACTIVATED);
-    let mut remote = Remote::connect(scratch.path(), ids, 8, (clock_us, LIMIT)).unwrap();
-    let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
-    let held = (&header, ACTIVATED);
-    let refused = super::exercise::fill(&mut remote, scratch.path(), held, &pattern());
-    assert!(
-        refused.as_ref().is_err_and(|error| error.contains("id 0")),
-        "{refused:?}"
-    );
-    drop(remote);
-    assert_eq!(peer.join().unwrap(), 2, "the peer heard two requests");
-    let (ledger, _) = super::ledger::Book::open(scratch.path(), &header)
-        .unwrap()
-        .unwrap();
-    let first = pattern().acts()[0];
-    let rows: Vec<_> = (ledger.lines.iter())
-        .map(|line| (line.op, line.key, line.version, line.session))
-        .collect();
-    assert_eq!(rows, [(first.op, first.key, first.version, ACTIVATED)]);
+        let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
+        let held = (&header, ACTIVATED);
+        let refused = super::exercise::fill(&mut remote, scratch.path(), held, &pattern());
+        assert!(
+            refused.as_ref().is_err_and(|error| error.contains("id 0")),
+            "{refused:?}"
+        );
+        drop(remote);
+        assert_eq!(peer.join().unwrap(), 2, "the peer heard two requests");
+        let (ledger, _) = super::ledger::Book::open(scratch.path(), &header)
+            .unwrap()
+            .unwrap();
+        let first = pattern().acts()[0];
+        let rows: Vec<_> = (ledger.lines.iter())
+            .map(|line| (line.op, line.key, line.version, line.session))
+            .collect();
+        let acknowledged = [(first.op, first.key, first.version, ACTIVATED)];
+        let kept = &acknowledged[usize::from(ops_first)..];
+        assert_eq!(rows, kept, "an Ops request ahead of the fill: {ops_first}");
+    }
+}
+
+#[test]
+fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error() {
+    for unread in [false, true] {
+        let scratch = Scratch::new();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let (tell, left) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            let (stream, mut reader) = probed(&listener);
+            if !unread {
+                reader.read_line(&mut String::new()).unwrap();
+            }
+            gone.recv().unwrap();
+            let acked = format!("{}\n", told(0, 9, "acked"));
+            (&stream).write_all(acked.as_bytes()).unwrap();
+            gone.recv().unwrap();
+            drop((stream, reader));
+            tell.send(()).unwrap();
+        });
+        let mut remote = remote(scratch.path());
+        assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+        go.send(()).unwrap();
+        let mut ended = Vec::new();
+        remote.step(&mut ended);
+        assert_eq!(ended, [(0, Outcome::Acked)], "unread: {unread}");
+        go.send(()).unwrap();
+        left.recv_timeout(Duration::from_secs(30)).unwrap();
+        let sent = remote.call(asked(Op::Fill, 2, 1));
+        let ended = match unread {
+            false => "the channel ended",
+            true => "the channel: ConnectionReset",
+        };
+        assert_eq!(sent, Err(ended.to_owned()), "unread: {unread}");
+        let later = remote.call(asked(Op::Fill, 3, 1));
+        assert!(
+            later.as_ref().is_err_and(|error| error.contains("earlier")),
+            "{later:?}"
+        );
+        peer.join().unwrap();
+    }
 }
 
 #[test]

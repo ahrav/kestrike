@@ -6,7 +6,8 @@
 //! computes the peers they bind.
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
-//! it, and [`serve::bring_up`] takes the tenure that sequence acquired to a `Live` owner endpoint. [`serve::serve`]
+//! it, and [`serve::bring_up`] takes the tenure that sequence acquired to a `Live` owner endpoint, or hands over the
+//! final status of a bring-up that holds on a refused warm load. [`serve::serve`]
 //! polls that owner until one exit ends the tenure and tears it down, and [`serve::wait`] holds a parked process,
 //! which leaves when its role changed. [`recover::stand_by`] is the wait of a standby or unnamed host: it publishes
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
@@ -62,13 +63,13 @@ pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status,
-    recover, role, stand_by, survey,
+    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over,
+    held_load_status, held_status, recover, role, stand_by, survey,
 };
 pub use renewal::Renewal;
 pub use serve::{
-    Attachment, BringUp, Custody, Endpoint, Served, Teardown, Unbrought, bring_up, serve, teardown,
-    wait,
+    Attachment, BringUp, Custody, Endpoint, Handover, Served, Teardown, Unbrought, bring_up, serve,
+    teardown, wait,
 };
 
 #[cfg(test)]
@@ -76,7 +77,7 @@ mod agent_composed_tests;
 #[cfg(test)]
 mod exit_tests;
 #[cfg(test)]
-mod fencer_tests;
+pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

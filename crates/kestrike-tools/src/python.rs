@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
-use crate::classes::is_digit;
+use crate::classes::{Class, is_digit};
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Value};
 use crate::text::{Text, is_space, push_backslashed, push_repr};
 
@@ -615,11 +615,44 @@ fn later_ranges() -> String {
 pub(crate) static DIGIT: LazyLock<String> =
     LazyLock::new(|| format!(r"[\d--[{}]]", later_ranges()));
 
-/// The crate's word class without the decimal digits that Unicode assigned after 13.0, which `\w`
-/// of a `str` pattern of Python 3.9 leaves out. A letter or another number assigned after 13.0 stays
-/// in the class.
+/// The crate's word class limited to the code points that Unicode 13.0 had assigned, the members of
+/// `\w` in a `str` pattern of Python 3.9. The class `\p{age:13.0}` holds each code point assigned in
+/// Unicode 13.0 or in a version before it, so a letter, a number or a decimal digit that Unicode
+/// assigned later stands outside this class.
 pub(crate) static WORD: LazyLock<String> =
-    LazyLock::new(|| format!(r"[{}--[{}]]", crate::classes::WORD, later_ranges()));
+    LazyLock::new(|| format!(r"[{}&&\p{{age:13.0}}]", crate::classes::WORD));
+
+static WORD_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(&WORD));
+
+/// Whether `c` is a member of [`WORD`].
+pub(crate) fn is_word(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        WORD_CLASS.contains(c)
+    }
+}
+
+static ASSIGNED_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(r"\p{age:13.0}"));
+
+/// Returns `true` when `c` continues an identifier of Python 3.9: `c` is in `XID_Continue` and
+/// Unicode 13.0, the version of that interpreter's tables, had assigned it. U+200C, U+200D, U+30FB
+/// and U+FF65 joined `XID_Continue` after Unicode 13.0, so the function returns `false` for them.
+pub(crate) fn continues_identifier(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        unicode_ident::is_xid_continue(c)
+            && ASSIGNED_CLASS.contains(c)
+            && !matches!(c, '\u{200c}' | '\u{200d}' | '\u{30fb}' | '\u{ff65}')
+    }
+}
+
+/// Returns `true` when `c` starts an identifier of Python 3.9: `c` is `_`, or is in `XID_Start`
+/// and Unicode 13.0 had assigned it.
+pub(crate) fn starts_identifier(c: char) -> bool {
+    c == '_' || (unicode_ident::is_xid_start(c) && ASSIGNED_CLASS.contains(c))
+}
 
 /// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
 /// digit.
@@ -694,4 +727,4 @@ pub(crate) fn int_digits(digits: &str) -> Result<Integer, DigitsError> {
 
 #[cfg(test)]
 #[path = "python_tests.rs"]
-mod tests;
+pub(crate) mod tests;

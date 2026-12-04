@@ -290,7 +290,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 31] = [
+const REPLACEMENTS: [(&str, &str, &str); 32] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -347,11 +347,21 @@ const REPLACEMENTS: [(&str, &str, &str); 31] = [
         concat!(
             "\n",
             "mod verdict_tests {\n",
+            "    use super::super::ops::{Op, Outcome};\n",
+            "    use super::super::owner::{CellRig, Opened, Storages, stop};\n",
+            "    use super::super::owner_tests::{\n",
+            "        KEYS, Scratch, all, clean_stop, drive, opened, private, put, shape, zero,\n",
+            "    };\n",
+            "    use super::super::sim::Sim;\n",
+            "    use super::super::state;\n",
             "    use super::{area, seal};\n",
             "    use crate::failover::records::ACTIVATION_UNIT;\n",
+            "    use crate::storage::Disk;\n",
             "    use crate::storage::PersistenceProfile;\n",
             "    use crate::storage::device::BlockWrite;\n",
+            "    use crate::storage::owner_fixture::TestPlatform;\n",
             "    use crate::storage::recovery::AreaRefusal;\n",
+            "    use crate::storage::volume_fixture::OneBlock;\n",
             "\n",
             "    #[test]\n",
             "    fn the_seal_holds_no_verdict_until_the_storage_does_and_then_the_storage_s() {\n",
@@ -375,6 +385,47 @@ const REPLACEMENTS: [(&str, &str, &str); 31] = [
             "        facts.block_write = BlockWrite::Sealed;\n",
             "        let sealed = area(profile, units, &facts).map(|area| area.block_write());\n",
             "        assert_eq!(sealed, Err(AreaRefusal::SealedUnit { unit: 4096 }));\n",
+            "    }\n",
+            "\n",
+            "    #[test]\n",
+            "    fn zeroing_under_the_sealed_verdict_leaves_no_saved_state() {\n",
+            "        let _facts = OneBlock::hold(BlockWrite::Sealed);\n",
+            "        let scratch = Scratch::new();\n",
+            "        let arena = shape().arena(TestPlatform::heap(4096));\n",
+            "        let mut rig = Sim::new(&arena, shape().bytes);\n",
+            "        let storages = Storages::default();\n",
+            "        let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);\n",
+            "        assert_eq!((record.open, record.owner_file), (Opened::Cold, false));\n",
+            "        let filled = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));\n",
+            "        assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);\n",
+            "        clean_stop(&mut rig, tenure).unwrap();\n",
+            "        let disk = rig.driver().unwrap();\n",
+            "        let held = disk.attach_facts().map(|facts| facts.block_write);\n",
+            "        rig.stop_driver(disk).unwrap();\n",
+            "        assert_eq!(held, Some(BlockWrite::Sealed));\n",
+            "        assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());\n",
+            "        let store = scratch.path().join(crate::soak::STORE_DIR);\n",
+            "        private(&store);\n",
+            "        put(&store.join(\"watermark\"), b\"x\").unwrap();\n",
+            "        let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;\n",
+            "        let marked = prefix + 4 * crate::storage::IO_UNIT;\n",
+            "        rig.media.borrow_mut()[..marked].fill(0xA5);\n",
+            "        let payload = rig.media.borrow()[prefix..].to_vec();\n",
+            "\n",
+            "        zero(&mut rig, scratch.path(), &shape()).unwrap();\n",
+            "        assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));\n",
+            "        assert!(rig.media.borrow()[prefix..] == payload[..]);\n",
+            "        assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);\n",
+            "        assert!(!store.exists());\n",
+            "        assert!(!scratch.path().join(\"soak-store.removed\").exists());\n",
+            "        let storages = Storages::default();\n",
+            "        let (record, tenure) = opened(&mut rig, scratch.path(), &storages);\n",
+            "        assert_eq!(\n",
+            "            (record.open, record.owner_file, record.fallback),\n",
+            "            (Opened::Cold, false, false)\n",
+            "        );\n",
+            "        assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));\n",
+            "        stop(&mut rig, tenure).unwrap();\n",
             "    }\n",
             "}\n",
         ),
@@ -529,6 +580,19 @@ const REPLACEMENTS: [(&str, &str, &str); 31] = [
             "        Some(Self(other))\n",
         ),
         concat!("        let _ = serial;\n", "        None\n"),
+    ),
+    (
+        ADAPTER,
+        "        format!(\"the mappings record of format 3: {key}={value}\")\n",
+        concat!(
+            "        let _ = value;\n",
+            "        match key {\n",
+            "            \"nvme.original_driver\" => {\n",
+            "                \"the mappings file records another original driver than nvme\".to_owned()\n",
+            "            }\n",
+            "            _ => format!(\"the mappings record: Format({key:?})\"),\n",
+            "        }\n",
+        ),
     ),
     (
         ADAPTER,
@@ -1730,20 +1794,20 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let held = || super::exercise::serial_held(state, &base);
     std::fs::write(&path, &format_3).unwrap();
     assert_eq!(held().as_deref(), Ok(SERIAL));
-    for text in [
-        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
-        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
-        format_3.replace(&listed, &format!("wc.modules={module};\n")),
-        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
-    ] {
+    let unsigned = module.replace(":4C1D2E3F4A5B6C7D8E9F0A1", "");
+    let dashed = module.replace("vfio_pci:", "vfio-pci:");
+    let trailed = format!("{module};");
+    let drivers = ["vfio-pci", "Nvme", "nvme0", "nvm", "nvme-"];
+    let refused = [unsigned.as_str(), dashed.as_str(), trailed.as_str()]
+        .map(|modules| ("wc.modules", module.as_str(), modules))
+        .into_iter()
+        .chain(drivers.map(|driver| ("nvme.original_driver", "nvme", driver)));
+    for (key, valid, value) in refused {
+        let text = format_3.replace(&format!("{key}={valid}\n"), &format!("{key}={value}\n"));
+        assert_ne!(text, format_3, "{key}={value}");
         std::fs::write(&path, &text).unwrap();
-        let refused = held();
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|error| error.starts_with("the mappings ")),
-            "{text}: {refused:?}"
-        );
+        let refusal = Record::refusal_of_format_3(key, value);
+        assert_eq!(held(), Err(refusal), "{key}={value}");
     }
     let broken = [
         format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),

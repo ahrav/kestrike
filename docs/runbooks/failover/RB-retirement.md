@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -30,7 +30,11 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
 `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised after its bump (STALE-REQUEST-REFUSED in
 `failover/retire.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
 retained by the volume-loss decision, given no standby need and refused by the flip with `SingleReach`: exit B
-does not apply to it, and `flip_for` returns `SingleReach` with no write.
+does not apply to it, and `flip_for` returns `SingleReach` with no write. A single-reach owner host's state
+directory can also hold an `authority-unconfirmed-<hex>` file, the hold under which a restart loads no named
+checkpoint:
+it asks for no retirement, and [RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) states its
+release and its escalation.
 
 ### Step 1: Confirm the request
 
@@ -111,7 +115,8 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
     entry stands with its request and the volume retained, and step M1 escalates it. A
     `foreign-format` entry whose `entries.serving` reads `withdrawn` or `closed` with `entries.flip` false held and
     is no request; step M1 routes it. On a shard of single reach (`Reach::Instance` or `Reach::Attached`), the same
-    label is no request: the bring-up ended `entries.ended` `fault` with no flip (`short_of_live` in `host/serve.rs`),
+    label is no request: the bring-up ended as a fault with no flip (`short_of_live` in `host/serve.rs`), which the report carries as
+    `entries.serving` `recovering` and `entries.flip` false with no `entries.ended`,
     the zone loop reads no request for it (`assess` in `failover/zone_loop/plan.rs`), and step M1 routes it.
   - A restart or fresh acquisition that parked with `entries.recovery.next` `flip` sets no withdrawal label: its
     cause is `entries.recovery.check`. For a restart (`fn disposition` in `failover/restart.rs`): `volume` (a
@@ -179,8 +184,10 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
     asks for nothing. A `persist` entry is therefore a retained refusal, a failed write, or another refusal of
     `FreshRecords::persist` (`bind/authority.rs`): the state directory check, the instance or mappings reads, the
     volume the mappings name, the binding, a mapped device the driver's attach refuses before its connect
-    (`Unattached`: a kind and PCI pair with no mechanism for a supply, or a serial that breaks its identity row's
-    rule), an unreadable or mismatched marker file, the key, a consumed attempt,
+    (`Unattached`: a kind and PCI pair that no row of the identity table lists or that has no mechanism for a
+    supply, a serial that breaks its identity row's rule, a namespace ID of 0 or 0xFFFFFFFF, or a recorded
+    sector size and capacity no attach accepts), an unreadable or mismatched marker file, the key, a
+    consumed attempt,
     the record codec or entropy. The entry does not say which. An earlier
     entry of the same host and volume, kept in `{evidence_store}`, that reads `bump` with store class `unknown`
     and `next` `flip` shows it retained, and so does the marker file; reading the owner host's state directory is
@@ -514,19 +521,26 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
   check of `Reconciler::flip_for`).
 - **Action:** `TBD - BLOCKS EXECUTION`. The declared loss runs `Reconciler::flip_for` under an `OperatorRelease`,
   then `Reconciler::retire` of the displaced volume (`failover/reconcile.rs`); `OperatorRelease` has a test-only
-  constructor and no production command reaches either step. `flip_for` takes no expected spare: it reads its
+  constructor and no production command reaches either step. The flip names the request's shard on the record of
+  the volume it displaces, and `retire` writes only where the volume record names the shard it is given
+  (RETIRE-UNDER-NAMED-SHARD), so the retire runs under the request's shard and one under any other shard refuses
+  `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
   mismatch needs a new LISTED-SPARE observation and a new approval.
 - **Expected invariant:** the flip refuses `Stale` when the record moved, `Conflict` when the request is for no
-  active volume or the spare changed between the flip's own rounds, and `Retry` after its rounds; a later round's
+  active volume or the spare changed between the flip's own rounds, `ForeignVolume`, before any write of its
+  round, when the record of the spare or of the volume it displaces names another shard than the request's
+  (NAME-UNDER-NAMED-SHARD in `failover/reconcile.rs`), and `Retry` after its rounds; a later round's
   refusal can follow volume-record writes of earlier rounds. A `Past` result is no refusal: an earlier flip of the
   request committed; reread the shard record and go on to the retire.
 - **Timeout:** none.
 - **Deviation:** the record names no spare: stop and escalate to `{escalation_owner}` with the request, which
-  stands; this procedure provisions nothing. The flip committed and the retire failed or its outcome is unknown:
-  reread the shard and volume records and run the retire alone
-  ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
+  stands; this procedure provisions nothing. The flip refused `ForeignVolume`: the record of the spare or of the
+  active volume names another shard, the shard record is not flipped and no repeat changes that; stop and
+  escalate with both volume records. The flip committed and the retire failed or its outcome is unknown:
+  reread the shard and volume records and run the retire alone, under the shard the displaced volume's record
+  names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
   (LISTED-SPARE) and have `{approver}` check the listing: `flip_for` reads no listing, and the spare can detach or
   gain an attachment while the shard record still names it. After a store error the flip may still commit, so a

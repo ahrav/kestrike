@@ -17,7 +17,7 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::{Clock, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::starts::{Gives, Started, unlaunchable};
+use crate::fis_support::starts::{Gives, Started, added, bases, unlaunchable};
 
 /// A wait returns the case's end once the clock reaches it, else none after its whole bound; a case
 /// ended at once reads as ended with no time passing.
@@ -228,32 +228,9 @@ fn an_unlaunchable_start_takes_no_case() {
 #[test]
 fn a_base_the_real_start_refuses_takes_no_case_from_the_fake_start() {
     let log = File::open("/dev/null").expect("the log opens");
-    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
     let words = [OsString::from("lane")];
-    let added = [pair("KESTRIKE_FIS_STARTED", "mark")];
-    let rows = [
-        (
-            "a base name with = behind its first byte",
-            vec![pair("BAD=KEY", "v")],
-            false,
-        ),
-        (
-            "a NUL in a base value the case gets",
-            vec![pair("GOOD", "v\0w")],
-            false,
-        ),
-        (
-            "a NUL in a base value an earlier entry of its name hides",
-            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
-            true,
-        ),
-        (
-            "a NUL in a base value an added variable replaces",
-            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
-            true,
-        ),
-    ];
-    for (label, base, starts) in rows {
+    let added = added();
+    for (label, base, starts) in bases() {
         let clock = Clock::at(100.0);
         let mut plane = Plane::new(clock.clone(), Vec::new());
         plane.hold(
@@ -649,6 +626,26 @@ fn the_fake_clock_keeps_the_contract_the_system_s_clock_keeps() {
         let at = clock.now() as f64 / 1e9 + 0.02;
         clock.signal_at(at, Signal::Terminate, delivered);
     });
+}
+
+#[test]
+fn the_fake_clock_fails_the_one_reading_a_case_chooses() {
+    let clock = Clock::at(100.0);
+    clock.step(Duration::from_secs(1));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(100.0)));
+    clock.fail_behind(2);
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(101.0)));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(102.0)));
+    let failed = clock.monotonic_ns().expect_err("the chosen reading fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert_eq!(
+        clock.now(),
+        nanoseconds(103.0),
+        "a failed reading takes no step"
+    );
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(103.0)));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(104.0)));
+    assert_eq!(clock.readings(), 6);
 }
 
 /// What a case of a phase does, run over the fake case and over the real case: a running case is
@@ -1417,4 +1414,14 @@ fn a_start_that_shuts_its_log_outside_a_window_takes_no_case_and_leaves_the_log_
         "the descriptor names the log"
     );
     drop(ManuallyDrop::into_inner(log));
+}
+
+#[test]
+fn two_one_shot_faults_on_one_reading_fail_that_reading_alone() {
+    let clock = Clock::at(100.0);
+    clock.fail_once();
+    clock.fail_behind(0);
+    let failed = clock.monotonic_ns().expect_err("the chosen reading fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert!(clock.monotonic_ns().is_ok(), "the next reading succeeds");
 }

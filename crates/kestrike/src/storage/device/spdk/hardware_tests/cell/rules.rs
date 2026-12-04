@@ -423,18 +423,34 @@ impl Case<'_> {
         }
         let fallen = (self.open.session.zip(self.ledger.lines.last()))
             .is_some_and(|(open, last)| open < last.session);
-        if self.event == Event::Plain && self.open.open != Opened::Refused && fallen {
-            return Err(
-                "an open under a session below the ledger's last line's, at a check with no event"
-                    .to_owned(),
-            );
+        if self.open.open != Opened::Refused && fallen {
+            match self.event {
+                Event::Plain => return Err(
+                    "an open under a session below the ledger's last line's, at a check with no event"
+                        .to_owned(),
+                ),
+                Event::Cut => return Err(
+                    "a line under a session above the judged open's, at a check of a cut"
+                        .to_owned(),
+                ),
+                Event::Replace => return Err(
+                    "a line under a session above the judged open's, at a check of a replace"
+                        .to_owned(),
+                ),
+                Event::Return | Event::Successor => {}
+            }
         }
         let resumed = (self.ledger.lines[..written].iter())
             .any(|line| Some(line.session) == self.open.session);
-        if self.event == Event::Cut && resumed {
-            return Err(
-                "a pattern line under the judged open's session, at a check of a cut".to_owned(),
-            );
+        let check = match self.event {
+            Event::Cut => Some("cut"),
+            Event::Replace => Some("replace"),
+            Event::Plain | Event::Return | Event::Successor => None,
+        };
+        if let Some(check) = check.filter(|_| resumed) {
+            return Err(format!(
+                "a pattern line under the judged open's session, at a check of a {check}"
+            ));
         }
         let mut unwritten = None;
         if let Some(Peer {
@@ -456,7 +472,8 @@ impl Case<'_> {
                 return Err("a peer ledger line names a session no tenure activated".to_owned());
             }
             let base = theirs.lines.first().map_or(base, |line| line.version);
-            let based = self.pattern.clone().starting_at(base)?;
+            let based = (self.pattern.clone().starting_at(base))
+                .map_err(|error| format!("the peer's pattern: {error}"))?;
             let (reached, mut past) = matched(&based, theirs);
             if !refills(theirs, reached) {
                 return Err("the peer ledger's lines are not a pattern's".to_owned());
@@ -589,11 +606,9 @@ impl Judged<'_> {
             return Err(Six::Late);
         }
         let successors = if own < other { theirs } else { case.ledger };
-        let tenure = (former.lines.iter().map(|line| line.session))
-            .chain([own.min(other)])
-            .max();
+        let tenure = (former.lines.iter().map(|line| line.session)).fold(own.min(other), u64::max);
         if !former.lines.iter().all(|line| line.session < successor)
-            || !(successors.lines.iter()).all(|line| Some(line.session) > tenure)
+            || !(successors.lines.iter()).all(|line| line.session > tenure)
             || (own < other && case.hits().next().is_some())
         {
             return Err(Six::Sessions);
@@ -613,7 +628,17 @@ impl Judged<'_> {
                 return Err(Six::Version);
             }
         }
-        let mut merged: Vec<&Line> = case.ledger.lines.iter().chain(&theirs.lines).collect();
+        let lost = unwritten.filter(|act| act.op == Op::Fill).map(|act| Line {
+            seq: former.lines.len() as u64,
+            op: act.op,
+            key: act.key,
+            version: act.version,
+            session: tenure,
+        });
+        let mut merged: Vec<&Line> = (case.ledger.lines.iter())
+            .chain(&theirs.lines)
+            .chain(&lost)
+            .collect();
         merged.sort_by_key(|line| (line.session, line.seq));
         if !self.rule_2(&index(merged, case.pattern.keys)) {
             return Err(Six::Covered);
