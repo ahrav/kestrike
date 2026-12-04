@@ -1652,7 +1652,9 @@ fn deep_field_probe() {
 
 /// The rows nest arrays alone, objects alone, and objects inside arrays in turn, each far deeper
 /// than a recursive drop survives on the probe's stack of 256 KiB, so each refusal returns only
-/// where the field is taken apart level by level whichever kind holds the next level.
+/// where no drop recurses through the field, whichever kind holds the next level. The case reads
+/// the refusals and that they return; whether a field's memory is released is outside what it
+/// reads.
 #[test]
 fn an_early_return_discards_a_deep_field_without_recursion() {
     let scratch = Scratch::new("observer-deep");

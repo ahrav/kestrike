@@ -969,8 +969,9 @@ fn the_read_needs_one_free_descriptor() {
 /// scratch directory, which holds the boot identity, and one of the custody directory, which holds
 /// the markers. Behind the refused read neither holds an entry.
 /// The other-boot marker `a.json` sorts before the live group's `m.json`, and both stay. The control
-/// uses an empty directory as `proc`; the reader finds zero processes, opens the boot identity and
-/// both markers, and removes both markers.
+/// uses an empty directory as `proc` with `m.json` as the one marker left, so each watch holds one
+/// name of the test process's own: the reader finds zero processes, opens the boot identity and
+/// the marker, and removes the marker.
 #[test]
 fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
     let one = One::new("custody-empty-proc", &group(800, r#""800": 7"#));
@@ -992,6 +993,7 @@ fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
     assert_eq!(beside.opened(), [""; 0], "the boot identity was opened");
     assert_eq!(markers.opened(), [""; 0], "a marker was opened");
     assert_eq!(left(&custody), ["a.json", "m.json"]);
+    fs::remove_file(custody.join("a.json")).expect("removed");
     let vacant = one.scratch.0.join("vacant");
     fs::create_dir(&vacant).expect("made");
     assert!(one.judged_through(&vacant).expect("judged").is_empty());
@@ -999,10 +1001,10 @@ fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
         beside.opened().iter().any(|name| name == "boot"),
         "the control opens the boot identity"
     );
-    let mut read = markers.opened();
-    read.sort();
-    read.dedup();
-    assert_eq!(read, ["a.json", "m.json"], "the control opens both markers");
+    assert!(
+        markers.opened().iter().any(|name| name == "m.json"),
+        "the control opens the marker"
+    );
     assert_eq!(left(&custody), [""; 0]);
 }
 

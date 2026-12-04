@@ -476,32 +476,36 @@ fn the_type_check_reads_the_opened_descriptor_and_not_the_name() {
     assert_eq!(super::opened_bytes(regular), Some(b"format=1\n".to_vec()));
 }
 
-/// A second thread swaps the name between a FIFO and a regular file for as long as the case reads.
-/// Each swap is one `rename` of a new hard link over the name, so the name always stands. A read
-/// that judges the object it opened ends in one of two results: none for the FIFO, or the regular
-/// file's bytes. A read that looked the name up again behind its open would, where a swap fell
-/// between the two, give the empty bytes of an opened FIFO that the name calls regular. The case
-/// reads for one second and on until it has seen both results, so swaps fell among its reads, and
-/// refuses any third result.
+/// A second thread swaps the name between a link to the null device and a regular file for as
+/// long as the case reads. Each swap is one `rename` of a new entry over the name, so the name
+/// always stands, and no open of either object waits. A read that judges the object it opened
+/// ends in one of two results: none for the null device, or the regular file's bytes. A read that
+/// looked the name up again behind its open would, where a swap fell between the two, give the
+/// empty bytes of an opened null device that the name calls regular. The case reads for one
+/// second and on until it has seen both results, so swaps fell among its reads, and refuses any
+/// third result.
 #[test]
 fn a_read_judges_the_object_it_opened_while_the_name_changes() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let scratch = Scratch::new("launch-swapped");
-    let (pipe, regular) = (scratch.0.join("fifo"), scratch.0.join("regular"));
+    let regular = scratch.0.join("regular");
     let (path, spare) = (scratch.0.join("m"), scratch.0.join("spare"));
-    fifo(&pipe);
     fs::write(&regular, b"format=1\n").expect("written");
     fs::hard_link(&regular, &path).expect("linked");
     let stop = AtomicBool::new(false);
     let (mut none, mut bytes) = (0_u64, 0_u64);
     let third = thread::scope(|scope| {
         scope.spawn(|| {
-            for source in [&pipe, &regular].into_iter().cycle() {
+            for device in [true, false].into_iter().cycle() {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                fs::hard_link(source, &spare).expect("the spare name links the next object");
+                if device {
+                    symlink("/dev/null", &spare).expect("the spare name links the null device");
+                } else {
+                    fs::hard_link(&regular, &spare).expect("the spare name links the file");
+                }
                 fs::rename(&spare, &path).expect("the spare name takes the place of the name");
             }
         });
@@ -527,7 +531,7 @@ fn a_read_judges_the_object_it_opened_while_the_name_changes() {
     );
     assert!(
         none > 0 && bytes > 0,
-        "the reads met {none} FIFOs and {bytes} regular files within {BOUND:?}"
+        "the reads met {none} null devices and {bytes} regular files within {BOUND:?}"
     );
 }
 

@@ -93,41 +93,49 @@ pub(super) fn partner(path: &Path) {
     }
 }
 
-/// The probe blocks in its read-only open of the FIFO until a writer opens it, and the release is
-/// the one writer, so the probe's result cannot come ahead of the release: the first wait, 50 ms,
-/// always expires, and on an idle host the probe enters its open behind it. The case asserts the
-/// order it observes, the release begun and then the probe's read ended, and the failure's
-/// sentence, which names a probe that ended once released. The wait behind the release is
-/// [`BOUND`].
+/// The probe blocks in its read-only open of the FIFO until a writer opens it, so its result
+/// cannot come ahead of the release, and the first wait, 50 ms, always expires. The release opens
+/// a writer again and again until the probe's open has returned, so a reader of another process
+/// that takes one writer leaves the next for the probe. Behind its open the probe sleeps 200 ms
+/// before it reads, so its result comes later than a second wait of 50 ms would hold: the
+/// failure's sentence names a probe that ended once released only where the wait behind the
+/// release is [`BOUND`]. The case asserts that sentence and that the probe's read returned.
 #[test]
 fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let scratch = crate::paths::tests::Scratch::new("within-release");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let noted = |order: &Mutex<Vec<&'static str>>, step| {
-        order
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(step);
-    };
-    let (late, reads, releases) = (pipe.clone(), Arc::clone(&order), Arc::clone(&order));
+    let (opened, read) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (late, entered, ended) = (pipe.clone(), Arc::clone(&opened), Arc::clone(&read));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         released_within(
             Duration::from_millis(50),
             "a late open",
             move || {
                 thread::sleep(Duration::from_millis(200));
-                let read = File::open(&late).and_then(|mut file| file.read_to_end(&mut Vec::new()));
-                if read.is_ok() {
-                    noted(&reads, "the probe's read ended");
-                }
+                let file = File::open(&late);
+                entered.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(200));
+                let bytes = file.and_then(|mut file| file.read_to_end(&mut Vec::new()));
+                ended.store(bytes.is_ok(), Ordering::SeqCst);
             },
             || {
-                noted(&releases, "the release began");
-                partner(&pipe);
+                let end = Instant::now() + BOUND;
+                while !opened.load(Ordering::SeqCst) && Instant::now() < end {
+                    drop(
+                        File::options()
+                            .write(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(&pipe),
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
             },
         );
     }));
@@ -136,8 +144,8 @@ fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
         message.downcast_ref::<String>().map(String::as_str),
         Some("a late open did not end within 50ms; it ended once released: true")
     );
-    assert_eq!(
-        *order.lock().unwrap_or_else(PoisonError::into_inner),
-        ["the release began", "the probe's read ended"]
+    assert!(
+        read.load(Ordering::SeqCst),
+        "the probe's read returned before the case failed"
     );
 }

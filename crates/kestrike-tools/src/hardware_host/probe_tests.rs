@@ -89,34 +89,70 @@ pub(crate) fn alone(case: &str, directory: &Path, setup: Option<&str>) {
 }
 
 /// `alone_within` starts the test executable on `case` alone, with `directory` named to it, and
-/// fails the calling case unless the probe exits 0 within `limit` and leaves `<directory>/ran`.
-/// With a `setup`, `/bin/sh` runs the setup's text under `set -e` and then replaces itself with the
-/// test executable, so a setup command that fails ends the shell with that command's status and no
-/// probe starts.
+/// fails the calling case unless `captured_within` returns the probe's output under `limit`, the
+/// probe's status is 0 and `<directory>/ran` stands. With a `setup`, `/bin/sh` runs the setup's
+/// text under `set -e`, exits with the setup's last status where that is other than 0, and else
+/// replaces itself with the test executable. A setup command that `set -e` ends the shell for, and
+/// a setup whose last status is other than 0, start no probe; a failure that the setup's own text
+/// handles, as in `false || :`, lets the shell go on.
 ///
-/// The calling thread alone reaps the probe: `captured_within` polls it and, at `limit`, kills it by
-/// its process id. That id names the probe while the probe stands unreaped, so `alone_within`
-/// refuses the start where `SIGCHLD` is ignored or carries `SA_NOCLDWAIT`, under which the kernel
-/// reaps the probe itself. The calling case keeps `SIGCHLD` waitable until `alone_within` returns.
+/// The calling thread alone reaps the probe: `captured_within` polls it and, at `limit`, kills a
+/// probe it has not reaped by its process id. That id names the probe while the probe stands
+/// unreaped, so `alone_within` refuses the start where `SIGCHLD` is ignored or carries
+/// `SA_NOCLDWAIT`, under which the kernel reaps the probe itself. The calling case keeps `SIGCHLD`
+/// waitable until `alone_within` returns.
 ///
 /// # Panics
 ///
 /// `alone_within` panics with the refusal's sentence before it starts anything where
-/// [`crate::process::refuse_ignored_sigchld`] refuses, and where the probe cannot start, runs past
-/// `limit`, is not captured, exits other than 0 or leaves no `ran`.
+/// [`crate::process::refuse_ignored_sigchld`] refuses, and where the probe cannot start, the
+/// capture ends at `limit` or fails, the status is other than 0 or no `ran` stands.
 fn alone_within(limit: Duration, case: &str, directory: &Path, setup: Option<&str>) {
+    launched(limit, case, directory, setup, None);
+}
+
+/// [`alone_within`] with a mark of the fork: where `forked` names a path, the child that the
+/// launcher forks makes an empty file there before its `exec`, so the file stands at the spawn's
+/// return for every child the launcher forked, whatever the child does behind it.
+fn launched(
+    limit: Duration,
+    case: &str,
+    directory: &Path,
+    setup: Option<&str>,
+    forked: Option<&Path>,
+) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+
     let executable = std::env::current_exe().expect("the test executable is named");
     let mut command = match setup {
         Some(setup) => {
             let mut shell = Command::new("/bin/sh");
-            shell
-                .arg("-c")
-                .arg(format!("set -e\n{setup}\nexec \"$0\" \"$@\""))
-                .arg(&executable);
+            let text = format!(
+                "set -e\n{setup}\nstatus=$?\n[ \"$status\" -eq 0 ] || exit \"$status\"\n\
+                 exec \"$0\" \"$@\""
+            );
+            shell.arg("-c").arg(text).arg(&executable);
             shell
         }
         None => Command::new(&executable),
     };
+    if let Some(forked) = forked {
+        let mark = std::ffi::CString::new(forked.as_os_str().as_bytes()).expect("no NUL");
+        // SAFETY: the hook runs in the forked child before `exec` and calls only `open` and
+        // `close`, which are async-signal-safe, on a path built before the fork.
+        unsafe {
+            command.pre_exec(move || {
+                let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC;
+                let made = libc::open(mark.as_ptr(), flags, 0o600);
+                if made == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                libc::close(made);
+                Ok(())
+            });
+        }
+    }
     command
         .args(arguments(case))
         .env(DIRECTORY, directory)
@@ -167,10 +203,11 @@ pub(crate) fn program(path: &Path, text: &str) {
     );
 }
 
-/// A standard descriptor that a probe closed or replaced, with a duplicate of the file that stood
-/// on it, held at 3 or above and close-on-exec. The drop puts that file back on the number in place
-/// of whatever stands there then, so the probe returns to the test harness with the descriptor
-/// open on its first file.
+/// A standard descriptor that a probe closes or replaces, with a duplicate of the file that stood
+/// on it, held at 3 or above and close-on-exec. The drop calls `dup2` once to put that file back on
+/// the number in place of whatever stands there then. Where that `dup2` fails, the drop panics, or
+/// leaves the number as it is while the thread unwinds; [`finished`] then refuses a probe whose
+/// descriptor is closed.
 #[must_use = "the descriptor stays closed or replaced until the value drops"]
 pub(crate) struct Restore {
     number: i32,
@@ -188,8 +225,14 @@ impl Drop for Restore {
     }
 }
 
-/// A duplicate of the standard descriptor `number`, at 3 or above and close-on-exec.
+/// A duplicate of the standard descriptor `number`, at 3 or above and close-on-exec. The caller
+/// calls it while `number` is open.
+///
+/// # Panics
+///
+/// `duplicate` panics unless [`chosen`] admitted this process, and for a number above 2.
 pub(crate) fn duplicate(number: i32) -> io::Result<OwnedFd> {
+    expect_probe("duplicate");
     match number {
         0 => io::stdin().as_fd().try_clone_to_owned(),
         1 => io::stdout().as_fd().try_clone_to_owned(),
@@ -214,10 +257,26 @@ pub(crate) fn duplicate(number: i32) -> io::Result<OwnedFd> {
 pub(crate) unsafe fn vacate(number: i32) -> Restore {
     expect_probe("vacate");
     let kept = duplicate(number).expect("the descriptor is duplicated above 2");
+    let restore = Restore { number, kept };
     // SAFETY: the function's contract gives the caller sole use of the process and of `number`.
     let closed = unsafe { libc::close(number) };
     assert_eq!(closed, 0, "close: {}", io::Error::last_os_error());
-    Restore { number, kept }
+    restore
+}
+
+/// Fills the descriptor table, frees one slot for the duplicate that [`vacate`] keeps and closes
+/// descriptor 0, which is then the one free slot. Returns the files that fill the table and the
+/// value whose drop restores descriptor 0.
+///
+/// # Safety
+///
+/// The contract of [`vacate`] for descriptor 0.
+pub(crate) unsafe fn only_zero_free() -> (Vec<File>, Restore) {
+    let mut held = fill_table();
+    drop(held.pop());
+    // SAFETY: the caller upholds the contract of `vacate` for descriptor 0.
+    let closed = unsafe { vacate(0) };
+    (held, closed)
 }
 
 /// Sets the action of `SIGCHLD` for the whole process. `"nocldwait"` pairs `SIG_DFL` with
@@ -250,13 +309,22 @@ const TABLE: usize = 64;
 ///
 /// # Panics
 ///
-/// `fill_table` panics unless [`chosen`] admitted this process, where an open fails other than
-/// with `EMFILE`, and on the [`TABLE`]th open that succeeds.
+/// `fill_table` panics unless [`chosen`] admitted this process, and where [`filled`] does.
 pub(crate) fn fill_table() -> Vec<File> {
     expect_probe("fill_table");
+    filled(|| File::open("/dev/null"))
+}
+
+/// Calls `open` until it fails with `EMFILE` and returns what it gave.
+///
+/// # Panics
+///
+/// `filled` panics where `open` fails other than with `EMFILE`, and on the [`TABLE`]th call that
+/// succeeds.
+fn filled<T>(mut open: impl FnMut() -> io::Result<T>) -> Vec<T> {
     let mut held = Vec::new();
     let full = loop {
-        match File::open("/dev/null") {
+        match open() {
             Ok(file) => held.push(file),
             Err(error) => break error,
         }
@@ -282,8 +350,15 @@ pub(crate) fn close_on_exec(number: i32, on: bool) {
     assert_eq!(set, 0, "fcntl: {}", io::Error::last_os_error());
 }
 
-/// The caller owns the returned descriptor; dropping the `i32` leaves the descriptor open.
+/// Opens the null device on the lowest free descriptor, inheritable. The caller owns the returned
+/// descriptor; dropping the `i32` leaves the descriptor open.
+///
+/// # Panics
+///
+/// `open_inheritable_null` panics before it opens anything unless [`chosen`] admitted this
+/// process.
 pub(crate) fn open_inheritable_null() -> i32 {
+    expect_probe("open_inheritable_null");
     // SAFETY: The path points to a NUL-terminated literal.
     let number = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
     assert!(number >= 0, "open: {}", io::Error::last_os_error());
@@ -292,15 +367,17 @@ pub(crate) fn open_inheritable_null() -> i32 {
 
 /// Puts the file at `path` on the standard descriptor `number` and acquires a process-associated
 /// write lock on the file. The kernel drops that lock when the process closes any descriptor of the
-/// file. The returned value's drop puts the descriptor's first file back on `number`.
+/// file. The value whose drop puts the descriptor's first file back on `number` stands before the
+/// replacement, so a panic behind it restores the descriptor as well.
 ///
 /// # Panics
 ///
 /// `lock_as_standard` panics before it opens or replaces anything unless [`chosen`] admitted this
-/// process.
+/// process, and where the file cannot be opened, put on `number` or locked.
 pub(crate) fn lock_as_standard(number: i32, path: &Path) -> Restore {
     expect_probe("lock_as_standard");
     let kept = duplicate(number).expect("the descriptor is duplicated above 2");
+    let restore = Restore { number, kept };
     let file = File::options()
         .read(true)
         .write(true)
@@ -319,7 +396,7 @@ pub(crate) fn lock_as_standard(number: i32, path: &Path) -> Restore {
         libc::fcntl(number, libc::F_SETLK, &lock)
     };
     assert_eq!(locked, 0, "fcntl: {}", io::Error::last_os_error());
-    Restore { number, kept }
+    restore
 }
 
 pub(crate) fn record_lock(path: &Path) -> String {
@@ -377,12 +454,19 @@ pub(crate) fn started(record: &Path) -> bool {
 /// Runs the mode that `<directory>/mode` names and returns the lines of its outcome. `attempt`
 /// makes one start, of the stand-in that writes `record` for `true` and of an absent program for
 /// `false`, waits for a child it started and returns the start's result as a line. A line
-/// `started: <bool>` is [`started`] of `record` at that point. A mode that names a descriptor
-/// holds its number behind a space.
+/// `started: <bool>` is [`started`] of `record` at that point. The modes `close-on-exec` and
+/// `record-lock` hold the number of a standard descriptor behind a space, and every other mode
+/// holds none.
+///
+/// `attempt` runs while the mode has descriptors 0 and 1 closed, or one standard descriptor
+/// replaced. It reads and writes no standard stream of the process and keeps open no descriptor
+/// that it opens.
 ///
 /// # Panics
 ///
-/// `start_modes` panics before it reads the mode unless [`chosen`] admitted this process.
+/// `start_modes` panics before it reads the mode unless [`chosen`] admitted this process, and
+/// before it changes anything for a mode it does not know, a number that is missing, out of range
+/// or given to a mode that takes none.
 pub(crate) fn start_modes(
     directory: &Path,
     record: &Path,
@@ -391,16 +475,33 @@ pub(crate) fn start_modes(
     expect_probe("start_modes");
     let mode = fs::read_to_string(directory.join("mode")).expect("a mode");
     let (kind, number) = match mode.split_once(' ') {
-        Some((kind, number)) => (kind, number.parse().expect("a descriptor number")),
-        None => (mode.as_str(), 0),
+        Some((kind, number)) => (kind, Some(number.parse::<i32>().expect("a number"))),
+        None => (mode.as_str(), None),
     };
+    let numbered = ["close-on-exec", "record-lock"].contains(&kind);
+    let known = [
+        "closed",
+        "full",
+        "two-free",
+        "ignored",
+        "nocldwait",
+        "default",
+    ]
+    .contains(&kind);
+    assert!(numbered || known, "no mode {kind}");
+    assert_eq!(
+        numbered,
+        number.is_some_and(|number| (0..=2).contains(&number)),
+        "the mode {mode} names a standard descriptor where its kind takes one, and none else"
+    );
+    let number = number.unwrap_or(0);
     let ran = || format!("started: {}", started(record));
     let mut outcome = Vec::new();
     match kind {
         "closed" => {
             outcome.push(attempt(false));
-            // SAFETY: the check above shows an admitted probe, and it uses no standard stream
-            // until `closed` drops.
+            // SAFETY: the check above shows an admitted probe, and neither this function nor
+            // `attempt`, by its contract, uses a standard stream until `closed` drops.
             let closed = unsafe { (vacate(0), vacate(1)) };
             outcome.push(attempt(false));
             outcome.push(attempt(true));
@@ -408,13 +509,9 @@ pub(crate) fn start_modes(
             drop(closed);
         }
         "full" => {
-            let mut held = fill_table();
-            // The duplicate that `vacate` keeps takes the slot this drop frees, so descriptor 0
-            // is the one free slot behind the close.
-            drop(held.pop());
-            // SAFETY: the check above shows an admitted probe, and it uses no standard stream
-            // until `closed` drops.
-            let closed = unsafe { vacate(0) };
+            // SAFETY: the check above shows an admitted probe, and neither this function nor
+            // `attempt`, by its contract, uses a standard stream until `closed` drops.
+            let (held, closed) = unsafe { only_zero_free() };
             outcome.push(attempt(true));
             drop(held);
             outcome.push(ran());
@@ -516,45 +613,62 @@ fn a_probe_runs_only_with_the_token_of_its_start() {
     );
 }
 
-/// A setup whose command fails ends the launcher's shell before its `exec`: the calling case
-/// fails with the shell's status and the probe leaves no `ran`. Behind a setup that succeeds the
-/// same probe runs.
+fn refusal(work: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    let refused = std::panic::catch_unwind(work).expect_err("the work is refused");
+    let message = refused.downcast_ref::<String>().expect("a message");
+    message.clone()
+}
+
+/// A setup whose command fails under `set -e`, and a setup whose last status is other than 0
+/// where `set -e` lets the shell go on, end the launcher's shell before its `exec`: the calling
+/// case fails with the shell's status, 1, and the probe's directory stays empty. Behind a setup
+/// that succeeds, and behind one that handles its own failure, the same probe runs.
 #[test]
 fn a_setup_that_fails_starts_no_probe() {
-    let scratch = crate::paths::tests::Scratch::new("probe-setup");
-    let directory = scratch.0.clone();
-    let failed = std::panic::catch_unwind(move || {
-        alone(
-            "hardware_host::probe::claiming_probe",
-            &directory,
-            Some("false"),
+    let probe = "hardware_host::probe::claiming_probe";
+    for setup in ["false", "false && true"] {
+        let scratch = crate::paths::tests::Scratch::new("probe-setup");
+        let message = refusal(|| alone(probe, &scratch.0, Some(setup)));
+        let first = message.lines().next().expect("a first line");
+        assert_eq!(
+            first,
+            format!("the probe {probe} ended exit status: 1"),
+            "{setup}"
         );
-    });
-    let message = failed.expect_err("the failed setup fails the case");
-    let message = message.downcast_ref::<String>().expect("a message");
-    assert!(message.contains("ended exit status: 1"), "{message}");
-    assert_eq!(crate::paths::tests::names_in(&scratch.0), [""; 0]);
-    alone(
-        "hardware_host::probe::claiming_probe",
-        &scratch.0,
-        Some("true"),
-    );
-    assert_eq!(crate::paths::tests::names_in(&scratch.0), ["ran"]);
+        assert_eq!(
+            crate::paths::tests::names_in(&scratch.0),
+            [""; 0],
+            "{setup}"
+        );
+    }
+    for setup in ["true", "false || :"] {
+        let scratch = crate::paths::tests::Scratch::new("probe-setup");
+        alone(probe, &scratch.0, Some(setup));
+        assert_eq!(
+            crate::paths::tests::names_in(&scratch.0),
+            ["ran"],
+            "{setup}"
+        );
+    }
 }
 
 const LAUNCHER: &str = "KESTRIKE_TOOLS_HARDWARE_HOST_LAUNCHER";
 
-/// The role starts [`claiming_probe`] through [`alone`], with the start's directory as the
-/// probe's. In a process whose `SIGCHLD` the case set to ignored, the launcher panics with the
-/// refusal ahead of its spawn: the role exits 101 with that sentence and no `ran` stands, so no
-/// probe ran. In a process whose `SIGCHLD` the case set to its default, the same role starts the
-/// probe and `ran` stands. The case's own process waits for its roles through
-/// [`crate::restart::bounded`], which refuses to start one where it cannot wait.
+/// The role starts [`claiming_probe`] through the launcher, with the start's directory as the
+/// probe's and a mark of the fork beside it: the child that the launcher forks makes `forked`
+/// before its `exec`, so the mark stands at the spawn's return. In a process whose `SIGCHLD` the
+/// case set to ignored, the launcher panics with the refusal ahead of its spawn: the role exits
+/// 101 with that sentence, and neither `forked` nor `ran` stands. In a process whose `SIGCHLD`
+/// the case set to its default, the same role forks the probe and the probe runs: both stand. The
+/// case's own process waits for its roles through [`crate::restart::bounded`], which refuses to
+/// start one where it cannot wait.
 #[test]
 fn the_launcher_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
     use std::os::unix::process::CommandExt;
     if let Some(place) = started_again(LAUNCHER) {
-        alone("hardware_host::probe::claiming_probe", &place, None);
+        let forked = place.join("forked");
+        let probe = "hardware_host::probe::claiming_probe";
+        launched(LIMIT, probe, &place, None, Some(&forked));
         return;
     }
     let id = "hardware_host::probe::the_launcher_refuses_an_ignored_sigchld_ahead_of_its_spawn";
@@ -573,6 +687,7 @@ fn the_launcher_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
         let output = crate::restart::bounded(role, LIMIT);
         start.expect_taken();
         let shown = String::from_utf8_lossy(&output.stderr);
+        let forked = start.place().join("forked").exists();
         let ran = start.place().join("ran").exists();
         if action == libc::SIG_IGN {
             let refusal = format!(
@@ -581,9 +696,10 @@ fn the_launcher_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
             );
             assert_eq!(output.status.code(), Some(101), "{shown}");
             assert!(shown.contains(&refusal), "{shown}");
+            assert!(!forked, "the launcher forked a child: {shown}");
             assert!(!ran, "a probe ran: {shown}");
         } else {
-            assert!(output.status.success() && ran, "{shown}");
+            assert!(output.status.success() && forked && ran, "{shown}");
         }
     }
 }
@@ -638,21 +754,76 @@ fn a_full_descriptor_table_is_admitted() {
     );
 }
 
-fn refusal(work: impl FnOnce() + std::panic::UnwindSafe) -> String {
-    let refused = std::panic::catch_unwind(work).expect_err("the work is refused");
-    let message = refused.downcast_ref::<String>().expect("a message");
-    message.clone()
+/// The loop of `fill_table` stops on the 64th open that succeeds, whatever limit the process
+/// runs under: an opener that always succeeds is refused with the bound's sentence. An opener
+/// that fails with `EMFILE` on its third call gives the two values before it.
+#[test]
+fn the_table_filler_stops_at_its_own_bound() {
+    let message = refusal(|| drop(filled(|| Ok::<(), io::Error>(()))));
+    assert_eq!(
+        message,
+        "the descriptor table took 64 more descriptors; the probe's setup limits it to fewer"
+    );
+    let mut calls = 0;
+    let held = filled(|| {
+        calls += 1;
+        if calls == 3 {
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!(held, [1, 2]);
 }
 
-/// The probe of [`a_probe_s_helpers_bound_the_table_and_require_open_descriptors`] runs under a
-/// limit of 256 descriptors.
+/// A child Python that holds a record lock on the file at `path` from the line it prints until it
+/// is killed and reaped.
+fn record_holder(path: &Path) -> Reaped {
+    use std::io::{BufRead, BufReader};
+
+    let mut child = Command::new("/usr/bin/python3")
+        .args([
+            "-c",
+            "import fcntl, sys, time\n\
+             f = open(sys.argv[1], 'r+')\n\
+             fcntl.lockf(f, fcntl.LOCK_EX)\n\
+             print('held', flush=True)\n\
+             time.sleep(60)",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("python3 starts");
+    let stdout = child.stdout.take().expect("a pipe");
+    let holder = Reaped(child);
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("the holder's line reads");
+    assert_eq!(line, "held\n");
+    holder
+}
+
+/// The probe of [`a_probe_returns_with_its_standard_descriptors_on_their_first_files`].
 #[test]
-fn bounds_probe() {
-    let Some(directory) = chosen("hardware_host::probe::bounds_probe") else {
+fn restoring_probe() {
+    let Some(directory) = chosen("hardware_host::probe::restoring_probe") else {
         return;
     };
-    let filled = refusal(|| drop(fill_table()));
-    let reopened = File::open("/dev/null").is_ok();
+    let on_zero = || fs::read_link("/proc/self/fd/0").expect("descriptor 0 is open");
+    let first = on_zero();
+    let locked = directory.join("locked");
+    fs::write(&locked, "").expect("the file is made");
+    let holder = record_holder(&locked);
+    let refused = refusal(|| drop(lock_as_standard(0, &locked)));
+    let restored = on_zero() == first;
+    drop(holder);
+    let replaced = lock_as_standard(0, &locked);
+    let moved = on_zero() == locked;
+    drop(replaced);
+    let back = on_zero() == first;
     // SAFETY: `chosen` admitted this probe, and it uses no standard stream until `closed` drops.
     let closed = unsafe { vacate(1) };
     let ended = refusal({
@@ -661,48 +832,51 @@ fn bounds_probe() {
     });
     let ran = directory.join("ran").exists();
     drop(closed);
-    let outcome = format!("{filled}\nan open behind the bound: {reopened}\n{ended}\nran: {ran}");
+    let outcome = format!(
+        "a lock refused behind the replacement: {}; descriptor 0 on its first file: {restored}\n\
+         a lock taken: descriptor 0 on the locked file: {moved}; on its first file behind the \
+         drop: {back}\n{ended}\nran: {ran}",
+        refused.contains("fcntl: ")
+    );
     fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
     finished(&directory);
 }
 
-/// Under a limit of 256 descriptors `fill_table` stops at its own bound of 64 and frees what it
-/// opened, so a further open succeeds. `finished` refuses a probe whose descriptor 1 is closed
-/// and writes no `ran`; once the descriptor is restored the same call writes it, which [`alone`]
-/// requires.
+/// `lock_as_standard` that cannot take its lock, because another process holds one on the file,
+/// panics behind the replacement of descriptor 0, and the unwind puts the descriptor's first file
+/// back; the control takes the lock, finds the locked file on descriptor 0 and the first file
+/// behind the drop. `finished` refuses a probe whose descriptor 1 is closed and writes no `ran`;
+/// once the descriptor is restored the same call writes it, which [`alone`] requires.
 #[test]
-fn a_probe_s_helpers_bound_the_table_and_require_open_descriptors() {
-    let scratch = crate::paths::tests::Scratch::new("probe-bounds");
-    alone(
-        "hardware_host::probe::bounds_probe",
-        &scratch.0,
-        Some("ulimit -n 256"),
-    );
+fn a_probe_returns_with_its_standard_descriptors_on_their_first_files() {
+    let scratch = crate::paths::tests::Scratch::new("probe-restoring");
+    alone("hardware_host::probe::restoring_probe", &scratch.0, None);
     let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
     assert_eq!(
         outcome,
-        "the descriptor table took 64 more descriptors; the probe's setup limits it to fewer\n\
-         an open behind the bound: true\n\
+        "a lock refused behind the replacement: true; descriptor 0 on its first file: true\n\
+         a lock taken: descriptor 0 on the locked file: true; on its first file behind the drop: \
+         true\n\
          the probe ends with descriptor 1 closed\n\
          ran: false"
     );
 }
 
-/// Outside an admitted probe, each helper that changes a descriptor or the signal action of the
-/// whole process panics before it changes anything: no file is made at the lock's path, and
-/// `start_modes` makes no attempt. The probes of the start cases are the arms where the same
-/// helpers, admitted, make the file and the attempt.
+/// Outside an admitted probe, a helper that changes a descriptor or the signal action of the
+/// whole process panics with its own name before it changes anything: no file is made at the
+/// lock's path, and `start_modes` makes no attempt. Each call here is one that changes nothing of
+/// the test process where its check is absent, so `vacate` and `fill_table`, which hold the same
+/// check, have no row. The probes of the start cases are the arms where the same helpers,
+/// admitted, make the file and the attempt.
 #[test]
 fn a_helper_outside_an_admitted_probe_changes_nothing() {
     use std::sync::atomic::AtomicUsize;
 
     let scratch = crate::paths::tests::Scratch::new("probe-unadmitted");
+    let named = |what: &str| format!("{what} runs only in a probe that `chosen` admitted");
     let locked = scratch.0.join("locked");
     let message = refusal(|| drop(lock_as_standard(0, &locked)));
-    assert_eq!(
-        message,
-        "lock_as_standard runs only in a probe that `chosen` admitted"
-    );
+    assert_eq!(message, named("lock_as_standard"));
     assert!(!locked.exists());
     fs::write(scratch.0.join("mode"), "default").expect("written");
     let attempts = AtomicUsize::new(0);
@@ -712,9 +886,17 @@ fn a_helper_outside_an_admitted_probe_changes_nothing() {
             String::new()
         });
     });
-    assert_eq!(
-        message,
-        "start_modes runs only in a probe that `chosen` admitted"
-    );
+    assert_eq!(message, named("start_modes"));
     assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    assert_eq!(refusal(|| sigchld("default")), named("sigchld"));
+    assert_eq!(refusal(|| close_on_exec(0, false)), named("close_on_exec"));
+    let message = refusal(|| {
+        let _ = childless();
+    });
+    assert_eq!(message, named("childless"));
+    assert_eq!(refusal(|| drop(duplicate(0))), named("duplicate"));
+    let message = refusal(|| {
+        let _ = open_inheritable_null();
+    });
+    assert_eq!(message, named("open_inheritable_null"));
 }

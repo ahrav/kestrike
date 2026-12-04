@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::{Reservation, reserve_host};
 use crate::hardware_host::probe::{
-    Reaped, alone, chosen, fill_table, finished, open_inheritable_null, program, start_modes,
+    Reaped, alone, chosen, finished, only_zero_free, open_inheritable_null, program, start_modes,
     started, vacate,
 };
 use crate::hardware_host::within::{BOUND, within};
@@ -195,7 +195,9 @@ fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
 
 /// The probe of [`a_reservation_on_a_standard_descriptor_moves_above_it`] closes the standard
 /// descriptor named in `<directory>/number` and writes each step's result to `<directory>/outcome`.
-/// Whether the stand-in started is [`started`] of the file the stand-in makes when it runs.
+/// Whether the stand-in started is [`started`] of the file the stand-in makes when it runs. The two
+/// lines on a path that no program writes are that answer's other arm: true while the sleeping
+/// child stands and false once it is reaped.
 #[test]
 fn low_descriptor_probe() {
     let Some(directory) = chosen("hardware_host::reservation::tests::low_descriptor_probe") else {
@@ -253,6 +255,11 @@ fn low_descriptor_probe() {
             .spawn_holding(sleeper())
             .expect("the child starts"),
     );
+    let never = directory.join("never");
+    outcome.push(format!(
+        "started, by the child that runs alone: {}",
+        started(&never)
+    ));
     let pid = child.0.id();
     let target = |n: i32| fs::read_link(format!("/proc/{pid}/fd/{n}")).ok();
     outcome.push(format!(
@@ -263,6 +270,10 @@ fn low_descriptor_probe() {
     drop(reservation);
     outcome.push(format!("refused beside the child: {}", refused(&directory)));
     drop(child);
+    outcome.push(format!(
+        "started, once that child is reaped: {}",
+        started(&never)
+    ));
     outcome.push(format!(
         "taken after the child: {}",
         taken_soon(&directory).is_some()
@@ -301,8 +312,10 @@ fn a_reservation_on_a_standard_descriptor_moves_above_it() {
              started at the refusal: false\n\
              the null device fills {number}\n\
              started once filled: true, exit Some(0)\n\
+             started, by the child that runs alone: true\n\
              the child holds the lock file: true, and at {number}: Some(\"/dev/null\")\n\
              refused beside the child: true\n\
+             started, once that child is reaped: false\n\
              taken after the child: true"
         );
         assert_eq!(outcome, expected, "descriptor {number}");
@@ -330,6 +343,16 @@ fn the_lock_opens_by_its_pure_spelling() {
     assert!(taken_soon(&scratch.0).is_some());
 }
 
+/// The result of one `reserve_host` as a word: `held` for none, `taken` for a reservation, which
+/// is dropped here, and the error's number.
+fn said(reserved: std::io::Result<Option<Reservation>>) -> String {
+    match reserved {
+        Ok(None) => "held".to_owned(),
+        Ok(Some(_)) => "taken".to_owned(),
+        Err(error) => format!("error {:?}", error.raw_os_error()),
+    }
+}
+
 /// The probe of [`a_held_host_reads_as_held_on_a_low_descriptor`] leaves descriptor 0 as the only
 /// slot available to `reserve_host`.
 #[test]
@@ -337,18 +360,9 @@ fn full_table_probe() {
     let Some(directory) = chosen("hardware_host::reservation::tests::full_table_probe") else {
         return;
     };
-    let mut held = fill_table();
-    // The duplicate that `vacate` keeps takes the slot this drop frees, so descriptor 0 is the
-    // one free slot behind the close.
-    drop(held.pop());
     // SAFETY: `chosen` admitted this probe, which writes its results to a file and uses no
     // standard stream until `closed` drops.
-    let closed = unsafe { vacate(0) };
-    let said = |reserved: std::io::Result<Option<Reservation>>| match reserved {
-        Ok(None) => "held".to_owned(),
-        Ok(Some(_)) => "taken".to_owned(),
-        Err(error) => format!("error {:?}", error.raw_os_error()),
-    };
+    let (held, closed) = unsafe { only_zero_free() };
     let first = said(reserve_host(&directory));
     let lowest = fs::File::open("/dev/null").map(|file| file.as_raw_fd());
     drop(held);
@@ -564,13 +578,14 @@ fn a_reservation_closed_in_the_child_fails_the_start() {
 }
 
 /// A forked child that stopped itself and so keeps a copy of each descriptor its parent held at
-/// the fork. The drop kills the child and reaps it.
+/// the fork. The drop kills the child and reaps it. The child asked the kernel for `SIGKILL` at
+/// the end of the thread that forked it, so a probe that is killed leaves no stopped child.
 struct Stopped(libc::pid_t);
 
 impl Drop for Stopped {
     fn drop(&mut self) {
         // SAFETY: `kill` and `waitpid` take the id by value, and the status is a local. The id
-        // names the child, which no other call of this process reaps.
+        // names the child, which stands stopped and unreaped until this drop.
         unsafe {
             let mut status = 0;
             libc::kill(self.0, libc::SIGKILL);
@@ -581,19 +596,27 @@ impl Drop for Stopped {
 
 /// Forks a child and returns it where it holds the file `expected` on the descriptor that `link`,
 /// a path under `/proc/self/fd`, names: the child reads that link and stops itself on a match, and
-/// exits at once otherwise, which returns `None`. The fork is the `clone` system call itself: the
-/// C library's `fork` first takes the allocator's locks, which holds the fork until the other
-/// threads stand at an allocation and so outside a system call that holds a descriptor open.
+/// exits at once otherwise, which returns `None` with the child reaped. The fork is the `clone`
+/// system call itself, which copies the descriptor table as it stands at that instant, wherever
+/// the process's other threads are; the C library's `fork` takes the allocator's locks first,
+/// which makes a copy while another thread is between two system calls less likely.
 fn stopped_with(link: &std::ffi::CStr, expected: &[u8]) -> Option<Stopped> {
     let mut found = [0_u8; 4096];
     let (signal, unused) = (libc::SIGCHLD as libc::c_ulong, 0 as libc::c_ulong);
+    let death = libc::SIGKILL as libc::c_ulong;
+    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
     // SAFETY: `clone` with no flag but the exit signal copies the process as `fork` does and
-    // shares no memory. The child calls `readlink`, `getpid`, `kill` and `_exit` alone, each a
-    // system call wrapper that reads no state of the C library, on a path and a buffer that stood
-    // before the fork, and compares bytes without allocating. It never returns from this block.
+    // shares no memory. The child calls `prctl`, `getppid`, `readlink`, `getpid`, `kill` and
+    // `_exit` alone, each a system call wrapper that reads no state of the C library, on a path
+    // and a buffer that stood before the fork, and compares bytes without allocating. It never
+    // returns from this block.
     let child = unsafe {
         let child = libc::syscall(libc::SYS_clone, signal, unused, unused, unused, unused);
         if child == 0 {
+            let asked = libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused);
+            if asked != 0 || libc::getppid() != parent {
+                libc::_exit(1);
+            }
             let read = libc::readlink(link.as_ptr(), found.as_mut_ptr().cast(), found.len());
             if usize::try_from(read).is_ok_and(|read| found[..read] == *expected) {
                 libc::kill(libc::getpid(), libc::SIGSTOP);
@@ -614,28 +637,23 @@ fn stopped_with(link: &std::ffi::CStr, expected: &[u8]) -> Option<Stopped> {
         "waitpid: {}",
         std::io::Error::last_os_error()
     );
-    libc::WIFSTOPPED(status).then_some(Stopped(child))
+    libc::WIFSTOPPED(status).then(|| Stopped(child))
 }
 
 /// The probe of [`a_failed_move_frees_the_lock_beside_a_copy_of_its_descriptor`]. Its first lines
 /// are the control: a reservation dropped while a stopped child holds a copy of its descriptor
 /// stays held until that child ends, so a lock that reads free beside such a copy was unlocked.
-/// Then descriptor 0 is the one free slot, so each `reserve_host` takes the lock there and fails
-/// to move it. A second thread forks until one child stops with the lock file on its descriptor
-/// 0: a copy made between the open and the close of one failed move.
+/// Then descriptor 0 is the one free slot, and a second thread calls `reserve_host` again and
+/// again: each call takes the lock on descriptor 0 and fails to move it. The probe's own thread
+/// forks until one child stops with the lock file on its descriptor 0, a copy made between the
+/// open and the close of one failed move.
 #[test]
 fn failed_move_probe() {
     use std::os::unix::ffi::OsStringExt;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::channel;
 
     let Some(directory) = chosen("hardware_host::reservation::tests::failed_move_probe") else {
         return;
-    };
-    let said = |reserved: std::io::Result<Option<Reservation>>| match reserved {
-        Ok(None) => "held".to_owned(),
-        Ok(Some(_)) => "taken".to_owned(),
-        Err(error) => format!("error {:?}", error.raw_os_error()),
     };
     let mut outcome = Vec::new();
     let reservation = reserve_host(&directory)
@@ -659,34 +677,27 @@ fn failed_move_probe() {
         said(reserve_host(&directory))
     ));
 
-    let mut held = fill_table();
-    // The duplicate that `vacate` keeps takes the slot this drop frees, so descriptor 0 is the
-    // one free slot behind the close.
-    drop(held.pop());
     // SAFETY: `chosen` admitted this probe, which writes its results to a file and uses no
     // standard stream until `closed` drops.
-    let closed = unsafe { vacate(0) };
+    let (held, closed) = unsafe { only_zero_free() };
     let full = format!("error {:?}", Some(libc::EMFILE));
     let stop = AtomicBool::new(false);
-    let (sender, receiver) = channel();
-    let (mut other, mut copy) = (None, None);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            while !stop.load(Ordering::SeqCst) {
-                if let Some(copy) = stopped_with(c"/proc/self/fd/0", &expected) {
-                    let _ = sender.send(copy);
-                    break;
-                }
+    let (copy, other) = thread::scope(|scope| {
+        let moves = scope.spawn(|| {
+            let mut other = None;
+            while other.is_none() && !stop.load(Ordering::SeqCst) {
+                other = Some(said(reserve_host(&directory))).filter(|result| *result != full);
             }
+            other
         });
         let end = Instant::now() + BOUND;
-        while copy.is_none() && other.is_none() && Instant::now() < end {
-            other = Some(said(reserve_host(&directory))).filter(|said| *said != full);
-            copy = receiver.try_recv().ok();
+        let mut copy = None;
+        while copy.is_none() && !moves.is_finished() && Instant::now() < end {
+            copy = stopped_with(c"/proc/self/fd/0", &expected);
         }
         stop.store(true, Ordering::SeqCst);
+        (copy, moves.join().expect("the moves end"))
     });
-    let copy = copy.or_else(|| receiver.try_recv().ok());
     outcome.push(format!("a failed move that gave no EMFILE: {other:?}"));
     outcome.push(format!(
         "a copy of a failed move's descriptor: {}",
@@ -706,9 +717,11 @@ fn failed_move_probe() {
     finished(&directory);
 }
 
-/// `reserve_host` that takes the lock on a standard descriptor and cannot move it unlocks before
-/// it closes: the lock reads free while a stopped child still holds a copy of that descriptor,
-/// where the control's lock, dropped with no unlock, stays held beside its copy.
+/// `reserve_host` that takes the lock on a standard descriptor and fails to duplicate it above 2
+/// unlocks before it closes: the lock reads free while a stopped child still holds a copy of that
+/// descriptor, where the control's lock, dropped with no unlock, stays held beside its copy. The
+/// unlock behind a failed close of the low descriptor has no case: the close of a regular file
+/// that `reserve_host` just duplicated gives no error to plant.
 #[test]
 fn a_failed_move_frees_the_lock_beside_a_copy_of_its_descriptor() {
     let scratch = Scratch::new("reserve-failed-move");
