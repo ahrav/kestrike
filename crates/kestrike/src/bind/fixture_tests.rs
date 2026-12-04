@@ -238,7 +238,7 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
 #[test]
 fn an_expired_latch_returns_the_guard_where_no_membership_lives() {
     let id = "bind::fixture_tests::an_expired_latch_returns_the_guard_where_no_membership_lives";
-    crate::exact_child::run(id, LET_IN, || {
+    crate::exact_child::run(id, Duration::from_secs(60), || {
         assert_eq!(*quiet_within(QUIET, &AtomicBool::new(true)), 0);
     });
 }
