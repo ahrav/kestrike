@@ -409,7 +409,7 @@ impl Local {
     }
 }
 
-/// When the recorded controller is on the kernel driver, `Restoring` requires `local.holds(record)` for `driver_override` writes until its own kernel-driver bind succeeds for that controller.
+/// Once `Restoring` binds the recorded address to the kernel driver or `host.on_kernel(bdf)` reports that binding, `Restoring` requires `local.holds(record)` for a `driver_override` write at that address.
 struct Restoring<'r> {
     local: &'r Local,
     record: &'r Recorded,
@@ -436,9 +436,9 @@ impl Kernel for Restoring<'_> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
         let overrides = path == host.0.pci(bdf).join("driver_override");
-        let standing = overrides && !self.bound.get() && host.on_kernel(bdf);
+        let standing = overrides && (self.bound.get() || host.on_kernel(bdf));
         if standing && !self.local.holds(self.record) {
-            let why = "the recorded address holds another device than the recorded one";
+            let why = "the recorded address does not show the recorded device";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         self.kernel.write(path, value)?;
