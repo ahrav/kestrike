@@ -3001,3 +3001,22 @@ fn a_null_evidence_directory_is_rerun_as_none() {
     assert!(calls.contains(&"rerun null".to_owned()));
     assert!(judgment_of(name).get("faults").is_none());
 }
+
+#[test]
+fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_sentence() {
+    let record = format!("{{\"pad\": [{}]}}", vec!["0"; 500_000].join(","));
+    let what = Text::from("the game-day judge's record");
+    let read = |limit: usize| {
+        crate::heap::limited(limit, || {
+            crate::recovery_packages::parse(record.as_bytes(), &what)
+        })
+    };
+    let mut judges = StandIn::new(Object::new());
+    let missing = called(&mut judges, |_| read(2 << 20));
+    assert_eq!(
+        json::line(&missing),
+        r#"{"missing": "refused: Fault: ", "read": {}}"#
+    );
+    let value = called(&mut judges, |_| read(usize::MAX));
+    assert_eq!(Ok(value), read(usize::MAX));
+}
