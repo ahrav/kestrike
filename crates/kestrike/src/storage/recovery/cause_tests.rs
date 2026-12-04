@@ -3,8 +3,10 @@
 //! block-write encoding.
 
 use super::LoadCause::{Limit, Saved};
-use super::checkpoint::{Counted, SlotLoad, UNIT_LEN, encode, encode_counted};
-use super::checkpoint_tests::{Fed, checkpoint, entries, limits};
+use super::checkpoint::{
+    Counted, ROW_LEN, SlotLoad, UNIT_LEN, UnitDamage, encode, encode_counted, layout,
+};
+use super::checkpoint_tests::{Fed, checkpoint, entries, limits, reseal};
 use super::delta::Record;
 use super::delta_tests::wide;
 use super::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
@@ -281,6 +283,75 @@ fn failed_units_that_leave_no_entry_read_limit_only_when_each_verifies_under_the
             read(write.other(), &slot(write, 6)),
             (0, Some((all, Saved))),
             "{write:?}: units of another capture"
+        );
+    }
+}
+
+/// A failed unit counts as of the other block-write encoding only where that encoding's unit decoder accepts it. An
+/// Atomic data unit whose header and chunk crc hold over a row with a nonzero reserved word fails both decoders, so a
+/// Sealed reader records the damage `Saved`.
+#[test]
+fn a_unit_whose_content_fails_the_other_encodings_decoder_reads_saved() {
+    let whole = encode(Crc32c::detect(), checkpoint(5), &entries(3), u32::MAX).unwrap();
+    assert_eq!(whole.len(), 2, "premise: unit 0 and one data unit");
+    let reserved = layout().1.header_bytes() + 8 + ROW_LEN - 8;
+    let mut malformed = whole.clone();
+    assert_eq!(
+        malformed[1][reserved..reserved + 8],
+        [0; 8],
+        "premise: the first row's last word is zero as encoded"
+    );
+    malformed[1][reserved] = 1;
+    reseal(&mut malformed[1], 1);
+    let read = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
+        let reader = match by {
+            BlockWrite::Atomic => Fed::new(units.len(), 4),
+            BlockWrite::Sealed => Fed::of_sectored(units.len(), 5),
+        };
+        let damage = loaded(reader, units).damage.expect("a unit failed");
+        (damage.first, damage.failed.clone(), damage.cause())
+    };
+    assert_eq!(
+        read(BlockWrite::Atomic, &malformed),
+        (UnitDamage::Content { unit: 1 }, vec![1], Saved),
+        "premise: the unit passes the Atomic header and chunk crc and fails its row"
+    );
+    let (_, failed, cause) = read(BlockWrite::Sealed, &whole);
+    assert_eq!(
+        (failed, cause),
+        (vec![0, 1], Limit),
+        "whole Atomic units under the Sealed reader"
+    );
+    let (_, failed, cause) = read(BlockWrite::Sealed, &malformed);
+    assert_eq!(
+        (failed, cause),
+        (vec![0, 1], Saved),
+        "the malformed Atomic unit under the Sealed reader"
+    );
+    let crc = Crc32c::detect();
+    let slot = |write: BlockWrite, count: usize| {
+        let entries = entries(count);
+        let members = (&entries[..], Counted::of(&entries));
+        encode_counted(
+            (crc, write),
+            checkpoint(5),
+            members,
+            u32::MAX,
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let mut mixed = slot(write, 60);
+        let all: Vec<u32> = (0..mixed.len() as u32).collect();
+        let (_, failed, cause) = read(write.other(), &mixed);
+        assert_eq!((failed, cause), (all.clone(), Limit), "{write:?}: whole");
+        mixed[0] = slot(write, 100)[0].clone();
+        let (_, failed, cause) = read(write.other(), &mixed);
+        assert_eq!(
+            (failed, cause),
+            (all, Saved),
+            "{write:?}: unit 0 of a longer slot records another unit count than the store names"
         );
     }
 }
