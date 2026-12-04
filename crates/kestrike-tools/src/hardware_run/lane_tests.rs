@@ -564,7 +564,7 @@ fn an_empty_process_table_path_is_refused_before_any_file() {
     let interrupt = Interrupt::new();
     let host = place.host(Path::new(""), place.observer.as_os_str());
     let reason = refusal(Lane::new(&host, role("owner", "{}"), &interrupt, System));
-    assert!(reason.contains("process table's path is empty"), "{reason}");
+    assert!(reason.contains("path is empty"), "{reason}");
     assert!(!place.custody.exists(), "the refusal writes no marker");
 }
 

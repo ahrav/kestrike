@@ -57,6 +57,7 @@ pub struct Supervised {
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
+    lane: u64,
     pub(super) relayed: Vec<(PathBuf, u64)>,
 }
 
@@ -184,6 +185,7 @@ impl<C: Clocks> Lane<'_, C> {
             started: started_at,
             ended,
             ending: Ending::Open,
+            lane: self.id,
             relayed,
         })
     }
@@ -397,6 +399,9 @@ impl<C: Clocks> Lane<'_, C> {
             code: REJECTED,
             reason: text!("the ending step of process group ", pid.to_string(), reason),
         };
+        if supervised.lane != self.id {
+            return Err(refused(" names a case of another lane"));
+        }
         match supervised.ending {
             Ending::Passed => return Ok(()),
             Ending::Failed => return Err(refused(" failed at its first call")),
