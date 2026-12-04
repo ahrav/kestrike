@@ -571,6 +571,12 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
+/// the way to it. The error names an entry that breaks the rule.
+pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
+    bind::private_state_dir(state, owner)
+}
+
 impl Manifest {
     pub(crate) fn read(path: &Path, owner: u32) -> Result<Self, String> {
         use std::os::unix::fs::MetadataExt;
@@ -722,6 +728,15 @@ impl Binder {
     ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        self.release_under(lock, serial, whole)
+    }
+
+    pub(crate) fn release_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;

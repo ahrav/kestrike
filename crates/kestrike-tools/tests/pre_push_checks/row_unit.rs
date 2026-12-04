@@ -180,7 +180,7 @@ fn pair(tops: Tops) -> Pair {
         fx.git(&["branch", "second", &second]);
         let cloned = fx
             .command("git")
-            .args(["clone", "-q", "--no-checkout"])
+            .args(["clone", "-q", "--no-checkout", "--template="])
             .arg(&fx.repo)
             .arg(&clone)
             .stdin(Stdio::null())
