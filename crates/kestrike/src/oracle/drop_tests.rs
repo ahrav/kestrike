@@ -47,6 +47,8 @@ enum Refused {
     EvictedOne,
     ExpiryOfOne,
     EndedOne(VisibilityCause),
+    UninformedRemoval(ActionKind),
+    ReleasedSlot(VisibilityCause),
     RecoveredMiss,
     UninformedLookup,
     RecordedThenDropped,
@@ -71,6 +73,9 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
     let mut s = Script::new();
     s.publish(K, A, BODY);
     s.publish(J, C, BODY);
+    if let Refused::ReleasedSlot(_) = refused {
+        s.hold_slot(3, (K, A));
+    }
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
     s.captured(RECOVERED, (J, C), CUT, (0, 2));
     if refused == Refused::BeforeActivation {
@@ -116,6 +121,19 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
         }
         Refused::EndedOne(cause) => {
             s.ended(K, A, cause);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::UninformedRemoval(kind) => {
+            s.without_information_next();
+            match kind {
+                ActionKind::Evict => s.evict(K, A),
+                ActionKind::Expire => s.expire(K, A, 1),
+                _ => s.ended(K, A, VisibilityCause::Eviction),
+            }
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ReleasedSlot(cause) => {
+            s.end_slot_visibility(3, (K, A), cause);
             s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
         }
         Refused::RecoveredMiss => {
@@ -384,6 +402,38 @@ fn a_tenure_that_removed_an_entry_keeps_its_retained_set() {
     }
 }
 
+/// A slot release in `T1` that ends visibility of `(K, A)` counts as a use of `T1`.
+#[test]
+fn a_slot_release_that_ends_visibility_in_the_dropping_tenure_keeps_its_retained_set() {
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for (cause, rule) in [
+        (VisibilityCause::Eviction, stale),
+        (VisibilityCause::Expiry, LOST),
+    ] {
+        let released = history(Refused::ReleasedSlot(cause), None, After::Served);
+        let removals = (released.rows().iter()).filter(|row| {
+            matches!(
+                row.kind,
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+            )
+        });
+        assert_eq!(removals.count(), 0, "the history records the release alone");
+        let release = (released.rows().iter()).find(|row| row.kind == ActionKind::Release);
+        let release = release.expect("the slot release");
+        assert_eq!(release.cause, Some(cause));
+        let captured = (released.rows().iter()).find(|row| row.kind == ActionKind::Captured);
+        let entry = captured.expect("the capture of (K, A)").op;
+        let Verdict::Violation(failed) = check(&released) else {
+            panic!("{cause:?}: {:?}", check(&released));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (Obligation::Restart, rule, entry),
+            "{cause:?}"
+        );
+    }
+}
+
 #[test]
 fn a_row_that_records_no_use_of_the_tenure_leaves_its_drop_counted() {
     for refused in [
@@ -391,8 +441,16 @@ fn a_row_that_records_no_use_of_the_tenure_leaves_its_drop_counted() {
         Refused::RecoveredMiss,
         Refused::UninformedLookup,
         Refused::RecordedThenDropped,
+        Refused::UninformedRemoval(ActionKind::Evict),
+        Refused::UninformedRemoval(ActionKind::Expire),
+        Refused::UninformedRemoval(ActionKind::VisibilityEnded),
     ] {
         let dropped = history(refused, None, After::Served);
+        if let Refused::UninformedRemoval(kind) = refused {
+            let removal = (dropped.rows().iter()).find(|row| row.kind == kind);
+            let removal = removal.expect("the removal row");
+            assert!(!removal.evidence.is_recovery() && !removal.records_event());
+        }
         assert!(
             passes_with_no_member(&dropped),
             "{refused:?}: {:?}",
