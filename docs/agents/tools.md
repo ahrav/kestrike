@@ -106,8 +106,14 @@ once in one checkout and covers the build alone. Where the two builds differ for
 whose build ended first can start the binary the other's build left, and the call whose build ended last
 starts its own. Two builds differ where the calls' `CARGO_HOME`, `HOME` or `RUSTUP_HOME` differ, or where
 the sources are edited between the two builds. The fingerprint compares file times: a source changed
-under an older time keeps the old binary until `target/tools` is removed. A first build in a clone writes
-the untracked `Cargo.lock`.
+under an older time keeps the old binary until `target/tools` is removed. The build passes `--locked`: it
+reads the tracked `Cargo.lock` and fails where the manifests ask for another resolution, and it writes no
+lock. Git replaces a lock that its ignore rules matched with the tracked bytes, without a word, at a
+checkout, a merge or a rebase, so a clone that held an untracked lock reads the tracked file. A branch
+that changes a manifest writes the lock's change with one resolving command without the flag, run by its
+author, and commits it with the manifest. Where a branch brings manifests from another tree, or meets another
+open change in the lock, its author starts from `main`'s `Cargo.lock`, applies the manifest changes and runs
+one resolving command without the flag.
 
 The build reads Cargo configuration from the checkout, from each directory above it and from `CARGO_HOME`,
 as a script was read from the checkout, so a checkout that another user can write, or one below a
@@ -157,7 +163,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | `rustup toolchain list` fails | `tool.sh: rustup lists no toolchains` |
 | 127 | The list names no `<pin>-<host>`, `rustup which` fails or names no absolute path, or no executable `rustc` stands beside that `cargo` | `tool.sh: the pinned toolchain <pin>-<host> is not installed; install it with: rustup toolchain install <pin>`, `... has no cargo` or `... has no rustc` |
 | 127 | `target/tools/.rustc_info.json` exists and is not a regular file: a link, a dangling link, a FIFO or a directory | `tool.sh: <path> is not a regular file` |
-| 127 | The pinned `rustc -vV` exits nonzero or cannot start, or the build fails, a first dependency resolution without network included. A toolchain whose `rustc -vV` succeeds while a later probe of Cargo's fails is refused at the next call that compiles | rustc's or Cargo's output, then `tool.sh: the build of kestrike-tools failed`; the launcher removes a regular `target/tools/.rustc_info.json`, and the next call probes rustc and builds again |
+| 127 | The pinned `rustc -vV` exits nonzero or cannot start, or the build fails, a `Cargo.lock` that is missing or does not satisfy the manifests included, and a download that fails for a locked package the Cargo home lacks. A toolchain whose `rustc -vV` succeeds while a later probe of Cargo's fails is refused at the next call that compiles | rustc's or Cargo's output, then `tool.sh: the build of kestrike-tools failed`; the launcher removes a regular `target/tools/.rustc_info.json`, and the next call probes rustc and builds again |
 | 127 | An entry of `src/tools/` or `tests/` is outside the rules of [Adding a tool](#adding-a-tool), an entry of a judge's directory or a list of the build script stops it as [What a port keeps](#what-a-port-keeps) states, a tool root lacks `NAME` or `run`, or two tools share a name | the build script's `kestrike-tools build script: <path>: <reason>` line or rustc's error, then the line above |
 | 2 | The tool name is missing or names no tool | the binary's `kestrike-tools:` line on standard error |
 
