@@ -1368,52 +1368,73 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
     }
 }
 
-#[test]
-fn a_start_that_shuts_its_log_outside_a_window_takes_no_case_and_leaves_the_log_open() {
-    use std::mem::ManuallyDrop;
-    use std::os::unix::fs::MetadataExt;
+/// What the descriptor `number` of this process names, as the link under `/proc/self/fd` gives it,
+/// or none where the number is vacant.
+fn slot(number: std::os::fd::RawFd) -> Option<std::path::PathBuf> {
+    match fs::read_link(format!("/proc/self/fd/{number}")) {
+        Ok(named) => Some(named),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the descriptor {number} is read: {error}"),
+    }
+}
 
-    let scratch = crate::fis_support::Scratch::new("shut-guard");
-    let path = scratch.file("log", b"");
-    let events = scratch.file("events", b"");
-    let clock = Clock::at(100.0);
-    let mut plane = Plane::new(clock.clone(), Vec::new());
-    plane.hold(
-        Case::new(clock).0,
-        Started::of(&["lane", "run"], &[], false),
-    );
-    plane.starts.shuts = true;
-    plane.starts.appends = Some((events.clone(), b"event\n".to_vec()));
-    let log = ManuallyDrop::new(
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("the log opens"),
-    );
-    let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
-    let launch = Launch {
-        words: &words,
-        base: &[],
-        environment: &[],
-        log: &log,
-        reservation: None,
-    };
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        plane.start(&launch).map(|_| ())
-    }));
-    let stopped = panicked(refused.map(|_| ()));
-    assert!(stopped.contains("only in a window"), "{stopped}");
-    assert_eq!(plane.starts.left(), 1, "the case stays held");
-    assert!(plane.starts.log.is_empty(), "no start is logged");
-    assert_eq!(fs::read(&events).expect("the events read"), b"");
-    let opened = log.metadata().expect("the log's descriptor is open");
-    let named = fs::metadata(&path).expect("the log stands");
-    assert_eq!(
-        (opened.dev(), opened.ino()),
-        (named.dev(), named.ino()),
-        "the descriptor names the log"
-    );
-    drop(ManuallyDrop::into_inner(log));
+/// The plane's close behind a start that handed out its case returns the error number the case
+/// set and releases the log it is given. The log is a pipe's writing end, and the reading end stays
+/// open to the case's end, so the pipe keeps its name: the log's number names that pipe until the
+/// close, and behind the close the number is vacant or names another file. The row that sets no
+/// number is the control, whose close succeeds.
+#[test]
+fn the_plane_s_close_releases_the_log_it_is_given_and_returns_the_error_a_case_set() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+
+    for fails in [Some(libc::EBADF), Some(libc::EIO), None] {
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        plane.hold(
+            Case::new(clock).0,
+            Started::of(&["lane", "run"], &[], false),
+        );
+        plane.starts.close_fails = fails;
+        let (reader, writer) = io::pipe().expect("the pipe opens");
+        let log = File::from(OwnedFd::from(writer));
+        let number = log.as_raw_fd();
+        let pipe = slot(number).expect("the log's number names its pipe");
+        assert_eq!(
+            slot(reader.as_raw_fd()).as_ref(),
+            Some(&pipe),
+            "both ends carry the pipe's name"
+        );
+        let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
+        let launch = Launch {
+            words: &words,
+            base: &[],
+            environment: &[],
+            log: &log,
+            reservation: None,
+        };
+        let started = plane.start(&launch);
+        assert!(started.is_ok(), "{fails:?}: the start hands out its case");
+        assert_eq!(plane.starts.left(), 0, "{fails:?}: the case is taken");
+        drop(started);
+        assert_eq!(
+            slot(number).as_ref(),
+            Some(&pipe),
+            "{fails:?}: the log stands open until the close"
+        );
+        let closed = plane.close_log(log);
+        assert_ne!(
+            slot(number).as_ref(),
+            Some(&pipe),
+            "{fails:?}: the close released the log"
+        );
+        assert_eq!(
+            closed.map_err(|error| error.raw_os_error()),
+            fails.map_or(Ok(()), |number| Err(Some(number))),
+            "the close returns what the case set"
+        );
+        assert_eq!(plane.starts.closed, 1, "{fails:?}: one log is taken");
+        drop(reader);
+    }
 }
 
 #[test]
