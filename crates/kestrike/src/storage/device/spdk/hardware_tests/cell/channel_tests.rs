@@ -1126,13 +1126,21 @@ fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
         parse_reply(reply.trim_end(), 3).unwrap().replied,
         Replied::Acked
     );
+    // `_kept` holds the socket open after `drop(fits)`, so `shutdown` causes the server's EOF.
+    let _kept = fits.try_clone().unwrap();
     fits.shutdown(Shutdown::Both).unwrap();
     drop(fits);
     turns(&mut server, &mut held);
     let mut over = client(scratch.path());
-    over.write_all(&[b' '; 1025]).unwrap();
+    let past = format!("{:1025}", line.trim_end());
+    over.write_all(past.as_bytes()).unwrap();
     turns(&mut server, &mut held);
     assert_eq!(std::io::Read::read(&mut over, &mut [0u8; 8]).unwrap(), 0);
+    assert_eq!(
+        held.1,
+        [3],
+        "the request past the bound starts no operation"
+    );
 }
 
 #[test]
@@ -1144,7 +1152,8 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
     left.write_all(request_line(3, "run", 4, filled()).as_bytes())
         .unwrap();
     turns(&mut server, &mut held);
-    // Shutdown fails the server's write of the reply even if another process holds a copy of `left`.
+    // `_kept` holds the socket open after `drop(left)`, so `shutdown` makes the server's reply write fail.
+    let _kept = left.try_clone().unwrap();
     left.shutdown(Shutdown::Both).unwrap();
     drop(left);
     let mut next = client(scratch.path());
@@ -1154,11 +1163,19 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
     turns(&mut server, &mut held);
     server.ended(Outcome::Acked, None, None);
     turns(&mut server, &mut held);
+    let mut reader = BufReader::new(&next);
     let mut reply = String::new();
-    BufReader::new(&next).read_line(&mut reply).unwrap();
+    reader.read_line(&mut reply).unwrap();
     assert_eq!(
         parse_reply(reply.trim_end(), 4).unwrap().replied,
         Replied::Acked
+    );
+    // Each connection carries only its own reply.
+    next.set_nonblocking(true).unwrap();
+    let more = reader.fill_buf().map(<[u8]>::len);
+    assert_eq!(
+        more.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::WouldBlock)
     );
     assert_eq!(held.1, [3, 4]);
 }
@@ -1533,12 +1550,14 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
             let acked = format!("{}\n", told(0, 9, "acked"));
             (&stream).write_all(acked.as_bytes()).unwrap();
             gone.recv().unwrap();
-            if !unread {
-                // Shutdown signals EOF to the remote even if another process holds a copy of `stream`.
+            // Where the peer read the request, `kept` holds the peer's socket open through the remote's calls, so `shutdown` causes the remote's EOF.
+            let kept = (!unread).then(|| {
                 stream.shutdown(Shutdown::Both).unwrap();
-            }
+                stream.try_clone().unwrap()
+            });
             drop((stream, reader));
             tell.send(()).unwrap();
+            kept
         });
         let mut remote = remote(scratch.path());
         assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
@@ -1549,7 +1568,7 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
         go.send(()).unwrap();
         left.recv_timeout(Duration::from_secs(30)).unwrap();
         let sent = remote.call(asked(Op::Fill, 2, 1));
-        // A peer that closes over an unread request resets the remote. The remote reports the reset at a read, or a broken pipe at a write after the close.
+        // On Linux, when the last descriptor for the peer's socket closes with the request unread, the remote's next read or write can report a reset or a broken pipe.
         let ended: &[&str] = match unread {
             false => &["the channel ended"],
             true => &["the channel: ConnectionReset", "the channel: BrokenPipe"],
