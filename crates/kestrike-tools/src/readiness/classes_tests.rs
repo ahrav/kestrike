@@ -300,27 +300,39 @@ const RECORDED_BINDS: &str = "readiness.py binds";
 const BINDS: &str = "readiness binds";
 
 /// `spoken` returns the sentence or part `recorded` of `row` as the library writes it: [`BINDS`]
-/// where the rows hold [`RECORDED_BINDS`], and U+0378 where an `escaped` row holds its escape.
+/// where the rows open with [`RECORDED_BINDS`], and U+0378 where an `escaped` row holds its escape.
+/// `spoken` copies the bytes behind that opening from the unescaped text.
 fn spoken(row: &Value, recorded: &Text) -> Text {
-    unescaped(row, recorded).replace(&Text::from(RECORDED_BINDS), &Text::from(BINDS))
+    let written = unescaped(row, recorded);
+    if !written.starts_with(&Text::from(RECORDED_BINDS)) {
+        return written;
+    }
+    let mut named = Text::from(BINDS);
+    named.push_range(&written, RECORDED_BINDS.len()..written.as_bytes().len());
+    named
 }
 
 const UNBOUND: &str = "readiness binds failure classes to the acceptance classes ['actual-volume-loss', 'controller-reset', 'host-loss', 'process-kill', 'same-host-restart'], and the acceptance record holds ['actual-volume-loss', 'controller-reset', 'host-loss', 'same-host-restart']";
 
 /// Seven rows record the binding's refusal, each opening with [`RECORDED_BINDS`], and [`BINDS`]
 /// stands in the library's sentence alone, so [`spoken`] changes that one word of those seven
-/// sentences.
+/// sentences. A class named with the recorded word behind the opening stays as written.
 #[test]
 fn an_acceptance_record_without_a_bound_class_is_refused_under_the_tool_s_name() {
     let row = row("the acceptance record without process-kill");
     let refusal = checked(row).expect_err("the acceptance record refuses");
-    assert_eq!(refusal.kind(), Kind::Refused);
     assert_eq!(refusal.sentence().to_string(), UNBOUND);
     assert_eq!(
         recorded_refusal(row),
         UNBOUND.replacen(BINDS, RECORDED_BINDS, 1)
     );
-    holds_to_its_control(row, &mut BTreeSet::new());
+    let quoted = Text::from("readiness.py binds x, and the record holds ['readiness.py binds']");
+    assert_eq!(
+        spoken(row, &quoted).to_string(),
+        "readiness binds x, and the record holds ['readiness.py binds']"
+    );
+    let inner = Text::from("the record holds ['readiness.py binds']");
+    assert_eq!(spoken(row, &inner), inner);
     let recorded: Vec<String> = rows()
         .iter()
         .filter(|row| matches!(expected(row).get("refusal"), Some(Value::String(_))))

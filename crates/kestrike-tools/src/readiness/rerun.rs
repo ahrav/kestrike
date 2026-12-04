@@ -52,10 +52,10 @@ const SCRATCH_PREFIX: &str = "readiness-rerun-";
 /// `profiles.json` and `record.json`.
 const OUTPUT_PREFIX: &[u8] = b"output-";
 const RECORD_WHAT: &str = "the game-day judge's record";
-/// `RECORD_LIMIT` exceeds every file size, so the rerun reads its own record whole: the game-day
-/// judge that the rerun built from the checkout wrote the record into a directory of mode 0700 that
-/// the rerun made.
-const RECORD_LIMIT: u64 = u64::MAX;
+/// `JUDGED_RECORD_LIMIT` exceeds every file size, so the rerun reads its own record whole: the
+/// game-day judge that the rerun built from the checkout wrote the record into a directory of mode
+/// 0700 that the rerun made.
+const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
 /// catalog is absent, and the parsed fault-injection `profiles`. `Ok` holds one of three objects:
@@ -253,7 +253,7 @@ pub fn judged_record(path: &Path) -> Option<Value> {
 
 fn parsed(path: &Path) -> Option<Value> {
     let what = Text::from(RECORD_WHAT);
-    let bytes = read_file(path, Form::Text, &what, Some(RECORD_LIMIT)).ok()?;
+    let bytes = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT)).ok()?;
     recovery_packages::parse(&bytes, &what).ok()
 }
 

@@ -5,14 +5,17 @@
 pub const NAME: &str = "readiness";
 
 /// `STACK` is the stack size, in bytes, of the thread that runs [`crate::readiness::run`], which
-/// resolves a path's links by recursion, one level a link up to [`crate::paths::DEPTH`].
+/// resolves a path's links by recursion, one level a link up to [`crate::paths::DEPTH`]. It holds
+/// that depth several times over in an unoptimized build and is twice the 8 MiB of a common main
+/// stack.
 #[cfg(target_os = "linux")]
 const STACK: usize = 16 << 20;
 
 /// `run` catches SIGXFSZ and then runs [`crate::readiness::run`] on one thread of `STACK` bytes of
-/// stack, named `main`, and returns that run's exit. It writes one line on standard error and
-/// returns 2 where SIGXFSZ cannot be caught or the thread cannot be started, and 120 where that line
-/// cannot be written. A panic of the thread resumes on the calling thread.
+/// stack and returns that run's exit. The thread carries the name `main`, the label the runtime
+/// writes into the line of a panic or of a stack overflow. `run` writes one line on standard error
+/// and returns 2 where SIGXFSZ cannot be caught or the thread cannot be started, and 120 where that
+/// line cannot be written. A panic of the thread resumes on the calling thread.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

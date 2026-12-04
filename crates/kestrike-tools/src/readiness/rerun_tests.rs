@@ -636,10 +636,11 @@ fn the_rerun_reads_its_own_record_past_the_read_limit() {
 #[test]
 fn the_limit_of_the_rerun_s_read_of_its_record_lies_above_the_default_read_limit() {
     assert_eq!(
-        RECORD_LIMIT.cmp(&crate::hit_gate::READ_LIMIT),
+        JUDGED_RECORD_LIMIT.cmp(&crate::hit_gate::READ_LIMIT),
         std::cmp::Ordering::Greater,
-        "{RECORD_LIMIT} bytes"
+        "{JUDGED_RECORD_LIMIT} bytes"
     );
+    assert_eq!(JUDGED_RECORD_LIMIT, u64::MAX);
 }
 
 #[test]
