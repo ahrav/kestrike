@@ -2836,6 +2836,39 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
 }
 
 #[test]
+fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() {
+    let mut entries = two_full_units();
+    for at in 0..ROWS {
+        entries[ROWS + at].extents = entries[at].extents.clone();
+    }
+    let reserved = layout().1.header_bytes() + 8 + (ROWS - 1) * ROW_LEN + 74;
+    let window = |byte: u8| {
+        let crc = Crc32c::detect();
+        let mut units = encode(crc, checkpoint(CAPTURE), &entries, u32::MAX).unwrap();
+        assert_eq!(units.len(), 3, "unit 0 and two full data units");
+        assert_eq!(
+            units[1][reserved], 0,
+            "the reserved byte is zero as encoded"
+        );
+        units[1][reserved] = byte;
+        reseal(&mut units[1], 1);
+        let mut fed = Fed::new(units.len(), 4);
+        fed.land_window(0, &units);
+        fed.finish()
+    };
+    let cold = super::GuardedLoad::Cold {
+        entries: canonical(entries.clone()),
+        refusal: super::LoadRefusal::Slot,
+    };
+    assert_eq!(whole(window(0)), cold, "unit 1 resealed unchanged");
+    let (damage, load) = damaged(window(1));
+    assert_eq!(damage.first, UnitDamage::Content { unit: 1 });
+    assert_eq!(damage.failed, [1]);
+    assert_eq!(damage.unread, [0u32; 0]);
+    assert_eq!(load, super::GuardedLoad::Warm(outside(&entries, 1)));
+}
+
+#[test]
 fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
     use super::sector::{WriteId, gather, spread, stamp};
