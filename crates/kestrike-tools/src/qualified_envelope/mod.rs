@@ -10,6 +10,7 @@
 //! for each level of the value's nesting, so the rules need each value they read within
 //! [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
+mod command;
 mod deadline;
 mod fault;
 mod host;
@@ -18,6 +19,7 @@ mod records;
 mod refusal;
 mod writer;
 
+pub use command::run;
 pub use deadline::{FACTORS, deadline_gaps, unmeasured_seconds};
 pub use fault::Fault;
 pub use host::{guest_resource_gaps, host_gaps};
