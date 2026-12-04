@@ -56,13 +56,16 @@ starts it by its exact name on each of its three executables, with no build betw
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
 command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
 with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0; the
-exit is the probe's own status, compared as a number.
+exit is the probe's own status, which the block compares apart from the probe's output. A probe runs 300
+seconds at most, the block reads 65,536 bytes of its output at most, and it ends where that output holds
+another count of result lines than one.
 
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
 block starts with `set -e -o pipefail`, so it ends at the first command that fails, a command that feeds a
-pipeline included: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison.
+pipeline included: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison. A
+block that ends while a staged file of its own stands in `$kind` removes that file as it ends.
 
 ```bash
 set -e -o pipefail
@@ -86,24 +89,29 @@ built() {
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
       match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { exit n != 1 }'
+    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      exit n != 1 }'
 }
 clean() {
-  local status
+  local status marked
   status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1
-  test -z "$status" && test "$(git -C "$1" rev-parse HEAD)" = "$head"
+  marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1
+  test -z "$status$marked" || { printf 'clean: %s reads\n%s\n' "$1" "$status$marked" >&2; return 1; }
+  test "$(git -C "$1" rev-parse HEAD)" = "$head"
 }
 overlaid() {
   local entry path blob
   test "$(git -C "$tree" rev-parse HEAD)" = "$start" || return 1
-  git -C "$root" ls-tree -r "$head" -- "${overlay[@]}" | while IFS=$'\t' read -r entry path; do
-    blob="${entry##* }"
+  git -C "$root" ls-tree -r -z "$head" -- "${overlay[@]}" | while IFS= read -r -d '' entry; do
+    path="${entry#*$'\t'}" blob="${entry%%$'\t'*}"
+    blob="${blob##* }"
     test "$path" != "$cell/binding.rs" || blob="$(git -C "$root" rev-parse "$head:$cell/binding_start.rs")"
+    test -f "$tree/$path" && test ! -L "$tree/$path" || exit 1
     test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1
-  cmp <(git -C "$tree" status --porcelain --untracked-files=all "$@" | LC_ALL=C sort) \
-    <({ printf ' M %s\n' "$parent" "$volume/warm.rs" "$volume/warm_cycle_tests.rs"
-        git -C "$root" ls-tree -r --name-only "$head" -- "${overlay[@]}" | sed 's/^/?? /'; } | LC_ALL=C sort) \
-    || return 1
+  cmp <(git -C "$tree" status --porcelain -z --untracked-files=all "$@" | LC_ALL=C sort -z) \
+    <({ printf ' M %s\0' "$parent" "$volume/warm.rs" "$volume/warm_cycle_tests.rs"
+        git -C "$root" ls-tree -r -z --name-only "$head" -- "${overlay[@]}" | sed -z 's/^/?? /'; } \
+      | LC_ALL=C sort -z) || return 1
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
 957c3ff695d4613239c4c6ca5452d4a5d467fd44936b08e287ffee9324783675  $tree/$volume/warm_cycle_tests.rs
@@ -112,9 +120,10 @@ EOF
 }
 reads() {
   local want="$1" file="$2" text code=0 line
-  text="$("$file" --ignored --exact "$probe" 2>&1)" || code=$?
+  text="$(timeout 300 "$file" --ignored --exact "$probe" 2>&1 | head -c 65536)" || code=$?
   printf '%s\nexit %s\n' "$text" "$code" >&2
   test "$code" = "$want" || return 1
+  test "$(grep -c '^test result: ' <<<"$text")" = 1 || return 1
   shift 2
   for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
@@ -129,7 +138,8 @@ EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' "$tree/$parent"
 git -C "$tree" diff --stat
-cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
+test ! -L "$tree/$cell/binding.rs"
+cp --remove-destination "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 overlaid --ignored
 kind="$(cd .. && pwd)/kestrike-kind"
 mkdir "$kind"
@@ -159,18 +169,25 @@ reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 f
 
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
   2>&1 | built)"
-copy="$kind/measure-$start-$head"
+copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" staged= paired=
+trap 'rm -f -- ${staged:+"$staged"} ${paired:+"$paired"}' EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
 chmod 0755 "$staged"
-reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*' || { rm -f "$staged"; false; }
+reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
-  --message-format=json-render-diagnostics | bound)" || { rm -f "$staged"; false; }
-{ clean "$root" && overlaid; } || { rm -f "$staged"; false; }
+  --message-format=json-render-diagnostics | bound)"
+paired="$(mktemp "$kind/bind.XXXXXX")"
+cp "$binder" "$paired"
+chmod 0755 "$paired"
+second="$(sha256sum < "$paired")"
+clean "$root"
+overlaid
 mv -f -T "$staged" "$copy"
-printf '%s  %s\n' "${digest%% *}" "$copy"
-sha256sum "$binder"
+mv -f -T "$paired" "$kept"
+trap - EXIT
+printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
 
@@ -195,18 +212,22 @@ built() {
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
       match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { exit n != 1 }'
+    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      exit n != 1 }'
 }
 clean() {
-  local status
+  local status marked
   status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1
-  test -z "$status" && test "$(git -C "$1" rev-parse HEAD)" = "$head"
+  marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1
+  test -z "$status$marked" || { printf 'clean: %s reads\n%s\n' "$1" "$status$marked" >&2; return 1; }
+  test "$(git -C "$1" rev-parse HEAD)" = "$head"
 }
 reads() {
   local want="$1" file="$2" text code=0 line
-  text="$("$file" --ignored --exact "$probe" 2>&1)" || code=$?
+  text="$(timeout 300 "$file" --ignored --exact "$probe" 2>&1 | head -c 65536)" || code=$?
   printf '%s\nexit %s\n' "$text" "$code" >&2
   test "$code" = "$want" || return 1
+  test "$(grep -c '^test result: ' <<<"$text")" = 1 || return 1
   shift 2
   for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
@@ -235,18 +256,24 @@ reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 f
 
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
   2>&1 | built)"
-copy="$kind/measure-$head-$head"
+copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" staged= paired=
+trap 'rm -f -- ${staged:+"$staged"} ${paired:+"$paired"}' EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
 chmod 0755 "$staged"
-reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*' || { rm -f "$staged"; false; }
+reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
-  --message-format=json-render-diagnostics | bound)" || { rm -f "$staged"; false; }
-clean "$root" || { rm -f "$staged"; false; }
+  --message-format=json-render-diagnostics | bound)"
+paired="$(mktemp "$kind/bind.XXXXXX")"
+cp "$binder" "$paired"
+chmod 0755 "$paired"
+second="$(sha256sum < "$paired")"
+clean "$root"
 mv -f -T "$staged" "$copy"
-printf '%s  %s\n' "${digest%% *}" "$copy"
-sha256sum "$binder"
+mv -f -T "$paired" "$kept"
+trap - EXIT
+printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
 
@@ -258,13 +285,16 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 - Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
   the binder's included, and ahead of the copy's rename, so no Cargo command stands behind the second read.
   A later build ends at either read where its checkout, read by its path, reads another `HEAD` than the commit
-  it captured, where the status lists a modified, staged or untracked file, ignored files apart, or where a
-  command of the read fails. The first block ends at its first read on the same conditions for the checkout it
-  started in. At its second read it ends where that checkout, read by its path, reads another `HEAD` than
-  `head` or a status that is not empty, or where the start tree reads another `HEAD` than the start commit or
-  fails the checks of the overlay, which a later entry gives, run again with ignored files apart. A second read
-  that ends a block removes the staged file, so it puts no file under the copy's final name, and an earlier
-  copy of that name stays as it stood.
+  it captured, where the status lists a modified, staged or untracked file, ignored files apart, where the
+  index marks an entry assume-unchanged or skip-worktree, or where a command of the read fails; a read that
+  finds a listed file or a marked entry prints what it read. The first block ends at its first read on the
+  same conditions for the checkout it started in. At its second read it ends where that checkout, read by its
+  path, fails the same read, or where the start tree reads another `HEAD` than the start commit or fails the
+  checks of the overlay, which a later entry gives, run again with ignored files apart. A second read
+  that ends a block removes the staged files, so it puts no file under a copy's final name, and an earlier
+  copy of that name stays as it stood. Cargo's target directory stands outside the checkout or under a path
+  Git ignores, as the default `target/` does: a target directory that the status lists ends the block's own
+  second read and a later run's first.
 - The two reads have a limit. In a later build the checkout read the captured commit with a clean status at
   both reads. In the first block the checkout the block started in read its commit clean at both reads, and
   the start tree read the start commit with exactly the prescribed overlay at its own two reads, ahead of the
@@ -282,16 +312,19 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,
   and `git apply` reads them there behind the check of their SHA-256 values against the ones this text states.
   This commit's own files may differ from the start commit's in other lines, which the baseline does not take;
-  the cases of `cell/` hold each patch's added lines to one run of lines in this tree's file, the tick's removed
-  line to no line of it, and each patch's digest to the one stated above. The line `mod cell;` is added ahead
-  of `mod warm_cycle;` by the `sed` command (GNU sed), since the base branch changed a second place of
-  `hardware_tests.rs` (the name of the driver's attach for a test build), which the baseline does not take.
+  the cases of `cell/` hold each patch's added lines to one run of lines in this tree's file, the tick's added
+  lines to the place directly behind a `#[cfg(test)]` line and ahead of a blank line of this tree's `warm.rs`,
+  the tick's removed line to no line of it, and each patch's digest to the one stated above. The line
+  `mod cell;` is added ahead of `mod warm_cycle;` by the `sed` command (GNU sed), since the base branch changed
+  a second place of `hardware_tests.rs` (the name of the driver's attach for a test build), which the baseline
+  does not take.
 - Ahead of the first Cargo command the block holds the start tree to what it overlays, by path and content:
-  the start tree's `HEAD` is the start commit; each file the archive brought is the head's blob at its path,
-  compared by `git hash-object`, with `cell/binding.rs` held to the head's blob of `cell/binding_start.rs`,
-  which the block copied over it; the start tree's status, listed down to files with ignored files among
-  them, reads the three modified tracked files and the
-  archive's paths and nothing else; and the three modified files match the SHA-256 values this text states. A
+  the start tree's `HEAD` is the start commit; each file the archive brought is a regular file and no link,
+  and is the head's blob at its path, compared by `git hash-object`, with `cell/binding.rs` held to the head's
+  blob of `cell/binding_start.rs`, which the block put in its place: the copy ends the block at a link under
+  that name and replaces the entry it finds. The start tree's status, listed down to files with ignored files
+  among them, reads the three modified tracked files and the archive's paths and nothing else; and the three
+  modified files match the SHA-256 values this text states. A
   changed byte of an overlaid file, a tracked file changed outside the three, a path the archive did not bring
   or a patch that reached its file otherwise ends the block there, and the overlay is then taken by hand. The
   block runs the same checks again at its second read, with ignored files left out of the status, since its
@@ -327,9 +360,9 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
   `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
-  a fresh name, probes that file and removes it where the probe refuses it, so a refused probe puts no file
-  under the final name, and an earlier copy of that name stays as it stood. Behind a pass it takes the file's
-  SHA-256 and, behind the binder's build and the second read, renames the file to
+  a fresh name and probes that file. A block that ends ahead of the rename removes the file, so a refused
+  probe puts no file under the final name, and an earlier copy of that name stays as it stood. Behind a pass
+  it takes the file's SHA-256 and, behind the binder's build and the second read, renames the file to
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
   ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
   of an earlier copy of that name, and prints that SHA-256 beside the name.
@@ -338,11 +371,16 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   `executable_sha256` equals the printed digest and its `warm.install_run` reads 1048576. The same copy is the
   executable the device-tests check of the cell stack runs its case from and whose digest its proof holds; the
   ordinary `--release` test executable is named in no gate file that runs the cache.
-- Each block also builds the binder, `kestrike-bind`, in its tree under the kind's lock and prints its SHA-256
-  beside the test executable's: the device-tests check of the cell stack binds with the binder of the same tree
-  as the test executable, since the binding record's form differs between the start commit and the head. The
-  block reads the binder's path from that build's own artifact record and ends where it reads none or more
-  than one, or a path that the record writes with an escape.
+- Each block also builds the binder, `kestrike-bind`, in its tree under the kind's lock: the device-tests check
+  of the cell stack binds with the binder of the same tree as the test executable, since the binding record's
+  form differs between the start commit and the head. The block reads the binder's path from that build's own
+  artifact record and ends where it reads none or more than one, or a path that the record writes with an
+  escape, and names the count it read. It copies the binder into `$kind` under a fresh name, takes that file's
+  SHA-256 and, behind the second read, renames it to `$kind/bind-<T>-<H>` beside the measure copy of the same
+  two commits, in place of an earlier copy of that name, and prints that SHA-256 beside the name. That copy is
+  the binder the device-tests check binds with, so a later build that writes the target directory leaves it as
+  it stood. The copy is taken behind the binder build's exit: a build that writes the same target directory
+  between the two is not seen.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   seven: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick` and `measure::measure`. The test files of `cell/` name the binding file's
