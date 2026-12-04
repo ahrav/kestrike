@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use super::{RevisionError, git_revision, git_revision_until, mappings_facts};
 use crate::environ::Environ;
 use crate::hardware_host::probe::{DIRECTORY, alone, chosen, finished, program, start_modes};
-use crate::hardware_host::within::{Opens, fifo, partner, released};
+use crate::hardware_host::within::{BOUND, fifo, partner, released};
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 
 /// The returned `PATH` confines command lookup to the stand-in's directory. The stand-in `git` runs
@@ -358,27 +359,31 @@ fn a_path_that_is_no_regular_file_gives_none() {
 }
 
 /// The test checks two independent results: `mappings_facts` returns `None` for the FIFO, and the
-/// watch records zero opens during the probe. The control, a nonblocking reader's open of the same
-/// FIFO, queues one event.
+/// watch of the scratch directory, which counts the opens of the test process alone, records none
+/// during the probe. The control, a nonblocking reader's open of the same FIFO by the test
+/// process, is an entry of the next read.
 #[test]
 fn a_fifo_at_the_path_is_not_opened() {
     let scratch = Scratch::new("launch-fifo-open");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
-    let mut opens = Opens::of(&pipe);
+    let mut opens = Opens::own(&scratch.0);
     let (probe, blocked) = (pipe.clone(), pipe.clone());
     assert!(released(
         "the FIFO's facts",
         move || mappings_facts(probe.as_os_str()).is_none(),
         || partner(&blocked),
     ));
-    assert!(!opens.any(), "the FIFO was opened");
+    assert_eq!(opens.opened(), [""; 0], "the FIFO was opened");
     let reader = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&pipe)
         .expect("the control's reader opens");
-    assert!(opens.any(), "the control's open is seen");
+    assert!(
+        opens.opened().iter().any(|name| name == "fifo"),
+        "the control's open is seen"
+    );
     drop(reader);
 }
 
@@ -425,12 +430,13 @@ fn a_name_with_an_equals_sign_starts_no_git() {
 }
 
 /// The FIFO partner lets the probe finish if opening the FIFO blocks while waiting for a writer.
+/// The watch counts the opens of the test process alone, so its entry is the read's open.
 #[test]
 fn an_opened_object_of_another_type_gives_none() {
     let scratch = Scratch::new("launch-opened");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
-    let mut opens = Opens::of(&pipe);
+    let mut opens = Opens::own(&scratch.0);
     let (probe, blocked) = (pipe.clone(), pipe.clone());
     let read = released(
         "the open of a FIFO without a writer",
@@ -438,7 +444,10 @@ fn an_opened_object_of_another_type_gives_none() {
         || partner(&blocked),
     );
     assert_eq!(read, None);
-    assert!(opens.any(), "the FIFO is opened before its type is read");
+    assert!(
+        opens.opened().iter().any(|name| name == "fifo"),
+        "the FIFO is opened before its type is read"
+    );
     assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), None);
     assert_eq!(super::regular_bytes(scratch.0.as_os_str()), None);
     let file = scratch.0.join("m");
@@ -467,6 +476,65 @@ fn the_type_check_reads_the_opened_descriptor_and_not_the_name() {
     assert_eq!(super::opened_bytes(regular), Some(b"format=1\n".to_vec()));
 }
 
+/// A second thread swaps the name between a link to the null device and a regular file for as
+/// long as the case reads. Each swap is one `rename` of a new entry over the name, so the name
+/// always stands, and no open of either object waits. A read that judges the object it opened
+/// ends in one of two results: none for the null device, or the regular file's bytes. A read that
+/// looked the name up again behind its open would, where a swap fell between the two, give the
+/// empty bytes of an opened null device that the name calls regular. The case reads for one
+/// second and on until it has seen both results, so swaps fell among its reads, and refuses any
+/// third result.
+#[test]
+fn a_read_judges_the_object_it_opened_while_the_name_changes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let scratch = Scratch::new("launch-swapped");
+    let regular = scratch.0.join("regular");
+    let (path, spare) = (scratch.0.join("m"), scratch.0.join("spare"));
+    fs::write(&regular, b"format=1\n").expect("written");
+    fs::hard_link(&regular, &path).expect("linked");
+    let stop = AtomicBool::new(false);
+    let (mut none, mut bytes) = (0_u64, 0_u64);
+    let third = thread::scope(|scope| {
+        scope.spawn(|| {
+            for device in [true, false].into_iter().cycle() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if device {
+                    symlink("/dev/null", &spare).expect("the spare name links the null device");
+                } else {
+                    fs::hard_link(&regular, &spare).expect("the spare name links the file");
+                }
+                fs::rename(&spare, &path).expect("the spare name takes the place of the name");
+            }
+        });
+        let begun = Instant::now();
+        let third = loop {
+            match super::regular_bytes(path.as_os_str()) {
+                None => none += 1,
+                Some(read) if read == b"format=1\n" => bytes += 1,
+                Some(other) => break Some(other),
+            }
+            let spent = begun.elapsed();
+            let both = none > 0 && bytes > 0;
+            if (both && spent >= Duration::from_secs(1)) || spent >= BOUND {
+                break None;
+            }
+        };
+        stop.store(true, Ordering::SeqCst);
+        third
+    });
+    assert_eq!(
+        third, None,
+        "a read gave bytes that are not the regular file's"
+    );
+    assert!(
+        none > 0 && bytes > 0,
+        "the reads met {none} null devices and {bytes} regular files within {BOUND:?}"
+    );
+}
+
 /// [`a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a
 /// separate process to isolate changes to standard descriptors and SIGCHLD handling.
 #[test]
@@ -489,14 +557,18 @@ fn start_probe() {
             Err(other) => format!("other: {other}"),
         }
     };
-    let outcome = start_modes(&directory, &directory.join("bin/git"), attempt);
+    let outcome = start_modes(&directory, &directory.join("calls"), attempt);
     fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
     finished(&directory);
 }
 
 /// The empty `PATH` directory makes the check order observable: closing descriptors 0 and 1 changes
-/// the result from `ENOENT` to a descriptor error. `git_revision` rejects an ignored `SIGCHLD` or
-/// `SA_NOCLDWAIT` before launch.
+/// the result from `ENOENT` to a descriptor error. For each of descriptors 0, 1 and 2,
+/// `git_revision` refuses the descriptor while it is close-on-exec and gives the revision once the
+/// flag is clear, and a read leaves a record lock held through the descriptor in place, where
+/// closing a duplicate of it frees the lock. `git_revision` rejects an ignored `SIGCHLD` or
+/// `SA_NOCLDWAIT` before launch. Each `started: false` is a probe with no child and no line of
+/// the stand-in in `calls`; each `started: true` is that line, written before the read returned.
 #[test]
 fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
     let run = |mode: &str| {
@@ -533,13 +605,21 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         run("full"),
         format!("{}\nstarted: false", refusal("closed: 0"))
     );
-    assert_eq!(
-        run("close-on-exec"),
-        format!(
-            "{}\nstarted: false\nrevision abc\nstarted: true",
-            refusal("close-on-exec: 0")
-        )
-    );
+    for number in 0..=2 {
+        assert_eq!(
+            run(&format!("close-on-exec {number}")),
+            format!(
+                "{}\nstarted: false\nrevision abc\nstarted: true",
+                refusal(&format!("close-on-exec: {number}"))
+            ),
+            "descriptor {number}"
+        );
+        assert_eq!(
+            run(&format!("record-lock {number}")),
+            "before: held\nrevision abc\nafter: held\nafter a closed duplicate: free",
+            "descriptor {number}"
+        );
+    }
     for (mode, reason) in [
         ("ignored", crate::process::SIGCHLD_IGNORED),
         ("nocldwait", crate::process::SIGCHLD_NOCLDWAIT),
@@ -547,21 +627,21 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         assert_eq!(run(mode), format!("refused: {reason}\nstarted: false"));
     }
     assert_eq!(run("default"), "revision abc\nstarted: true");
-    assert_eq!(
-        run("record-lock"),
-        "before: held\nrevision abc\nafter: held\nafter a closed duplicate: free"
-    );
 }
 
 /// The stand-in leaves a descendant that holds both streams until the release file exists, so
 /// neither reader can end before the check writes that file. The check first sees `git`'s process
-/// record gone on one turn and writes the file on its next call, a turn behind the reap on which
-/// both streams are still open. The wait runs on a thread named `WAITER`, and the two reader
-/// threads inherit that name. The releasing call returns only when no other thread carries the
-/// name, so both readers have ended before the next turn starts, and that turn's call raises the
-/// signal.
+/// record gone on one turn and acts on its next call, a turn behind the reap on which both streams
+/// are still open. The wait runs on a thread named `WAITER`, and the two reader threads inherit
+/// that name. On that call the check gathers the ids of the threads that carry the name, from
+/// listings of the process's tasks repeated until they have given three ids, and then reads each
+/// of the three by its own id: `gated` is how many of them stand. Then it writes the release file
+/// and returns only when, read by their ids, one of the three still stands, so both readers have
+/// ended before the next turn starts, and that turn's call raises the signal.
 #[test]
 fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+    use std::collections::BTreeSet;
+
     const WAITER: &str = "last-turn-wait";
     let scratch = Scratch::new("launch-last-turn");
     let body = format!(
@@ -571,7 +651,7 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
     let ends = stand_in(&scratch, "ends", &body);
     let reaped =
         || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
-    let named = || {
+    let listed = || -> BTreeSet<String> {
         fs::read_dir("/proc/self/task")
             .expect("the process lists its threads")
             .filter_map(Result::ok)
@@ -579,8 +659,15 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
                 fs::read_to_string(task.path().join("comm"))
                     .is_ok_and(|name| name.trim_end() == WAITER)
             })
-            .count()
+            .map(|task| task.file_name().to_string_lossy().into_owned())
+            .collect()
     };
+    let stands = |id: &String| match fs::read_to_string(format!("/proc/self/task/{id}/comm")) {
+        Ok(name) => name.trim_end() == WAITER,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => false,
+        Err(error) => panic!("the name of the thread {id} reads: {error}"),
+    };
+    let standing = |ids: &BTreeSet<String>| ids.iter().filter(|id| stands(id)).count();
     let (mut behind, mut gated, mut complete) = (0, 0, false);
     let wait = || {
         git_revision_until(Path::new("/top"), &ends, || {
@@ -591,13 +678,18 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
                 behind += 1;
             }
             if behind == 2 {
-                gated = named();
-                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
                 let limit = Instant::now() + Duration::from_secs(20);
-                while named() > 1 && Instant::now() < limit {
+                let mut ids = listed();
+                while ids.len() < 3 && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(1));
+                    ids.extend(listed());
+                }
+                gated = standing(&ids);
+                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
+                while standing(&ids) > 1 && Instant::now() < limit {
                     thread::sleep(Duration::from_millis(1));
                 }
-                assert_eq!(named(), 1, "both reader threads have ended");
+                assert_eq!(standing(&ids), 1, "both reader threads have ended");
                 complete = true;
             }
             Ok(())
