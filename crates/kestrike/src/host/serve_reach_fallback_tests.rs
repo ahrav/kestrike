@@ -523,6 +523,10 @@ fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
 /// compare equal in key, value and version. Returns the fallback over the custody of the damaged load, the
 /// fallback over the custody of the clocked load, and whether the clocked load's store kept its record.
 fn crossed_at(detached: bool, equal: bool) -> (Fallback, Fallback, bool) {
+    crossed_then(detached, equal, false)
+}
+
+fn crossed_then(detached: bool, equal: bool, back: bool) -> (Fallback, Fallback, bool) {
     let gate = HostGate::qualified();
     let (damaged, damaged_media, _) = warm_volume_with(true);
     let (intact, intact_media, _) = warm_volume_with(false);
@@ -594,6 +598,22 @@ fn crossed_at(detached: bool, equal: bool) -> (Fallback, Fallback, bool) {
         saved.name(left);
         clocked.name(right);
     }
+    if back {
+        let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
+        let first = fall_back(&gate, &mut saved, &mut client(&damaged), recovery);
+        assert!(
+            saved.unpublished.is_some(),
+            "no clear was issued, so the first call releases the retained status"
+        );
+        std::mem::swap(&mut saved.custody, &mut clocked.custody);
+        let at = requests(&damaged);
+        let second = fall_back(&gate, &mut saved, &mut client(&damaged), recovery);
+        assert_eq!(requests(&damaged), at, "the second call issues no request");
+        let kept = shard_now(&damaged) == before[0] && shard_now(&intact) == before[1];
+        drop(release(saved.custody, &saved_control));
+        drop(release(clocked.custody, &clocked_control));
+        return (first, second, kept);
+    }
     let over_saved = fall_back(&gate, &mut clocked, &mut client(&intact), &mut {
         crate::failover::report::RecoveryStatus::NO_ATTEMPT
     });
@@ -611,6 +631,14 @@ fn crossed_at(detached: bool, equal: bool) -> (Fallback, Fallback, bool) {
 fn a_custody_crossed_between_two_held_bring_ups_takes_its_read_along_and_clears_nothing_of_the_other()
  {
     assert_eq!(crossed(false), (Fallback::Kept, Fallback::Kept, true));
+}
+
+#[test]
+fn a_custody_exchanged_back_behind_a_kept_attempt_issues_no_clear_on_a_second_call() {
+    assert_eq!(
+        crossed_then(false, false, true),
+        (Fallback::Kept, Fallback::Kept, true)
+    );
 }
 
 #[test]

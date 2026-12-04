@@ -447,6 +447,7 @@ enum Attempt {
     Withdrawn,
     Unanswered { commit: bool },
     LogFails,
+    LogUnwinds,
     Commits,
 }
 
@@ -488,6 +489,7 @@ fn attempt_behind_a_verdict_of_drop(
     };
     let link = crate::host::link::Link::default();
     let log = MemLog::default();
+    let key = crate::storage::store::Key::Shard(shard_now(&store).shard);
     let mut clearing = Client::open(store.clone(), log.clone()).expect("the client opens");
     let world = (&store, &registry, &media);
     super::tests::incarnation_linked(world, &link, &mut clearing, |brought, clearing| {
@@ -513,9 +515,41 @@ fn attempt_behind_a_verdict_of_drop(
             }
             Attempt::Unanswered { commit } => store.schedule(Arm::Timeout { commit }),
             Attempt::LogFails => log.fail.set(true),
+            Attempt::LogUnwinds => log.unwind.set(true),
             Attempt::OddEpoch | Attempt::Commits => {}
         }
-        let fallen = fall_back(&gate, unbrought, clearing, &mut no_attempt());
+        let mut first = || fall_back(&gate, unbrought, clearing, &mut no_attempt());
+        let fallen = match attempt {
+            Attempt::LogUnwinds => {
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(first));
+                assert!(
+                    unwound.is_err(),
+                    "the log's write unwinds behind the commit"
+                );
+                log.unwind.set(false);
+                assert_eq!(shard_now(&store).checkpoint, None, "the clear committed");
+                let at = store.0.borrow().requests(&key);
+                let again = fall_back(&gate, unbrought, clearing, &mut no_attempt());
+                assert_eq!(store.0.borrow().requests(&key), at, "no second request");
+                again
+            }
+            _ => first(),
+        };
+        let (at, held) = (
+            store.0.borrow().requests(&key),
+            unbrought.unpublished.clone(),
+        );
+        let again = fall_back(&gate, unbrought, clearing, &mut no_attempt());
+        assert_eq!(again, Fallback::Kept, "{attempt:?}: a second call");
+        let after = (
+            store.0.borrow().requests(&key),
+            unbrought.unpublished.clone(),
+        );
+        assert_eq!(
+            after,
+            (at, held),
+            "{attempt:?}: no request and no second status"
+        );
         // The supervisor hands over a status the incarnation returns as not handed over.
         if let Some(status) = unbrought.unpublished.take() {
             hand_over(&link.status, *status, 1).expect("the cell takes the status");
@@ -583,4 +617,14 @@ fn a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_
         assert!(expected, "{attempt:?}: {fallen:?}");
         assert_eq!(status, None, "{attempt:?}: the cell stays empty");
     }
+}
+
+#[test]
+fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_cleared_checkpoint() {
+    let (again, status, _) = attempt_behind_a_verdict_of_drop(Attempt::LogUnwinds);
+    assert_eq!(again, Fallback::Kept, "the second call on the same result");
+    assert_eq!(
+        status, None,
+        "neither the result nor the cell holds a status"
+    );
 }

@@ -359,6 +359,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         let target = Target::of(read.value());
         let hold = Exit::Held { recovery: target };
         assert_eq!(unbrought.exit, hold);
+        let decided = unbrought.decided().expect("the bring-up's verdict");
         let later = Target {
             attempts: target.attempts + 1,
             ..target
@@ -374,6 +375,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         for exit in exits {
             unbrought.exit = exit.clone();
             unbrought.name(read.clone());
+            unbrought.decide(decided.clone());
             let at = requests(&store);
             let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -384,6 +386,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         assert_eq!(shard_now(&store), bumped(before));
         unbrought.exit = hold;
         unbrought.name(read.clone());
+        unbrought.decide(decided);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
@@ -419,6 +422,55 @@ fn a_bring_up_that_returned_no_owner_drops_nothing() {
             });
             assert_eq!((fallen, requests(&store)), (Fallback::Kept, at), "{exit:?}");
         }
+    });
+    drop(issued);
+    assert_eq!(shard_now(&store), bumped(before));
+}
+
+#[test]
+fn a_result_whose_owner_moved_out_under_a_verdict_of_drop_releases_its_retained_status() {
+    use crate::failover::report::Phase;
+    use crate::host::link::Status;
+    let gate = HostGate::qualified();
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let volume = storage(1);
+    let issued = volume.issue_cache().expect("the storage's one facade");
+    let host = Host::over((&store, &registry, &media), &volume);
+    host.run(|brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the bring-up reached Live over an issued facade");
+        };
+        assert!(matches!(unbrought.custody, Custody::Driver { .. }));
+        let record = read.value();
+        unbrought.exit = Exit::Held {
+            recovery: Target::of(record),
+        };
+        unbrought.decide(Decided {
+            verdict: Verdict::Drop,
+            read: read.clone(),
+        });
+        let run = crate::host::link::tests::run(4);
+        let retained = Status::idle(record.shard, record.active, run, Phase::Held);
+        unbrought.withhold(retained);
+        let at = requests(&store);
+        let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), recovery);
+        assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
+        assert_eq!(
+            unbrought.unpublished.take().map(|status| *status),
+            Some(retained),
+            "no clear was issued, so the retained status awaits its hand-over"
+        );
+        assert_eq!(
+            unbrought.verdict(),
+            None,
+            "the one attempt took the verdict"
+        );
+        let again = fall_back(&gate, unbrought, &mut client(&store), recovery);
+        assert_eq!((again, requests(&store)), (Fallback::Kept, at));
+        assert_eq!(unbrought.unpublished, None, "a second call settles nothing");
     });
     drop(issued);
     assert_eq!(shard_now(&store), bumped(before));
