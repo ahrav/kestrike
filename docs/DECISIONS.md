@@ -659,6 +659,19 @@ every figure of spend.
   so no code shows which process's executable a host's report names or when
   it is read. The comparison assumed that a process which names no build
   names none until another process replaces it.
+- 2026-12-04 02:05. `failover::poll::own_ended` is `#[inline(always)]` and
+  takes `own` by reference. Reason: the rule has two callers, `recorded` and
+  the lineage arm's volume read of a restart, so the compiler kept it a
+  function of its own, and `recorded`, which judges it for each volume
+  record an owner's poll, a restart or a takeover reads at `E > 0`, paid a
+  call for a rule that stood in its own body before the rule had a second
+  caller. The attribute makes each caller hold the rule again. The
+  reference keeps `recorded` from loading every field of `own` at its
+  entry, ahead of the clauses that read them: with `own` by value, under
+  `#[inline]` or `#[inline(always)]`, or as an `Option` of a reference,
+  `recorded` ran one instruction a call more than it did with the rule
+  written in its body. One text of the rule stays; a copy of it in
+  `recorded` would be a second.
 - 2026-12-04 03:30. The last drop of a `blotter` pool without `close`
   keeps its workers' handles in `net::unjoined` too, and a worker that
   reads its queue disconnected drains that list as it leaves. This

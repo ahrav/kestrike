@@ -739,7 +739,7 @@ impl Restart<'_> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        match own_ended(&self.holder, volume.value(), Some(own)) {
+        match own_ended(&self.holder, volume.value(), &Some(own)) {
             true => Err(Check::Local(Local::Ended)),
             false => Ok(()),
         }
