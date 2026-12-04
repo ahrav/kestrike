@@ -5,17 +5,17 @@
 mod command;
 mod rules;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 
 pub use command::command;
-pub use rules::{Finding, attribute_lines, findings, tree_paths};
+use rules::{Finding, attribute_lines, findings, tree_paths};
 
-use crate::environ::Environ;
-use crate::git::{self, GitError};
+use crate::environ::{Environ, get, set};
+use crate::git;
 use crate::stream::emit;
-use crate::text::{Text, strip_str};
+use crate::text::strip_str;
 
 pub const TOOL: &str = "scan-research-artifacts";
 
@@ -26,23 +26,32 @@ const HINT: &str = "AGENTS.md states the rule under \"What gets committed\", and
 /// What `git grep` selects; [`attribute_lines`] then judges each selected line.
 const ATTRIBUTE_LINES: &str = "^[[:space:]]*#.*(bench|feature)";
 
-/// [`scan`] writes `{TOOL}: {text}` and a line feed to `summary`. It returns `code` if the write
-/// succeeds and 120 if the write fails.
+/// Why a scan ends with no verdict, and so its exit code.
+enum Fault {
+    /// Exit 1: Git that cannot start, or a `git grep` record of no form Git writes.
+    Uncaught,
+    /// Exit 2: a Git command that exits with a status the step does not pass.
+    Failed,
+}
+
+/// [`scan`] writes `{TOOL}: {text}` and a line feed to `summary`, and returns the exit of `fault` if
+/// the write succeeds and 120 if it fails.
 struct Unjudged {
-    code: u8,
+    fault: Fault,
     text: String,
 }
 
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
 /// for a Git command that failed, 1 for Git that cannot start or a `git grep` record of no form Git
-/// writes, and 120 for a write that failed. It writes every `refuses` line in one write to
-/// `refusals`, then the summary to `summary`. The line of a scan with no verdict goes to `summary`, and
-/// so does the error of a failed write to `refusals`.
+/// writes, and 120 for a write that failed. When the tree holds no refusal, `scan` returns 0 without
+/// writing. Otherwise it joins the refusal lines, writes them to `refusals`, then writes the summary
+/// to `summary`. The line of a scan with no verdict goes to `summary`, and so does the error of a
+/// failed write to `refusals`.
 ///
-/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`. `head`
-/// peels to a commit even when it names a tag. The scan holds the tree's whole listing and the whole
-/// output of `git grep` in memory, with no size limit. It judges every tree by the four classes, the
-/// same for a tree with or without a manifest or an admissions file.
+/// Git starts in [`with_utf8_ctype`] of `environ` and the process's working directory, with
+/// `--no-replace-objects`. `head` peels to a commit even when it names a tag. The scan holds the tree's
+/// whole listing and the whole output of `git grep` in memory, with no size limit. It judges every tree
+/// by the four classes, the same for a tree with or without a manifest or an admissions file.
 ///
 /// The caller catches or ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`
 /// and `scan` returns 120.
@@ -52,9 +61,13 @@ pub fn scan(
     refusals: BorrowedFd<'_>,
     summary: BorrowedFd<'_>,
 ) -> u8 {
-    let (commit, found) = match judged(environ, head) {
+    let (commit, found) = match judged(&with_utf8_ctype(environ), head) {
         Ok(judged) => judged,
-        Err(Unjudged { code, text }) => {
+        Err(Unjudged { fault, text }) => {
+            let code = match fault {
+                Fault::Uncaught => 1,
+                Fault::Failed => 2,
+            };
             return emit(summary, &format!("{TOOL}: {text}\n")).map_or(120, |()| code);
         }
     };
@@ -71,6 +84,46 @@ pub fn scan(
     emit(summary, &line).map_or(120, |()| 1)
 }
 
+/// `with_utf8_ctype` returns a copy of `environ`. Where `LC_ALL` is unset or empty and the first
+/// nonempty value among `LC_CTYPE` and `LANG` is absent, `C`, `POSIX` or a name [`loads`] refuses, the
+/// copy sets `LC_CTYPE` to the first of [`UTF8_CTYPES`] that [`loads`] accepts; where none loads, the
+/// copy is unchanged. `git grep` reads `[[:space:]]` by the character type of its locale.
+fn with_utf8_ctype(environ: &Environ) -> Environ {
+    let value = |name| get(environ, name).filter(|value| !value.is_empty());
+    let mut given = environ.clone();
+    let legacy = value("LC_ALL").is_none()
+        && value("LC_CTYPE")
+            .or_else(|| value("LANG"))
+            .is_none_or(|name| name == "C" || name == "POSIX" || !loads(name));
+    if legacy && let Some(utf8) = UTF8_CTYPES.into_iter().find(|name| loads(OsStr::new(name))) {
+        set(&mut given, "LC_CTYPE", OsString::from(utf8));
+    }
+    given
+}
+
+/// `with_utf8_ctype` tries these `LC_CTYPE` names in array order and uses the first that loads.
+const UTF8_CTYPES: [&str; 3] = ["C.UTF-8", "C.utf8", "UTF-8"];
+
+/// `loads` holds where the C library loads a locale named `name` for its character class. It asks
+/// `newlocale` for a handle of its own, so the process's locale and every other thread's stay as they
+/// are.
+fn loads(name: &OsStr) -> bool {
+    let Ok(name) = CString::new(name.as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a NUL-terminated string that outlives both calls. `newlocale` with a null base
+    // reads `name` and returns a new handle or null; it reads and changes no locale of the process. A
+    // handle it returns is passed to `freelocale` once, before the block ends, and used for nothing else.
+    unsafe {
+        let handle = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
+        if handle.is_null() {
+            return false;
+        }
+        libc::freelocale(handle);
+    }
+    true
+}
+
 fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unjudged> {
     let mut revision = head.to_os_string();
     revision.push("^{commit}");
@@ -85,17 +138,12 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
     let listing = read(
         environ,
         None,
-        &["ls-tree", "-r", "-z", "--full-tree", &commit].map(OsStr::new),
+        &["ls-tree", "-r", "-z", "--full-tree", &commit],
         &[0],
     )?;
-    let cdup = read(
-        environ,
-        None,
-        &[OsStr::new("rev-parse"), OsStr::new("--show-cdup")],
-        &[0],
-    )?;
-    let top = Text::from_os(OsStr::from_bytes(&cdup)).strip();
-    let top = (!top.is_empty()).then(|| top.to_os().expect("a decoded path encodes again"));
+    let cdup = read(environ, None, &["rev-parse", "--show-cdup"], &[0])?;
+    let top = strip_str(&String::from_utf8_lossy(&cdup)).to_owned();
+    let top = (!top.is_empty()).then(|| OsString::from(top));
     let words = [
         "grep",
         "--no-color",
@@ -107,32 +155,31 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         "-e",
         ATTRIBUTE_LINES,
         &commit,
-    ]
-    .map(OsStr::new);
+    ];
     let records = read(environ, top.as_deref(), &words, &[0, 1])?;
     let marked = attribute_lines(&records, &commit).map_err(|at| Unjudged {
-        code: 1,
+        fault: Fault::Uncaught,
         text: format!("git grep: the record at byte {at} is of no form Git writes"),
     })?;
     Ok((commit, findings(&tree_paths(&listing), &marked)))
 }
 
 /// `read` returns the standard output of `git --no-replace-objects [-C top] <words>` where Git exits
-/// with a code in `passing`. Git that cannot start is code 1 with the start's error; any other exit is
-/// code 2 with the command named by `words` and Git's standard error.
-fn read(
+/// with a code in `passing`. Git that cannot start is [`Fault::Uncaught`] with the start's error; any
+/// other exit is [`Fault::Failed`] with the command named by `words` and Git's standard error.
+fn read<S: AsRef<OsStr>>(
     environ: &Environ,
     top: Option<&OsStr>,
-    words: &[&OsStr],
+    words: &[S],
     passing: &[i32],
 ) -> Result<Vec<u8>, Unjudged> {
     let mut args: Vec<OsString> = vec!["--no-replace-objects".into()];
     if let Some(top) = top {
         args.extend(["-C".into(), top.to_os_string()]);
     }
-    args.extend(words.iter().map(|&word| word.to_os_string()));
-    let output = git::output(environ, &args).map_err(|error: GitError| Unjudged {
-        code: 1,
+    args.extend(words.iter().map(|word| word.as_ref().to_os_string()));
+    let output = git::output(environ, &args).map_err(|error| Unjudged {
+        fault: Fault::Uncaught,
         text: error.to_string(),
     })?;
     if output
@@ -143,7 +190,7 @@ fn read(
         Ok(output.stdout)
     } else {
         Err(Unjudged {
-            code: 2,
+            fault: Fault::Failed,
             text: git::failed(words, &output.stderr).to_string(),
         })
     }

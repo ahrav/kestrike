@@ -564,8 +564,16 @@ head of every run of the crate's tests to the four classes.
 
 At this head the tool reads no manifest and no admissions file: bench targets, benchmark harness crates
 and the admissions of `verification/end-to-end-benchmarks.json` come with the next change of the scan,
-and until then the tool refuses a path an admission would admit. The tool holds the tree's listing and
-the lines `git grep` selects whole, with no bound on their size. Its reference is the script
+and until then the tool refuses a path an admission would admit, and passes a tree whose manifest or
+admissions file the script finds of no form it reads (exit 2 there). The tool holds the tree's listing and
+the lines `git grep` selects whole, with no bound on their size.
+
+Git's `[[:space:]]` follows the character type of its locale. Where `LC_ALL` is unset or empty and the
+first nonempty of `LC_CTYPE` and `LANG` is absent, `C`, `POSIX` or a name the C library cannot load, the
+scan gives its Git children `LC_CTYPE` set to the first of `C.UTF-8`, `C.utf8` and `UTF-8` that the
+library loads, in a copy of the environment it is handed; the process's own environment stays as it is.
+That is the rule by which Python 3.9 leaves the C locale at its start, so a line opened by a non-ASCII
+space is selected wherever the script selects it. Its reference is the script
 scan-research-artifacts.py of the repository's history at commit
 `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
 [Rules held twice](#rules-held-twice). Where the tool differs from that script:
@@ -573,7 +581,9 @@ scan-research-artifacts.py of the repository's history at commit
 - The usage and the help name the tool without `.py` and are written at a fixed width; the help's
   description names the four classes the tool reads. `--head=--` is the value `--`, and `-h=` is a usage
   fault with exit 2.
-- Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
+- Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale. The tool applies the
+  locale rule above whatever `PYTHONCOERCECLOCALE` says; the script started without `-I` or `-E` and with
+  that variable set to `0` keeps the C locale, and there the tool refuses a line the script passes.
 - A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python
   3.9 quotes the path.
 - A stream closed at the start is the null device. Where the script ends in a traceback, the tool writes

@@ -17,9 +17,11 @@ const ROLE: &str = "SCAN_RESEARCH_ARTIFACTS_ROLE";
 /// The variable that tells the role which stream takes the refusal lines: `stdout` or `stderr`.
 const REFUSALS: &str = "SCAN_RESEARCH_ARTIFACTS_REFUSALS";
 
-/// The role scans `HEAD` twice with standard error as the summary's descriptor: once with the stream
-/// [`REFUSALS`] names as the refusals' descriptor, and once with `/dev/null` opened for reading, whose
-/// failed write makes `scan` return 120.
+/// The role scans with standard error as the summary's descriptor: `HEAD` with the stream [`REFUSALS`]
+/// names as the refusals' descriptor, then `HEAD` with `/dev/null` opened for reading as the refusals'
+/// descriptor. It then hands that unwritable descriptor as the summary's, with standard error for the
+/// refusals, to a scan of `HEAD` and of a revision Git cannot read. Each scan whose write fails
+/// returns 120.
 fn role() {
     let stdout = io::stdout();
     let stderr = io::stderr();
@@ -33,6 +35,20 @@ fn role() {
     let unwritable = File::open("/dev/null").expect("the null device opens");
     assert_eq!(
         scan(&caller_environ(), head, unwritable.as_fd(), stderr.as_fd()),
+        120
+    );
+    assert_eq!(
+        scan(&caller_environ(), head, stderr.as_fd(), unwritable.as_fd()),
+        120
+    );
+    let unread = OsStr::new("no-such-rev");
+    assert_eq!(
+        scan(
+            &caller_environ(),
+            unread,
+            stderr.as_fd(),
+            unwritable.as_fd()
+        ),
         120
     );
 }
@@ -69,7 +85,7 @@ fn the_scan_writes_its_lines_to_the_descriptors_it_is_given() {
         let shown = format!("{stream}: {:?}\n{}{}", run.code, run.stdout, run.stderr);
         assert_eq!(run.code, Some(0), "{shown}");
         assert!(run.stdout.contains("1 passed"), "{shown}");
-        let written = format!("{}{unwritten}", summary(&head, 2));
+        let written = format!("{}{unwritten}{lines}", summary(&head, 2));
         if stream == "stderr" {
             assert_eq!(run.stderr, format!("{lines}{written}"), "{shown}");
             assert!(!run.stdout.contains("refuses "), "{shown}");

@@ -114,14 +114,7 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
         if !path.ends_with(b".rs") || found.contains_key(path) {
             continue;
         }
-        let attribute = if BENCH_ATTRIBUTE.is_match(&line) {
-            "#[bench]"
-        } else if FEATURE_ATTRIBUTE
-            .captures(&line)
-            .is_some_and(|list| list[1].split(',').any(|item| strip_str(item) == "test"))
-        {
-            "#![feature(test)]"
-        } else {
+        let Some(attribute) = attribute(&line) else {
             continue;
         };
         let digits = &records[name_end + 1..number_end];
@@ -133,6 +126,21 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
         found.insert(path.to_vec(), format!("line {number} holds {attribute}"));
     }
     Ok(found)
+}
+
+/// `attribute` names the attribute `line` opens with: a bench attribute, or a `feature` attribute whose
+/// list, split at `,` with each item stripped, holds `test`.
+fn attribute(line: &str) -> Option<&'static str> {
+    if BENCH_ATTRIBUTE.is_match(line) {
+        Some("#[bench]")
+    } else if FEATURE_ATTRIBUTE
+        .captures(line)
+        .is_some_and(|list| list[1].split(',').any(|item| strip_str(item) == "test"))
+    {
+        Some("#![feature(test)]")
+    } else {
+        None
+    }
 }
 
 /// `findings` judges each path of `paths`, split at `/` into its directories and its base name, and

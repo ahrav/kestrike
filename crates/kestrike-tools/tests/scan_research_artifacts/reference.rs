@@ -118,18 +118,10 @@ fn a_name_beside_a_profiler_s_passes() {
         .iter()
         .map(|name| (format!("crates/demo/{name}"), "\n"))
         .collect();
-    let near: Vec<(&str, &str)> = near
-        .iter()
-        .map(|(name, text)| (name.as_str(), *text))
-        .collect();
     repo.commit(&near);
     let kept: Vec<(String, &str)> = PROFILES
         .iter()
         .map(|(name, _)| (format!("{name}/kept.txt"), "\n"))
-        .collect();
-    let kept: Vec<(&str, &str)> = kept
-        .iter()
-        .map(|(name, text)| (name.as_str(), *text))
         .collect();
     repo.commit(&kept);
     repo.passes();

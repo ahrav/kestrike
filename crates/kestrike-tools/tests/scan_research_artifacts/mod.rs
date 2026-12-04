@@ -22,7 +22,7 @@ pub const HINT: &str = "AGENTS.md states the rule under \"What gets committed\",
                         verification/end-to-end-benchmarks.json admits an end-to-end benchmark by name \
                         with its reason\n";
 
-pub const ALLOWED: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[lib]\nbench = false\n\n\
+const ALLOWED: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[lib]\nbench = false\n\n\
                            [[bin]]\nname = \"demo\"\nbench = false\n\n[[test]]\nname = \"worker\"\n\
                            path = \"src/worker.rs\"\nharness = false\n";
 
@@ -67,10 +67,13 @@ impl Repo {
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(key, _)| {
                 let key = key.as_bytes();
-                !key.starts_with(b"GIT_") && !key.starts_with(b"GITHUB_")
+                !key.starts_with(b"GIT_")
+                    && !key.starts_with(b"GITHUB_")
+                    && ![&b"LC_ALL"[..], b"LC_MESSAGES", b"LANGUAGE"].contains(&key)
             })
             .collect();
         for (key, value) in [
+            ("LC_MESSAGES", OsString::from("C")),
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
@@ -126,21 +129,17 @@ impl Repo {
         fs::write(path, content).expect("the file is written");
     }
 
-    pub fn commit_bytes(&self, files: &[(&[u8], &[u8])]) -> String {
+    pub fn commit<N: AsRef<[u8]>, C: AsRef<[u8]>>(&self, files: &[(N, C)]) -> String {
         for (name, content) in files {
-            self.write(name, content);
-            self.git(&[OsStr::new("add"), OsStr::new("--"), OsStr::from_bytes(name)]);
+            self.write(name.as_ref(), content.as_ref());
+            self.git(&[
+                OsStr::new("add"),
+                OsStr::new("--"),
+                OsStr::from_bytes(name.as_ref()),
+            ]);
         }
         self.git(&["commit", "-q", "-m", "change"]);
         self.git(&["rev-parse", "HEAD"])
-    }
-
-    pub fn commit(&self, files: &[(&str, &str)]) -> String {
-        let files: Vec<(&[u8], &[u8])> = files
-            .iter()
-            .map(|(name, content)| (name.as_bytes(), content.as_bytes()))
-            .collect();
-        self.commit_bytes(&files)
     }
 
     pub fn tool(&self, args: &[&str], cwd: &Path) -> Command {

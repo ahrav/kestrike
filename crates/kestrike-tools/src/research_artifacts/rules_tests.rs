@@ -37,9 +37,15 @@ fn white_space_of_python_s_class_opens_an_attribute_line() {
     let feature = format!("{HASH}![feature(\u{1f}test\u{1e})]");
     let mut records = record("abc", b"a.rs", "4", bench.as_bytes());
     records.extend(record("abc", b"b.rs", "9", feature.as_bytes()));
+    let wide = format!("{HASH}\u{a0}[bench]");
+    let ideographic = format!("\u{3000}{HASH}![feature(\u{2003}test)]");
+    records.extend(record("abc", b"c.rs", "2", wide.as_bytes()));
+    records.extend(record("abc", b"d.rs", "3", ideographic.as_bytes()));
     let found = attribute_lines(&records, "abc").expect("the records are well formed");
     assert_eq!(found[&b"a.rs".to_vec()], "line 4 holds #[bench]");
     assert_eq!(found[&b"b.rs".to_vec()], "line 9 holds #![feature(test)]");
+    assert_eq!(found[&b"c.rs".to_vec()], "line 2 holds #[bench]");
+    assert_eq!(found[&b"d.rs".to_vec()], "line 3 holds #![feature(test)]");
 }
 
 #[test]
