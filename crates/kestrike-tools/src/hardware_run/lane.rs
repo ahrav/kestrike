@@ -2,18 +2,26 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::hardware_host::{
     Clocks, Custody, CustodyError, EventError, Observer, ObserverError, POLL, StopError,
 };
-use crate::hardware_lane::OBSERVER_SECONDS;
+use crate::hardware_lane::{OBSERVER_SECONDS, is_episode_name};
 use crate::host_stop::{Delivered, Interrupted, Record};
 use crate::json::{Object, Value};
+use crate::paths::pure_bytes;
 use crate::process::{Interrupt, own_view};
 use crate::test_run::{REJECTED, Stop};
 use crate::text::{Text, text};
+
+/// The claims of [`Lane::new`]: the [`pure_bytes`] form of each custody directory that a lane of
+/// this process holds. A sentinel's name holds the process's id alone, so two lanes of one process
+/// over one directory would write one sentinel.
+static CLAIMED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
 /// The custody directory, the process table, the boot identity's path and the observer directory
 /// that a [`Lane`] reads and writes. An empty `observer` names no log.
@@ -43,15 +51,20 @@ impl Role {
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal when `ready` or `after` holds a value other than text or
-    /// null, or when a supplied `kill` is not a finite number of 0 seconds or more beside a readiness
-    /// line.
+    /// `new` returns a [`REJECTED`] refusal when `episode` is no episode name, which keeps the log
+    /// named for it one file name inside its directory, when `ready` or `after` holds a value other
+    /// than text or null, or when a supplied `kill` is not a finite number of 0 seconds or more beside
+    /// a readiness line.
     pub fn new(
         episode: &OsStr,
         profile: Text,
         name: Text,
         declaration: &Object,
     ) -> Result<Self, Error> {
+        let named = Text::from_os(episode);
+        if !is_episode_name(&named) {
+            return Err(Error::refused(text!(named.repr(), " is no episode name")));
+        }
         let refused = |member: &str, kind: &str| {
             Error::refused(text!("the role ", &name, "'s ", member, " is no ", kind))
         };
@@ -121,6 +134,8 @@ impl Case {
 /// Why a lane's step ended without its result.
 #[derive(Debug)]
 pub enum Error {
+    /// The step refused its input before it started a child or wrote a group's marker: `code` is the
+    /// exit code a tool gives for the refusal and `reason` its sentence.
     Refused {
         code: i32,
         reason: Text,
@@ -199,23 +214,43 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) held: Vec<(u32, Text)>,
     pub(super) first_failure: Option<Text>,
     pub(super) running: Option<u32>,
+    pub(super) guarded: Option<u32>,
+    pub(super) claim: Vec<u8>,
+}
+
+impl<C: Clocks> Drop for Lane<'_, C> {
+    /// A lane whose case is open, or whose sentinel stands as the only guard of a group its ending
+    /// step did not reap, keeps its custody directory claimed for the rest of the process.
+    fn drop(&mut self) {
+        if self.running.is_none() && self.guarded.is_none() {
+            let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+            claimed.retain(|claim| *claim != self.claim);
+        }
+    }
 }
 
 impl<'a, C: Clocks> Lane<'a, C> {
-    /// `new` checks that `host.proc` is the process table of this process's PID namespace, then makes
-    /// the role's custody over `host`'s paths and its observer log under `host.observer`, whose lock
-    /// waits last [`OBSERVER_SECONDS`].
+    /// `new` checks that `host.proc` is the process table of this process's PID namespace and claims
+    /// `host.custody` for this lane, then makes the role's custody over `host`'s paths and its
+    /// observer log under `host.observer`, whose lock waits last [`OBSERVER_SECONDS`]. The claim is
+    /// [`pure_bytes`] of the path that `std::path::absolute` gives, or of `host.custody` where that
+    /// call fails, so two spellings that reach one directory through a link hold two claims.
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal that names `host.proc` when its `self/status` holds an
-    /// `NStgid` line other than this process's one id, before it writes any file.
+    /// `new` returns a [`REJECTED`] refusal before it writes any file: for an empty `host.proc`; one
+    /// that names `host.proc` where [`own_view`] refuses its `self/status` (unreadable, with no
+    /// `NStgid` line, or with a line other than this process's one id); and one that names
+    /// `host.custody` where another lane of this process holds it.
     pub fn new(
         host: &Host<'_>,
         role: Role,
         interrupt: &'a Interrupt,
         clocks: C,
     ) -> Result<Self, Error> {
+        if host.proc.as_os_str().is_empty() {
+            return Err(Error::refused(Text::from("the process table's path is empty")));
+        }
         own_view(host.proc, std::process::id()).map_err(|error| {
             Error::refused(text!(
                 "the process table ",
@@ -224,6 +259,19 @@ impl<'a, C: Clocks> Lane<'a, C> {
                 error.to_string()
             ))
         })?;
+        let absolute = std::path::absolute(host.custody).unwrap_or_else(|_| host.custody.into());
+        let claim = pure_bytes(absolute.as_os_str().as_bytes());
+        {
+            let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+            if claimed.contains(&claim) {
+                return Err(Error::refused(text!(
+                    "the custody directory ",
+                    host.custody,
+                    " is held by another lane of this process"
+                )));
+            }
+            claimed.push(claim.clone());
+        }
         let custody = Custody::new(
             host.custody,
             host.proc,
@@ -251,6 +299,8 @@ impl<'a, C: Clocks> Lane<'a, C> {
             held: Vec::new(),
             first_failure: None,
             running: None,
+            guarded: None,
+            claim,
         })
     }
 
@@ -259,7 +309,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
         self.first_failure.as_ref()
     }
 
-    /// Each group the lane holds, by its ID, with the custody its marker records.
+    /// Each group whose hold found it alive, by its ID, with the custody text the hold set in the
+    /// case's entry. The text can name a stop that the hold could not prove or a marker it could not
+    /// write; the custody directory shows whether the marker exists.
     pub fn held(&self) -> &[(u32, Text)] {
         &self.held
     }
@@ -303,10 +355,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
                 .role_events(&events, &after)
                 .map_err(Error::Observer)?
             {
-                match member(&event, "kind")? {
+                match member(event, "kind")? {
                     Value::String(kind) if *kind == "ready" => {
                         let mut fields = Object::new();
-                        fields.insert("acknowledges", member(&event, "ordinal")?.clone());
+                        fields.insert("acknowledges", member(event, "ordinal")?.clone());
                         fields.insert("case", Value::String(case.id.clone()));
                         return self
                             .observer

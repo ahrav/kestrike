@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Child;
 use std::time::Duration;
@@ -12,15 +13,17 @@ use crate::hardware_host::{
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
+use crate::paths::pure_bytes;
 use crate::process::{self, GroupStop, GroupStopped};
 use crate::python;
-use crate::test_run::{INTERRUPTED, start_leader};
+use crate::test_run::{INTERRUPTED, REJECTED, start_leader};
 use crate::text::{Text, text};
 
 /// `Lane::end` uses `GRACE` for each grace period when it stops an exited leader's group and as the
 /// timeout for reaping the leader.
 const GRACE: Duration = Duration::from_secs(10);
 
+/// [`start_leader`] truncates `stdout` before `stderr`.
 #[derive(Clone, Copy, Debug)]
 pub struct Start<'c> {
     pub argv: &'c [OsString],
@@ -36,20 +39,29 @@ pub enum Ended {
     /// The leader exited with `status`, its exit code or the negated number of the signal that ended
     /// it; `descendants` is true if another group member remained after the leader exited.
     Exited { status: i32, descendants: bool },
-    /// The lane stopped the case for the reason that the entry's `stop` holds.
+    /// The entry's `stop` gives the reason supervision ended. `supervise` leaves the group's handling
+    /// to [`Lane::end`].
     Stopped(Text),
     /// The role reached its kill point after becoming ready.
     Kill,
 }
 
-/// A started case: its child, held unreaped until [`Lane::end`] reaps it, and why it ended.
+/// `Supervised` holds the leader unreaped for [`Lane::end`]. Dropping it before [`Lane::end`] leaves
+/// the group's marker or the sentinel in place and its lane's case open.
 #[must_use = "the case's group stays unheld until the ending step runs"]
 #[derive(Debug)]
 pub struct Supervised {
     child: Child,
     started: Option<u64>,
     ended: Result<Ended, Error>,
-    closed: bool,
+    ending: Ending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Open,
+    Passed,
+    Failed,
 }
 
 impl Supervised {
@@ -89,8 +101,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// `supervise` finds a recorded signal after writing the sentinel, it removes the sentinel and
     /// returns [`Error::Refused`] with code [`INTERRUPTED`]. Where [`start_leader`] refuses or the
     /// spawn fails, `supervise` removes the sentinel and returns [`Error::Start`] or
-    /// [`Error::Unstarted`]. A case started by this lane and not yet passed to [`Lane::end`] refuses
-    /// the call with code [`REJECTED`] before the sentinel, whose name the two cases would share.
+    /// [`Error::Unstarted`]. While a case of this lane stays open until its [`Lane::end`], or while
+    /// the sentinel stands as the only guard of a group whose leader the ending step left unreaped,
+    /// `supervise` refuses with code [`REJECTED`] before it writes the sentinel, whose name the two
+    /// cases share.
     pub fn supervise(
         &mut self,
         case: &Case,
@@ -98,8 +112,12 @@ impl<C: Clocks> Lane<'_, C> {
         start: &Start<'_>,
     ) -> Result<Supervised, Error> {
         if self.running.is_some() {
-            let running = " cannot start while another case of its lane runs";
-            return Err(Error::refused(text!(&case.id, running)));
+            let busy = " cannot start while another case of its lane runs";
+            return Err(Error::refused(text!(&case.id, busy)));
+        }
+        if self.guarded.is_some() {
+            let guarded = " cannot start while the custody sentinel guards an earlier case's group";
+            return Err(Error::refused(text!(&case.id, guarded)));
         }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
@@ -125,8 +143,48 @@ impl<C: Clocks> Lane<'_, C> {
                 &error.sentence()
             )));
         }
+        let child = match self.start_case(case, start) {
+            Ok(child) => child,
+            Err(error) => {
+                unmark_sentinel(&self.directory, &sentinel);
+                return Err(error);
+            }
+        };
+        self.running = Some(child.id());
+        let pid = child.id().to_string();
+        let custody = text!(
+            "running: process group ",
+            &pid,
+            " started ",
+            &case.id,
+            "; its supervisor has not recorded an end"
+        );
+        let marked = self.custody.mark_custody(child.id(), entry, Some(&custody));
+        match &marked {
+            Ok(Marked::Written) => unmark_sentinel(&self.directory, &sentinel),
+            Ok(Marked::Failed(reason)) => {
+                self.guarded = Some(child.id());
+                self.fail(reason.clone());
+            }
+            Ok(Marked::Noted) | Err(_) => self.guarded = Some(child.id()),
+        }
+        let clock = self.clocks.monotonic_ns().map_err(Error::Clock);
+        let started_at = clock.as_ref().ok().copied();
+        let ended = match (marked, clock) {
+            (Err(error), _) => Err(Error::Custody(error)),
+            (Ok(_), Err(error)) => Err(error),
+            (Ok(_), Ok(started)) => self.watch(case, entry, &child, start, started),
+        };
+        Ok(Supervised {
+            child,
+            started: started_at,
+            ended,
+            ending: Ending::Open,
+        })
+    }
+
+    fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<Child, Error> {
         if let Some(signal) = self.interrupt.recorded() {
-            unmark_sentinel(&self.directory, &sentinel);
             return Err(Error::Refused {
                 code: INTERRUPTED,
                 reason: text!(
@@ -138,52 +196,17 @@ impl<C: Clocks> Lane<'_, C> {
                 ),
             });
         }
-        let started = start_leader(
+        match start_leader(
             start.argv,
             start.stdout,
             start.stderr,
             start.cwd,
             start.environ,
-        );
-        let child = match started {
-            Ok(Ok(child)) => child,
-            Ok(Err(error)) => {
-                unmark_sentinel(&self.directory, &sentinel);
-                return Err(Error::Unstarted(error));
-            }
-            Err(stop) => {
-                unmark_sentinel(&self.directory, &sentinel);
-                return Err(Error::Start(stop));
-            }
-        };
-        self.running = Some(child.id());
-        let pid = child.id().to_string();
-        let running = text!(
-            "running: process group ",
-            &pid,
-            " started ",
-            &case.id,
-            "; its supervisor has not recorded an end"
-        );
-        let marked = self.custody.mark_custody(child.id(), entry, Some(&running));
-        match &marked {
-            Ok(Marked::Written) => unmark_sentinel(&self.directory, &sentinel),
-            Ok(Marked::Failed(failure)) => self.fail(failure.clone()),
-            Ok(Marked::Noted) | Err(_) => {}
+        ) {
+            Ok(Ok(child)) => Ok(child),
+            Ok(Err(error)) => Err(Error::Unstarted(error)),
+            Err(stop) => Err(Error::Start(stop)),
         }
-        let started = self.clocks.monotonic_ns().map_err(Error::Clock);
-        let at = started.as_ref().ok().copied();
-        let ended = match (marked, started) {
-            (Err(error), _) => Err(Error::Custody(error)),
-            (Ok(_), Err(error)) => Err(error),
-            (Ok(_), Ok(started)) => self.watch(case, entry, &child, start, started),
-        };
-        Ok(Supervised {
-            child,
-            started: at,
-            ended,
-            closed: false,
-        })
     }
 
     fn watch(
@@ -195,7 +218,8 @@ impl<C: Clocks> Lane<'_, C> {
         started: u64,
     ) -> Result<Ended, Error> {
         let mut relayed = vec![(start.stdout.to_owned(), 0)];
-        if start.stderr != start.stdout {
+        let spelled = |path: &Path| pure_bytes(path.as_os_str().as_bytes());
+        if spelled(start.stderr) != spelled(start.stdout) {
             relayed.push((start.stderr.to_owned(), 0));
         }
         let mut ready_at = None;
@@ -341,28 +365,36 @@ impl<C: Clocks> Lane<'_, C> {
     /// `stop` to `lane error` if the key is absent and call `hold` on the child. An exited leader
     /// whose group contains another member, or whose group check fails, also triggers a call to
     /// `hold`. Where a `hold` succeeds and finds the group gone, and where the group check finds no
-    /// member beside an exited leader, `end` calls `reaped` to reap the leader. A second call on the
-    /// same `supervised` does nothing.
+    /// member beside an exited leader, `end` reaps the leader through [`process::stop_group`], which
+    /// reads the live `/proc` and waits on the system's monotonic clock. A call after one that passed
+    /// on the same `supervised` does nothing. `end` leaves the group's marker `<pgid>.json` in place;
+    /// the caller removes it where `end` passed and [`Lane::held`] holds no row for the group.
     ///
     /// # Errors
     ///
     /// `end` attempts the applicable cleanup steps before it returns an error. A clock error takes
     /// precedence over cleanup errors, and a failed state read or group check over a later `hold` or
-    /// stop error. A failed `hold` ends cleanup for the group. A leader that another waiter reaped
-    /// gives `ECHILD`.
+    /// stop error. A failed `hold` ends cleanup for the group. A leader that another waiter reaped,
+    /// before `end` or during its stop, gives `ECHILD`.
     pub fn end(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
-        if supervised.closed {
-            return Ok(());
-        }
-        supervised.closed = true;
         let pid = supervised.child.id();
-        if self.running == Some(pid) {
-            self.running = None;
+        let refused = |reason: &str| Error::Refused {
+            code: REJECTED,
+            reason: text!("the ending step of process group ", pid.to_string(), reason),
+        };
+        match supervised.ending {
+            Ending::Passed => return Ok(()),
+            Ending::Failed => return Err(refused(" failed at its first call")),
+            Ending::Open if self.running != Some(pid) => {
+                return Err(refused(" names no open case of this lane"));
+            }
+            Ending::Open => {}
         }
+        self.running = None;
         let now = self.clocks.monotonic_ns().map_err(Error::Clock);
         if let (Ok(now), Some(started)) = (&now, supervised.started) {
-            let seconds = Value::Float(seconds(*now, started));
-            entry.insert("seconds", python::round(&seconds, 3).unwrap_or(seconds));
+            let elapsed = Value::Float(seconds(*now, started));
+            entry.insert("seconds", python::round(&elapsed, 3).unwrap_or(elapsed));
         }
         let ended = if self.holds(pid) {
             Ok(())
@@ -374,17 +406,18 @@ impl<C: Clocks> Lane<'_, C> {
                     if entry.get("stop").is_none() {
                         entry.insert("stop", Value::String(Text::from("lane error")));
                     }
-                    let hold = self.hold(&supervised.child, entry);
-                    let gone = if hold.is_ok() && !self.holds(pid) {
-                        reaped(&mut supervised.child)
-                    } else {
-                        Ok(())
-                    };
-                    state.map(drop).map_err(Error::Process).and(hold).and(gone)
+                    let contained = self.contain(&mut supervised.child, entry);
+                    state.map(drop).map_err(Error::Process).and(contained)
                 }
             }
         };
-        now.map(drop).and(ended)
+        let outcome = now.map(drop).and(ended);
+        supervised.ending = if outcome.is_ok() {
+            Ending::Passed
+        } else {
+            Ending::Failed
+        };
+        outcome
     }
 
     fn holds(&self, pid: u32) -> bool {
@@ -398,6 +431,15 @@ impl<C: Clocks> Lane<'_, C> {
             .map_err(Error::Custody)
     }
 
+    fn contain(&mut self, child: &mut Child, entry: &mut Object) -> Result<(), Error> {
+        self.hold(child, entry)?;
+        if self.holds(child.id()) {
+            Ok(())
+        } else {
+            self.reaped(child)
+        }
+    }
+
     /// `reap` reaps an exited leader whose group [`group_alive`] finds empty. Where the group holds
     /// another member or cannot be read, `reap` holds it, and reaps the leader only where that hold
     /// finds the group gone.
@@ -406,24 +448,29 @@ impl<C: Clocks> Lane<'_, C> {
             let leader = Leader::new(child).map_err(Error::Custody)?;
             group_alive(&leader, &self.proc).map_err(Error::Processes)
         };
-        if !matches!(alive, Ok(false)) {
-            let hold = self.hold(child, entry);
-            if hold.is_err() || self.holds(child.id()) {
-                return alive.map(drop).and(hold);
-            }
+        if matches!(alive, Ok(false)) {
+            return self.reaped(child);
         }
-        let stopped = reaped(child);
-        alive.map(drop).and(stopped)
+        let contained = self.contain(child, entry);
+        alive.map(drop).and(contained)
     }
-}
 
-fn reaped(child: &mut Child) -> Result<(), Error> {
-    match process::stop_group(child, &stop()) {
-        Ok(GroupStopped::Running) => Err(Error::Process(io::Error::other(
-            "the case's leader outlived the stop of its group",
-        ))),
-        Ok(GroupStopped::Reaped(_) | GroupStopped::ReapedElsewhere) => Ok(()),
-        Err(error) => Err(Error::Process(error)),
+    fn reaped(&mut self, child: &mut Child) -> Result<(), Error> {
+        match process::stop_group(child, &stop()) {
+            Ok(GroupStopped::Reaped(_)) => {
+                if self.guarded == Some(child.id()) {
+                    self.guarded = None;
+                }
+                Ok(())
+            }
+            Ok(GroupStopped::ReapedElsewhere) => {
+                Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)))
+            }
+            Ok(GroupStopped::Running) => Err(Error::Process(io::Error::other(
+                "the case's leader outlived the stop of its group",
+            ))),
+            Err(error) => Err(Error::Process(error)),
+        }
     }
 }
 
