@@ -26,16 +26,20 @@
 //! directory.
 //!
 //! The classification excludes a file only where the search by name accounts for every way the
-//! compiler could load it. [`scope_files`] attempts to tokenize each `.rs` file it finds under the
-//! crate's source directory once, and while that directory holds one of these constructs it
+//! compiler could load it. [`scope_files`] attempts to tokenize each regular `.rs` file it finds
+//! under the crate's source directory once; it checks tree confinement for each symbolic link
+//! whose name ends in `.rs` and skips the read through the link. While that directory holds one
+//! of these constructs, [`scope_files`]
 //! classifies as production every file the declarations would otherwise exclude, and
 //! [`Scope::stop`] names the first construct with its place. The constructs are a symbolic link
 //! under the source directory, whatever it leads to, and a link at the source directory or at a
 //! directory between it and the tree's top, which leaves the source directory unlisted; a
-//! directory whose listing is refused or holds an entry whose type cannot be read, and the
-//! source directory where its status cannot be read for a reason other than a missing entry,
+//! directory whose listing fails with `PermissionDenied` or holds an entry whose type cannot be
+//! read, and the source directory where, after its confinement check passes, its status cannot
+//! be read for a reason other than a missing entry,
 //! each named as a directory that cannot be listed; a directory that lists an entry whose name
-//! ends in `.rs` and refuses the lookup of that entry, named as a directory that cannot be
+//! ends in `.rs` and returns `PermissionDenied` on lookup, named as a
+//! directory that cannot be
 //! searched; a `.rs` file that cannot be read, that holds a
 //! lone `\r` or that the token reader refuses; a macro whose tokens hold `mod` or a path
 //! attribute, and the word `macro`; a `mod` keyword outside macro tokens that does not start a
@@ -46,7 +50,8 @@
 //! `.rs`, or where its target stands outside the crate's source directory; an `include!`, unless
 //! it is `::core::include!("mod.rs");` at the top of a file directly in the source directory, or
 //! its argument is one escape-free cooked literal that names, from the including file's
-//! directory and by plain components, a source whose tokens the classification read and that
+//! directory and by plain components, a regular source whose tokens the
+//! classification read and that
 //! holds neither a `mod` keyword nor an attribute with `path` before `=`; and, in a source under
 //! `bin` of the source directory, a `mod name;` declaration, an attribute with `path` before
 //! `=`, or an `include!`. A judged path attribute whose target leaves the checkout ends the
