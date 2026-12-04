@@ -1,5 +1,6 @@
 //! On Linux, [`run`] ignores SIGXFSZ and then calls `crate::recovery_packages::run` for the commands
-//! `check` and `judge`; on another host it returns 2.
+//! `check` and `judge`; on another host it returns 2. A child started from this process inherits
+//! SIGXFSZ ignored unless its start restores the default action.
 
 pub const NAME: &str = "recovery-packages";
 

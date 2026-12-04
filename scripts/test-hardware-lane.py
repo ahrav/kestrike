@@ -3807,9 +3807,10 @@ HARDWARE_PATHS = {
     "scripts/reproduce-test.py", "scripts/select-tests.py", "scripts/qualified-envelope.py",
     "scripts/verify-receipts.py", "scripts/rust-lane.sh", "scripts/test-inventory.json",
     "scripts/test-registry.json", "verification/obligations.json",
+    "crates/kestrike-tools/src/tools/recovery_packages.rs",
 }
 HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/", "crates/kestrike-tools/src/recovery_packages/",
-                  "crates/kestrike-tools/src/hardware_lane/")
+                  "crates/kestrike-tools/src/hardware_lane/", "crates/kestrike-tools/src/hit_gate/")
 
 
 def ci_selection(environ=None, root=ROOT):
