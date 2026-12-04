@@ -395,6 +395,33 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
         ),
         (&["a"], &[("a", true), ("a", false), ("a", false)], &["a"]),
         (
+            &["b", "a", "a", "b", "a"],
+            &[("b", true), ("a", false), ("a", true), ("a", false)],
+            &["b", "a", "b"],
+        ),
+        (
+            &["a", "b", "a", "z", "b", "a"],
+            &[("a", true), ("b", true), ("z", false), ("a", false)],
+            &["a", "b", "a", "b"],
+        ),
+        (
+            &["a", "a", "b", "a", "b", "c", "a"],
+            &[
+                ("a", true),
+                ("a", false),
+                ("b", false),
+                ("b", true),
+                ("c", true),
+                ("a", false),
+            ],
+            &["a", "a", "b", "c"],
+        ),
+        (
+            &["b", "a", "a", "b", "a"],
+            &[("b", true), ("a", true), ("a", false), ("b", false)],
+            &["b", "a", "a"],
+        ),
+        (
             &["a", "a", "b", "a", "b"],
             &[("a", true), ("a", false), ("b", true), ("b", false)],
             &["a", "b", "a"],

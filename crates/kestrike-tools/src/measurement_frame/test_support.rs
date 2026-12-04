@@ -411,8 +411,7 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 /// open of the name.
 ///
 /// `own_among` keeps only names with a `true` event, and every entry of a kept name without a
-/// `false` event. The first entry of a kept name whose `true` event precedes each of its `false`
-/// events is this process's first open of it and fixes the place of that `true` event among the
+/// `false` event. The first event of a name fixes the place of the name's first entry among the
 /// entries. For each `false` event of a kept name,
 /// `own_among` takes as candidates the remaining entries of that name between the fixed places
 /// around the event. Behind the name's `true` event it reserves the name's first remaining entry.
@@ -423,7 +422,8 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 ///
 /// `own_among` panics where the order of this process's opens is undecided: behind the name's
 /// `true` event, the candidates outnumber the `false` events of the name from this one to the next
-/// fixed place, and an entry of another kept name lies between two of them.
+/// fixed place, and an entry of another kept name remains between two candidates when
+/// `own_among` checks them a second time, after its pass over the other events.
 fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
     let own: HashSet<&str> = events
         .iter()
@@ -433,55 +433,64 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
         .iter()
         .map(|name| !own.contains(name.as_str()))
         .collect();
-    let (mut fixed, mut shared) = (HashSet::new(), HashSet::new());
+    let mut fixed = HashSet::new();
     let places: Vec<Option<usize>> = events
         .iter()
-        .map(|(name, mine)| {
-            if !*mine {
-                shared.insert(name.as_str());
-                return None;
-            }
-            let first = !shared.contains(name.as_str()) && fixed.insert(name.as_str());
+        .map(|(name, _)| {
+            let first = fixed.insert(name.as_str());
             first
                 .then(|| names.iter().position(|entry| entry == name))
                 .flatten()
         })
         .collect();
-    for (at, (name, mine)) in events.iter().enumerate() {
-        if *mine || !own.contains(name.as_str()) {
-            continue;
-        }
-        let standing: Vec<usize> = (0..names.len())
-            .filter(|&entry| names[entry] == *name && !left_out[entry])
-            .collect();
-        if standing.len() < 2 {
-            continue;
-        }
-        let after = places[..at].iter().flatten().max();
-        let before = places[at + 1..].iter().flatten().min();
-        let within = |entry: &usize| {
-            after.is_none_or(|after| after < entry) && before.is_none_or(|before| entry < before)
+    let mut undecided = Vec::new();
+    for second in [false, true] {
+        let turn: Vec<usize> = match second {
+            false => (0..events.len()).collect(),
+            true => std::mem::take(&mut undecided),
         };
-        let ahead = !events[..at]
-            .iter()
-            .any(|(other, mine)| *mine && other == name);
-        let first = usize::from(!ahead);
-        let candidates: Vec<usize> = standing[first..].iter().copied().filter(within).collect();
-        let Some((&entry, &last)) = candidates.first().zip(candidates.last()) else {
-            continue;
-        };
-        let next = places[at + 1..].iter().position(Option::is_some);
-        let remaining = events[at..next.map_or(events.len(), |next| at + 1 + next)]
-            .iter()
-            .filter(|(other, mine)| !*mine && other == name)
-            .count();
-        let between = (entry..last).any(|other| !left_out[other] && names[other] != *name);
-        assert!(
-            ahead || candidates.len() <= remaining || !between,
-            "another process opened {name} between this process's opens of it and of another \
-             file, so the order of this process's opens is undecided"
-        );
-        left_out[entry] = true;
+        for at in turn {
+            let (name, mine) = &events[at];
+            if *mine || !own.contains(name.as_str()) {
+                continue;
+            }
+            let standing: Vec<usize> = (0..names.len())
+                .filter(|&entry| names[entry] == *name && !left_out[entry])
+                .collect();
+            if standing.len() < 2 {
+                continue;
+            }
+            let after = places[..at].iter().flatten().max();
+            let before = places[at + 1..].iter().flatten().min();
+            let within = |entry: &usize| {
+                after.is_none_or(|after| after < entry)
+                    && before.is_none_or(|before| entry < before)
+            };
+            let ahead = !events[..at]
+                .iter()
+                .any(|(other, mine)| *mine && other == name);
+            let first = usize::from(!ahead);
+            let candidates: Vec<usize> = standing[first..].iter().copied().filter(within).collect();
+            let Some((&entry, &last)) = candidates.first().zip(candidates.last()) else {
+                continue;
+            };
+            let next = places[at + 1..].iter().position(Option::is_some);
+            let remaining = events[at..next.map_or(events.len(), |next| at + 1 + next)]
+                .iter()
+                .filter(|(other, mine)| !*mine && other == name)
+                .count();
+            let between = (entry..last).any(|other| !left_out[other] && names[other] != *name);
+            if !ahead && candidates.len() > remaining && between {
+                assert!(
+                    !second,
+                    "another process opened {name} between this process's opens of it and of \
+                     another file, so the order of this process's opens is undecided"
+                );
+                undecided.push(at);
+                continue;
+            }
+            left_out[entry] = true;
+        }
     }
     let kept = names.into_iter().zip(left_out);
     kept.filter_map(|(name, out)| (!out).then_some(name))
