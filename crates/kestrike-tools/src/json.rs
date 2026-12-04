@@ -326,7 +326,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// A failed reservation of the reader or a writer. `bytes` records the additional byte count, capped
-/// at `usize::MAX`.
+/// at `usize::MAX`. The allocator's request for a grown buffer can be larger. `Unfit::end` passes the
+/// allocation error handler a layout of `bytes` bytes with alignment 1 when `bytes <= isize::MAX as
+/// usize`; otherwise it passes the one-byte layout of `u8`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unfit {
     bytes: usize,
@@ -354,6 +356,15 @@ fn room<T>(items: &mut Vec<T>, more: usize) -> Result<(), Unfit> {
     items.try_reserve(more).map_err(|_| Unfit {
         bytes: more.saturating_mul(size_of::<T>()),
     })
+}
+
+fn encoded_width(code: u32) -> usize {
+    match code {
+        ..0x80 => 1,
+        0x80..0x800 => 2,
+        0x800..0x1_0000 => 3,
+        _ => 4,
+    }
 }
 
 fn text_room(text: &mut Text, bytes: usize) -> Result<(), Unfit> {
@@ -709,19 +720,24 @@ impl OpenObject {
             }
             return Ok(());
         }
-        let unindexed = |_| Unfit {
-            bytes: size_of::<(Text, usize)>(),
+        let unindexed = |entries: usize| {
+            move |_| Unfit {
+                bytes: entries.saturating_mul(size_of::<(Text, usize)>()),
+            }
         };
         if self.places.is_none() {
             let mut places = HashMap::new();
-            places.try_reserve(members.len()).map_err(unindexed)?;
+            let entries = members.len();
+            places.try_reserve(entries).map_err(unindexed(entries))?;
             for (at, (key, _)) in members.iter().enumerate() {
                 places.insert(copied(key)?, at);
             }
             self.places = Some(places);
         }
         let places = self.places.as_mut().expect("the index stands");
-        places.try_reserve(1).map_err(unindexed)?;
+        if places.len() == places.capacity() && !places.contains_key(&key) {
+            places.try_reserve(1).map_err(unindexed(1))?;
+        }
         match places.entry(key) {
             Entry::Occupied(place) => members[*place.get()].1 = value,
             Entry::Vacant(place) => {
@@ -1001,6 +1017,7 @@ impl<'a> Reader<'a> {
             .into());
         }
         let digits = &text[digits - start..];
+        debug_assert!(digits == "0" || !digits.starts_with('0'));
         Ok(Value::Integer(Integer {
             negative: negative && digits != "0",
             digits: held(digits)?,
@@ -1030,7 +1047,7 @@ impl<'a> Reader<'a> {
                 Some(b'\\') => {
                     self.at += 1;
                     let code = self.escape()?;
-                    text_room(&mut text, 4)?;
+                    text_room(&mut text, encoded_width(code))?;
                     text.push_code_point(code)
                         .expect("an escape names at most U+10FFFF");
                 }
@@ -1112,7 +1129,7 @@ fn error_at(offset: usize, reason: &'static str) -> Error {
 /// `dump` writes what [`text`] writes, then a newline.
 pub fn dump(value: &Value) -> String {
     let mut out = text(value);
-    out.push('\n');
+    push(&mut out, "\n").unwrap_or_else(|unfit| unfit.end());
     out
 }
 
@@ -1489,12 +1506,7 @@ fn write_string(text: &Text, out: &mut String, ascii: bool) -> Result<(), Unfit>
     push(out, "\"")?;
     let (mut run, mut at) = (0, 0);
     for code in text.code_points() {
-        let width = match code {
-            ..0x80 => 1,
-            0x80..0x800 => 2,
-            0x800..0x1_0000 => 3,
-            _ => 4,
-        };
+        let width = encoded_width(code);
         if !matches!(code, 0x20..=0x7e) || matches!(code, 0x22 | 0x5c) {
             push(out, copied(run, at))?;
             write_escaped(code, out, ascii)?;
@@ -1510,24 +1522,31 @@ fn write_string(text: &Text, out: &mut String, ascii: bool) -> Result<(), Unfit>
 /// `write_escaped` expects `code` to be a quote, a backslash, U+0000 to U+001F, or a code point at or
 /// above U+007F.
 fn write_escaped(code: u32, out: &mut String, ascii: bool) -> Result<(), Unfit> {
-    // The longest form of one code point is a pair of escapes, 12 bytes, so each write below fills
-    // reserved room.
-    out.try_reserve(12).map_err(|_| Unfit { bytes: 12 })?;
-    match code {
-        0x22 => out.push_str("\\\""),
-        0x5c => out.push_str("\\\\"),
-        0xa => out.push_str("\\n"),
-        0xd => out.push_str("\\r"),
-        0x9 => out.push_str("\\t"),
-        0x8 => out.push_str("\\b"),
-        0xc => out.push_str("\\f"),
-        0x7f.. if !ascii && char::from_u32(code).is_some() => out.extend(char::from_u32(code)),
-        0x1_0000.. => {
-            let offset = code - 0x1_0000;
-            let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
-            write!(out, "\\u{high:04x}\\u{low:04x}").expect("a string takes every write");
-        }
-        _ => write!(out, "\\u{code:04x}").expect("a string takes every write"),
+    let short = match code {
+        0x22 => "\\\"",
+        0x5c => "\\\\",
+        0xa => "\\n",
+        0xd => "\\r",
+        0x9 => "\\t",
+        0x8 => "\\b",
+        0xc => "\\f",
+        _ => "",
+    };
+    if !short.is_empty() {
+        return push(out, short);
+    }
+    if let (false, 0x7f.., Some(scalar)) = (ascii, code, char::from_u32(code)) {
+        return push(out, scalar.encode_utf8(&mut [0; 4]));
+    }
+    // Each formatted write below fills the room reserved for its 6 or 12 bytes.
+    let width = if code < 0x1_0000 { 6 } else { 12 };
+    out.try_reserve(width).map_err(|_| Unfit { bytes: width })?;
+    if code < 0x1_0000 {
+        write!(out, "\\u{code:04x}").expect("a string takes every write");
+    } else {
+        let offset = code - 0x1_0000;
+        let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+        write!(out, "\\u{high:04x}\\u{low:04x}").expect("a string takes every write");
     }
     Ok(())
 }
