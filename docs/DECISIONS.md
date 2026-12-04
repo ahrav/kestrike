@@ -1563,4 +1563,66 @@ every figure of spend.
   file system for this change: the host that made it has no ext4, and the
   change was shown with the fixture's own listing sorted as such a file system
   sorts it.
+- 2026-12-04 19:19. The read ahead of a bind of a volume is one command,
+  `scripts/bind-holders.sh`: step 2 of
+  `docs/runbooks/failover/RB-bind-volume.md` names it and no longer
+  carries its scans, it reads the host's own `/proc` and `/sys` and takes
+  no other root, and its cases stand in `scripts/test-readiness.py`. The
+  hardware lane starts no bind, so the test files that have an operator
+  bind a volume name the script ahead of `kestrike-bind`, and a sweep
+  says in its first line that the bind and its read are the operator's
+  and that the lane checks neither. `scripts/guest-binder.py` does not
+  call the script. Reason: a caller can refuse a bind on an exit status
+  and cannot on a block of a runbook, and two copies of the scans would
+  drift. An option or a variable that pointed the read at another tree
+  could turn a read for a bind away from the host, so the self-test
+  rewrites the two paths in the text it runs instead. The cases stand in
+  a self-test the workflow already runs, since a self-test file of their
+  own runs nowhere until a workflow names it. A sweep reads mappings
+  files that a bind wrote ahead of it, and once a controller is on
+  `vfio-pci` the kernel has no namespace left to read, so the lane can
+  state the duty and cannot check it. The guest harness binds through a
+  library test inside a guest whose initrd the repository does not build,
+  on a backing file the harness creates for that run and removes after
+  it, and that test opens a partition of the namespace itself to see the
+  bind refuse: a read there has no holder's writes to guard and would
+  print the test's own holder. The debt it leaves: an operator on a host
+  with no checkout has the runbook's description of the read and not its
+  commands, the tool's help text still sends no operator to the read,
+  and the registry's copies of the ignore reasons were made by one
+  substitution over the source attributes and the registry, since the
+  repository holds no generator of the registry.
+- 2026-12-04 20:55. `scripts/bind-holders.sh` exits 2, ahead of every read of sysfs, unless
+  `id -u` prints 0, `readlink /proc/self/ns/pid` reads `pid:[4026531836]`,
+  `readlink /proc/self/ns/user` reads `user:[4026531837]` and the `CapEff`
+  of `/proc/self/status` holds `CAP_SYS_PTRACE`, and exits 2 ahead of its
+  headings where the device numbers it read are fewer than the names it
+  looks for. A change of the script revises
+  `docs/runbooks/failover/RB-bind-volume.md` and raises its revision in
+  the same change, by a rule in `AGENTS.md` and in the runbooks' README.
+  Reason: a caller refuses a bind on the read's status, and a status 0
+  must rest on a read of every process of the host and of every device
+  number of the namespace. In another PID namespace the kernel lists that
+  namespace's processes alone, and on a `/proc` mounted to hide processes
+  it lists no entry for a process the caller may not trace, which another
+  user than root, a user of another user namespace and a root without
+  `CAP_SYS_PTRACE` may not; a holder that is not listed gives no error; a
+  node whose `dev` could not be read was looked for by name alone, and a
+  descriptor on it printed no line. The two numbers are the inodes
+  `kestrike-bind` compares and the capability is the one it tests
+  (`in_initial_pid_namespace` in `bind/host.rs`, `traces_every_process` in
+  `bind/walk.rs`), so the read and the tool refuse the same views. The
+  script takes no input for the reads of its access, for the reason it
+  takes no root: an input that answered them would be a way around the
+  refusal. The self-test answers `id` by a shell function ahead of the
+  text it runs and has the script read a directory of the test's in place
+  of `/proc/self`. The rule on the runbook stands in prose because
+  `readiness.py check` anchors Rust and Python sources alone, as it does
+  for the reconciler's unit file; a digest of a cited shell script in
+  `check` would be a new kind of anchor and is not part of this change.
+  What the script still does not close is what its scans cannot see at
+  their moment, which its header and step 2 of the runbook list; for one
+  of them, a ring that is submitting and prints its count alone,
+  `kestrike-bind` reads the listing again up to 8 times and binds
+  nothing where it stays short.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

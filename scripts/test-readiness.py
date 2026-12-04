@@ -3527,6 +3527,8 @@ class Runbooks(unittest.TestCase):
             return self.step(name, number).partition(f"**{title}:**")[2].partition(f"- **{end}:**")[0]
 
         read, bind = self.step(name, 2), self.step(name, 3)
+        # Step 2 names the script as its read, so the scans the runbook describes are pinned in the script.
+        script = " ".join((ROOT / "scripts/bind-holders.sh").read_text(encoding="utf-8").split())
         for where, marks in (
                 (self.row(name, "Entry conditions"),
                  ("every service that opens the volume's namespace on that host is stopped and stays stopped until "
@@ -3556,15 +3558,56 @@ class Runbooks(unittest.TestCase):
                   "held the file by a shared mapping and no descriptor the walk answered that no process holds it",
                   "0 cases ran on a block device.",
                   "as an unprivileged user, against three scratch holders of `/dev/zero`",
-                  "The read ran 0 times as root", "The read ran 0 times on an NVMe namespace.",
+                  "The read ran 0 times as root",
+                  "No read has shown a holder of an NVMe namespace, or shown a namespace that no process holds.",
+                  "The script of step 2, `scripts/bind-holders.sh`, whose scans are those scans",
+                  "No case opened a block device.", "It ran 0 times as root and 0 times ahead of a bind.",
                   "no run shows which error lines, if any, a read as root prints on a host at rest")),
                 (field(2, "Effect", "Precondition"), ("READ-ONLY",)),
+                (read.partition("```sh")[2].partition("```")[0],
+                 ("sh scripts/bind-holders.sh \"$ctrl\"",)),
+                (field(2, "Action", "Expected invariant"),
+                 ("`scripts/bind-holders.sh` is the read.",
+                  "refuses a controller that does not list exactly one namespace",
+                  "The script exits 0 where it printed no line behind its two headings, 1 where it printed one, "
+                  "and 2, with nothing read,")),
+                (field(2, "Action", "Expected invariant"),
+                 ("or where sysfs lists the namespace, a partition of it or one of the two character devices and "
+                  "its device number could not be read.",)),
+                (field(2, "Action", "Expected invariant"),
+                 ("where it does not run as root, where `/proc/self/ns/pid` does not name the initial PID "
+                  "namespace,",
+                  "where `/proc/self/ns/user` does not name the initial user namespace, where the `CapEff` of "
+                  "`/proc/self/status` lacks `CAP_SYS_PTRACE`,",
+                  "it lists no entry for a process the caller may not trace",
+                  "A holder that is not listed gives no error",
+                  "`kestrike-bind` tests the same four and binds nothing where one fails.")),
+                (self.row(name, "Required access"),
+                 ("in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE`",)),
+                (field(2, "Deviation", "Retry or reconcile"),
+                 ("`must run in the host's user namespace` or `must hold CAP_SYS_PTRACE`, take the required access",
+                  "Do not bind on an exit 2.")),
+                (part("## What has been run", "### Step 1:"),
+                 ("The cases answer the script's reads of its access themselves",
+                  "for another user namespace and for a root without `CAP_SYS_PTRACE`.",
+                  "As it stands it ran once for that namespace as that user and exited 2 with `must run as root`.")),
+                (script,
+                 ("[ \"$(id -u)\" = 0 ] || refuse \"must run as root\"",
+                  f"[ \"$(readlink /proc/self/ns/pid)\" = 'pid:[{0xEFFF_FFFC}]' ] || refuse \"must run in the "
+                  "host's PID namespace\"",
+                  f"[ \"$(readlink /proc/self/ns/user)\" = 'user:[{0xEFFF_FFFD}]' ] || refuse \"must run in the "
+                  "host's user namespace\"",
+                  "caps=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)",
+                  "[ $(( (0x$caps >> 19) & 1 )) -eq 1 ] || refuse \"must hold CAP_SYS_PTRACE\"")),
+                (field(2, "Expected invariant", "Timeout"), ("The script exits 0.",)),
+                (field(2, "Deviation", "Retry or reconcile"), ("Exit 2: the script read nothing",)),
+                (field(3, "Precondition", "Target proof"), ("printed no line behind its two headings and exited 0",)),
                 (field(2, "Expected invariant", "Timeout"),
                  ("no line behind the two headings: 0 processes hold the namespace open",)),
                 (field(2, "Deviation", "Retry or reconcile"),
                  ("Do not bind.", "Stop that process by the procedure of the service it belongs to",
                   "or wait for it to end", "then run this step again from its start")),
-                (read.partition("```sh")[2].partition("```")[0],
+                (script,
                  ("find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' -print0",
                   "find /proc -maxdepth 3 -name net -prune -o -path '/proc/[0-9]*/map_files/*' -print0",
                   "find /proc -maxdepth 4 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/maps' -print |",
@@ -3579,11 +3622,11 @@ class Runbooks(unittest.TestCase):
                  ("a line: a holder stands, or a scan could not read.",
                   "a process the read could not see into is not shown to hold nothing",
                   "where the line stays, escalate to `{escalation_owner}` with the read's output")),
-                (read.partition("```sh")[2].partition("```")[0],
+                (script,
                  ("-path '/proc/[0-9]*/task/[0-9]*/fd/*' -print0", "-path '/proc/[0-9]*/map_files/*' -print0",
                   "stat -L -c '%F %t:%T %n'", "-path '/proc/[0-9]*/task/[0-9]*/maps'",
                   "-lname 'anon_inode:\\[io_uring\\]'", "s,/fd/,/fdinfo/,")),
-                (read.partition("```sh")[2].partition("```")[0],
+                (script,
                  ("errors=$( export LC_ALL=C", "xargs -0 -r stat -L -c '%F %t:%T %n' | grep -F \"$want\"",
                   "} 2>&1 >&3 | grep -v -E \"/proc/[0-9]+.*: No such (file or directory|process)\\$\" ); } 3>&1",
                   "[ -z \"$errors\" ] || printf '%s\\n' \"$errors\"",
@@ -3618,7 +3661,7 @@ class Runbooks(unittest.TestCase):
                     self.assertIn(mark, where)
         source = ROOT / "crates/kestrike/src"
         code = {path: " ".join((source / path).read_text(encoding="utf-8").split())
-                for path in ("bind/binder.rs", "bind/identity.rs", "bind/walk.rs", "bind/rings.rs",
+                for path in ("bind/binder.rs", "bind/identity.rs", "bind/walk.rs", "bind/rings.rs", "bind/host.rs",
                              "bin/kestrike-bind.rs")}
         for path, pinned in (
                 ("bind/binder.rs", "self.preflight(volume, request.posture, true) })?; if again != controller || "
@@ -3666,6 +3709,16 @@ class Runbooks(unittest.TestCase):
                 ("bin/kestrike-bind.rs", "\"--wc-manifest\" =>"), ("bin/kestrike-bind.rs", "\"--volume\" =>"),
                 ("bin/kestrike-bind.rs", "\"--state-dir\" =>"), ("bin/kestrike-bind.rs", "\"--release\" =>"),
                 ("bin/kestrike-bind.rs", "eprintln!(\"kestrike-bind: must run in the host's PID namespace\");"),
+                ("bin/kestrike-bind.rs", "if unsafe { libc::geteuid() } != 0 { eprintln!(\"kestrike-bind: "
+                                            "must run as root\");"),
+                ("bind/host.rs", "const PROC_PID_INIT_INO: u64 = 0xEFFF_FFFC; "
+                                 "Ok(fs::metadata(self.proc.join(\"self/ns/pid\"))?.ino() == PROC_PID_INIT_INO)"),
+                ("bind/walk.rs", "const CAP_SYS_PTRACE: u32 = 19;"),
+                ("bind/walk.rs", "const PROC_USER_INIT_INO: u64 = 0xEFFF_FFFD; let initial = "
+                                 "fs::metadata(proc.join(\"self/ns/user\")).is_ok_and(|meta| meta.ino() == "
+                                 "PROC_USER_INIT_INO);"),
+                ("bind/walk.rs", ".is_some_and(|set| set & (1 << CAP_SYS_PTRACE) != 0)"),
+                ("bind/walk.rs", "if !traces_every_process(&self.proc) { return None; }"),
                 ("bin/kestrike-bind.rs", ".map(|mappings| println!(\"bound {mappings:?}\"))")):
             with self.subTest("the code the sentences are written from", path=path, code=pinned):
                 self.assertEqual(code[path].count(pinned), 1)
@@ -3679,8 +3732,7 @@ class Runbooks(unittest.TestCase):
         # No line of step 2's read stands for no holder, so a holder's line the read fails to print is a miss. The
         # ring scan's own command runs here over a ring's listing: the kernel prints an unlinked file's name with
         # an escaped ` (deleted)` behind it, and the tool strips that suffix before it compares the name.
-        raw = (ROOT / rd.RUNBOOKS / "RB-bind-volume.md").read_text(encoding="utf-8")
-        block = raw.partition("### Step 2:")[2].partition("```sh\n")[2].partition("```")[0]
+        block = (ROOT / "scripts/bind-holders.sh").read_text(encoding="utf-8")
         scans = re.findall(r'xargs -r (grep -H -E "\^ \*\[0-9\]\+: [^\n]*")\n', block)
         self.assertEqual(len(scans), 1, block)
         slots = ("/dev/nvme7n1", "/dev/nvme7n1\\040(deleted)", "ng7n1", "/tmp/nvme7n1p2\\040(deleted)",
@@ -3703,8 +3755,7 @@ class Runbooks(unittest.TestCase):
         # gone, as an ended process leaves it; task 300 holds a ring with an unlinked file registered. Each `net`
         # directory refuses its listing, as the kernel does for a process that ended and is not reaped: no scan
         # reads one, so none may open one.
-        raw = (ROOT / rd.RUNBOOKS / "RB-bind-volume.md").read_text(encoding="utf-8")
-        block = raw.partition("### Step 2:")[2].partition("```sh\n")[2].partition("```")[0]
+        block = (ROOT / "scripts/bind-holders.sh").read_text(encoding="utf-8")
         scans = block.partition("paste -s -d ';'\n")[2]
         self.assertIn("find /proc ", scans)
         with tempfile.TemporaryDirectory() as temp:
@@ -3733,9 +3784,339 @@ class Runbooks(unittest.TestCase):
             for net in proc.glob("**/net"):
                 net.chmod(0o700)
             self.assertEqual(done.stderr, "")
+            self.assertEqual(done.returncode, 1)
             self.assertEqual(done.stdout.splitlines(),
                              [f"regular file 0:0 {tasks['200']}/fd/4", f"{tasks['200']}/maps:{mapping}",
                               f"{tasks['300']}/fdinfo/3:{slot}", f"grep: {tasks['100']}/maps: Is a directory"])
+
+    BIND_READ = ROOT / "scripts/bind-holders.sh"
+    BIND_HEADINGS = ["looks for: nvme7n1|nvme7n1p1|nvme7|ng7n1",
+                     "block special file 103:7;block special file 103:8;character special file {zero};"
+                     "character special file {full}"]
+
+    @staticmethod
+    def device(path):
+        """The device number of the node at `path` as `stat -c %t:%T` prints it, and as sysfs prints it."""
+        number = os.stat(path).st_rdev
+        return f"{os.major(number):x}:{os.minor(number):x}", f"{os.major(number)}:{os.minor(number)}\n"
+
+    def bind_sys(self, root, namespaces=("nvme7n1",)):
+        """A tree shaped as the sysfs of controller nvme7 with namespace nvme7n1 and its partition nvme7n1p1. The
+        controller's character device carries the device number of `/dev/zero` and the namespace's character
+        device that of `/dev/full`, so a descriptor on one of those two nodes is a descriptor on a device the read
+        looks for; the block devices carry numbers no node of the test has."""
+        controller, disk = root / "class/nvme/nvme7", root / "block/nvme7n1"
+        for name in (*namespaces, "ng7n1"):
+            (controller / name).mkdir(parents=True)
+        (disk / "nvme7n1p1").mkdir(parents=True)
+        for path, number in ((disk / "dev", "259:7\n"), (disk / "nvme7n1p1/dev", "259:8\n"),
+                             (controller / "dev", self.device("/dev/zero")[1]),
+                             (controller / "ng7n1/dev", self.device("/dev/full")[1])):
+            path.write_text(number, encoding="utf-8")
+        return [line.format(zero=self.device("/dev/zero")[0], full=self.device("/dev/full")[0])
+                for line in self.BIND_HEADINGS]
+
+    BIND_NAMESPACE = "pid:[4026531836]"
+    BIND_USER_NAMESPACE = "user:[4026531837]"
+    BIND_CAPABILITIES = "000001ffffffffff"
+
+    def bind_read(self, sys_root, proc_root="/proc", arguments=("nvme7",), user="0", namespace=BIND_NAMESPACE,
+                  user_namespace=BIND_USER_NAMESPACE, capabilities=BIND_CAPABILITIES, own=False):
+        """Runs the read's script with every `/sys` of its text read as `sys_root` and every `/proc` as `proc_root`.
+        The script takes no root as an input, so that no option or variable can turn a read for a bind away from
+        the host; the test rewrites the two paths in the text it runs. The script refuses a caller that the host's
+        `/proc` may not show every process, and takes no input for that either. The test answers `id -u` with
+        `user` by a shell function ahead of the text, and has the script read a directory of the test's in place
+        of `/proc/self`: its links `ns/pid` and `ns/user` read `namespace` and `user_namespace`, and its `status`
+        carries `capabilities` as `CapEff`, each left out for `None`. The script's own `readlink` and `sed` read
+        them. With `own` the script reads its access as it stands, `id` and `proc_root`'s `self`."""
+        roots = {"sys": str(sys_root), "proc": str(proc_root)}
+        text = self.BIND_READ.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            access = Path(directory)
+            if not own:
+                (access / "ns").mkdir()
+                for name, link in (("pid", namespace), ("user", user_namespace)):
+                    if link is not None:
+                        (access / "ns" / name).symlink_to(link)
+                effective = "" if capabilities is None else f"CapEff:\t{capabilities}\n"
+                (access / "status").write_text(f"Name:\tsh\nCapPrm:\t{self.BIND_CAPABILITIES}\n{effective}"
+                                               f"CapBnd:\t{self.BIND_CAPABILITIES}\n", encoding="utf-8")
+                text = f"id() {{ echo '{user}'; }}\n" + text.replace("/proc/self/", "\0/")
+            text = re.sub(r"/(proc|sys)\b", lambda found: roots[found.group(1)], text).replace("\0", str(access))
+            return subprocess.run(["sh", "-c", text, "bind-holders.sh", *arguments], capture_output=True, text=True,
+                                  check=False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the read's scans are GNU programs over a proc tree")
+    def test_the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings(self):
+        # A caller refuses a bind on the read's exit status, so the status must follow the lines: 0 with none
+        # behind the two headings, 1 with a holder's line or an error's. Each case is a tree shaped as proc, read in
+        # place of the host's: process 100 holds near misses only (a node of another number, files whose names
+        # start or end with a wanted name) and the case adds process 200. A tree shows the script's comparisons
+        # and its status; it does not show what a kernel lists for the holder of a block device.
+        zero = self.device("/dev/zero")[0]
+        near = ("ffff6000-ffff7000 rw-s 00000000 103:09 12                    /dev/nvme7n10\n"
+                "ffff7000-ffff8000 rw-s 00000000 103:0a 13                    /dev/xnvme7n1")
+        unlinked = "ffff8000-ffff9000 rw-s 00000000 103:07 12                    /dev/nvme7n1 (deleted)"
+        bare = "ffff8000-ffff9000 rw-s 00000000 00:05 12                     nvme7n1"
+        mapping = "ffff8000-ffff9000 rw-s 00000000 103:08 12                    /dev/nvme7n1p1"
+        slot = "    0: /dev/nvme7n1"
+
+        def descriptor(task, temp):
+            (task / "fd/4").symlink_to("/dev/zero")
+            return [f"character special file {zero} {task}/fd/4"]
+
+        def mapped_device(task, temp):
+            (task.parents[1] / "map_files").mkdir()
+            (task.parents[1] / "map_files/ffff8000-ffff9000").symlink_to("/dev/zero")
+            return [f"character special file {zero} {task.parents[1]}/map_files/ffff8000-ffff9000"]
+
+        def mapped_name(task, temp):
+            (task / "maps").write_text(f"{near}\n{mapping}\n", encoding="utf-8")
+            return [f"{task}/maps:{mapping}"]
+
+        def mapped_unlinked(task, temp):
+            (task / "maps").write_text(f"{near}\n{unlinked}\n", encoding="utf-8")
+            return [f"{task}/maps:{unlinked}"]
+
+        def mapped_bare(task, temp):
+            (task / "maps").write_text(f"{near}\n{bare}\n", encoding="utf-8")
+            return [f"{task}/maps:{bare}"]
+
+        def ring(task, temp):
+            (task / "fd/3").symlink_to("anon_inode:[io_uring]")
+            (task / "fdinfo").mkdir()
+            (task / "fdinfo/3").write_text(f"UserFiles:\t1\n{slot}\nUserBufs:\t0\n", encoding="utf-8")
+            return [f"{task}/fdinfo/3:{slot}"]
+
+        def unreadable(task, temp):
+            (task / "maps").unlink()
+            (task / "maps").mkdir()
+            return [f"grep: {task}/maps: Is a directory"]
+
+        def ended(task, temp):
+            (task / "fd/5").symlink_to(temp / "gone")
+            return []
+
+        for name, holder in (("no holder", None), ("a descriptor", descriptor),
+                             ("a mapping alone, by its device number", mapped_device),
+                             ("a mapping alone, by its name", mapped_name),
+                             ("a mapping alone, by the name of an unlinked file", mapped_unlinked),
+                             ("a mapping alone, by a name with no directory", mapped_bare),
+                             ("a ring's registered file", ring),
+                             ("a scan that could not read", unreadable),
+                             ("a descriptor whose process ended during the read", ended)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                temp = Path(directory)
+                headings = self.bind_sys(temp / "sys")
+                (temp / "other").write_text("other\n", encoding="utf-8")
+                for pid in ("100", "200"):
+                    (temp / "proc" / pid / "task" / pid / "fd").mkdir(parents=True)
+                    (temp / "proc" / pid / "task" / pid / "maps").write_text("", encoding="utf-8")
+                idle = temp / "proc/100/task/100"
+                (idle / "fd/3").symlink_to(temp / "other")
+                (idle / "fd/4").symlink_to("/dev/null")
+                (idle / "fd/6").symlink_to("anon_inode:[io_uring]")
+                (idle / "maps").write_text(f"{near}\n", encoding="utf-8")
+                (idle / "fdinfo").mkdir()
+                (idle / "fdinfo/6").write_text("UserFiles:\t2\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n",
+                                               encoding="utf-8")
+                expected = holder(temp / "proc/200/task/200", temp) if holder else []
+                done = self.bind_read(temp / "sys", temp / "proc")
+                self.assertEqual(done.stderr, "")
+                self.assertEqual(done.stdout.splitlines(), headings + expected)
+                self.assertEqual(done.returncode, 1 if expected else 0)
+
+    def test_the_bind_read_reads_nothing_for_a_name_that_is_no_controller_with_one_namespace(self):
+        # The scans look for the names and numbers of one namespace. A name that resolves to none, or to more than
+        # one, would have them look for nothing or for another device, and a read that then printed no line would
+        # pass for a volume it never looked at: the script exits 2 ahead of its headings instead.
+        for name, namespaces, arguments, reason in (
+                ("the controller", ("nvme7n1",), ("nvme7",), None),
+                ("the namespace", ("nvme7n1",), ("nvme7n1",), None),
+                ("no argument", ("nvme7n1",), (), "usage: bind-holders.sh CONTROLLER|NAMESPACE"),
+                ("two arguments", ("nvme7n1",), ("nvme7", "nvme7n1"), "usage: bind-holders.sh CONTROLLER|NAMESPACE"),
+                ("a partition", ("nvme7n1",), ("nvme7n1p1",), "is no controller name"),
+                ("a pattern", ("nvme7n1",), ("nvme7|x",), "is no controller name"),
+                ("two names in one argument", ("nvme7n1",), ("nvme7\nnvme7",), "is no controller name"),
+                ("another controller", ("nvme7n1",), ("nvme8",), "class/nvme/nvme8 is no controller of this host"),
+                ("a namespace the controller does not list", ("nvme7n1",), ("nvme7n2",),
+                 "controller nvme7 lists namespace nvme7n1, not nvme7n2"),
+                ("a controller with two namespaces", ("nvme7n1", "nvme7n2"), ("nvme7",),
+                 "controller nvme7 lists 2 namespaces, not 1"),
+                ("a namespace of a controller with two", ("nvme7n1", "nvme7n2"), ("nvme7n1",),
+                 "controller nvme7 lists 2 namespaces, not 1"),
+                ("a controller with no namespace", (), ("nvme7",), "controller nvme7 lists 0 namespaces, not 1")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                temp = Path(directory)
+                headings = self.bind_sys(temp / "sys", namespaces)
+                (temp / "proc").mkdir()
+                done = self.bind_read(temp / "sys", temp / "proc", arguments)
+                if reason is None:
+                    self.assertEqual((done.returncode, done.stdout.splitlines(), done.stderr), (0, headings, ""))
+                else:
+                    self.assertEqual((done.returncode, done.stdout), (2, ""))
+                    self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
+                    self.assertTrue(done.stderr.startswith("bind-holders.sh: "), done.stderr)
+                    self.assertIn(reason, done.stderr)
+        with self.subTest("a namespace with no device number"), tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            self.bind_sys(temp / "sys")
+            (temp / "sys/block/nvme7n1/dev").unlink()
+            (temp / "proc").mkdir()
+            done = self.bind_read(temp / "sys", temp / "proc")
+            self.assertEqual((done.returncode, done.stdout), (2, ""))
+            self.assertIn("block/nvme7n1/dev cannot be read", done.stderr)
+        with self.subTest("a controller with no device number"), tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            self.bind_sys(temp / "sys")
+            (temp / "sys/class/nvme/nvme7/dev").unlink()
+            (temp / "proc").mkdir()
+            done = self.bind_read(temp / "sys", temp / "proc")
+            self.assertEqual((done.returncode, done.stdout), (2, ""))
+            self.assertIn("class/nvme/nvme7/dev cannot be read", done.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the read's scans are GNU programs over a proc tree")
+    def test_the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_namespace(self):
+        # The scans read the script's own view of the process table. In another PID namespace than the initial
+        # one the kernel lists that namespace's processes alone, and on a `/proc` that hides processes it lists no
+        # entry for one the caller may not trace: another user than root, a user of another user namespace and a
+        # root without CAP_SYS_PTRACE may not. A holder that is not listed gives no error, so the read would print
+        # no line and exit 0 beside it. The script exits 2 ahead of every read of sysfs instead, here on a tree
+        # whose controller it would otherwise read, with process 200 holding the controller's node. The kernel
+        # names the initial namespaces `pid:[4026531836]` and `user:[4026531837]`, the numbers `kestrike-bind`
+        # compares, and CAP_SYS_PTRACE is bit 19 of `CapEff`.
+        pid, user, traces = "must run in the host's PID namespace", "must run in the host's user namespace", \
+            "must hold CAP_SYS_PTRACE"
+        for name, access, reason in (
+                ("root in the initial namespaces with every capability", {}, None),
+                ("root with CAP_SYS_PTRACE alone", {"capabilities": "0000000000080000"}, None),
+                ("another user", {"user": "1001"}, "must run as root"),
+                ("another user in another PID namespace", {"user": "1001", "namespace": "pid:[4026532345]"},
+                 "must run as root"),
+                ("no user", {"user": ""}, "must run as root"),
+                ("root in another PID namespace", {"namespace": "pid:[4026532345]"}, pid),
+                ("root where the PID namespace cannot be read", {"namespace": None}, pid),
+                ("root in another user namespace", {"user_namespace": "user:[4026532346]"}, user),
+                ("root where the user namespace cannot be read", {"user_namespace": None}, user),
+                ("root with every capability but CAP_SYS_PTRACE", {"capabilities": "000001fffff7ffff"}, traces),
+                ("root with no capability", {"capabilities": "0000000000000000"}, traces),
+                ("root where the capabilities cannot be read", {"capabilities": None}, traces),
+                ("root where the capabilities are no number", {"capabilities": "80000; echo"}, traces)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                temp = Path(directory)
+                headings = self.bind_sys(temp / "sys")
+                task = temp / "proc/200/task/200"
+                (task / "fd").mkdir(parents=True)
+                (task / "maps").write_text("", encoding="utf-8")
+                (task / "fd/4").symlink_to("/dev/zero")
+                done = self.bind_read(temp / "sys", temp / "proc", **access)
+                if reason is None:
+                    line = f"character special file {self.device('/dev/zero')[0]} {task}/fd/4"
+                    self.assertEqual((done.returncode, done.stdout.splitlines(), done.stderr),
+                                     (1, headings + [line], ""))
+                else:
+                    self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                     (2, "", f"bind-holders.sh: {reason}\n"))
+        # The script's own reads, with none answered by the test: what this user is told. A tree stands in for
+        # `/proc`, so for root the read of the PID namespace finds no link and refuses.
+        with self.subTest("the script's own reads of its access"), tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            self.bind_sys(temp / "sys")
+            (temp / "proc").mkdir()
+            done = self.bind_read(temp / "sys", temp / "proc", own=True)
+            self.assertEqual((done.returncode, done.stdout), (2, ""))
+            self.assertEqual(done.stderr.splitlines()[-1],
+                             f"bind-holders.sh: {'must run as root' if os.geteuid() else pid}")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the read's scans are GNU programs over a proc tree")
+    def test_the_bind_read_reads_nothing_where_a_node_it_looks_for_has_no_device_number_it_could_read(self):
+        # The scans of descriptors and of `map_files` compare device numbers. A partition or a character device
+        # that sysfs lists while its `dev` cannot be read would be looked for by name alone, and a process that
+        # holds it by a descriptor would print no line. Process 200 holds the node whose number the namespace's
+        # character device carries: with that device's `dev` gone the read would exit 0 beside it, so the script
+        # exits 2 ahead of its headings instead. A `dev` that is a directory cannot be read by root either.
+        for name, node in (("the partition", "block/nvme7n1/nvme7n1p1"),
+                           ("the namespace's character device", "class/nvme/nvme7/ng7n1")):
+            for state in ("gone", "a directory"):
+                with self.subTest(name, dev=state), tempfile.TemporaryDirectory() as directory:
+                    temp = Path(directory)
+                    self.bind_sys(temp / "sys")
+                    (temp / "sys" / node / "dev").unlink()
+                    if state == "a directory":
+                        (temp / "sys" / node / "dev").mkdir()
+                    task = temp / "proc/200/task/200"
+                    (task / "fd").mkdir(parents=True)
+                    (task / "maps").write_text("", encoding="utf-8")
+                    (task / "fd/4").symlink_to("/dev/full")
+                    done = self.bind_read(temp / "sys", temp / "proc")
+                    self.assertEqual((done.returncode, done.stdout), (2, ""))
+                    self.assertEqual(done.stderr, "bind-holders.sh: of the nodes nvme7n1|nvme7n1p1|nvme7|ng7n1, 3 "
+                                                  "have a device number that could be read\n")
+
+    BIND_HOLDERS = {
+        "descriptor": "import os, time\nprint(os.open('/dev/zero', os.O_RDONLY), flush=True)\ntime.sleep(120)\n",
+        "mapping": "import mmap, os, sys, time\nfile = os.open(sys.argv[1], os.O_RDWR)\n"
+                   "held = mmap.mmap(file, 4096, mmap.MAP_SHARED)\nos.close(file)\nprint('mapped', flush=True)\n"
+                   "time.sleep(120)\n",
+        # io_uring_setup is system call 425 and io_uring_register 427 on every architecture; operation 2
+        # registers files.
+        "ring": "import ctypes, os, sys, time\nlibc = ctypes.CDLL(None, use_errno=True)\n"
+                "libc.syscall.restype = ctypes.c_long\n"
+                "ring = libc.syscall(425, 1, ctypes.create_string_buffer(120))\n"
+                "file = os.open(sys.argv[1], os.O_RDONLY)\n"
+                "if ring < 0 or libc.syscall(427, int(ring), 2, (ctypes.c_int * 1)(file), 1) < 0:\n"
+                "    print('none', os.strerror(ctypes.get_errno()), flush=True)\n    sys.exit(0)\n"
+                "os.close(file)\nprint(ring, flush=True)\ntime.sleep(120)\n"}
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the read's scans are GNU programs over a proc tree")
+    def test_the_bind_read_prints_a_live_process_that_holds_by_descriptor_by_mapping_alone_and_by_a_ring(self):
+        # The kernel's own listings, read from the host's /proc: one process holds `/dev/zero` by a descriptor
+        # while the tree read as sysfs gives the controller that node's device number; one mapped a regular file
+        # named as the namespace and closed its descriptor; one registered that file with a ring and closed its
+        # descriptor, where the host allows a ring. The read prints each and exits 1. No block device is opened,
+        # so this shows a holder of a character device by its number and holders of a regular file by its name,
+        # not a holder of a namespace; and a run by a user other than root also prints the errors of what that
+        # user may not read, so no case here shows a live read that exits 0.
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            headings = self.bind_sys(temp / "sys")
+            # The kernel's `maps` line carries the mapped file's resolved path, and a temporary directory can be
+            # named through a symbolic link.
+            named = (temp / "nvme7n1").resolve()
+            named.write_bytes(bytes(4096))
+            started, said = {}, {}
+            try:
+                for kind, code in self.BIND_HOLDERS.items():
+                    started[kind] = subprocess.Popen([sys.executable, "-c", code, str(named)],
+                                                     stdout=subprocess.PIPE, text=True)
+                    said[kind] = started[kind].stdout.readline().split()
+                done = self.bind_read(temp / "sys")
+            finally:
+                for process in started.values():
+                    process.kill()
+                    process.wait()
+                    process.stdout.close()
+        lines = done.stdout.splitlines()
+        self.assertEqual((lines[:2], done.stderr, done.returncode), (headings, "", 1))
+
+        def held(kind):
+            pid = started[kind].pid
+            return [line for line in lines[2:] if f"/proc/{pid}/" in line
+                    and not line.startswith(("find: ", "stat: ", "grep: ", "sed: ", "xargs: "))]
+
+        pid = started["descriptor"].pid
+        self.assertEqual(held("descriptor"), [f"character special file {self.device('/dev/zero')[0]} "
+                                              f"/proc/{pid}/task/{pid}/fd/{said['descriptor'][0]}"])
+        self.assertEqual(said["mapping"], ["mapped"])
+        pid = started["mapping"].pid
+        self.assertEqual(len(held("mapping")), 1, held("mapping"))
+        self.assertRegex(held("mapping")[0], rf"^/proc/{pid}/task/{pid}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {named}$")
+        if said["ring"][0] == "none":
+            self.skipTest(f"this host allows no ring: {' '.join(said['ring'][1:])}")
+        pid = started["ring"].pid
+        self.assertEqual(len(held("ring")), 1, held("ring"))
+        self.assertRegex(held("ring")[0], rf"^/proc/{pid}/task/{pid}/fdinfo/{said['ring'][0]}: +0: (.*/)?nvme7n1$")
 
     def test_a_committed_abandon_proof_names_the_operation_released_and_reads_a_hibernated_host_as_running(self):
         proof = self.step("RB-wave.md", 7).partition("**Target proof:**")[2].partition("- **Action:**")[0]
