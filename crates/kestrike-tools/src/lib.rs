@@ -59,6 +59,7 @@ pub mod readiness;
 #[cfg(target_os = "linux")]
 pub mod recovery_packages;
 pub mod red_green;
+pub mod research_artifacts;
 #[cfg(test)]
 mod restart;
 pub mod rust_text;

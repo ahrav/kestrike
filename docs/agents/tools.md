@@ -530,6 +530,57 @@ asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
+## The research-artifact scan
+
+```sh
+bash scripts/tool.sh scan-research-artifacts [--head REV]
+```
+
+The tool judges the tree of one commit, `HEAD` by default, through Git, so the working tree and the index
+never change its verdict. It refuses four classes, each with one line `refuses CLASS:PATH DETAIL` on
+standard output:
+
+- `benches-path`: a directory of the path is named `benches`.
+- `bench-path`: a component of the path, a directory or the file itself, is named `bench` or `benchmarks`.
+- `bench-line`: a file whose name ends in `.rs` holds a line that `git grep` selects and that opens,
+  behind white space alone, with `#[bench]` or with `#![feature(..)]` whose list holds `test`. The detail
+  names the file's first such line.
+- `profile-output`: the file's base name is one a profiler writes, a row of `PROFILE_OUTPUT` in
+  `crates/kestrike-tools/src/research_artifacts/rules.rs`.
+
+Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
+one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
+or a refused command line. Exit 1 with one line on standard error is also Git that cannot start or a
+`git grep` record of no form Git writes, and exit 120 is a write that failed. A path that holds a
+character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate
+escape.
+
+The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
+`scan` judges one commit and writes its lines to two descriptors it is given; the root
+`crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
+command. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
+`scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
+head of every run of the crate's tests to the four classes.
+
+At this head the tool reads no manifest and no admissions file: bench targets, benchmark harness crates
+and the admissions of `verification/end-to-end-benchmarks.json` come with the next change of the scan,
+and until then the tool refuses a path an admission would admit. The tool holds the tree's listing and
+the lines `git grep` selects whole, with no bound on their size. Its reference is the script
+scan-research-artifacts.py of the repository's history at commit
+`bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
+[Rules held twice](#rules-held-twice). Where the tool differs from that script:
+
+- The usage and the help name the tool without `.py` and are written at a fixed width; the help's
+  description names the four classes the tool reads. `--head=--` is the value `--`, and `-h=` is a usage
+  fault with exit 2.
+- Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
+- A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python
+  3.9 quotes the path.
+- A stream closed at the start is the null device. Where the script ends in a traceback, the tool writes
+  one line and exits 1: `scan-research-artifacts: git: <system error>` for Git that cannot start, and a
+  line that names the byte of a `git grep` record of no form Git writes. A write that fails exits 120
+  with one line.
+
 ## The readiness word tables
 
 The case directory `crates/kestrike-tools/tests/readiness_words/` of the test executable `tools`

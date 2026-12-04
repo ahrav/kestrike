@@ -1,0 +1,158 @@
+use std::collections::HashMap;
+
+use super::{Finding, attribute_lines, findings, tree_paths};
+use crate::text::Text;
+
+/// The tests assemble attributes at run time, so no source line of this file opens with one the scan
+/// refuses.
+const HASH: &str = "#";
+
+fn record(head: &str, path: &[u8], number: &str, line: &[u8]) -> Vec<u8> {
+    let mut bytes = format!("{head}:").into_bytes();
+    bytes.extend_from_slice(path);
+    bytes.push(0);
+    bytes.extend_from_slice(number.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(line);
+    bytes.push(b'\n');
+    bytes
+}
+
+fn lines(found: &[Finding]) -> Vec<String> {
+    found.iter().map(Finding::line).collect()
+}
+
+#[test]
+fn a_listing_record_without_a_tab_names_the_empty_path_and_an_empty_record_names_none() {
+    let listing = b"100644 blob 1\ta/b.rs\0\0no tab\x00040000 tree 2\tc\td\0";
+    assert_eq!(
+        tree_paths(listing),
+        vec![b"a/b.rs".to_vec(), Vec::new(), b"c\td".to_vec()]
+    );
+}
+
+#[test]
+fn white_space_of_python_s_class_opens_an_attribute_line() {
+    let bench = format!("\u{1f}{HASH}\u{1c}[ bench\u{1d}]");
+    let feature = format!("{HASH}![feature(\u{1f}test\u{1e})]");
+    let mut records = record("abc", b"a.rs", "4", bench.as_bytes());
+    records.extend(record("abc", b"b.rs", "9", feature.as_bytes()));
+    let found = attribute_lines(&records, "abc").expect("the records are well formed");
+    assert_eq!(found[&b"a.rs".to_vec()], "line 4 holds #[bench]");
+    assert_eq!(found[&b"b.rs".to_vec()], "line 9 holds #![feature(test)]");
+}
+
+#[test]
+fn the_first_attribute_line_of_a_rust_path_counts_and_other_paths_pass() {
+    let bench = format!("{HASH}[bench]");
+    let near = format!("{HASH}![feature(tests, test_2018)]");
+    let mut records = record("abc", b"a.rs", "1", near.as_bytes());
+    records.extend(record("abc", b"a.rs", "2", bench.as_bytes()));
+    records.extend(record("abc", b"a.rs", "3", bench.as_bytes()));
+    records.extend(record("abc", b"notes.md", "1", bench.as_bytes()));
+    records.extend(record("abc", b"x.rsx", "1", bench.as_bytes()));
+    let found = attribute_lines(&records, "abc").expect("the records are well formed");
+    assert_eq!(
+        found,
+        HashMap::from([(b"a.rs".to_vec(), "line 2 holds #[bench]".to_owned())])
+    );
+}
+
+#[test]
+fn a_path_may_hold_a_line_feed_and_a_line_a_nul() {
+    let line = format!("{HASH}[bench] \0 after a NUL");
+    let records = record("abc", b"two\nlines.rs", "7", line.as_bytes());
+    let found = attribute_lines(&records, "abc").expect("the records are well formed");
+    assert_eq!(found[&b"two\nlines.rs".to_vec()], "line 7 holds #[bench]");
+}
+
+#[test]
+fn a_record_of_no_form_git_writes_names_its_first_byte() {
+    let bench = format!("{HASH}[bench]");
+    let good = record("abc", b"a.rs", "1", b"fn f() {}");
+    let mut records = good.clone();
+    records.extend(b"abc:b.rs\x001");
+    assert_eq!(attribute_lines(&records, "abc"), Err(good.len()));
+    let mut records = good.clone();
+    records.extend(record("abc", b"c.rs", "1x", bench.as_bytes()));
+    assert_eq!(attribute_lines(&records, "abc"), Err(good.len()));
+    let mut records = good;
+    records.extend(record("abc", b"c.rs", "1x", b"fn g() {}"));
+    assert_eq!(
+        attribute_lines(&records, "abc").map(|found| found.len()),
+        Ok(0)
+    );
+}
+
+#[test]
+fn each_class_judges_a_path_by_whole_components() {
+    let paths: Vec<Vec<u8>> = [
+        "crates/a/benches/hot.rs",
+        "crates/a/benches",
+        "src/bench/mod.rs",
+        "docs/benchmarks",
+        "src/workbench/mod.rs",
+        "crates/a/bench.rs",
+        "perf.data",
+        "x/perf.data.old",
+        "perf.database",
+    ]
+    .iter()
+    .map(|path| path.as_bytes().to_vec())
+    .collect();
+    assert_eq!(
+        lines(&findings(&paths, &HashMap::new())),
+        [
+            "refuses bench-path:docs/benchmarks has a component named benchmarks\n",
+            "refuses bench-path:src/bench/mod.rs has a component named bench\n",
+            "refuses benches-path:crates/a/benches/hot.rs lies under a benches directory\n",
+            "refuses profile-output:perf.data is named as perf data\n",
+            "refuses profile-output:x/perf.data.old is named as perf data\n",
+        ]
+    );
+}
+
+#[test]
+fn a_byte_that_is_no_utf8_is_one_character_of_a_profiler_s_name_and_sorts_as_a_surrogate() {
+    let paths = vec![
+        b"bad\xff.folded".to_vec(),
+        "benches/\u{1f600}.rs".as_bytes().to_vec(),
+        b"benches/\xff.rs".to_vec(),
+        b"heaptrack.\xff.gz".to_vec(),
+    ];
+    assert_eq!(
+        lines(&findings(&paths, &HashMap::new())),
+        [
+            "refuses benches-path:'benches/\\udcff.rs' lies under a benches directory\n",
+            "refuses benches-path:benches/\u{1f600}.rs lies under a benches directory\n",
+            "refuses profile-output:'bad\\udcff.folded' is named as folded stacks\n",
+            "refuses profile-output:'heaptrack.\\udcff.gz' is named as a heaptrack record\n",
+        ]
+    );
+}
+
+#[test]
+fn a_line_feed_ends_no_profiler_s_name_and_a_path_that_holds_one_prints_quoted() {
+    let paths = vec![b"a\nb.folded".to_vec(), b"benches/a\nb".to_vec()];
+    let found = findings(&paths, &HashMap::new());
+    assert_eq!(
+        lines(&found),
+        ["refuses benches-path:'benches/a\\nb' lies under a benches directory\n"]
+    );
+    assert_eq!(found[0].path, Text::from("benches/a\nb"));
+}
+
+#[test]
+fn one_path_refused_by_several_classes_gives_a_line_for_each() {
+    let path = b"src/bench/benches/perf.data".to_vec();
+    let marked = HashMap::from([(path.clone(), "line 1 holds #[bench]".to_owned())]);
+    assert_eq!(
+        lines(&findings(&[path], &marked)),
+        [
+            "refuses bench-line:src/bench/benches/perf.data line 1 holds #[bench]\n",
+            "refuses bench-path:src/bench/benches/perf.data has a component named bench\n",
+            "refuses benches-path:src/bench/benches/perf.data lies under a benches directory\n",
+            "refuses profile-output:src/bench/benches/perf.data is named as perf data\n",
+        ]
+    );
+}
