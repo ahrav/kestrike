@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
 //! Each hand case reads its document path, cuts and expected words from a hand row in
 //! `readiness_words/tables/route-guides.json`. A hand row with `step` reads the table of that step,
-//! whose rows are the lines `  | N | shown | act |`, or the step's `field` without those lines.
+//! whose rows are the lines `  | N | shown | act |`, or the step's `field` without each line that
+//! opens with two blanks and a bar, a table row or not.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -10,11 +11,11 @@ use kestrike_tools::classes;
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python;
 use kestrike_tools::readiness;
-use kestrike_tools::text::{self, Text};
+use kestrike_tools::text;
 use regex::Regex;
 
 use crate::readiness_words::{
-    Region, Table, cut, document, hand, hand_rows, links, passages, sentences, table,
+    Region, Table, cut, document, hand, hand_rows, links, passages, sentences, table, table_lines,
 };
 
 /// Each entry of `hand_cases!` gives `$case` once: the macro stores `stringify!($case)` in
@@ -245,9 +246,15 @@ impl Words {
     }
 
     fn step(&self) -> String {
-        let (path, step) = (self.text("document"), self.text("step"));
-        let text = self.document(path);
-        written_step(&text, step)
+        let path = self.text("document");
+        self.step_of(&self.document(path), path)
+    }
+
+    /// `step_of` returns the step `step` of `text`, the text of the document `path`, with its line
+    /// breaks.
+    fn step_of(&self, text: &str, path: &str) -> String {
+        let step = self.text("step");
+        written_step(text, step)
             .unwrap_or_else(|| panic!("{}: document {path}: no line opens step {step}", self.name))
             .to_owned()
     }
@@ -274,8 +281,12 @@ impl Words {
     }
 
     fn outside(&self) -> String {
+        self.outside_of(&self.step())
+    }
+
+    fn outside_of(&self, step: &str) -> String {
         let field = self.text("field");
-        outside_table(&self.step(), field)
+        outside_table(step, field)
             .unwrap_or_else(|| panic!("{}: the step holds no field {field}", self.name))
     }
 
@@ -588,18 +599,22 @@ fn fired(words: &Words) {
 
 /// A row of a step's table: its number, what it shows and what the operator does, each cell
 /// stripped.
-#[derive(Debug, PartialEq)]
 struct Line {
     number: Integer,
     shown: String,
     act: String,
 }
 
-/// A table row is a line `  | N | shown | act |`. `N` is a run of decimal digits, `shown` ends at
-/// the first ` | ` that leaves a closing ` |` at the line's end behind it, and `act` is what stands
-/// between the two.
+/// A table row is a line `  | N | shown | act |`. `N` is a run of the decimal digits of Unicode
+/// 13.0, the digits [`python::decimal`] reads; `shown` ends at the first ` | ` that leaves a closing
+/// ` |` at the line's end behind it, and `act` is what stands between the two.
 static TABLE_ROW: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"(?m)^  \| (\d+) \| (.*?) \| (.*?) \|$"));
+    LazyLock::new(|| classes::compiled(r"(?m)^  \| ([\d&&\p{age:13.0}]+) \| (.*?) \| (.*?) \|$"));
+
+/// The word characters of a text pattern under Unicode 13.0, the tables of Python 3.9: a letter, a
+/// number or `_`.
+static WORDS: LazyLock<classes::Class> =
+    LazyLock::new(|| classes::Class::new(r"[\p{L}\p{N}_&&\p{age:13.0}]"));
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
@@ -657,47 +672,74 @@ fn outside_table(step: &str, field: &str) -> Option<String> {
     Some(joined(&kept.join(" ")))
 }
 
+/// One alternative of a word pattern: the expression of its literal, and whether the alternative
+/// asks a word edge behind the literal.
+struct Word {
+    literal: Regex,
+    closed: bool,
+}
+
 /// `alternatives` reads `pattern`, alternatives joined by `|`, each a literal behind `\b` with `\b`
-/// or `\w*` behind it, and returns one expression for each: the literal, with [`classes::WORD`]`*`
-/// in the place of `\w*`. [`worded`] searches with them and checks at a match's edges what `\b`
-/// asks. With `fold`, a letter of a literal matches in either case.
+/// or `\w*` behind it. A `\w*` alternative accepts the literal as a word prefix because the
+/// boundary check applies only at the start of the literal. With `fold`, a letter of a literal
+/// matches in either case, and `i` also matches U+0130 and U+0131, which Python's `re.I` pairs with
+/// it.
 ///
 /// # Panics
 ///
 /// `alternatives` panics on an alternative of another form and on a literal that holds an operator
 /// of the expression syntax or does not open and end with a word character.
-fn alternatives(pattern: &str, fold: bool) -> Vec<Regex> {
+fn alternatives(pattern: &str, fold: bool) -> Vec<Word> {
     pattern
         .split('|')
         .map(|part| {
             let Some(rest) = part.strip_prefix(r"\b") else {
                 panic!("the alternative {part:?} opens with no \\b");
             };
-            let (literal, tail) = match (rest.strip_suffix(r"\b"), rest.strip_suffix(r"\w*")) {
-                (Some(literal), _) => (literal, String::new()),
-                (None, Some(literal)) => (literal, format!("{}*", classes::WORD)),
+            let (literal, closed) = match (rest.strip_suffix(r"\b"), rest.strip_suffix(r"\w*")) {
+                (Some(literal), _) => (literal, true),
+                (None, Some(literal)) => (literal, false),
                 (None, None) => panic!("the alternative {part:?} ends with no \\b and no \\w*"),
             };
             let edges = [literal.chars().next(), literal.chars().next_back()];
             assert!(
                 regex::escape(literal) == literal
-                    && edges.iter().all(|edge| edge.is_some_and(classes::is_word)),
+                    && edges
+                        .iter()
+                        .all(|edge| edge.is_some_and(|c| WORDS.contains(c))),
                 "the alternative {part:?} holds no plain words"
             );
-            classes::compiled(&format!(
-                "{}{literal}{tail}",
-                if fold { "(?i)" } else { "" }
-            ))
+            let literal = if fold {
+                format!("(?i){}", literal.replace(['i', 'I'], "[i\u{130}\u{131}]"))
+            } else {
+                literal.to_owned()
+            };
+            Word {
+                literal: classes::compiled(&literal),
+                closed,
+            }
         })
         .collect()
 }
 
-/// `worded` returns whether one of `words` matches in `text` with no word character before a match
-/// that opens with one and none behind a match that ends with one.
-fn worded(text: &str, words: &[Regex]) -> bool {
-    words
-        .iter()
-        .any(|word| classes::captures_bounded(word, text, 0).is_some())
+/// `worded` returns whether a literal of `words` stands in `text` with no word character of Unicode
+/// 13.0 ahead of it and, for a closed word, none behind it. After an edge check fails, `worded`
+/// resumes one character after the match start to find overlapping occurrences.
+fn worded(text: &str, words: &[Word]) -> bool {
+    let edge = |beside: Option<char>| !beside.is_some_and(|c| WORDS.contains(c));
+    words.iter().any(|word| {
+        let mut at = 0;
+        while let Some(found) = word.literal.find_at(text, at) {
+            let (start, end) = (found.start(), found.end());
+            if edge(text[..start].chars().next_back())
+                && (!word.closed || edge(text[end..].chars().next()))
+            {
+                return true;
+            }
+            at = start + text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        false
+    })
 }
 
 fn numbered(words: &Words) {
@@ -707,10 +749,21 @@ fn numbered(words: &Words) {
         .iter()
         .map(|line| line.number.to_string())
         .collect();
-    let asked: Vec<String> = (1..=words.integer("last"))
-        .map(|number| number.to_string())
-        .collect();
-    assert_eq!(found, asked, "{}", words.name);
+    assert_eq!(
+        found.len(),
+        words.integer("last"),
+        "{}: the table holds the rows {found:?}",
+        words.name
+    );
+    let ordered = found
+        .iter()
+        .enumerate()
+        .all(|(at, number)| *number == (at + 1).to_string());
+    assert!(
+        ordered,
+        "{}: the rows {found:?} are not numbered from 1 in order",
+        words.name
+    );
 }
 
 /// `ended` checks that the rows whose act holds a word of `closing`, in either case, are `rows`,
@@ -742,14 +795,30 @@ fn ended(words: &Words) {
     );
 }
 
+/// `window` returns the `take` rows behind the first `skip` rows of `lines`, and fails where `take`
+/// is 0 or the table ends ahead of the window's last row, so a check over a window reads every row
+/// the words name.
+fn window<'l>(words: &Words, lines: &'l [Line], skip: usize, take: usize) -> &'l [Line] {
+    lines
+        .get(skip..)
+        .and_then(|rest| rest.get(..take))
+        .filter(|rows| !rows.is_empty())
+        .unwrap_or_else(|| {
+            panic!(
+                "{}: a table of {} rows holds no {take} rows behind its first {skip}",
+                words.name,
+                lines.len()
+            )
+        })
+}
+
 /// `routed` checks that the act of each of the first `first` rows holds a text of `in` or a link.
 fn routed(words: &Words) {
     words.only(&["document", "step", "first", "in"]);
     let marks = words.texts("in");
-    let open: Vec<String> = words
-        .lines()
+    let lines = words.lines();
+    let open: Vec<String> = window(words, &lines, 0, words.integer("first"))
         .iter()
-        .take(words.integer("first"))
         .filter(|line| held(&line.act, &marks).is_empty() && links(&line.act).is_empty())
         .map(|line| line.number.to_string())
         .collect();
@@ -765,11 +834,9 @@ fn routed(words: &Words) {
 fn changed(words: &Words) {
     words.only(&["document", "step", "skip", "take", "words"]);
     let asked = alternatives(words.text("words"), false);
-    let other: Vec<String> = words
-        .lines()
+    let lines = words.lines();
+    let other: Vec<String> = window(words, &lines, words.integer("skip"), words.integer("take"))
         .iter()
-        .skip(words.integer("skip"))
-        .take(words.integer("take"))
         .filter(|line| !worded(&line.act, &asked) || !links(&line.act).is_empty())
         .map(|line| line.number.to_string())
         .collect();
@@ -782,9 +849,10 @@ fn changed(words: &Words) {
 }
 
 /// `unended` checks that no place holds a word of `closing`, in either case. The places are each
-/// of the five cells of the decision row `cells`, each sentence of each region of `regions`, and
-/// each sentence of the field `field` of step `step` outside its table; the words name one kind of
-/// place or more.
+/// stripped cell of the one decision row that leads with the id `cells`, each sentence of each
+/// region of `regions`, and each sentence of the field `field` of step `step` outside its table;
+/// the words must select at least one place, and `unended` reads the document once for all selected
+/// places.
 fn unended(words: &Words) {
     words.only(&["document", "step", "field", "closing", "cells", "regions"]);
     let closing = alternatives(words.text("closing"), true);
@@ -792,12 +860,21 @@ fn unended(words: &Words) {
     let text = words.document(path);
     let mut places = Vec::new();
     if words.get("cells").is_some() {
-        for cell in 0..5_u64 {
-            let mut cells = Object::new();
-            cells.insert("cells", Value::String(Text::from(words.text("cells"))));
-            cells.insert("cell", Value::Integer(Integer::from(cell)));
-            places.push(words.cut_by(&text, path, &Value::Array(vec![Value::Object(cells)])));
-        }
+        let id = words.text("cells");
+        let rows: Vec<&str> = table_lines(&text)
+            .into_iter()
+            .filter(|(found, _)| found == id)
+            .map(|(_, line)| line)
+            .collect();
+        let [row] = rows[..] else {
+            panic!(
+                "{}: document {path}: {} decision rows lead with {id}",
+                words.name,
+                rows.len()
+            );
+        };
+        let cells = text::strip_str(row).trim_matches('|').split('|');
+        places.extend(cells.map(|cell| text::strip_str(cell).to_owned()));
     }
     if words.get("regions").is_some() {
         for cuts in words.items("regions") {
@@ -805,7 +882,7 @@ fn unended(words: &Words) {
         }
     }
     if words.get("field").is_some() {
-        places.extend(sentences(&words.outside()));
+        places.extend(sentences(&words.outside_of(&words.step_of(&text, path))));
     }
     assert!(
         !places.is_empty(),
@@ -882,8 +959,9 @@ fn outside(words: &Words) {
     }
 }
 
-/// `shown` checks each entry of `rows`: the table's row `row` shows `shown`, and its act is `act`
-/// where the entry holds one.
+/// `shown` checks that the table row numbered `row` shows `shown`. Each entry must hold `row`,
+/// `shown`, and `act`. `shown` reads every row's act and compares it only when the entry's `act` is
+/// non-null.
 fn shown(words: &Words) {
     words.only(&["document", "step", "rows"]);
     let table: BTreeMap<Integer, (String, String)> = words
@@ -897,9 +975,19 @@ fn shown(words: &Words) {
         let Some((shown, act)) = table.get(&number) else {
             panic!("{}: the table holds no row {number}", entry.name);
         };
-        assert_eq!(shown, entry.text("shown"), "{}: row {number}", entry.name);
-        if entry.get("act").is_some() {
-            assert_eq!(act, entry.text("act"), "{}: row {number}", entry.name);
+        assert_eq!(
+            shown,
+            entry.text("shown"),
+            "{}: what row {number} shows",
+            entry.name
+        );
+        if entry.value("act") != &Value::Null {
+            assert_eq!(
+                act,
+                entry.text("act"),
+                "{}: the act of row {number}",
+                entry.name
+            );
         }
     }
 }
@@ -954,6 +1042,36 @@ fn unworded(words: &Words) {
 /// A reading of a volume: its state and its status, or `None` for a volume the listing leaves out.
 type Reading = Option<(String, String)>;
 
+/// `landings` reads `lands`, an object of states that each hold an object of statuses with a row's
+/// number, and returns each reading with its row and the states in the object's order. Every state
+/// holds the same statuses in the same order, so the readings are a whole grid.
+fn landings(lands: &Words) -> (Vec<(Reading, Integer)>, Vec<String>) {
+    let (mut asked, mut states) = (Vec::new(), Vec::new());
+    let mut statuses: Option<Vec<String>> = None;
+    for (state, _) in lands.object().iter() {
+        let state = state
+            .to_str()
+            .unwrap_or_else(|| panic!("{}: a state", lands.name));
+        let of_state = lands.part(state);
+        let mut listed = Vec::new();
+        for (status, _) in of_state.object().iter() {
+            let status = status
+                .to_str()
+                .unwrap_or_else(|| panic!("{}: a status", of_state.name));
+            listed.push(status.to_owned());
+            asked.push((
+                Some((state.to_owned(), status.to_owned())),
+                of_state.number(status),
+            ));
+        }
+        let first = statuses.get_or_insert_with(|| listed.clone());
+        assert_eq!(&listed, first, "{}: the statuses", of_state.name);
+        states.push(state.to_owned());
+    }
+    assert!(!asked.is_empty(), "{}: lands holds no reading", lands.name);
+    (asked, states)
+}
+
 /// `grid` checks that each reading of a volume lands in one row of the table, the row `lands`
 /// gives for its state and status, and a volume the listing leaves out in the row of `unlisted`
 /// alone. Every reading a row takes must be one of these.
@@ -990,30 +1108,7 @@ fn grid(words: &Words) {
     );
     any.only(&["mark", "statuses"]);
     unlisted.only(&["mark", "row"]);
-    let mut asked: Vec<(Reading, Integer)> = Vec::new();
-    let mut states = Vec::new();
-    let mut statuses: Option<Vec<String>> = None;
-    for (state, _) in lands.object().iter() {
-        let state = state
-            .to_str()
-            .unwrap_or_else(|| panic!("{}: a state", lands.name));
-        let row = lands.part(state);
-        let mut named = Vec::new();
-        for (status, _) in row.object().iter() {
-            let status = status
-                .to_str()
-                .unwrap_or_else(|| panic!("{}: a status", row.name));
-            named.push(status.to_owned());
-            asked.push((
-                Some((state.to_owned(), status.to_owned())),
-                row.number(status),
-            ));
-        }
-        let first = statuses.get_or_insert_with(|| named.clone());
-        assert_eq!(&named, first, "{}: the statuses", row.name);
-        states.push(state.to_owned());
-    }
-    assert!(!asked.is_empty(), "{}: lands holds no reading", words.name);
+    let (mut asked, states) = landings(&lands);
     asked.push((None, unlisted.number("row")));
     let named = |held: &str| -> Vec<String> {
         code.captures_iter(held)
@@ -1026,9 +1121,10 @@ fn grid(words: &Words) {
         let mut readings = BTreeSet::new();
         for found in clause.captures_iter(&shown) {
             let group = |at: usize| found.get(at).map_or("", |group| group.as_str());
+            let statuses = named(group(2));
             for state in named(group(1)) {
-                for status in named(group(2)) {
-                    readings.insert(Some((state.clone(), status)));
+                for status in &statuses {
+                    readings.insert(Some((state.clone(), status.clone())));
                 }
             }
         }
@@ -1083,13 +1179,55 @@ fn without(words: &Words) {
     );
 }
 
+/// `KEYS` lists the hand rows whose check takes its rules from the keys the words hold, each with
+/// the keys it holds. `each_of` refuses such a row with another key set, so a rule that leaves a
+/// row fails its case.
+const KEYS: [(&str, &str, &[&str]); 5] = [
+    (
+        DECIDES,
+        "no end",
+        &["document", "step", "field", "closing", "cells", "regions"],
+    ),
+    (
+        DECIDES,
+        "outside",
+        &[
+            "document", "step", "field", "in", "behind", "order", "starts",
+        ],
+    ),
+    (
+        ESCALATES,
+        "outside",
+        &["document", "step", "field", "in", "mark", "sentences"],
+    ),
+    (COUNT, "outside", &["document", "step", "field", "in"]),
+    (LOSS, "no end", &["document", "closing", "regions"]),
+];
+
 fn each_of(case: &str) {
     let table = rows();
     let read: Vec<_> = READ.iter().filter(|(read, _, _)| *read == case).collect();
     assert!(!read.is_empty(), "no hand row of case {case} is read");
     for (_, label, check) in read {
-        check(&Words::of(&table, case, label));
+        let words = Words::of(&table, case, label);
+        if let Some((_, _, keys)) = KEYS
+            .iter()
+            .find(|(of, named, _)| (*of, *named) == (case, *label))
+        {
+            keyed(&words, keys);
+        }
+        check(&words);
     }
+}
+
+fn keyed(words: &Words, keys: &[&str]) {
+    let held: BTreeSet<&str> = words
+        .object()
+        .iter()
+        .filter_map(|(key, _)| key.to_str())
+        .collect();
+    let asked: BTreeSet<&str> = keys.iter().copied().collect();
+    assert_eq!(held, asked, "{}: the keys", words.name);
 }
 
 fn written(words: &str) -> Words {
@@ -1288,60 +1426,91 @@ fn a_step_its_table_and_its_field_outside_the_table_read_as_the_patterns_read_th
     );
     assert_eq!(written_step("no step here\n", "G1"), None);
     assert_eq!(outside_table(step, "Timeout"), None);
+    let later = "  | 1 | a | b |\n  | \u{1e4f1}\u{1e4f2} | c | d |\n  | 1\u{11f52} | e | f |\n\
+\x20 | \u{663} | g | h |\n";
+    let numbers: Vec<String> = table_rows(later)
+        .iter()
+        .map(|line| line.number.to_string())
+        .collect();
+    assert_eq!(numbers, ["1", "3"]);
 }
 
-/// Except for the text with U+0131, which `worded` rejects, the expected values match
-/// `bool(re.search(pattern, text, flags))` under `python3 -I` (Python 3.9.25) for the patterns of
-/// the three hand rows and the same texts, with `re.I` for `closing`. Under `re.I` Python also
-/// matches the letter `i` to U+0130 and U+0131; the expression matches a letter to its simple case
-/// foldings, which hold neither.
+/// The expected values are `bool(re.search(pattern, text, flags))` under `python3 -I` (Python
+/// 3.9.25, Unicode 13.0) for the same patterns and texts, with `re.I` for the first pattern. U+1C89
+/// and U+1E4F3 are a letter and a digit that Unicode assigned after 13.0, so a word edge stands
+/// beside each.
 #[test]
-fn a_word_matches_between_word_edges_and_a_closing_word_in_either_case() {
+fn a_word_matches_between_word_edges_and_a_folded_word_in_either_case() {
+    let folded = alternatives(
+        r"\bhalted\b|\bturn back\b|\bsettl\w*|\bkept\b|\bsift\b",
+        true,
+    );
+    for (text, asked) in [
+        ("It HALTED.", true),
+        ("Settling it", true),
+        ("unsettled", false),
+        ("turn  back", false),
+        ("kepts", false),
+        ("unkept", false),
+        ("\u{17f}ift", true),
+        ("\u{17f}IFT now", true),
+        ("turn\u{a0}back", false),
+        ("is_kept", false),
+        ("kept2", false),
+        ("2kept", false),
+        ("\u{e9}kept", false),
+        ("kept\u{301}", true),
+        ("\u{b2}sift", false),
+        ("settl", true),
+        ("the page is kept.", true),
+        ("Turn back!", true),
+        ("s\u{131}ft", true),
+        ("S\u{130}FT", true),
+        ("kept\u{1c89}", true),
+        ("\u{1e4f3}kept", true),
+        ("\u{1c89}halted", true),
+        ("settl\u{1c89}", true),
+        ("xsettl", false),
+    ] {
+        assert_eq!(worded(text, &folded), asked, "{text:?}");
+    }
+    let exact = alternatives(r"\bleaves T\b|\bplace in T\b", false);
+    for (text, asked) in [
+        ("The volume leaves T: go", true),
+        ("leaves t", false),
+        ("leaves Tx", false),
+        ("takes that volume's place in T.", true),
+        ("unleaves T", false),
+        ("place in T\u{b2}", false),
+        ("place in T\u{1e4f3}", true),
+        ("ababa leaves T", true),
+    ] {
+        assert_eq!(worded(text, &exact), asked, "{text:?}");
+    }
+    let one = alternatives(r"\btally\b", false);
+    for (text, asked) in [
+        ("the lost tally leaves it", true),
+        ("tallys", false),
+        ("atally", false),
+        ("Tally", false),
+        ("tally.", true),
+        ("tally\u{1e4f3}", true),
+    ] {
+        assert_eq!(worded(text, &one), asked, "{text:?}");
+    }
+    let lapped = alternatives(r"\baba\b", false);
+    for (text, asked) in [("ababa aba", true), ("ababa", false), ("xaba aba", true)] {
+        assert_eq!(worded(text, &lapped), asked, "{text:?}");
+    }
+}
+
+#[test]
+fn the_three_hand_rows_of_closing_words_hold_one_pattern() {
     let table = rows();
-    let closing = alternatives(Words::of(&table, DECIDES, "end").text("closing"), true);
-    for (text, asked) in [
-        ("It ENDED.", true),
-        ("Resolving it", true),
-        ("unresolved", false),
-        ("condition  ends", false),
-        ("overt", false),
-        ("moreover", false),
-        ("\u{17f}top here", true),
-        ("CLO\u{17f}ED", true),
-        ("record\u{a0}it", false),
-        ("is_done", false),
-        ("done2", false),
-        ("2done", false),
-        ("\u{e9}done", false),
-        ("done\u{301}", true),
-        ("\u{b2}over", false),
-        ("resolv", true),
-        ("the page is closed.", true),
-        ("Stop here!", true),
-        ("f\u{131}n\u{131}shed", false),
-    ] {
-        assert_eq!(worded(text, &closing), asked, "{text:?}");
-    }
-    let changes = alternatives(Words::of(&table, DECIDES, "changes").text("words"), false);
-    for (text, asked) in [
-        ("The volume leaves S: go", true),
-        ("leaves s", false),
-        ("leaves Set", false),
-        ("takes that volume's place in S.", true),
-        ("unleaves S", false),
-        ("place in S\u{b2}", false),
-    ] {
-        assert_eq!(worded(text, &changes), asked, "{text:?}");
-    }
-    let count = alternatives(Words::of(&table, CLASSES, "no count").text("words"), false);
-    for (text, asked) in [
-        ("the lost count leaves it", true),
-        ("counts", false),
-        ("account", false),
-        ("Count", false),
-        ("count.", true),
-    ] {
-        assert_eq!(worded(text, &count), asked, "{text:?}");
+    let end = Words::of(&table, DECIDES, "end");
+    for (case, label) in [(DECIDES, "no end"), (LOSS, "no end")] {
+        let other = Words::of(&table, case, label);
+        assert_eq!(other.text("closing"), end.text("closing"), "{}", other.name);
     }
 }
 
@@ -1392,6 +1561,171 @@ fn the_checks_of_a_steps_table_pass_over_a_written_table() {
     unworded(&over(&tabled(r#""words": "\\bcount\\b""#), TABLE));
     grid(&over(GRID, TABLE));
     without(&over(WITHOUT, "a lost, b"));
+    unended(&over(CELLS, DECISION));
+    unended(&over(
+        REGIONS,
+        &TABLE.replace("It is ended.", "It is over."),
+    ));
+    shown(&over(
+        &tabled(r#""rows": [{"row": 4, "shown": "gone", "act": null}]"#),
+        &TABLE.replace("It is ended.", "It is over."),
+    ));
+    outside(&over(
+        &tabled(r#""field": "Deviation", "starts": "before the""#),
+        TABLE,
+    ));
+    outside(&over(
+        &tabled(
+            r#""field": "Deviation", "mark": "table",
+            "sentences": ["before the table.", "Behind the table."]"#,
+        ),
+        TABLE,
+    ));
+    keyed(&written(CLOSING), &["document", "step", "field", "closing"]);
+}
+
+const DECISION: &str = "| `alarm-a` |  | It means this. | Read that. | Do it. |\n";
+
+const CELLS: &str = r#"{"document": "a.md", "closing": "\\bended\\b", "cells": "alarm-a"}"#;
+
+const REGIONS: &str = r#"{"document": "a.md", "closing": "\\bended\\b",
+    "regions": [[{"step": "T", "field": "Deviation"}]]}"#;
+
+#[test]
+#[should_panic(expected = "[\"ended\"] hold a closing word")]
+fn unended_refuses_a_closing_word_in_a_cell_of_the_decision_row() {
+    unended(&over(CELLS, &DECISION.replace("|  |", "| ended |")));
+}
+
+#[test]
+#[should_panic(expected = "0 decision rows lead with alarm-a")]
+fn unended_refuses_a_document_with_no_decision_row_of_the_id() {
+    unended(&over(CELLS, TABLE));
+}
+
+#[test]
+#[should_panic(expected = "hold a closing word")]
+fn unended_refuses_a_closing_word_in_a_region() {
+    unended(&over(REGIONS, TABLE));
+}
+
+#[test]
+#[should_panic(expected = "the written words: the keys")]
+fn a_row_that_lost_a_rule_is_refused_by_its_keys() {
+    keyed(
+        &written(r#"{"document": "a.md", "step": "T", "closing": "a"}"#),
+        &["document", "step", "field", "closing"],
+    );
+}
+
+#[test]
+#[should_panic(expected = "the rows [\"1\", \"3\", \"2\", \"4\"] are not numbered from 1 in order")]
+fn numbered_refuses_the_right_numbers_in_another_order() {
+    let page = TABLE
+        .replace("| 2 |", "| 9 |")
+        .replace("| 3 |", "| 2 |")
+        .replace("| 9 |", "| 3 |");
+    numbered(&over(&tabled(r#""last": 4"#), &page));
+}
+
+#[test]
+#[should_panic(expected = "the table holds the rows [\"1\", \"2\", \"3\", \"4\"]")]
+fn numbered_refuses_a_last_number_beyond_the_table_by_its_count() {
+    numbered(&over(&tabled(r#""last": 1000000000000"#), TABLE));
+}
+
+#[test]
+#[should_panic(expected = "the table holds the rows [\"1\", \"3\", \"4\"]")]
+fn numbered_misses_a_row_whose_number_holds_a_digit_assigned_after_unicode_13() {
+    numbered(&over(
+        &tabled(r#""last": 4"#),
+        &TABLE.replace("| 2 |", "| \u{11f52} |"),
+    ));
+}
+
+#[test]
+#[should_panic(expected = "a table of 4 rows holds no 0 rows behind its first 0")]
+fn routed_refuses_a_window_of_no_row() {
+    routed(&over(&tabled(r#""first": 0, "in": ["lone loss"]"#), TABLE));
+}
+
+#[test]
+#[should_panic(expected = "a table of 4 rows holds no 5 rows behind its first 0")]
+fn routed_refuses_a_window_longer_than_the_table() {
+    let routes = TABLE.replace("| The volume", "| lone loss");
+    routed(&over(
+        &tabled(r#""first": 5, "in": ["lone loss", "."]"#),
+        &routes,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "a table of 4 rows holds no 0 rows behind its first 1")]
+fn changed_refuses_a_window_of_no_row() {
+    changed(&over(
+        &CHANGED.replace(r#""take": 1"#, r#""take": 0"#),
+        TABLE,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "a table of 4 rows holds no 1 rows behind its first 4")]
+fn changed_refuses_a_window_behind_the_last_row() {
+    changed(&over(
+        &CHANGED.replace(r#""skip": 1"#, r#""skip": 4"#),
+        TABLE,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "the acts of rows [\"1\"] lack a word")]
+fn changed_refuses_an_act_without_the_word() {
+    changed(&over(
+        &CHANGED.replace(r#""skip": 1"#, r#""skip": 0"#),
+        TABLE,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "the last act")]
+fn ended_refuses_another_last_act() {
+    ended(&over(&ENDED.replace("It is ended.", "It ended."), TABLE));
+}
+
+#[test]
+#[should_panic(expected = "the field does not start with \"the table\"")]
+fn outside_refuses_a_start_that_stands_later_in_the_field() {
+    outside(&over(
+        &tabled(r#""field": "Deviation", "starts": "the table""#),
+        TABLE,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "left: [\"before the table.\", \"Behind the table.\"]")]
+fn outside_refuses_other_sentences_than_those_that_hold_the_mark() {
+    outside(&over(
+        &tabled(r#""field": "Deviation", "mark": "table", "sentences": ["before the table."]"#),
+        TABLE,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "the act of row 4")]
+fn shown_refuses_a_row_with_another_act() {
+    shown(&over(
+        &tabled(r#""rows": [{"row": 4, "shown": "gone", "act": "It is over."}]"#),
+        TABLE,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "act is absent")]
+fn shown_refuses_an_entry_with_no_act() {
+    shown(&over(
+        &tabled(r#""rows": [{"row": 4, "shown": "gone"}]"#),
+        TABLE,
+    ));
 }
 
 #[test]
@@ -1449,7 +1783,7 @@ fn routed_refuses_an_act_with_no_mark_and_no_link() {
 }
 
 #[test]
-#[should_panic(expected = "or hold a link")]
+#[should_panic(expected = "the acts of rows [\"2\"] lack a word")]
 fn changed_refuses_an_act_that_holds_a_link() {
     changed(&over(
         CHANGED,
@@ -1477,10 +1811,10 @@ fn outside_refuses_a_text_that_stands_in_the_table_alone() {
 }
 
 #[test]
-#[should_panic(expected = "row 4")]
+#[should_panic(expected = "what row 4 shows")]
 fn shown_refuses_a_row_that_shows_another_text() {
     shown(&over(
-        &tabled(r#""rows": [{"row": 4, "shown": "here"}]"#),
+        &tabled(r#""rows": [{"row": 4, "shown": "here", "act": null}]"#),
         TABLE,
     ));
 }

@@ -7,6 +7,8 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeMap;
+
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::readiness;
 use kestrike_tools::text::Text;
@@ -80,7 +82,13 @@ fn unknown(object: &Object, name: &str, keys: &[&str]) {
 /// `region` panics if `document(path)` or `cut` fails or if `cut` returns `Region::Value`.
 fn region(name: &str, path: &str, cuts: &Value) -> String {
     let source = document(path).unwrap_or_else(|failure| panic!("{name} {path}: {failure}"));
-    match cut(&source, cuts) {
+    region_of(name, path, &source, cuts)
+}
+
+/// `region_of` panics if `cut` fails on `source`, the text of the document `path`, or returns
+/// `Region::Value`.
+fn region_of(name: &str, path: &str, source: &str, cuts: &Value) -> String {
+    match cut(source, cuts) {
         Ok(Region::Text(slice)) => slice,
         Ok(Region::Value(_)) => panic!("{name} {path}: the region is no text"),
         Err(failure) => panic!("{name} {path}: {failure}"),
@@ -171,6 +179,7 @@ fn lacking(region: &str, mark: &str, within: &str) -> Result<Vec<String>, String
 
 /// The headings of the `document` of the hand row `ANCHOR` give its `anchor`. Under each label of
 /// `CLEARED`, one sentence or more of the row's `region` holds `mark`, and each of them holds `in`.
+/// The rows of `CLEARED` that name one document cut their regions from one read of it.
 #[test]
 fn a_committed_return_stops_on_an_active_volume_the_joined_listing_does_not_read_available() {
     let returns = table(RETURN).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
@@ -182,6 +191,7 @@ fn a_committed_return_stops_on_an_active_volume_the_joined_listing_does_not_read
         readiness::anchors(&source).contains(named),
         "{ANCHOR} {path}: no heading gives the anchor {named:?}"
     );
+    let mut read: BTreeMap<&str, String> = BTreeMap::new();
     for label in CLEARED {
         let row = words(&returns, label, &["document", "region", "mark", "in"]);
         let path = text(row, label, "document");
@@ -189,7 +199,10 @@ fn a_committed_return_stops_on_an_active_volume_the_joined_listing_does_not_read
         let Some(cuts) = row.get("region") else {
             panic!("{label} {path}: the region is absent");
         };
-        let found = lacking(&region(label, path, cuts), mark, within)
+        let source = read.entry(path).or_insert_with(|| {
+            document(path).unwrap_or_else(|failure| panic!("{label} {path}: {failure}"))
+        });
+        let found = lacking(&region_of(label, path, source, cuts), mark, within)
             .unwrap_or_else(|refused| panic!("{label} {path}: {refused}"));
         assert!(
             found.is_empty(),
