@@ -585,7 +585,7 @@ fn behind_drop<'l>(
 /// `activation`'s tenure whose acquired key and label are a mapping
 /// `dropped`'s cut captured. A publication of that key and label explains
 /// the hit when it may take hold in a tenure above `dropped`'s and before
-/// the hit.
+/// the hit. Only live evidence can explain the hit.
 fn revived(
     rows: &[&Row],
     log: &ActivationLog,
@@ -594,23 +594,27 @@ fn revived(
 ) -> Option<Violation> {
     let captured = captured_in(rows, dropped, dropped.cut?);
     let tenure = activation.tenure;
-    let hit = rows.iter().find(|hit| {
-        let live = hit.kind == ActionKind::Lookup
-            && hit.outcome == Some(Outcome::Hit)
-            && !hit.evidence.is_recovery();
+    let live: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let hit = live.iter().find(|hit| {
+        let served = hit.kind == ActionKind::Lookup && hit.outcome == Some(Outcome::Hit);
         let of_hit = |row: &Row| row.key() == hit.acquired_key() && row.label == hit.label;
         let explained = |publication: &&Row| {
             matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
                 && of_hit(publication)
-                && segments(rows, publication, log).is_some_and(|(low, high)| {
+                && segments(&live, publication, log).is_some_and(|(low, high)| {
                     high > dropped.tenure
                         && low <= tenure
                         && publication.interval().0 < hit.interval().1
                 })
         };
-        live && log.tag(hit) == tenure
+        served
+            && log.tag(hit) == tenure
             && captured.iter().any(|entry| of_hit(entry))
-            && !rows.iter().any(explained)
+            && !live.iter().any(explained)
     })?;
     Some(fail(hit.op, REVIVED))
 }

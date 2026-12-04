@@ -551,6 +551,44 @@ fn a_cold_tenure_with_no_drop_that_reads_an_older_uncovered_label_passes() {
     assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
 }
 
+/// A live publication of `A` in the cold tenure explains the cold hit on `(K, A)`. The same fill and publication
+/// recorded under one abstract hypothesis is recovery evidence, and the hit fails as a revived exclusion.
+#[test]
+fn a_publication_recorded_as_recovery_evidence_explains_no_live_hit_behind_a_drop() {
+    let (refilled, hit) = cold_tenure(Behind::Drop, Cold::Refilled);
+    let live = check(&refilled);
+    assert!(matches!(live, Verdict::Pass(_)), "{live:?}");
+    let publication = (refilled.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+    let flow = publication.op;
+    let abstracted = edited(&refilled, |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == flow) {
+            row.evidence = RECOVERED.into();
+        }
+    });
+    let kinds: Vec<ActionKind> = (abstracted.rows().iter())
+        .filter(|row| row.op == flow)
+        .map(|row| {
+            assert!(row.evidence.is_recovery());
+            row.kind
+        })
+        .collect();
+    assert!(kinds.contains(&ActionKind::Fill) && kinds.contains(&ActionKind::Publish));
+    let Verdict::Violation(failed) = check(&abstracted) else {
+        panic!("{:?}", check(&abstracted));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (
+            Obligation::Restart,
+            "a recovery-safe exclusion was revived after restart",
+            hit
+        )
+    );
+}
+
 /// `T1_SECOND` and `T1_THIRD` both start cold after `T1` drops `CUT`. The `T1_THIRD` hit serves `(K, A)`, the pair
 /// `CUT` captured. When `late` is true, `T1_SECOND` invokes the publication of `A` after the hit responds.
 fn later_cold_tenure(late: bool) -> (History, OpId) {
