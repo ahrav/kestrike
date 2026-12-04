@@ -2511,7 +2511,7 @@ LOCK_PATH=
 LOCK_DIGEST=
 if [ -f Cargo.lock ] && [ ! -L Cargo.lock ]; then
   LOCK_PATH=$(pwd -P)/Cargo.lock
-  LOCK_DIGEST=$(sha256sum < "$LOCK_PATH") || fail "Cargo.lock does not read at the lane's start"
+  LOCK_DIGEST=$(sha256sum < "$LOCK_PATH") || fail "sha256sum cannot read Cargo.lock at the lane's start"
 fi
 
 case "${1:-}" in
@@ -2560,7 +2560,7 @@ esac
 
 # A lock that no longer reads counts as changed.
 if [ -n "$LOCK_PATH" ]; then
-  digest=$(sha256sum < "$LOCK_PATH" 2>/dev/null) || digest=
+  digest=$(sha256sum 2>/dev/null < "$LOCK_PATH") || digest=
   [ "$digest" = "$LOCK_DIGEST" ] \
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 fi

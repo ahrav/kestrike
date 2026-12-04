@@ -849,8 +849,8 @@ record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
 loom version the copy resolved (`loom resolved`) and the digest of the
-workspace lock file the copy's builds use, the one the revision tracks or, where it
-tracks none, the one that resolution wrote (`Cargo.lock
+workspace lock file the copy's builds use, as that resolution leaves it: the one the
+revision tracks where it satisfies the manifests, else the one the resolution wrote (`Cargo.lock
 sha256`, null when the copy holds none); `baseline` and, per row
 under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
