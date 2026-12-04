@@ -2253,7 +2253,7 @@ fn serving<S: Store, L: WatermarkLog>(
 /// # Errors
 ///
 /// [`ReconcileError::ForeignVolume`] for a record that names another shard, and for one that names none.
-fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
+pub(super) fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
     match held.shard {
         Some(named) if named == shard => Ok(()),
         Some(_) | None => Err(ReconcileError::ForeignVolume),
@@ -2266,7 +2266,7 @@ fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
 /// # Errors
 ///
 /// [`ReconcileError::ForeignVolume`] for a record that names another shard.
-fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
+pub(super) fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
     match held.shard {
         Some(named) if named != shard => Err(ReconcileError::ForeignVolume),
         Some(_) | None => Ok(()),

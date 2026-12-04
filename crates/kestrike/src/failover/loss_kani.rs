@@ -1,7 +1,9 @@
 //! Kani proof of the loss decision [`decide`](super::loss::decide) and of the replacement receipt's successor rule,
 //! [`Receipt::succeeds`](super::loss::Receipt::succeeds), which the store client checks before every replacement of an
 //! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request). A receipt
-//! create has no predecessor; the client checks its admission, its namespace and its encoding.
+//! create has no predecessor; the client checks its admission, its namespace and its encoding. A third proof covers
+//! the two judgments of the shard a volume record names, `belongs` and `nameable` of
+//! [`reconcile`](super::reconcile), which the retirement, the spare naming and the flip make before they write.
 //!
 //! [`Client::replace`]: crate::storage::store::Client::replace
 //! [`Client::replace_all`]: crate::storage::store::Client::replace_all
@@ -18,23 +20,38 @@
 //!   without the previous attempt's volume and later record another.
 //! - Authorized hold release: within one generation the hold clears exactly in the write that first marks the
 //!   receipt released.
+//! - RETIRE-UNDER-NAMED-SHARD and NAME-UNDER-NAMED-SHARD, the judgment alone: `belongs` admits exactly a volume
+//!   record that names the shard the step was given, and refuses `ForeignVolume` for one that names another shard
+//!   and for one that names none; `nameable` refuses `ForeignVolume` exactly for a record that names another shard,
+//!   and admits one that names the shard or none. The proof covers one call of each over any named shard, any given
+//!   shard and any volume state. Where each step makes the call, before which write and after which refusal, is
+//!   outside it. A second harness plants four misreadings of the named shard and shows that each answers some
+//!   record otherwise than the rule.
 //!
-//! Bounds: both functions are loop-free, and the harness's only loops run a constant count: the volume name check
-//! builds its 16-byte lane word in 16 iterations, and the shard record generator fills `MAX_CHAIN` suffixes. Each
-//! proof covers one call at Kani's default unwinding. The shard record
+//! Bounds of the proofs of `decide` and `succeeds`: both functions are loop-free, and the harness's only loops run a
+//! constant count: the volume name check builds its 16-byte lane word in 16 iterations, and the shard record
+//! generator fills `MAX_CHAIN` suffixes. Each of the two proofs covers one call at Kani's default unwinding. The
+//! shard record
 //! is any value of every field (`super::symbolic_kani`), the evidence names the active volume or another with any
 //! health, `others` is any `usize`, and each receipt's namespace, shard, generation, attempt, layout, phase and flags
 //! take every value their types admit, receipts the decoder refuses included. Volume names enter both functions only
-//! through equality and are drawn from three distinct names. Two premises stay outside the proof: `others` is the
+//! through equality and are drawn from three distinct names. Two premises stay outside both proofs: `others` is the
 //! caller's count of the other impaired or lost volumes of the AZ, and the release mark is written only by
 //! `Reconciler::release_hold`, whose `OperatorRelease` argument only test builds construct.
+//!
+//! Bounds of the two harnesses of `belongs` and `nameable`: both judgments are loop-free and read the shard a
+//! record names and no other field, so no volume name reaches either. The proof makes one call of each judgment,
+//! and the planted harness makes six, three of `belongs` and three of `nameable`, all at Kani's default unwinding.
 
 #[cfg(kani)]
 mod verification {
     use super::super::loss::{Decision, Health, Phase, Receipt, Request, decide};
-    use super::super::records::{Layout, Record, SuccessorRule};
+    use super::super::reconcile::{ReconcileError, belongs, nameable};
+    use super::super::records::{
+        CreationSource, Layout, Lineage, Record, SuccessorRule, VolumeRecord, VolumeState,
+    };
     use super::super::symbolic_kani::values::{generation, namespace, shard, shard_record, volume};
-    use crate::net::ownership::ShardGeneration;
+    use crate::net::ownership::{Shard, ShardGeneration};
 
     fn health() -> Health {
         let health = match kani::any::<u8>() % 3 {
@@ -224,5 +241,114 @@ mod verification {
                 assert_eq!(next.phase, Phase::Created(made));
             }
         }
+    }
+
+    fn volume_state() -> VolumeState {
+        let state = match kani::any::<u8>() % 5 {
+            0 => VolumeState::Provisioning,
+            1 => VolumeState::Fresh,
+            2 => VolumeState::Active,
+            3 => VolumeState::Retired,
+            _ => VolumeState::Deleted,
+        };
+        // A new variant fails to compile here; the selector above then needs an arm for it.
+        match state {
+            VolumeState::Provisioning
+            | VolumeState::Fresh
+            | VolumeState::Active
+            | VolumeState::Retired
+            | VolumeState::Deleted => state,
+        }
+    }
+
+    /// A volume record in any state that names `named`. Its other fields are fixed: neither judgment reads them.
+    fn volume_record(named: Option<Shard>) -> VolumeRecord {
+        VolumeRecord {
+            volume: volume(),
+            state: volume_state(),
+            source: CreationSource::Provisioned,
+            lineage: Lineage::None,
+            modification: None,
+            layout: Layout {
+                units: 1,
+                slots: 1,
+                slot_units: 1,
+                entries: 1,
+            },
+            next: 0,
+            forced: false,
+            fence: 0,
+            pairs: Vec::new(),
+            events: Vec::new(),
+            shard: named,
+        }
+    }
+
+    /// Over a volume record in any state that names any shard or none, and any shard a step is given: `belongs`
+    /// returns `Ok` exactly when the record names the given shard, `nameable` returns `Ok` exactly when it names the
+    /// given shard or none, and each refusal is `ForeignVolume`. Bounds: one loop-free call of each at the default
+    /// unwinding.
+    #[kani::proof]
+    fn a_step_judges_a_volume_record_by_the_shard_it_names() {
+        let named = kani::any::<bool>().then(shard);
+        let given = shard();
+        let held = volume_record(named);
+        let belonging = belongs(&held, given);
+        let naming = nameable(&held, given);
+        let foreign = Err(ReconcileError::ForeignVolume);
+        assert_eq!(
+            belonging,
+            if named == Some(given) {
+                Ok(())
+            } else {
+                foreign
+            }
+        );
+        assert_eq!(
+            naming,
+            if named.is_none() || named == Some(given) {
+                Ok(())
+            } else {
+                foreign
+            }
+        );
+        kani::cover!(belonging.is_ok());
+        kani::cover!(belonging == foreign && named.is_none());
+        kani::cover!(belonging == foreign && named.is_some());
+        kani::cover!(naming.is_ok() && named.is_none());
+        kani::cover!(naming.is_ok() && named.is_some());
+        kani::cover!(naming == foreign);
+        // "a retirement step writes for a volume only where the volume record names the shard the step was given"
+        if belonging.is_ok() {
+            assert_eq!(held.shard, Some(given));
+        }
+        // "no step names a volume spare, activates it or displaces it for another shard than the one its record
+        // names"
+        if naming.is_ok() {
+            assert!(held.shard.is_none_or(|own| own == given));
+        }
+    }
+
+    /// Each planted judgment answers a record otherwise than the rule does, so the comparison of the proof above
+    /// tells each plant from the rule. The plants read a record that names no shard as naming the given shard, read
+    /// a record that names another shard as naming the given one, forget the name before the flip's judgment, and
+    /// read a record that names no shard as naming another shard before the flip's judgment.
+    #[kani::proof]
+    fn each_planted_judgment_of_a_named_shard_differs_from_the_rule() {
+        let named = kani::any::<bool>().then(shard);
+        let given = shard();
+        let another = shard();
+        kani::assume(another != given);
+        let belonging = belongs(&volume_record(named), given);
+        let naming = nameable(&volume_record(named), given);
+        let foreign = Err(ReconcileError::ForeignVolume);
+        let unnamed_as_own = belongs(&volume_record(named.or(Some(given))), given);
+        let other_as_own = belongs(&volume_record(named.map(|_| given)), given);
+        let name_forgotten = nameable(&volume_record(None), given);
+        let unnamed_as_other = nameable(&volume_record(named.or(Some(another))), given);
+        kani::cover!(unnamed_as_own.is_ok() && belonging == foreign);
+        kani::cover!(other_as_own.is_ok() && belonging == foreign);
+        kani::cover!(name_forgotten.is_ok() && naming == foreign);
+        kani::cover!(unnamed_as_other == foreign && naming.is_ok());
     }
 }
