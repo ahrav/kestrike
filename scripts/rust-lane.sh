@@ -157,6 +157,19 @@ summary() {
   printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"
 }
 
+# Each checker lane calls this ahead of its judgment, and a Quint shard ahead of its `quint.exit`, so a lane whose
+# lock changed ends before a report, a receipt or a shard's exit exists. LOCK_PATH is empty where the start kept no
+# digest.
+lock_check() {
+  local digest=
+  [ -n "$LOCK_PATH" ] || return 0
+  if [ -f "$LOCK_PATH" ] && [ ! -L "$LOCK_PATH" ]; then
+    digest=$(sha256sum 2>/dev/null < "$LOCK_PATH") || digest=
+  fi
+  [ -n "$digest" ] && [ "$digest" = "$LOCK_DIGEST" ] \
+    || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
+}
+
 # pkg-config over the selected install's metadata alone.
 native_pc() {
   PKG_CONFIG_PATH="$SPDK_PKG_CONFIG_PATH" PKG_CONFIG_LIBDIR="$SPDK_PKG_CONFIG_PATH" pkg-config "$@"
@@ -1075,6 +1088,7 @@ rc11() {
     printf '%s\n' "$code" > "$EVIDENCE/herd-$name.exit"
   done
   cd "$root"
+  lock_check
   code=0
   python3 scripts/judge-rc11.py judge --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1252,8 +1266,8 @@ kani() {
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
-  # The receipt binds the workspace lock file the proofs built against.
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
+  lock_check
   code=0
   python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
@@ -1371,6 +1385,7 @@ genmc() {
       > "$EVIDENCE/genmc-$case.intrinsics" || true
   done
   [ "$#" -eq 0 ] || return 0
+  lock_check
   code=0
   python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1436,6 +1451,7 @@ path = Path(found[0])
 print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/check.txt")
   cat "$library" > "$EVIDENCE/cargo.d"
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
+  lock_check
   python3 scripts/judge-verus.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1503,6 +1519,7 @@ tlc() {
   deadline "$((105 * 60 - SECONDS))s" "${argv[@]}" > "$EVIDENCE/tlc.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
+  lock_check
   python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1591,6 +1608,7 @@ quint() {
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   if [ -n "$shard" ]; then
@@ -2506,12 +2524,15 @@ EOF
 }
 
 # The check behind the dispatch rereads the starting directory's Cargo.lock by LOCK_PATH, so it finds the file
-# even where the lane changed directory.
+# even where the lane changed directory. The `.` behind `pwd -P` keeps a directory name's trailing newlines,
+# which command substitution strips.
 LOCK_PATH=
 LOCK_DIGEST=
 if [ -f Cargo.lock ] && [ ! -L Cargo.lock ]; then
-  LOCK_PATH=$(pwd -P)/Cargo.lock
-  LOCK_DIGEST=$(sha256sum < "$LOCK_PATH") || fail "sha256sum cannot read Cargo.lock at the lane's start"
+  LOCK_PATH=$(pwd -P && printf .)
+  LOCK_PATH=${LOCK_PATH%$'\n.'}/Cargo.lock
+  LOCK_DIGEST=$(sha256sum < "$LOCK_PATH") && [ -n "$LOCK_DIGEST" ] \
+    || fail "sha256sum cannot read Cargo.lock at the lane's start"
 fi
 
 case "${1:-}" in
@@ -2558,9 +2579,4 @@ case "${1:-}" in
     exit 2 ;;
 esac
 
-# A lock that no longer reads counts as changed.
-if [ -n "$LOCK_PATH" ]; then
-  digest=$(sha256sum 2>/dev/null < "$LOCK_PATH") || digest=
-  [ "$digest" = "$LOCK_DIGEST" ] \
-    || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
-fi
+lock_check
