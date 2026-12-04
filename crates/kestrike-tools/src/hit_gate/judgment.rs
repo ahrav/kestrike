@@ -257,7 +257,9 @@ fn unjudged(reasons: Vec<Value>) -> Object {
     result
 }
 
-/// A failed reservation yields the receipt reason `MemoryError: `.
+/// For [`Kind::Refused`], the receipt uses `Refusal: ` followed by the sentence. It uses
+/// `MemoryError: ` for [`Refusal::unfit`], and the sentence alone for every other fault, a fault of
+/// `room` or `grow` among them.
 pub(crate) fn reason(refusal: &Refusal) -> Value {
     Value::String(match refusal.kind() {
         Kind::Refused => text!("Refusal: ", refusal.sentence()),

@@ -1160,9 +1160,19 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_st
     let tree = one_tree();
     let mut sources = tree.sources();
     let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the inputs file without its padding is evaluated under the limit"
+    );
     let padded = padded(&inputs.inputs, "values");
     replaced(&inputs.scratch.0.join("f14"), padded.as_bytes());
-    added(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    replaced(&inputs.scratch.0.join("out.json"), b"earlier\n");
     let before = names(&inputs.scratch.0);
     assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
     assert_eq!(names(&inputs.scratch.0), before);
@@ -1185,6 +1195,17 @@ fn a_comparison_receipt_whose_value_finds_no_room_is_a_fault_and_no_receipt_reas
     let tree = one_tree();
     let mut sources = tree.sources();
     let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the receipt without its padding is admitted under the limit"
+    );
+    std::fs::remove_file(inputs.scratch.0.join("out.json")).expect("the case's own output");
     let padded = padded(&inputs.receipt, "envelope");
     replaced(&inputs.scratch.0.join("f3"), padded.as_bytes());
     let (old, new) = (

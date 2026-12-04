@@ -27,7 +27,7 @@ use crate::hit_gate::{
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in};
 use crate::python;
 use crate::text::Text;
 
@@ -1739,27 +1739,25 @@ fn judged_to(dir: &Path, campaign: &str) -> (Vec<OsString>, PathBuf) {
     (args.to_vec(), output)
 }
 
-fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .expect("the directory lists")
-        .map(|entry| {
-            entry
-                .expect("an entry")
-                .file_name()
-                .into_string()
-                .expect("UTF-8")
-        })
-        .collect();
-    names.sort();
-    names
-}
-
 #[test]
 fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let scratch = scratch("hit-gate-unfit-read");
     let dir = scratch.0.to_str().expect("UTF-8").to_owned();
-    let campaign = padded(r#"{"campaign": "c", "runs": []}"#, "runs");
-    let (args, output) = judged_to(&scratch.0, &campaign);
+    let plain = r#"{"campaign": "c", "runs": []}"#;
+    let campaign = padded(plain, "runs");
+    let (args, output) = judged_to(&scratch.0, plain);
+    let fitting = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
+    assert_eq!(
+        (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
+        (1, "", ""),
+        "the campaign without its padding is judged under the limit"
+    );
+    for (name, bytes) in [
+        ("campaign.json", campaign.as_bytes()),
+        ("receipt.json", b"earlier\n"),
+    ] {
+        fs::write(scratch.0.join(name), bytes).expect("the case's own file is written again");
+    }
     let refused = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
     assert_eq!(
         refused,
@@ -1770,7 +1768,7 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         }
     );
     assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
-    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+    assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
     let passed = ran_under(&top(), &args, &dir);
     assert_eq!(
         (passed.exit, passed.out.as_str(), passed.err.as_str()),
@@ -1780,18 +1778,38 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     let receipt = json::parse_unique(&written).expect("the receipt is JSON");
     let digest = python::hexdigest(campaign.as_bytes());
     assert_eq!(*at(members(&receipt), "campaign_sha256"), text(&digest));
-    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+    assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
 }
 
 #[test]
 fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let scratch = scratch("hit-gate-unfit-render");
     let dir = scratch.0.to_str().expect("UTF-8").to_owned();
-    let campaign = format!(
-        r#"{{"campaign": "{}", "runs": []}}"#,
-        "\u{e9}".repeat(750_000)
+    let named = |length: usize| {
+        format!(
+            r#"{{"campaign": "{}", "runs": []}}"#,
+            "\u{e9}".repeat(length)
+        )
+    };
+    let campaign = named(750_000);
+    let (args, output) = judged_to(&scratch.0, &named(500_000));
+    let fitting = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
+    assert_eq!(
+        (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
+        (1, "", ""),
+        "a campaign of two thirds the length is read, judged and rendered under the limit"
     );
-    let (args, output) = judged_to(&scratch.0, &campaign);
+    let rendered = fs::read(&output).expect("the receipt reads").len();
+    assert!(
+        rendered > UNFIT_LIMIT / 2 && rendered < UNFIT_LIMIT,
+        "{rendered} bytes"
+    );
+    for (name, bytes) in [
+        ("campaign.json", campaign.as_bytes()),
+        ("receipt.json", b"earlier\n"),
+    ] {
+        fs::write(scratch.0.join(name), bytes).expect("the case's own file is written again");
+    }
     let refused = limited(UNFIT_LIMIT, || ran_under(&top(), &args, &dir));
     assert_eq!(
         refused,
@@ -1802,7 +1820,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
         }
     );
     assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
-    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+    assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
     let passed = ran_under(&top(), &args, &dir);
     assert_eq!(
         (passed.exit, passed.out.as_str(), passed.err.as_str()),

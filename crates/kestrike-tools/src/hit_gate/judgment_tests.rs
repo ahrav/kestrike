@@ -3195,6 +3195,14 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
         panic!("a run lists its receipts");
     };
     let path = Path::new(as_text(&receipts[0]));
+    LazyLock::force(&IDS);
+    let fitting = limited(UNFIT_LIMIT, || judged_by(&arranged, &campaign))
+        .expect("the campaign is judged under the limit");
+    assert_eq!(
+        verdict_at(&fitting, IDLE),
+        "pass",
+        "the receipt without its padding"
+    );
     let receipt = fs::read_to_string(path).expect("the receipt reads");
     let held = parsed(&receipt);
     let (first, _) = as_object(&held)
@@ -3239,6 +3247,14 @@ fn a_reason_words_each_kind_of_refusal() {
     );
     assert!(unfit.is_unfit() && !Refusal::fault(Text::new()).is_unfit());
     assert_ne!(unfit, Refusal::fault(Text::new()));
+    let word = text(&"a".repeat(1024));
+    let quoted = json::try_indented_by_nonfinite(&word, 1).expect("the text fits");
+    let limit = 2 * quoted.len() - 2;
+    let body = limited(limit, || json::try_indented_by_nonfinite(&word, 1));
+    assert_eq!(body.as_ref(), Ok(&quoted), "the text fits under the limit");
+    let fed = limited(limit, || render(&word));
+    assert_eq!(fed, Err(Refusal::unfit()), "the line feed finds no room");
+    assert_eq!(render(&word), Ok(quoted + "\n"));
     let zero = Value::Integer(json::Integer::from(0_u64));
     let items = Value::Array(vec![zero; 200_000]);
     let rendered = limited(UNFIT_LIMIT / 64, || render(&items));

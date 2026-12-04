@@ -143,8 +143,17 @@ pub(crate) const UNFIT_LIMIT: usize = 4 << 20;
 /// commas occupy 1,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
 /// the limit takes the file, and the parsed array requires a reservation above the limit. Where
 /// `object` holds `key` again, a read that gives a repeated key its last value returns the value of
-/// `object`.
+/// `object`. `padded` panics where the committed catalog no longer fits under the limit, since a
+/// command that reads it in place would then refuse the catalog and never reach the padding.
 pub(crate) fn padded(object: &str, key: &str) -> String {
+    let catalog = std::fs::metadata(top().join(OBLIGATIONS))
+        .expect("the committed catalog stands")
+        .len();
+    assert!(
+        usize::try_from(catalog).is_ok_and(|catalog| catalog < UNFIT_LIMIT),
+        "the committed catalog holds {catalog} bytes, which no longer fit under the limit of \
+         {UNFIT_LIMIT} bytes: raise UNFIT_LIMIT and the count of zeros together"
+    );
     let rest = object.strip_prefix('{').expect("an object's text");
     format!("{{\"{key}\": [{}], {rest}", vec!["0"; 1_000_000].join(","))
 }
