@@ -1334,6 +1334,64 @@ fn a_panic_in_the_run_or_in_cleanup_is_held_as_a_step_s_failure_and_the_close_ou
 }
 
 #[test]
+fn two_finite_profile_seconds_whose_sum_is_infinite_pass_out_behind_cleanup_with_no_receipt() {
+    for (seconds, infinite) in [("1e308", true), ("-1e308", true), ("1.0", false)] {
+        let mut scene = Scene::new("close-infinite-bound", LATENCY);
+        scene.profile_set("ready_seconds", seconds);
+        scene.profile_set("duration_seconds", seconds);
+        let files = &kestrike_tools::host_stop::Disk;
+        let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+        let starts = scene.plane.starts.log.len();
+        if infinite {
+            assert_eq!(
+                closed.result.as_ref().err(),
+                Some(&Stopped::Bound(
+                    kestrike_tools::fis_controller::Error::Overflow
+                )),
+                "{seconds}"
+            );
+            assert!(
+                closed.receipt.is_none() && closed.marker.is_none(),
+                "{seconds}"
+            );
+            assert!(closed.out.is_empty() && closed.err.is_empty(), "{seconds}");
+            assert_eq!(starts, 0, "{seconds}: no case starts");
+            assert_eq!(
+                scene.plane.clock.readings(),
+                1,
+                "{seconds}: cleanup's template step read the clock once"
+            );
+        } else {
+            assert!(closed.result.is_ok(), "{closed:?}");
+            assert!(
+                closed.receipt.is_some(),
+                "the finite bound writes a receipt"
+            );
+            assert_eq!(starts, 1, "the finite bound reaches the case's start");
+        }
+    }
+}
+
+#[test]
+fn a_phase_bound_that_is_no_number_is_a_step_s_failure_with_a_receipt() {
+    let mut scene = Scene::new("close-nan-bound", LATENCY);
+    scene.profile_set("ready_seconds", "NaN");
+    let files = &kestrike_tools::host_stop::Disk;
+    let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+    assert_eq!(closed.code(), 1, "{closed:?}");
+    assert_eq!(
+        first_failure(&closed),
+        "the controller failed: Stop: the phase bound nan s rounds up to no whole number"
+    );
+    assert_eq!(scene.plane.starts.log.len(), 0, "no case starts");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        first_failure(&closed),
+        "the receipt holds the bound's failure"
+    );
+}
+
+#[test]
 fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
     let mut scene = Scene::new("close-bound", LATENCY);
     scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));
@@ -2367,26 +2425,21 @@ fn an_overflow_that_leaves_cleanup_behind_the_arming_leaves_a_durable_final_mark
 
 #[test]
 fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host() {
-    use crate::fis_support::window::{passed, role, window};
-    const FAILED: &str = "the controller failed: OSError: [Errno 9] Bad file descriptor";
-    let name = crate::case_id(
-        module_path!(),
-        "a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
-    );
-    if role().is_none() {
-        passed("shut", &window(&name, "shut", &[], &[]));
-        return;
-    }
     let rows = [
-        (false, false, true),
-        (true, false, true),
-        (true, true, true),
-        (true, true, false),
+        (libc::EBADF, false, false, true),
+        (libc::EBADF, true, false, true),
+        (libc::EBADF, true, true, true),
+        (libc::EBADF, true, true, false),
+        (libc::EIO, false, false, true),
     ];
-    for (ignores, stays, seeded) in rows {
-        let row = format!("ignores {ignores}, stays {stays}, seeded {seeded}");
+    for (errno, ignores, stays, seeded) in rows {
+        let row = format!("errno {errno}, ignores {ignores}, stays {stays}, seeded {seeded}");
+        let failed = match errno {
+            libc::EBADF => "the controller failed: OSError: [Errno 9] Bad file descriptor",
+            _ => "the controller failed: OSError: [Errno 5] Input/output error",
+        };
         let mut scene = Scene::new("close-shut-log", LATENCY);
-        scene.plane.starts.shuts = true;
+        scene.plane.starts.close_fails = Some(errno);
         if seeded {
             let marker = scene.marker();
             fs::create_dir_all(marker.parent().expect("the marker has a directory"))
@@ -2405,12 +2458,16 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             ..Run::default()
         });
         let handle = scene.handle.clone().expect("the scene held the case");
-        assert_eq!(closed.written_text("first_failure"), FAILED, "{row}");
+        assert_eq!(
+            scene.plane.starts.closed, 1,
+            "{row}: the run closes the case's log once through the plane"
+        );
+        assert_eq!(closed.written_text("first_failure"), failed, "{row}");
         assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE", "{row}");
         assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{row}");
         assert_eq!(
             closed.out,
-            format!("fis-read-latency: INCONCLUSIVE: {FAILED}\n"),
+            format!("fis-read-latency: INCONCLUSIVE: {failed}\n"),
             "{row}"
         );
         assert_eq!(closed.calls, ["ec2 describe-volumes"], "{row}");
@@ -2461,6 +2518,43 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             assert_eq!(closed.code(), 1, "{row}");
         }
     }
+}
+
+#[test]
+fn a_panic_in_the_close_of_the_case_s_log_behind_its_start_leaves_the_case_to_cleanup() {
+    let mut scene = Scene::new("close-log-panics", LATENCY);
+    let closed = scene.closed_with(Run::default(), vec![Tap::panic("lane-close", 1)]);
+    let handle = scene.handle.clone().expect("the scene held the case");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller failed: panic: a planted panic at lane-close 1"
+    );
+    assert_eq!(
+        closed.written_text("status"),
+        "CONTROLLER_LOST",
+        "{closed:?}"
+    );
+    assert_eq!(
+        scene.plane.starts.log.len(),
+        1,
+        "the start returned its case"
+    );
+    assert_eq!(
+        scene.plane.starts.closed, 0,
+        "the panic came ahead of the close"
+    );
+    assert_eq!(
+        closed.written().get("case_exit"),
+        Some(&value("1")),
+        "cleanup ended the case: {closed:?}"
+    );
+    assert!(handle.signals().is_empty(), "{:?}", handle.signals());
+    assert!(
+        closed.written().get("custody_unknown").is_none(),
+        "{closed:?}"
+    );
+    assert!(closed.marker.is_none(), "the marker is lifted: {closed:?}");
+    assert_eq!(closed.code(), 1, "{closed:?}");
 }
 
 #[test]

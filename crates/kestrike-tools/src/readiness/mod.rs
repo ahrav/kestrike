@@ -142,7 +142,9 @@
 //! its digest's bytes. A link such as `README.md#anchor` with an anchor that [`cited_anchors`]
 //! recognizes cites that section, and an explicit anchor directly above a heading names that
 //! heading's section. A mention or link of the README with no recognized anchor, or one whose
-//! anchor [`decoded`] changes, cites the whole README.
+//! anchor [`decoded`] changes, cites the whole README, and each fragment of such a mention names an
+//! anchor the README holds: for a fragment the README lacks, `digest` refuses the runbook and a
+//! rehearsed entry reads STALE.
 //!
 //! While the README holds a block, a tag or a heading that the scan reads otherwise than the
 //! rendered page ([`sectioned`]), no link to one of its anchors resolves. Such a form is a comment
@@ -156,8 +158,10 @@
 //! digest's input holds each such source's SHA-256 at the rehearsal) or of an action's source
 //! after its digest was recorded reads STALE, as does a linked README anchor that the README no
 //! longer holds. Where the README stays one that [`sectioned`] reads and every cited anchor still
-//! resolves, an edit confined to a README section outside every rehearsed runbook's citations
-//! leaves every entry's status as it is.
+//! resolves to the same section, an edit confined to a README section outside every rehearsed
+//! runbook's citations leaves every entry's status as it is. A heading of an earlier section
+//! renamed to a cited section's title takes that slug and moves the cited heading to a suffixed
+//! slug, and the entry then reads STALE.
 //!
 //! The alarm catalog holds `rows`, each row carrying `id`, `severity` (page or ticket), `runbook`
 //! (a `SLUG`, the id of its runbook's index entry) and, when stated, `basis` (an object from each
@@ -302,9 +306,9 @@
 //!   [`INPUT_LIMIT`] bytes. Each runbook id of an alarm row or an index entry is a `SLUG`.
 //! - Each index entry's file is a UTF-8 file under `docs/runbooks/failover/` named in its own
 //!   spelling. An action's path is its source's repository-relative spelling, and a DRAFT entry's
-//!   actions hold null digests. `check` refuses an action anchor that does not resolve, or an
-//!   action source that does not decode, with a sentence that names the runbook STALE and the
-//!   anchor.
+//!   actions hold null digests. `check` refuses an action anchor that does not resolve with a
+//!   sentence that names the runbook STALE, the anchor's path and its symbol, and an action source
+//!   that does not decode with a sentence that names the runbook STALE and the source's path.
 //! - Each rehearsal path names an anchor of the file. An entry's alarms are the present catalog's
 //!   rows that link it, and each paging row's runbook names an index entry. An entry other than
 //!   DRAFT holds the rehearsal, rungs, paths, digests and revision its status needs, and its
@@ -433,12 +437,15 @@
 //! - `lanes`, `[{job, module, evidence}]`. `judge` credits an entry whose receipt names the judged
 //!   revision with one run of
 //!   `scripts/verify-receipts.py credit` with `--receipt` and `--read-only` through
-//!   [`crate::acceptance::LaneAdapter::lane`] under [`crate::acceptance::LANE_TIMEOUT`]. A path
-//!   that does not resolve (a symbolic link loop) and a tree that [`crate::hit_gate::plain_tree`]
-//!   refuses (a link, a special file, a file over [`crate::hit_gate::READ_LIMIT`] bytes, or more
-//!   entries or depth than [`crate::hit_gate::TREE_ENTRIES`] and [`crate::hit_gate::TREE_DEPTH`])
-//!   each trigger a refusal before `judge` runs `credit`; a lane receipt naming another revision
-//!   reads STALE at the revision check, ahead of `credit`.
+//!   [`crate::acceptance::LaneAdapter::lane`] under [`crate::acceptance::LANE_TIMEOUT`]. The
+//!   readiness adapter refuses a path that does not resolve (a symbolic link loop), and its walk
+//!   of the entry's tree refuses a link and a special file, each ahead of the revision check. A
+//!   lane receipt naming another revision reads STALE at that check, ahead of
+//!   [`crate::hit_gate::plain_tree`] and of `credit`. For a receipt of the judged revision,
+//!   `plain_tree` refuses a link, a special file, a
+//!   file over [`crate::hit_gate::READ_LIMIT`] bytes, and more entries or depth than
+//!   [`crate::hit_gate::TREE_ENTRIES`] and [`crate::hit_gate::TREE_DEPTH`] before `judge` runs
+//!   `credit`.
 //! - `hit_gate`, a hit-gate campaign that [`crate::hit_gate::judge`] grades; its candidate is the
 //!   revision.
 //! - `fis`, `{profile: {episode, lane}}`: a fault-injection episode receipt in the controller's
@@ -447,10 +454,12 @@
 //!   re-validates at the revision under the pinned manifest; the lane receipt must carry the
 //!   hardware lane's envelope and the pinned profile's lane profile and role. `lane` is null only
 //!   for an episode that failed to inject or reads INVALID before a launch. At the first judgment
-//!   that reaches the manifest, `judge` checks the manifest's registry rows in one child of the
+//!   that reaches the manifest, `judge` checks the manifest's registry rows in a child of the
 //!   Python command that loads `scripts/hardware-lane.py`, under the limit of the
 //!   [`crate::measurement_frame::Sources`]; `judge` refuses the episode where the lane refuses its
-//!   manifest, and a failed check produces a `Fault` refusal in the receipt.
+//!   manifest, and a failed check produces a `Fault` refusal in the receipt. `judge` keeps a
+//!   manifest the lane admits. After a refusal or fault of that check, the next judgment that
+//!   reaches the manifest starts the child again.
 //! - `gamedays`, `[{id, package_sha256, catalog_sha256, record}]`: a run record kept outside the
 //!   repository. The record holds `id`, `mode`, `revision`, `run_status`, `verdict`,
 //!   `package_sha256` and `catalog_sha256` (equal to the inputs entry's, the latter the package
@@ -469,11 +478,15 @@
 //!   `--record`, `--catalog`, `--profiles` and `--identity`, the null device as standard input and
 //!   the caller's variables less `BASH_ENV` and `SHELLOPTS`. The launcher builds the tool there
 //!   from the checkout's sources for this rerun alone, the child writes its record there, and
-//!   `rerun` removes the scratch directory on every return once it stands. The one wait on the
+//!   `rerun` attempts to remove the scratch directory before every return once it stands; a failed
+//!   removal replaces the rerun's result with a fault. The one wait on the
 //!   child has no deadline, and a signal that ends the process during that wait leaves the scratch
 //!   directory.
 //!
-//!   After the rerun, `judge` refuses a record whose `seal.sha256` differs from the pin, the
+//!   After the rerun, `judge` grades binding mismatches before checking the seal: another mode
+//!   or id reads MISSING, another catalog definition or revision STALE, and another filled package
+//!   UNVERIFIED. Once the bindings pass, `judge` refuses a record whose
+//!   `seal.sha256` differs from the pin, the
 //!   evidence when the rerun's seal differs from the pin, and a record whose keys or values differ
 //!   from the rerun's record ([`judged_record`]), naming the stated and the
 //!   rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record that differs
@@ -591,7 +604,9 @@
 //! - the pins, and the identity of each piece of evidence under `acceptance`, `lanes`, `hit_gate`,
 //!   `fis` and `gamedays`, where a supplied rehearsal or review stands through the grade, reason and
 //!   identity of an item that reads it: for refused evidence the reason and the
-//!   SHA-256 of each file read before the refusal, for the acceptance receipt its own evidence
+//!   SHA-256 of each file the readiness adapters read before the refusal (that map covers adapter
+//!   reads alone; the acceptance lane reads the verifier's file directly), for the acceptance
+//!   receipt its own evidence
 //!   identities, and for a GD-2 run record the rerun's seal digest, `run_status` and `verdict` or
 //!   the reason no rerun confirms it;
 //! - per item its grade, reason and identity, and per domain its unresolved items;
@@ -626,9 +641,11 @@
 //! the inputs file, a pinned file, a file of [`OWNING`] under `scripts/`, a file `judge` read for
 //! an inputs entry or a package, comparison or sizing file the acceptance inputs file names, or
 //! that lies inside a lane tree either file names. `judge` also refuses any other `--output` at
-//! which an entry exists when its check runs ahead of the write. The rename of
-//! [`crate::hit_gate::write_receipt`] replaces an entry another writer makes there after that
-//! check, so the operator keeps other writers off the `--output` path for the run, and a rerun
+//! which an entry exists when its check runs ahead of the write.
+//! [`crate::hit_gate::write_receipt`] reads the path again ahead of its write and refuses an entry
+//! there that is no regular file; its rename replaces a regular file another writer makes there
+//! after `judge`'s check, and a rename onto a directory is a fault. The operator keeps other
+//! writers off the `--output` path for the run, and a rerun
 //! names a new path. The pre-write existence check covers a file a campaign names in turn (a
 //! samples file, a
 //! receipt or a raw artifact), which its owning judge alone opens; the operator keeps `--output`
@@ -642,6 +659,12 @@
 //! `verify-receipts.py`, which the lane runner runs as a command, and `hardware-lane.py`, which the
 //! registry's child loads. `judge` reads that map at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
+//!
+//! The receipt's digest of this module and of each of the seven judge modules is the build's. The
+//! shared binary under `target/tools` follows Cargo's fingerprint, which compares file times. For
+//! a receipt credited against a revision, run
+//! `bash scripts/tool.sh --fresh-build DIR readiness judge`, which compiles the checkout's
+//! sources. Use `bash scripts/tool.sh readiness judge` to inspect the record.
 //!
 //! The receipt's `gameday-judge` entry records the SHA-256 of the running image that the tool
 //! `gameday-judge` printed when the rerun of GD-2 started it, or null where no tool printed one.

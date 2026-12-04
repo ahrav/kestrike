@@ -97,6 +97,10 @@ impl fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 impl Failure {
+    /// `classed` returns `<class>: <text>`. The class is the `OSError` subclass of a system error's
+    /// number, `OSError` for a system error without a number, `Stop` for a refusal,
+    /// `OverflowError`, `Unreadable` or `KeyboardInterrupt`. The text keeps each code point of the
+    /// failure's text.
     pub fn classed(&self) -> Text {
         let class = match self {
             Self::System(error) => error.errno().map_or("OSError", os_error_class),

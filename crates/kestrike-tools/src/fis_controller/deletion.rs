@@ -73,6 +73,8 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
+    /// `delete_template` returns [`Failure::Refused`] before any clock read or call once
+    /// [`Episode::cleanup`] has started.
     /// A clock reading's system error. The signal an armed record raises at a call, at a sleep, or
     /// where a failure or a contamination is to be recorded, which then stays unrecorded; under a
     /// disarmed record a stored signal stays pending and the phase goes on. [`Failure::Refused`],
@@ -82,6 +84,16 @@ impl<C: Case> Episode<'_, C> {
     /// `unconfirmed_experiments` is truthy and no list once another principal's experiment or a late
     /// start is to join it. An error returns with what the phase recorded before it.
     pub fn delete_template<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+    ) -> Result<(), Failure> {
+        self.uncleaned()?;
+        self.delete_template_unguarded(seam, record)
+    }
+
+    /// Cleanup uses `delete_template_unguarded` to end the episode's template.
+    pub(super) fn delete_template_unguarded<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
@@ -161,7 +173,8 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// `template_experiments` returns [`Failure::Refused`] before any change if `deadline` is NaN
+    /// `template_experiments` returns [`Failure::Refused`] before any change once
+    /// [`Episode::cleanup`] has started, or if `deadline` is NaN
     /// or positive infinity. It returns [`Failure::Overflow`] if a call limit exceeds its
     /// supported range or a sleep exceeds 2^63 - 1 nanoseconds, and the failure of
     /// [`Seam::command`] at a page's call. `template_experiments` propagates
@@ -170,6 +183,18 @@ impl<C: Case> Episode<'_, C> {
     /// [`Deadlines::limit`]: super::deadline::Deadlines::limit
     /// [`Deadlines::nap`]: super::deadline::Deadlines::nap
     pub fn template_experiments<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+        template: &Text,
+        deadline: f64,
+    ) -> Result<Experiments, Failure> {
+        self.uncleaned()?;
+        self.template_experiments_unguarded(seam, record, template, deadline)
+    }
+
+    /// Cleanup uses `template_experiments_unguarded` to list one template's experiments.
+    pub(super) fn template_experiments_unguarded<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
@@ -279,6 +304,8 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
+    /// `late_start` returns [`Failure::Refused`] before any change once [`Episode::cleanup`] has
+    /// started.
     /// [`Failure::Unreadable`] for an entry of `experiments` of a shape the listing refuses, before
     /// any change. On the one match: [`Failure::Unreadable`] for a truthy `unconfirmed_experiments`
     /// that is no list, after the ID, the status, the stop with its `abort` and the fault's end are
@@ -291,6 +318,7 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         experiments: &[Value],
     ) -> Result<Option<Text>, Failure> {
+        self.uncleaned()?;
         if !listable(experiments) {
             return Err(Failure::Unreadable(Text::from(
                 "an experiment of the template's listing has a shape the listing refuses",
@@ -459,7 +487,7 @@ impl<C: Case> Episode<'_, C> {
         own: Option<Value>,
         deadline: f64,
     ) -> Result<(), Failure> {
-        let listing = self.template_experiments(seam, record, template, deadline)?;
+        let listing = self.template_experiments_unguarded(seam, record, template, deadline)?;
         let ids: Vec<Value> = listing
             .found
             .iter()
