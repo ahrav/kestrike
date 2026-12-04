@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::push::{
@@ -33,9 +33,81 @@ struct Repo {
     made: PathBuf,
 }
 
+/// `reads_global` takes the line `git version` prints. Git reads `GIT_CONFIG_GLOBAL` from 2.32
+/// on; under an older Git a case's `git config --global` could write the user's own
+/// configuration. A line whose version is older, or cannot be read, is an error that names the
+/// line.
+fn reads_global(line: &str) -> Result<(), String> {
+    let version = line
+        .trim_end()
+        .strip_prefix("git version ")
+        .and_then(|rest| {
+            let mut fields = rest.split('.');
+            let major: u32 = fields.next()?.parse().ok()?;
+            let minor = fields.next()?;
+            let digits = minor
+                .find(|character: char| !character.is_ascii_digit())
+                .unwrap_or(minor.len());
+            Some((major, minor[..digits].parse::<u32>().ok()?))
+        });
+    match version {
+        Some(version) if version >= (2, 32) => Ok(()),
+        _ => Err(format!(
+            "{line:?} names no Git from 2.32 on, the first that reads GIT_CONFIG_GLOBAL, so a \
+             case's `git config --global` could write the user's own configuration"
+        )),
+    }
+}
+
+/// `isolating_git` panics unless the `git` on `PATH` passes [`reads_global`]. The process runs
+/// `git version` once.
+fn isolating_git() {
+    static READ: OnceLock<Result<(), String>> = OnceLock::new();
+    let read = READ.get_or_init(|| {
+        let done = Command::new("git")
+            .arg("version")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("git version: {error}"))?;
+        reads_global(&String::from_utf8_lossy(&done.stdout))
+    });
+    if let Err(sentence) = read {
+        panic!("{sentence}");
+    }
+}
+
+#[test]
+fn a_git_that_reads_no_global_file_variable_is_refused() {
+    for taken in [
+        "git version 2.32.0\n",
+        "git version 2.50.1\n",
+        "git version 2.39.3 (Apple Git-146)\n",
+        "git version 3.0.0",
+    ] {
+        assert_eq!(reads_global(taken), Ok(()), "{taken:?}");
+    }
+    for refused in [
+        "git version 2.31.9\n",
+        "git version 1.9.5\n",
+        "git version two\n",
+        "git version 2\n",
+        "version 2.50.1\n",
+        "",
+    ] {
+        let sentence = reads_global(refused).expect_err(refused);
+        assert!(
+            sentence.starts_with(&format!("{refused:?} names no Git from 2.32 on")),
+            "{sentence}"
+        );
+    }
+}
+
 impl Repo {
-    /// `fresh` retries name collisions to preserve directories left by interrupted runs.
+    /// `fresh` retries name collisions to preserve directories left by interrupted runs. It
+    /// calls [`isolating_git`] ahead of the directory, so each `Repo` runs a Git that reads
+    /// `GIT_CONFIG_GLOBAL`.
     fn fresh(case: &str) -> PathBuf {
+        isolating_git();
         let scratch = crate::scratch_support::scratch_root();
         let mut at = 0_usize;
         loop {
@@ -770,6 +842,7 @@ fn pre_push_ends_with_the_tool_s_failing_code_before_the_global_guard() {
 
 #[test]
 fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
+    isolating_git();
     let mut fx = Fixture::new();
     let base = fx.commit(&[
         ("obligations.json", &records()),
