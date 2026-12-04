@@ -982,13 +982,24 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
             |mut fleet| {
                 let mut serving = fleet.live[2].take().expect("a live tenure");
                 serving.duty_exit = Some(Exit::Rerun(Rerun::RecordedHolder));
+                let key = Key::Shard(fleet.fleet.cells[2].placement.shard);
+                let stored = |fleet: &Fleet<'_>| {
+                    let store = fleet.store.0.borrow();
+                    store.current(&key).map(|item| item.version.get())
+                };
+                let at_exit = stored(&fleet.fleet);
                 if seen {
                     serving.exit_seen = Some(serving.records_seen());
-                    assert_eq!(serving.exit_seen.map(|(_, other)| other), Some(false));
+                    assert_eq!(serving.exit_seen.map(|(_, other, _)| other), Some(false));
                 }
                 fleet.record_later_attempt(2);
+                assert!(stored(&fleet.fleet) > at_exit, "a write behind the exit");
                 let _ = fleet.fleet.tear_down(2, serving);
                 let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+                // The exit's row keeps the store version of the exit's turn, and none for an exit no turn named:
+                // the close, which follows the later write, samples no version of its own.
+                let (.., records) = report.duties.exits.last().expect("the exit's row");
+                assert_eq!(records.version, at_exit.filter(|_| seen));
                 hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
             },
         )
@@ -1015,6 +1026,49 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
         },
     );
     assert_eq!(deposed, None);
+}
+
+/// A tenure's serving duties are built as a deployed owner's are, under a capture policy, and the duties of a cell
+/// of [`Fleet::plain`] hold none. s0 and s1 boot on the host-loss layout with s1 named plain. s0's duties report
+/// their capture counts, as duties with a policy do, and s1's report none. s0's boot tenure loaded the seeded
+/// checkpoint, so its policy's time ceiling is not reached: over four times the rounds an open takes, neither
+/// tenure names another checkpoint than the seeded one, and neither reads its roll due. The report lists s1, shard
+/// 2, as the one plain shard.
+#[test]
+fn a_default_tenure_holds_a_capture_policy_and_a_plain_cell_s_tenure_holds_none() {
+    driven(
+        &Config::host_loss(1),
+        (&[0, 1], &[]),
+        |fleet| fleet.plain = vec![1],
+        |mut fleet| {
+            let seeded: Vec<_> = (0..2)
+                .map(|at| fleet.fleet.cells[at].world.checkpoint_named())
+                .collect();
+            for (at, seeded) in seeded.iter().enumerate() {
+                let serving = fleet.live[at].as_mut().expect("a live tenure");
+                assert!(duties_opened(serving), "the duties' open");
+                for _ in 0..4 * OPEN_ROUNDS {
+                    assert_eq!(actors::duties(serving), None);
+                }
+                let duties = serving.duties.as_ref().expect("the tenure's duties");
+                let counts = duties.captures();
+                let held = match at {
+                    0 => Some(0),
+                    _ => None,
+                };
+                assert_eq!(
+                    (counts.refused, counts.abandoned),
+                    (held, held),
+                    "cell {at}"
+                );
+                assert!(!duties.roll_due(), "cell {at}");
+                let named = fleet.fleet.cells[at].world.checkpoint_named();
+                assert_eq!(named, *seeded, "cell {at} keeps the seeded checkpoint");
+            }
+            let report = fleet.judged();
+            assert_eq!(report.duties.plain, [2]);
+        },
+    );
 }
 
 /// A published capture's `Captured` rows name the entries its checkpoint holds, whatever the tenure's resident set

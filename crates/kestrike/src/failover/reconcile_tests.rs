@@ -1240,6 +1240,68 @@ fn a_flip_writes_the_displaced_record_for_an_earlier_state_or_a_missing_shard_an
     }
 }
 
+/// The flip judges the displaced record's write by two fields, its state and its shard. For a displaced record in
+/// each state, naming the flip's shard or none, that judgment equals the comparison of the whole record with its
+/// next value, the record marked active from any earlier state and naming the shard: the flip commits one write of
+/// exactly that value where the two differ and no write where they are equal.
+#[test]
+fn a_flip_writes_the_displaced_record_exactly_where_its_next_value_differs_in_every_state() {
+    let active = record().active;
+    let states = [
+        VolumeState::Provisioning,
+        VolumeState::Fresh,
+        VolumeState::Active,
+        VolumeState::Retired,
+        VolumeState::Deleted,
+    ];
+    let mut differing = 0;
+    for state in states {
+        for shard in [None, Some(sid())] {
+            let store = Shared::new();
+            provisioner(&store).create_shard(empty()).unwrap();
+            let mut steps = reconciler(&store);
+            steps.provision(active, layout()).unwrap();
+            let spare = attach(&mut steps, vol("vol-0b"), SPARE);
+            steps
+                .add_spare(sid(), Target::of(&empty()), &spare)
+                .unwrap();
+            if (state, shard) != (VolumeState::Provisioning, None) {
+                edit_volume(&store, active, |held| VolumeRecord {
+                    state,
+                    shard,
+                    ..held.clone()
+                });
+            }
+            let before = stored_volume(&store, active);
+            assert_eq!((before.state, before.shard), (state, shard));
+            let written = commits(&store, Key::Volume(active));
+            let next = VolumeRecord {
+                state: state.max(VolumeState::Active),
+                shard: Some(sid()),
+                ..before.clone()
+            };
+            let differs = next != before;
+            differing += usize::from(differs);
+            let flipped = steps.flip(&StandbyGate::qualified(), sid(), Target::of(&empty()));
+            assert!(
+                matches!(flipped, Ok(Flip::Flipped(_))),
+                "{state:?}, {shard:?}: {flipped:?}"
+            );
+            assert_eq!(
+                stored_volume(&store, active),
+                next,
+                "{state:?}, {shard:?}: the stored record"
+            );
+            assert_eq!(
+                commits(&store, Key::Volume(active)),
+                written + usize::from(differs),
+                "{state:?}, {shard:?}: one write where the next value differs"
+            );
+        }
+    }
+    assert_eq!(differing, 7, "the cases with a write and the three without");
+}
+
 /// A flip of a shard's tenure over a client that counts its requests; `Ok(true)` for a flip that committed.
 type FlipAttempt = fn(
     Client<crate::storage::store::sim::Counting<Shared>, MemLog>,
@@ -2035,6 +2097,36 @@ fn retirement_reads_the_volume_before_the_shard() {
             VolumeState::Fresh
         );
     }
+}
+
+/// A retirement step whose volume read fails returns that failure with one request sent: the step sends its shard
+/// read only after the volume read returned a record, so a failed read is followed by no second request.
+fn a_retirement_whose_volume_read_fails_sends_no_shard_read(step: RetireStep) {
+    let store = world();
+    store.schedule(Arm::Unavailable);
+    let (result, requests) = retirement(step, &store, sid(), record().active);
+    assert_eq!(
+        result,
+        Err(ReconcileError::Store(StoreError::Unavailable)),
+        "the step's result"
+    );
+    assert_eq!(
+        requests,
+        (1, 0),
+        "the failed volume read and no other request"
+    );
+}
+
+/// [`Reconciler::retire`] sends no shard read after a failed volume read.
+#[test]
+fn retire_sends_no_shard_read_after_a_failed_volume_read() {
+    a_retirement_whose_volume_read_fails_sends_no_shard_read(RETIRE);
+}
+
+/// [`Reconciler::retire_spare`] sends no shard read after a failed volume read.
+#[test]
+fn retire_spare_sends_no_shard_read_after_a_failed_volume_read() {
+    a_retirement_whose_volume_read_fails_sends_no_shard_read(RETIRE_SPARE);
 }
 
 /// A retry whose first read is stale, after a committed unknown write, refuses on its condition with nothing
