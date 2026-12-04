@@ -917,15 +917,31 @@ fn clock_cleared() -> Cleared {
         serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
         fleet.run_hosts(live, slots)?;
         let world = &mut fleet.cells[FAULTED].world;
+        let drops: Vec<usize> = (world.events.iter().enumerate())
+            .filter(|(_, event)| matches!(event, Event::Dropped { .. }))
+            .map(|(at, _)| at)
+            .collect();
+        let [at] = drops[..] else {
+            panic!("one recorded drop event: {drops:?}");
+        };
+        let Event::Dropped {
+            cause: original, ..
+        } = world.events[at]
+        else {
+            panic!("a drop event at {at}");
+        };
+        assert_eq!(original, Clock, "the cause the run's own event holds");
+        let untouched = world.judged_history().map(|_| ());
         let mut retention = Vec::new();
-        for recorded in [Saved, Limit, Clock] {
-            for event in &mut world.events {
-                if let Event::Dropped { cause, .. } = event {
-                    *cause = recorded;
-                }
+        for compared in [Saved, Limit, original] {
+            if let Event::Dropped { cause, .. } = &mut world.events[at] {
+                *cause = compared;
             }
-            retention.push((recorded, world.judged_history().map(|_| ())));
+            if compared != original {
+                retention.push((compared, world.judged_history().map(|_| ())));
+            }
         }
+        retention.push((original, untouched));
         let steps = world.steps.borrow().list.clone();
         judged = Some((steps, world.ownership(), retention));
         Ok(())
