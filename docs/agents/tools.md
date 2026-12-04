@@ -515,6 +515,10 @@ the tool runs, and its write to that stream fails with `EBADF`. The commands of 
 measurement frame, the recovery packages and the sizing worksheet, which were measured, return 120
 where they write that stream and their ordinary exit where they do not.
 
+A tool asks a path's status through the standard library's call, which can start an automount where
+the script's call does not; a path through an idle automount point whose mount fails is a fault in
+the tool, where the script read the directory behind it.
+
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
 host for one commit's files and changes only when one of those files, or the set the build script
