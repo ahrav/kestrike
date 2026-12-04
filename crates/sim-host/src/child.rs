@@ -31,7 +31,10 @@ const ORPHANED: libc::c_int = 127;
 /// descriptor it shares with the parent. A failed `signal` or `prctl`
 /// fails the spawn with its error.
 pub fn die_with_parent(command: &mut Command, death: libc::c_int) {
-    let parent = std::process::id();
+    arm(command, std::process::id(), death);
+}
+
+fn arm(command: &mut Command, parent: u32, death: libc::c_int) {
     // SAFETY: the hook runs in the forked child before exec, where only
     // async-signal-safe calls are sound. It calls `signal`, `prctl`,
     // `getppid` and `_exit`, each a system call that takes no lock and
@@ -166,4 +169,32 @@ fn tail(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     file.take(TAIL).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::{ORPHANED, arm};
+
+    const ABOVE_EVERY_PID: u32 = u32::MAX;
+
+    #[test]
+    fn a_child_that_reads_another_parent_exits_before_its_exec() {
+        let mut command = Command::new("true");
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        arm(&mut command, ABOVE_EVERY_PID, libc::SIGKILL);
+        let mut child = command
+            .spawn()
+            .expect("the hook returns no error to its parent");
+        let status = child.wait().expect("the child is reaped");
+        assert_eq!(
+            status.code(),
+            Some(ORPHANED),
+            "`true` exits 0 where it runs"
+        );
+    }
 }
