@@ -488,26 +488,19 @@ pub(super) fn cold_on(
     let outcome = volume.metadata_outcome();
     if !matches!(
         outcome,
-        MetadataOutcome::Open | MetadataOutcome::Unformatted | MetadataOutcome::Bootstrapping
-    ) {
-        let ending = match outcome {
-            MetadataOutcome::Unfenced(_) => "a withdrawn attach",
-            _ => "a refused bootstrap",
-        };
-        assert!(
-            storage.is_closed(),
-            "{ending} closes admission in the call that ends it: {outcome:?}"
-        );
-        assert_eq!(
-            volume.readiness(),
-            State::Withheld,
-            "{ending} withholds readiness in the call that ends it: {outcome:?}"
-        );
-    }
-    if !matches!(
-        outcome,
         MetadataOutcome::Open | MetadataOutcome::Unformatted
     ) {
+        if outcome != MetadataOutcome::Bootstrapping {
+            assert!(
+                storage.is_closed(),
+                "a refused bootstrap closes admission in the call that ends it: {outcome:?}"
+            );
+            assert_eq!(
+                volume.readiness(),
+                State::Withheld,
+                "a refused bootstrap withholds readiness in the call that ends it: {outcome:?}"
+            );
+        }
         assert_eq!(
             volume.format_from(fixture_format),
             Err(outcome),
@@ -1797,11 +1790,12 @@ fn format_refused_while_held(held: usize) {
         }
     }
     let (token, start) = outstanding.expect("the scan submits the held candidate");
-    assert_eq!(start, CANDIDATES[held]);
+    assert_eq!(start, CANDIDATES[held], "the held candidate {held}");
     control.hold(token);
     assert_eq!(
         volume.format_from(|_| panic!("a refused format request draws no entropy")),
-        Err(MetadataOutcome::Bootstrapping)
+        Err(MetadataOutcome::Bootstrapping),
+        "the candidate at byte {start} held"
     );
     assert_eq!(
         volume.readiness(),
@@ -1821,11 +1815,11 @@ fn format_refused_while_held(held: usize) {
     );
     assert!(
         super::bootstrap_tests::writes(&control).is_empty(),
-        "the refused request submits no write"
+        "the candidate at byte {start} held: the refused request submits no write"
     );
     assert!(
         !storage.is_closed(),
-        "the refused request leaves the storage's admission open"
+        "the candidate at byte {start} held: the refused request leaves the storage's admission open"
     );
     control.release(token);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
@@ -1867,6 +1861,6 @@ fn format_refused_while_held(held: usize) {
     assert_eq!(
         super::bootstrap_tests::writes(&control),
         [0, 4096],
-        "eight polls behind the first `Open`, the two RESET writes alone"
+        "eight polls behind the first `Open` of the arm that held byte {start}, the two RESET writes alone"
     );
 }

@@ -2,6 +2,7 @@
 
 use super::super::device::sim::{Media, media};
 use super::super::device::{BlockWrite, RefusalReason, SubmitRefusal};
+use super::super::readiness::State;
 use super::super::recovery::io_share::IGNORE;
 use super::super::recovery::{HostShare, Labeled, MetadataOutcome, ROOT_AREA, Slot};
 use super::super::volume_fixture::{MEDIA, OneBlock, Unit, maintenance_len, unit};
@@ -31,6 +32,10 @@ struct Polled {
     reads: Vec<(u64, u64)>,
     report: RecoveryReport,
     refused: u64,
+    /// `closed` and `readiness` record state after the final `poll_storage` call, whether the bootstrap leaves
+    /// `Bootstrapping` or polling reaches `ROUNDS` ticks.
+    closed: bool,
+    readiness: State,
     /// The most heap allocations one `poll_storage` call made.
     allocations: usize,
 }
@@ -38,6 +43,10 @@ struct Polled {
 impl Polled {
     fn starts(&self) -> Vec<u64> {
         self.reads.iter().map(|&(_, start)| start).collect()
+    }
+
+    fn ticks(&self) -> Vec<u64> {
+        self.reads.iter().map(|&(tick, _)| tick).collect()
     }
 }
 
@@ -95,6 +104,8 @@ fn polled_with(
         reads,
         report: volume.recovery_report(),
         refused: volume.report().metadata_refused,
+        closed: storage.is_closed(),
+        readiness: volume.readiness(),
         allocations,
     }
 }
@@ -604,6 +615,11 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
         "a candidate read refused for good at its submit ends the bootstrap"
     );
     assert_eq!(
+        (gone.closed, gone.readiness),
+        (true, State::Withheld),
+        "the submit that ends the bootstrap closes admission and withholds readiness"
+    );
+    assert_eq!(
         gone.report.io_peak_bytes, 0,
         "the charge of the candidate read refused for good was returned"
     );
@@ -732,32 +748,39 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
         refused.report
     );
     let (clean, deep, nth) = continuation_refused(DEEP);
-    let ticks = |run: &Polled| -> Vec<u64> { run.reads.iter().map(|&(tick, _)| tick).collect() };
-    let filled = (ticks(&clean)[1..].windows(2))
+    let drain = DEEP.bytes / DEEP.interval;
+    let charged = (clean.ticks()[1..].windows(2))
         .take_while(|pair| pair[1] == pair[0] + 1)
-        .count()
+        .count() as u64
         + 1;
-    let room = (filled as u64 * PIECE - (filled as u64 - 1) * (DEEP.bytes / DEEP.interval)) / PIECE;
+    let room = (charged * PIECE)
+        .checked_sub((charged - 1) * drain)
+        .expect("the drain between the clean run's back-to-back charges stays below their bytes");
     assert_eq!(
-        (room, filled),
-        (3, nth),
-        "behind slot A's exempt first piece the clean run charges one piece a tick until the bulk room holds no \
-         more, so the room holds the pieces it charged less the drain between them, and the refused piece is the one \
-         that fills it"
+        (room, charged as usize),
+        (3 * PIECE, nth),
+        "behind slot A's exempt first piece the clean run charges one piece a tick until the bucket holds `room` \
+         bytes, and the refused piece is the one whose charge brings it there"
     );
-    let refused: Vec<u64> = (1..=filled as u64)
-        .chain([2, 3, 5].map(|later| filled as u64 + later))
-        .collect();
+    let (mut held, mut tick) = (room - PIECE, clean.ticks()[nth]);
+    let mut expected = clean.ticks()[..nth].to_vec();
+    while expected.len() < deep.reads.len() {
+        tick += 1;
+        held = held.saturating_sub(drain);
+        if held + PIECE <= room {
+            held += PIECE;
+            expected.push(tick);
+        }
+    }
     assert_eq!(
-        ticks(&deep),
-        refused,
-        "the bucket holds {room} pieces at the refusal and {} behind its refund, so the retry fits one poll behind \
-         the refusal, slot B's third piece at the next poll and its fourth two polls later",
-        room - 1
+        deep.ticks(),
+        expected,
+        "the bucket holds {room} bytes at the refusal and one piece less behind its refund, so the retry and each \
+         later piece reach the device at the first poll whose drain leaves room for them"
     );
     let (_, brim, _) = continuation_refused(BRIM);
     assert_eq!(
-        ticks(&brim),
+        brim.ticks(),
         [1, 2, 3, 4, 5, 7, 8, 10],
         "behind the refund, slot B's fourth piece misses the bulk room by one byte-tick at tick 9 and fits at tick 10"
     );
