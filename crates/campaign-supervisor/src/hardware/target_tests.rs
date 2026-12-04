@@ -58,9 +58,13 @@ fn sweep_requires_an_explicit_finite_grace() {
         assert!(Target::parse(&args).is_err());
     }
     args.values.insert("--grace".into(), "0.125".into());
+    let target = Target::parse(&args).unwrap();
+    assert_eq!(target.grace, Duration::from_millis(125));
     assert_eq!(
-        Target::parse(&args).unwrap().grace,
-        Duration::from_millis(125)
+        target.fis_manifest,
+        std::env::current_dir()
+            .unwrap()
+            .join("scripts/fis-profiles.json")
     );
 }
 
