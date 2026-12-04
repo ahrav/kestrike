@@ -39,6 +39,10 @@ pub const CASES: &[(&str, fn())] = &[
         the_wait_for_a_lock_lasts_while_another_open_file_holds_it,
     ),
     (
+        "a_lock_held_past_half_a_gap_fails_the_guarded_wait",
+        a_lock_held_past_half_a_gap_fails_the_guarded_wait,
+    ),
+    (
         "another_instance_id_opens_a_new_root_and_leaves_the_old_one",
         another_instance_id_opens_a_new_root_and_leaves_the_old_one,
     ),
@@ -1212,11 +1216,11 @@ fn unlocked(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn wait_unlocked(path: &Path) {
+fn wait_unlocked(path: &Path) -> Duration {
     let entered = Instant::now();
     loop {
         match unlocked(path) {
-            Ok(true) => return,
+            Ok(true) => return entered.elapsed(),
             Ok(false) => {}
             Err(error) => panic!("{error}"),
         }
@@ -1226,6 +1230,24 @@ fn wait_unlocked(path: &Path) {
             path.display()
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn gap_guard(lock: &Path, waited: Duration, gap_ms: u64) -> Result<(), String> {
+    if waited < Duration::from_millis(gap_ms) / 2 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} stayed locked {waited:?} of a gap of {gap_ms} ms: behind a lock held that long \
+         the case cannot tell a kept wait from a forgotten one",
+        lock.display()
+    ))
+}
+
+fn wait_unlocked_within_half(lock: &Path, gap_ms: u64) {
+    let waited = wait_unlocked(lock);
+    if let Err(error) = gap_guard(lock, waited, gap_ms) {
+        panic!("{error}");
     }
 }
 
@@ -1381,6 +1403,30 @@ fn the_wait_for_a_lock_lasts_while_another_open_file_holds_it() {
     let error = unlocked(&below).expect_err("a path below a file");
     let named = format!("{} does not open: ", below.display());
     assert!(error.starts_with(&named), "{error}");
+}
+
+fn a_lock_held_past_half_a_gap_fails_the_guarded_wait() {
+    const GAP_MS: u64 = 1_000;
+    let case = Case::new("gap-guard");
+    let lock = case.dir.join("held.lock");
+    let held = sim_host::file::lock(&lock).expect("the lock is taken");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(GAP_MS / 2 + 100));
+        drop(held);
+    });
+    let waited = wait_unlocked(&lock);
+    holder.join().expect("the holder ends");
+    let error = gap_guard(&lock, waited, GAP_MS).expect_err("a hold past half the gap");
+    assert_eq!(
+        error,
+        format!(
+            "{} stayed locked {waited:?} of a gap of {GAP_MS} ms: behind a lock held that long \
+             the case cannot tell a kept wait from a forgotten one",
+            lock.display()
+        )
+    );
+    let waited = wait_unlocked(&lock);
+    assert_eq!(gap_guard(&lock, waited, GAP_MS), Ok(()), "{waited:?}");
 }
 
 fn another_instance_id_opens_a_new_root_and_leaves_the_old_one() {
@@ -1979,6 +2025,7 @@ fn a_sweep_that_cannot_start_publishes_no_stint_share() {
 }
 
 fn a_restart_keeps_the_wait_after_a_failed_sweep() {
+    const GAP_MS: u64 = 4_000;
     let case = Case::new("restart-wait");
     let build = case.build("one");
     case.assign(&build, &["a"], 4);
@@ -1990,7 +2037,7 @@ fn a_restart_keeps_the_wait_after_a_failed_sweep() {
             .is_some_and(|until| until > 0)
     });
     runner.kill();
-    wait_unlocked(&case.state().join("runner.lock"));
+    wait_unlocked_within_half(&case.state().join("runner.lock"), GAP_MS);
     let mut runner = case.start();
     case.wait_on(&mut runner, "the retry", |case| {
         case.events("sweep", "start").len() >= 2
@@ -2000,12 +2047,13 @@ fn a_restart_keeps_the_wait_after_a_failed_sweep() {
     let exits = case.events("sweep", "exit");
     let gap = time(&starts[1]) - time(&exits[0]);
     assert!(
-        gap >= 4_000,
+        gap >= GAP_MS,
         "the retry after a restart came {gap} ms after the failure"
     );
 }
 
 fn a_restart_after_the_third_failure_keeps_the_wait() {
+    const GAP_MS: u64 = 3_000;
     let case = Case::new("third-wait");
     let build = case.build("one");
     case.assign(&build, &["a"], 3);
@@ -2015,7 +2063,7 @@ fn a_restart_after_the_third_failure_keeps_the_wait() {
         case.current()["failures"] == 3
     });
     runner.kill();
-    wait_unlocked(&case.state().join("runner.lock"));
+    wait_unlocked_within_half(&case.state().join("runner.lock"), GAP_MS);
     let mut runner = case.start();
     case.wait_on(&mut runner, "the sweep of a new root", |case| {
         case.events("sweep", "start").len() >= 4
@@ -2027,7 +2075,7 @@ fn a_restart_after_the_third_failure_keeps_the_wait() {
     assert_ne!(campaigns[3], campaigns[0]);
     let gap = time(&starts[3]) - time(&exits[2]);
     assert!(
-        gap >= 3_000,
+        gap >= GAP_MS,
         "the new root's sweep came {gap} ms after the failure"
     );
 }
