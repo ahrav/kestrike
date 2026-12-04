@@ -58,8 +58,9 @@ use super::action::ActionKind;
 use super::candidates::landings;
 use super::coverage::Cover;
 use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::ledger::REVIVED;
 use super::obligation::Obligation;
-use super::outcome::{Outcome, VisibilityCause};
+use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Activations, Violation};
@@ -511,6 +512,226 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
     })
 }
 
+/// The response ordinal of the drop of `activation`'s cut by its own tenure.
+/// The tenure tag and the cut identify the drop within the activation's
+/// span.
+fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
+    let cut = activation.cut?;
+    let tenure = activation.tenure;
+    let next = (log.activations().iter())
+        .map(|later| later.at)
+        .filter(|&at| at > activation.at)
+        .min();
+    let used = rows.iter().any(|row| {
+        let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
+        let live = !row.evidence.is_recovery();
+        let answered = live && row.kind == ActionKind::Lookup;
+        let removed = live
+            && matches!(
+                row.kind,
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+            );
+        let wrote = live
+            && matches!(
+                row.kind,
+                ActionKind::Publish | ActionKind::Replace | ActionKind::Invalidate
+            );
+        let filled =
+            live && row.kind == ActionKind::Fill && row.outcome == Some(Outcome::Acknowledged);
+        (restored || answered || removed || wrote || filled)
+            && row.records_event()
+            && log.tag(row) == tenure
+    });
+    if used {
+        return None;
+    }
+    rows.iter()
+        .filter(|row| {
+            row.kind == ActionKind::Dropped
+                && row.records_event()
+                && row.tenure == Some(tenure)
+                && row.cut == Some(cut)
+                && row.load_cause.is_some_and(LoadCause::counts)
+        })
+        .filter_map(|row| row.responded)
+        .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
+        .min()
+}
+
+/// `behind_drop` returns the latest activation before `activation` that
+/// names a cut when its tenure dropped that cut ([`dropped_by`]). A recorded
+/// capture or cut record ends drop-based cold-start admission when its
+/// response ordinal falls strictly between the drop ordinal and
+/// `activation.at`.
+fn behind_drop<'l>(
+    rows: &[&Row],
+    log: &'l ActivationLog,
+    activation: &Activation,
+) -> Option<&'l Activation> {
+    let named = (log.activations().iter())
+        .filter(|earlier| earlier.at < activation.at && earlier.cut.is_some())
+        .max_by_key(|earlier| earlier.at)?;
+    let dropped = dropped_by(rows, log, named)?;
+    let ended = rows.iter().any(|row| {
+        matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
+            && row.records_event()
+            && row.responded > Some(dropped)
+            && row.responded < Some(activation.at)
+    });
+    (!ended).then_some(named)
+}
+
+/// One labelled entry of a dropped cut, with the rows that decide which
+/// tenures behind the drop hold the entry's key and label.
+struct Member<'r> {
+    rows: &'r [&'r Row],
+    live: &'r [&'r Row],
+    log: &'r ActivationLog,
+    entry: &'r Row,
+    /// The tenure that dropped the cut.
+    dropper: Tenure,
+    /// The response ordinal of the drop.
+    dropped: Ordinal,
+}
+
+impl Member<'_> {
+    fn names(&self, row: &Row) -> bool {
+        row.key() == self.entry.key() && row.label == self.entry.label
+    }
+
+    fn names_hit(&self, hit: &Row) -> bool {
+        hit.acquired_key() == self.entry.key() && hit.label == self.entry.label
+    }
+
+    /// Whether `activation`'s tenure holds the member behind the drop
+    /// before a bound. A live publication of the member holds it when the
+    /// publication may take hold in that tenure, above the dropping tenure,
+    /// `later` is false for it, and every live hit of the member responds
+    /// after the publication's invocation. A restore of the member from
+    /// `activation`'s cut, tagged with that tenure and responding before
+    /// `until`, holds it when the cut's capture of the member responded
+    /// before the drop or satisfies [`Member::carried`].
+    fn held(&self, activation: &Activation, later: &dyn Fn(&Row) -> bool, until: u32) -> bool {
+        let tenure = activation.tenure;
+        let served = |publication: &Row| {
+            self.live.iter().any(|hit| {
+                hit.kind == ActionKind::Lookup
+                    && hit.outcome == Some(Outcome::Hit)
+                    && self.names_hit(hit)
+                    && hit.interval().1 < publication.interval().0
+            })
+        };
+        let published = self.live.iter().any(|publication| {
+            matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
+                && self.names(publication)
+                && !served(publication)
+                && !later(publication)
+                && segments(self.live, publication, self.log)
+                    .is_some_and(|(low, high)| high > self.dropper && low == tenure)
+        });
+        let Some(cut) = activation.cut else {
+            return published;
+        };
+        let from_cut = |row: &&&Row, kind: ActionKind| {
+            row.kind == kind && row.records_event() && row.cut == Some(cut) && self.names(row)
+        };
+        let restored = self.rows.iter().any(|restore| {
+            from_cut(&restore, ActionKind::Restore)
+                && self.log.tag(restore) == tenure
+                && restore.interval().1 < until
+        });
+        let captured = self.rows.iter().any(|capture| {
+            from_cut(&capture, ActionKind::Captured)
+                && capture.responded < Some(activation.at)
+                && (capture.responded < Some(self.dropped) || self.carried(capture))
+        });
+        published || restored && captured
+    }
+
+    /// Whether `capture` was recorded in a tenure activated behind the drop
+    /// that held the member before `capture` responded. Real time orders
+    /// each publication against the capture's response.
+    fn carried(&self, capture: &Row) -> bool {
+        let tenure = self.log.tag(capture);
+        let until = capture.interval().1;
+        self.log.activations().iter().any(|recorder| {
+            recorder.tenure == tenure
+                && recorder.at > self.dropped
+                && recorder.at.0 < until
+                && self.held(
+                    recorder,
+                    &|publication| until < publication.interval().0,
+                    until,
+                )
+        })
+    }
+}
+
+/// `revived` reports `REVIVED` for the first live hit in `activation`'s
+/// tenure whose acquired key and label are a mapping `dropped`'s cut
+/// captured before the drop, unless that tenure holds the mapping behind `dropped`'s counted
+/// drop before the hit ([`Member::held`]). A publication holds the mapping
+/// before the hit unless real time or that tenure's clock orders the hit
+/// first, and a restore holds it when the restore responds before the hit
+/// is invoked.
+fn revived(
+    rows: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    dropped: &Activation,
+) -> Option<Violation> {
+    let at = dropped_by(rows, log, dropped)?;
+    let cut = dropped.cut?;
+    let captured: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| {
+            row.kind == ActionKind::Captured
+                && row.records_event()
+                && row.cut == Some(cut)
+                && row.responded < Some(at)
+        })
+        .collect();
+    let tenure = activation.tenure;
+    let live: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let hit = live.iter().find(|hit| {
+        let served = hit.kind == ActionKind::Lookup && hit.outcome == Some(Outcome::Hit);
+        let later = |publication: &Row| precedes(&live, hit, publication, tenure, log);
+        served
+            && log.tag(hit) == tenure
+            && captured.iter().any(|entry| {
+                let member = Member {
+                    rows,
+                    live: &live,
+                    log,
+                    entry,
+                    dropper: dropped.tenure,
+                    dropped: at,
+                };
+                member.names_hit(hit) && !member.held(activation, &later, hit.interval().0)
+            })
+    })?;
+    Some(fail(hit.op, REVIVED))
+}
+
+/// `judge_revived` fails `activation` with the first [`revived`] violation
+/// against an earlier activation, for each one whose tenure dropped its cut
+/// ([`dropped_by`]).
+fn judge_revived(
+    rows: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+) -> Result<(), Violation> {
+    let served = (log.activations().iter())
+        .filter(|earlier| earlier.at < activation.at)
+        .find_map(|earlier| revived(rows, log, activation, earlier));
+    served.map_or(Ok(()), Err)
+}
+
 /// The retained set of `activation`: the labelled entries its cut captured
 /// before it that its tenure must restore. An activation naming no cut
 /// retains nothing.
@@ -522,6 +743,9 @@ pub(super) fn retained_set<'r>(
     let Some(cut) = activation.cut else {
         return Vec::new();
     };
+    if dropped_by(rows, log, activation).is_some() {
+        return Vec::new();
+    }
     let live: Vec<&Row> = rows
         .iter()
         .copied()
@@ -578,9 +802,19 @@ pub(crate) fn judge_retention(
             continue;
         };
         let Some(cut) = activation.cut else {
+            judge_revived(rows, log, activation)?;
             judge_cold_start(rows, log, activation, op)?;
             continue;
         };
+        let dropped = log.activations().iter().any(|earlier| {
+            earlier.at < activation.at
+                && earlier.cut == Some(cut)
+                && dropped_by(rows, log, earlier).is_some()
+        });
+        if dropped {
+            return Err(fail(op, "host loss activated a cut no capture recorded"));
+        }
+        judge_revived(rows, log, activation)?;
         let captured = captured_in(rows, activation, cut);
         if captured.is_empty() && !recorded_before(rows, activation, cut) {
             judge_cold_start(rows, log, activation, op)?;
@@ -594,6 +828,7 @@ pub(crate) fn judge_retention(
 /// cut that neither a capture nor a cut record names before it: after a
 /// capture with no whole-volume damage before its first lookup, it
 /// replaced the retained cut with a cold start.
+/// Whole-volume damage can explain a miss.
 fn judge_cold_start(
     rows: &[&Row],
     log: &ActivationLog,
@@ -603,9 +838,14 @@ fn judge_cold_start(
     let Some(captured) = captured_before(rows, activation) else {
         return Ok(());
     };
-    if damaged_before_serving(rows, log, activation, Some(captured), |row| {
-        row.damaged_unit.is_none()
-    }) {
+    let dropped = match activation.cut {
+        None => behind_drop(rows, log, activation),
+        Some(_) => None,
+    };
+    let whole_volume = |row: &Row| row.damaged_unit.is_none();
+    if dropped.is_some()
+        || damaged_before_serving(rows, log, activation, Some(captured), whole_volume)
+    {
         return Ok(());
     }
     Err(fail(

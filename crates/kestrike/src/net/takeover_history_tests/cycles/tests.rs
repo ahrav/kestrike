@@ -1955,3 +1955,21 @@ fn a_refused_slot_reuse_recovery_is_an_error_that_names_its_step() {
         "{refused:?}"
     );
 }
+
+#[test]
+#[should_panic(expected = "a seeded cycle's world records no checkpoint drop")]
+fn a_window_behind_a_recorded_drop_is_refused() {
+    let mut world = World::new(4, false);
+    let tenure = Tenure { g: 3, a: 10 };
+    let cut = Some(crate::net::takeover_history_tests::CUT);
+    let before = world.events.len();
+    world.events.push(Event::Activate { tenure, cut });
+    world.events.push(Event::Dropped {
+        tenure,
+        cut: crate::net::takeover_history_tests::CUT,
+        cause: crate::oracle::LoadCause::Saved,
+    });
+    let (tenure, cut) = (Tenure { g: 3, a: 12 }, None);
+    world.events.push(Event::Activate { tenure, cut });
+    let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
+}

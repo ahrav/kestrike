@@ -69,6 +69,8 @@ fn before(recorded: Option<Ordinal>, cut: Option<Ordinal>) -> bool {
 /// The mappings recovery-safe exclusions excluded.
 type Excluded = HashSet<(KeyId, Label)>;
 
+pub(super) const REVIVED: &str = "a recovery-safe exclusion was revived after restart";
+
 const fn fail(row: &Row, rule: &'static str) -> Violation {
     Violation {
         obligation: Obligation::Restart,
@@ -167,10 +169,7 @@ impl Ledger {
             return Err(fail(row, "recovered acquisition has no key or label"));
         };
         if self.excluded(key, label, shared) {
-            return Err(fail(
-                row,
-                "a recovery-safe exclusion was revived after restart",
-            ));
+            return Err(fail(row, REVIVED));
         }
         if !self
             .admitted
@@ -253,7 +252,8 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
             | ActionKind::Invalidate
             | ActionKind::Captured
             | ActionKind::Damaged
-            | ActionKind::CutRecorded => {}
+            | ActionKind::CutRecorded
+            | ActionKind::Dropped => {}
             _ => {
                 return Err(fail(
                     row,
