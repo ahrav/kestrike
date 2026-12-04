@@ -219,7 +219,11 @@ generations only rise across it.
   of this release for each shard it owns, which holds at once where no host of the color owns a shard
   (`Gate::color_done`), there ahead of the `stale` hold (step 1's deviation).
 - **Timeout:** two ticks.
-- **Deviation:** `Accepted` with `Held` or `Halted`: the gate admits no restart while the hold or the halt
+- **Deviation:** `Accepted` for the artifact that step 1 showed incompatible, which only
+  [the rehearsal](#rehearsal-game-day-gd-13) submits: the gate decided without a fresh report of the host whose
+  build fails the comparison and installed the release. Do not go on to step 3: stop the installed wave by
+  [RB-emergency-stop](RB-emergency-stop.md); the drill ends there. `Accepted` with `Held` or `Halted`: the gate
+  admits no restart while the hold or the halt
   stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A hold on a zone
   input clears by itself, and the wave then admits restarts with no further command, so watch an accepted rollback
   from this tick on. Those admissions read neither list of step 1 again: the hold of this step's action stands
@@ -289,7 +293,8 @@ own decision,
 `Refused(Incompatible)`. The gate decides on the reports that are fresh at the tick that takes the command, so
 that refusal holds only while the report of the host whose build fails the comparison is fresh at that tick;
 where it is not, the decision reads `Accepted`, the gate installs the drill's release and clears a latched halt,
-and the drill ends there by step 2's deviation for an `Accepted` decision. While that report is fresh the
+and the drill ends there: stop the installed wave by [RB-emergency-stop](RB-emergency-stop.md) and do not go on
+to step 3, so that no host restarts toward the drill's artifact (step 2's deviation). While that report is fresh the
 submission is safe to make: the gate checks the format sets before it installs the
 release, so the refused command admits nothing, no host restarts toward that artifact, and the gate's state, a
 latched halt and an installed wave included, stays as it was (`Gate::start` in `failover/rollout/gate.rs`).
