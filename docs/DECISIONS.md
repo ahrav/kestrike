@@ -477,3 +477,15 @@ every figure of spend.
   judges bind every tracked source of the compiled packages, gives the
   judge no kind either: the judge decides nothing of that file's own proof
   or model. Those lists stay a reader's trace.
+- 2026-12-03 22:50. `Gate::canary` recognizes the retry under check by the
+  position of the row it replaces, which `Gate::retry` hands to the check,
+  and derives a replaced row's retry identity only for a check of another
+  action. Reason: the retry step derives that identity itself, and the canary
+  rule derived it a second time on the same tick, one SHA-256 block more for
+  each retry. Two other forms were weighed. Keeping the last derived identity
+  in the gate spares the digest on every later check too, and grows the gate
+  by 48 bytes. Finding the retry by its host, shard and kind derives nothing,
+  and names another row than the identity names where a log holds two
+  identities for one action. The cost that stays: while a replaced row leads
+  its release, each check of another action derives that row's retry
+  identity.

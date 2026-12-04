@@ -3133,6 +3133,51 @@ fn a_rebuilt_gate_that_holds_two_restarts_of_a_release_admits_the_retry_of_the_f
     assert_eq!(ids, [first.id, second.id]);
 }
 
+/// The retry step checks a retry in the place of the row it replaced, and in that row's place alone: the retry of a
+/// release's canary is checked as the canary, and the retry of another row waits on the canary. The answers: the
+/// retry of the release's first row is admitted in the canary's place though a second row stands unverified; while
+/// that retry lacks full evidence, the retry of the second row waits on it, as a new candidate does, and the delivery
+/// check passes the first retry and holds the second row; once the first retry reads full evidence, the second row's
+/// retry is admitted.
+#[test]
+fn the_retry_step_reads_the_canary_in_the_replaced_row_s_place_for_that_row_s_retry_alone() {
+    let (fixture, [first, second]) = two_in_flight();
+    let summary = |outcome: &TickOutcome| {
+        let retries = (outcome.admitted.iter()).map(|action| (action.retry, action.shard));
+        (outcome.state, outcome.reason, retries.collect::<Vec<_>>())
+    };
+    let (mut gate, mut world, beside) = retried_behind(&fixture, &[first, second], first);
+    assert_eq!(
+        summary(&beside),
+        (State::Admitting, None, vec![(1, first.shard)])
+    );
+    let retry = beside.admitted[0];
+    world.later(1);
+    world.entry(second.shard.0.get()).exit = exit(second.id, resumed());
+    let resumed_second = tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let behind = tick(&mut gate, &mut world, Vec::new());
+    let observation = world.observation();
+    let delivered = [retry, second].map(|row| gate.deliverable(row.id, &observation));
+    assert_eq!(
+        (summary(&resumed_second), summary(&behind), delivered),
+        (
+            (State::Held, Some(Reason::Resumed), vec![]),
+            (State::Verifying, Some(Reason::Canary), vec![]),
+            [Ok(()), Err(Reason::Canary)]
+        ),
+        "the retry of the second row waits on the first row's retry"
+    );
+    world.later(20);
+    world.complete(&retry);
+    let after = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        summary(&after),
+        (State::Admitting, None, vec![(1, second.shard)]),
+        "the first row's retry holds full evidence"
+    );
+}
+
 /// A rebuild restores the rows in the log's order, and the release's first restored row stands as its canary. Where
 /// that row's retry is logged too, the retry stands in the row's place wherever the log holds it: the retry is
 /// deliverable and the release's other restart waits on it. Where the other restart is logged first, it is the

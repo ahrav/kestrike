@@ -669,8 +669,12 @@ enum Progress {
     Verified {
         full: bool,
     },
-    /// Released by an `Abandon`.
-    Abandoned,
+    /// Released by an `Abandon`. `past` once a `Start` or `Rollback` of another release id has followed the install
+    /// the restart was abandoned under ([`Gate::forget`]): the row is then an action of no release. It stays the
+    /// receipt a replayed `Abandon` answers from, and its identity is admitted no second time.
+    Abandoned {
+        past: bool,
+    },
     /// Released because its retry replaced it; the retry takes its place, the canary's included.
     Replaced,
     /// A verified restart whose evidence ended at a `Start` or `Rollback` of another release id, kept while its
@@ -682,7 +686,7 @@ enum Progress {
 
 impl Progress {
     fn ended(self) -> bool {
-        matches!(self, Self::Abandoned | Self::Replaced)
+        matches!(self, Self::Abandoned { .. } | Self::Replaced)
     }
 }
 
@@ -698,17 +702,16 @@ struct Admitted {
     /// A transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner took the
     /// request before any successor record; a transfer verifies only once this holds.
     handled: bool,
-    /// An abandoned restart of an install that a `Start` or `Rollback` of another release id has followed
-    /// ([`Gate::forget`]). The row is an action of no release. It keeps its progress as the receipt a replayed
-    /// `Abandon` answers from, and its identity is admitted no second time.
-    past: bool,
 }
 
 impl Admitted {
     /// Whether the row is an action of `release`: a restart of it that is neither superseded nor an abandoned
     /// restart of an earlier install.
     fn of(&self, release: u64) -> bool {
-        let ended = self.past || self.progress == Progress::Superseded;
+        let ended = matches!(
+            self.progress,
+            Progress::Superseded | Progress::Abandoned { past: true }
+        );
         !ended && self.action.release() == Some(release)
     }
 }
@@ -918,7 +921,6 @@ impl Gate {
                 progress: Progress::Unverified,
                 resumed_us: None,
                 handled: false,
-                past: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -1050,7 +1052,7 @@ impl Gate {
             let settled = match admitted.progress {
                 Progress::Unverified => false,
                 Progress::Verified { full } => full || !restart,
-                Progress::Abandoned | Progress::Replaced | Progress::Superseded => true,
+                Progress::Abandoned { .. } | Progress::Replaced | Progress::Superseded => true,
             };
             if settled {
                 continue;
@@ -1068,7 +1070,7 @@ impl Gate {
                     .now_us
                     .saturating_sub(admitted.action.admitted_us);
                 if admitted.progress == Progress::Unverified && age > self.bounds.progress_us {
-                    admitted.progress = Progress::Abandoned;
+                    admitted.progress = Progress::Abandoned { past: false };
                 }
             }
             if admitted.progress == Progress::Unverified && resumed(&admitted.action, observation) {
@@ -1310,7 +1312,7 @@ impl Gate {
                 }
                 let admitted = &mut self.actions[at];
                 if admitted.progress == Progress::Unverified {
-                    admitted.progress = Progress::Abandoned;
+                    admitted.progress = Progress::Abandoned { past: false };
                     let ended = admitted.action.id;
                     out.retain(|action| action.id != ended);
                 }
@@ -1467,8 +1469,8 @@ impl Gate {
                     admitted.progress = Progress::Superseded;
                     now_us < action.admitted_us.saturating_add(spacing_us)
                 }
-                Progress::Abandoned => {
-                    admitted.past = true;
+                Progress::Abandoned { .. } => {
+                    admitted.progress = Progress::Abandoned { past: true };
                     true
                 }
                 Progress::Unverified | Progress::Replaced => true,
@@ -1740,7 +1742,9 @@ impl Gate {
             .flatten();
         let checked = match unknown {
             Some(reason) => Err(reason),
-            None => self.check(&retry, observation, &flight, &observation.pairs()),
+            None => {
+                self.check_in_place(&retry, Some(at), observation, &flight, &observation.pairs())
+            }
         };
         if let Err(reason) = checked {
             self.actions[at].progress = Progress::Unverified;
@@ -1765,7 +1769,6 @@ impl Gate {
             progress: Progress::Unverified,
             resumed_us: None,
             handled: false,
-            past: false,
         });
         out.push(action);
     }
@@ -2010,24 +2013,27 @@ impl Gate {
         self.holds(id, host) && owned.any(|record| self.owes(id, host, record))
     }
 
-    /// The row that stands as `release`'s canary for the check of the action `id`: the release's first row, or the
+    /// The row that stands as `release`'s canary for the check of an action: the release's first row, or the
     /// retry that replaced it, wherever the accounting holds that retry. A replaced row whose retry the accounting
     /// does not hold as an action of the release, a retry it forgot, superseded or holds as abandoned under an
     /// earlier install, stands for nothing, and the release's next row is read. `None` when the release has no such
-    /// row, and when `id` is the retry of the replaced row and not yet in the accounting: that retry stands in the
-    /// canary's place itself.
-    fn canary(&self, release: u64, id: ExitOperation) -> Option<&Admitted> {
-        for admitted in (self.actions.iter()).filter(|admitted| admitted.of(release)) {
+    /// row, and when the checked action is the retry of the replaced row: `replaces` is the position of the row
+    /// whose retry [`Gate::retry`] is checking, which the accounting does not hold yet, and that retry stands in
+    /// the canary's place itself. The retry step derived that retry's identity from the row at `replaces`, so the
+    /// row is recognized by its position and its identity is derived no second time.
+    fn canary(&self, release: u64, replaces: Option<usize>) -> Option<&Admitted> {
+        let rows = self.actions.iter().enumerate();
+        for (at, admitted) in rows.filter(|(_, admitted)| admitted.of(release)) {
             if admitted.progress != Progress::Replaced {
                 return Some(admitted);
+            }
+            if replaces == Some(at) {
+                return None;
             }
             let retry = retry_identity(admitted.action.id, 1);
             let row = self.find(retry).map(|at| &self.actions[at]);
             if let Some(row) = row.filter(|row| row.of(release)) {
                 return Some(row);
-            }
-            if retry == id {
-                return None;
             }
         }
         None
@@ -2044,9 +2050,22 @@ impl Gate {
         flight: &Flight,
         pairs: &[(Host, Option<Host>)],
     ) -> Result<(), Reason> {
+        self.check_in_place(action, None, observation, flight, pairs)
+    }
+
+    /// [`Gate::check`] for an action that takes the place of the row at `replaces`: the retry that
+    /// [`Gate::retry`] derived from that row, which the canary rule reads in the row's place ([`Gate::canary`]).
+    fn check_in_place(
+        &self,
+        action: &Action,
+        replaces: Option<usize>,
+        observation: &Observation<'_>,
+        flight: &Flight,
+        pairs: &[(Host, Option<Host>)],
+    ) -> Result<(), Reason> {
         let host = action.host;
         if let Some(release) = action.release() {
-            let canary = self.canary(release, action.id);
+            let canary = self.canary(release, replaces);
             let pending = |canary: &Admitted| {
                 canary.action.id != action.id
                     && canary.progress != Progress::Verified { full: true }
