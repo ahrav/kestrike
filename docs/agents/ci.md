@@ -869,22 +869,23 @@ its warm recovery class, its injection, its persistence statement, its
 simulated-device proxy and its unrun legs, with the repeat, restoration and
 stop contract every repeat follows. The lane checks only that the object is an
 object and binds its bytes through the manifest digest every receipt records;
-`scripts/recovery-packages.py` validates its fields. Each repeat runs as its
+the tool `recovery-packages` validates its fields. Each repeat runs as its
 own lane run under a fresh observer log (`hardware-lane.py run --observer DIR
 --episode <run identity>`; a sweep qualifies only with `KESTRIKE_EPISODE`
 set to the run identity on a host that runs the package role alone), since the
 judge reads the case's start event and its observed lines from the receipt and
 checks them against the raw output.
-`scripts/recovery-packages.py judge` reads a package campaign file and each
+`bash scripts/tool.sh recovery-packages judge` reads a package campaign file and each
 repeat's lane receipt and raw output, and writes a package receipt with S, its
 served, eligible, unaffected and affected bytes, the first warm hit, the
 signed residual inventory, the injection observable and five separate
-verdicts: safety, containment, retention, progress and residuals. Its header
+verdicts: safety, containment, retention, progress and residuals. The module
+documentation of `crates/kestrike-tools/src/recovery_packages/mod.rs`
 states the campaign file's fields and the rules. A cycle that breaks a rule
 fails its case, so its repeat earns no lane credit and reads as missing
 evidence with every verdict inconclusive; a `fail` verdict marks an admitted
-repeat whose lines disagree. `python3
-scripts/recovery-packages.py check` lists what keeps each package
+repeat whose lines disagree. `bash scripts/tool.sh recovery-packages check`
+lists what keeps each package
 uncredited: the unsupported rows, each row on which a package's profile is not
 `runs` (both are `pending` on every row, so the lane credits no repeat), the
 repeat count, the qualified authority and coverage legs, each package's
@@ -936,19 +937,23 @@ performance change.
 sizing worksheet. It pins the frame and statistics versions it reads and
 defines its inputs, resource rows and conditional scenarios: the named
 standby's takeover, the fresh-host recovery after owner and standby loss, and
-the actual-volume-loss control. `python3 scripts/sizing-worksheet.py check`
-validates the records as `measurement-frame.py check` does, then the
+the actual-volume-loss control. `bash scripts/tool.sh sizing-worksheet check`
+validates the records as the measurement frame's check does, then the
 worksheet, and lists the open inputs: unrecorded owner inputs and quantiles,
 null envelope keys and inputs with no measured source. It resolves Rust
 anchors as the frame check does, so it also runs `cargo`, and it compares each
 structural input with the value of the Rust constant it names.
-CI runs `check`. `python3 scripts/sizing-worksheet.py evaluate --inputs F`
+CI runs `check`. `bash scripts/tool.sh sizing-worksheet evaluate --inputs F`
 reads an inputs file that cites a comparison receipt and writes, per
 scenario, each step's per-host L_h and shared L_S, the binding row, resource
-and path, elasticities and occupancy rows. Every scenario reads conditional
+and path, elasticities and occupancy rows. The receipt must state the build-time
+digest of the measurement frame's Rust judge, so a receipt that
+`python3 scripts/measurement-frame.py report` wrote is a receipt problem, and
+the rows that read its measured and calibrated inputs read unscored. Every
+scenario reads conditional
 with its probability not identified, a row with a missing input reads
-unscored and names it, and `scripts/sizing-worksheet.py`'s header states the
-rules.
+unscored and names it, and the module documentation of
+`crates/kestrike-tools/src/sizing_worksheet/mod.rs` states the rules.
 
 `verification/measurement/acceptance.json` is the warm-recovery acceptance
 record. It pins the frame, statistics, policy and sizing worksheet and names
