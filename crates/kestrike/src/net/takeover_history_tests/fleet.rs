@@ -5132,6 +5132,10 @@ impl<'c> Fleet<'c> {
             return;
         }
         let Some(named) = before.last().copied() else {
+            assert!(
+                !matches!(fallback, Fallback::Dropped(_)),
+                "a drop committed for a shard whose store history held no record at the call"
+            );
             return;
         };
         let attempt = Attempt {

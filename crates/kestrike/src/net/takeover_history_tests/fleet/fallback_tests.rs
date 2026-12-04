@@ -195,13 +195,19 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     );
     let behind = 3..versions(&legal).len();
     for at in behind {
-        let renamed = altered(&|report| record(report, at, &|cold| cold.checkpoint = seeded));
-        let rule = hosts::expected(&renamed).rule();
-        assert_eq!(
-            rule,
-            Some(checkpoint),
-            "version {at} names an unpublished checkpoint"
-        );
+        for capture in [0, -1, 1] {
+            let named = seeded.map(|mut named| {
+                named.capture = named.capture.wrapping_add_signed(capture);
+                named
+            });
+            let renamed = altered(&|report| record(report, at, &|cold| cold.checkpoint = named));
+            let rule = hosts::expected(&renamed).rule();
+            assert_eq!(
+                rule,
+                Some(checkpoint),
+                "version {at}, capture {capture:+}, names an unpublished checkpoint"
+            );
+        }
     }
     let drop = |report: &mut Report, edit: &dyn Fn(&mut Dropped)| {
         edit(&mut report.evidence.drops[0]);
@@ -276,7 +282,10 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             "an extra recorded drop of a shard with no history",
             unlisted,
         ),
-        ("a second recorded clear behind the first", twice_cleared),
+        (
+            "a second recorded clear behind the first, whose record names the dropped checkpoint again",
+            twice_cleared,
+        ),
         ("a clear with no recorded drop", unrecorded),
         ("a drop recorded twice", twice_recorded),
         ("a drop recorded at another store version", other_version),
@@ -420,6 +429,37 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
         checkpoint,
         "a record of another generation between the named record and the clear"
     );
+    // The warm run's report gains a later tenure that the checkpoint rule admits as a drop: a bump, its clear, the
+    // tenure's activation with no recovery and one receipt.
+    let cleared = |report: &mut Report| {
+        let records = &mut report.evidence.histories[FAULTED].1;
+        let last = *records.last().expect("a record");
+        let bumped = ShardRecord {
+            attempts: last.attempts + 1,
+            ..last
+        };
+        let emptied = hosts::emptied(&bumped);
+        records.extend([bumped, emptied]);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let version = *stored.last().expect("a stored version") + 2;
+        stored.extend([version - 1, version]);
+        let tenure = tenure_of(&emptied);
+        report.shards[FAULTED]
+            .activated
+            .push((tenure, emptied.owner));
+        report.evidence.drops.push(Dropped {
+            shard: emptied.shard,
+            tenure,
+            checkpoint: bumped.checkpoint.expect("a named checkpoint"),
+            version,
+            cause: crate::oracle::LoadCause::Saved,
+        });
+    };
+    assert_eq!(
+        judged(&intact, &cleared),
+        restored,
+        "a warm recovery whose shard record a later tenure cleared"
+    );
 }
 
 #[test]
@@ -460,6 +500,34 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
     let failed = hosts::expected(&cut);
     assert!(
         matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::HEALTHY_MOVED),
+        "{failed:?}"
+    );
+    // A history of a shard that no row names changes its standby behind the rows the rules walk.
+    let unrowed = |report: &Report| {
+        let mut unrowed = report.clone();
+        let foreign = crate::net::ownership::Shard::new(u32::MAX).expect("a shard id");
+        let mut versions = unrowed.evidence.histories[0].1.clone();
+        let seed = *versions.first().expect("a seeded record");
+        versions.push(ShardRecord {
+            standby: None,
+            ..seed
+        });
+        for record in &mut versions {
+            record.shard = foreign;
+        }
+        unrowed.evidence.histories.push((foreign, versions));
+        hosts::expected(&unrowed)
+    };
+    let failed = unrowed(&brief);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::HEALTHY_MOVED),
+        "{failed:?}"
+    );
+    let silent = run_shared(&Config::standby_silent(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&silent), Verdict::Pass);
+    let failed = unrowed(&silent);
+    assert!(
+        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::SILENT_MOVED),
         "{failed:?}"
     );
     let zone = run_shared(&Config::zone_loss(1)).expect("a run that ends");

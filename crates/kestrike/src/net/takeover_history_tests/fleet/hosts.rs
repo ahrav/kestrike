@@ -2300,13 +2300,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     }
     let census_versions = report.evidence.censuses.len();
     let roles = |record: &ShardRecord| (record.owner, record.standby);
+    let rowed = |shard: &crate::net::ownership::Shard| {
+        (report.shards.iter()).any(|row| row.placement.shard == *shard)
+    };
+    // The rules that read each row's history count an evidence history of a shard that no row names as a shard
+    // with no single history.
+    let unrowed = (report.evidence.histories.iter()).find(|(shard, _)| !rowed(shard));
     let changed = (0..report.shards.len())
         .filter(|&at| {
             history_at(report, at).is_none_or(|versions| {
                 (versions.windows(2)).any(|pair| roles(&pair[0]) != roles(&pair[1]))
             })
         })
-        .count();
+        .count()
+        + usize::from(unrowed.is_some());
     if config.scenario == Scenario::StandbySilent
         && (!recon.designations.is_empty() || census_versions > 1 || changed > 0)
     {
@@ -2433,6 +2440,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let unmoved = |&shard: &u32| moved(shard) != Some(0);
     if stall_only && let Some(shard) = shards.filter(healthy).find(unmoved) {
         return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard, moved(shard))));
+    }
+    if stall_only && let Some((shard, _)) = unrowed {
+        return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard.get(), None)));
     }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
