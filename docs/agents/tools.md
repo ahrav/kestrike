@@ -542,7 +542,8 @@ The tool judges the tree of one commit, `HEAD` by default, through Git. Git find
 the caller's working directory and Git environment (`GIT_DIR` and `GIT_WORK_TREE` among it), so a
 subdirectory of a checkout scans that checkout. The rules judge the committed tree, and the state of the
 local checkout can keep Git from giving a verdict: an entry at the work tree's top named as the
-commit's full id makes the revision of `git grep` ambiguous, and with `submodule.recurse` set, an
+commit's full id makes the revision of `git grep` ambiguous, and with `submodule.recurse` set to a
+value Git reads as true (`true`, `yes`, `on` or a number other than 0), an
 active submodule whose local repository lacks the commit its gitlink records makes `git grep` fail;
 both end the scan with exit 2 and no refusal line. The tool's reference is the script
 scan-research-artifacts.py of the repository's history at commit
@@ -630,28 +631,41 @@ the crates and `autobenches`. The bound of 1 MiB on those blobs is the tool's ow
 spaces, ASCII control bytes or bytes from 0x80 up. Every character of Python's `\s` encodes in UTF-8
 to such bytes, so the selection follows no locale and holds every line the tool's attribute patterns
 can refuse; those patterns then judge each selected line from its first byte, with Python's `\s` as
-their white space. The `^` gives each line one match attempt, so the search time grows with a line's
-length alone. The other Git children take the environment as the caller hands it. Where the tool
-differs from the script:
+their white space. The `^` restricts a match to start at a line's first byte, so the pattern is not
+tried again at each later byte of a line; on one worker with Git 2.50.1, one line of 2^20, 2^21 and
+2^22 signs took 0.02, 0.04 and 0.08 s, so the time grows with the line's length. The other Git
+children take the environment as the caller hands it. Where the tool differs from the script:
 
 - The usage and the help name the tool without `.py` and are written at a fixed width. `--head=--` is
   the value `--`, and `-h=` is a usage fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
-- The bytes of `--head` reach Git as the caller gives them. Under a locale whose codeset is no UTF-8,
-  where the C library's decoder and Python's codec disagree on a byte sequence, the script hands Git
-  the other spelling: under `zh_TW.big5` it turns `a2 cc` into `a4 51`. Where a second ref stands under
-  that spelling, the script judges that ref's commit and the tool the commit the caller named.
+- The bytes of `--head` and of the work tree's top reach Git as the caller gives them. Under a locale
+  whose codeset is no UTF-8, where the C library's decoder and Python's codec disagree on a byte
+  sequence, the script hands Git the other spelling: under `zh_TW.big5` it turns `a2 cc` into
+  `a4 51`. Where a second ref stands under that spelling, the script judges that ref's commit and the
+  tool the commit the caller named. The script enters the work tree's top by another spelling where
+  `rev-parse --show-cdup` gives an absolute top, the top holds bytes outside ASCII and the codeset is
+  no UTF-8: under `en_US.iso88591` it enters the top `work-` and `c2 a3` as `work-` and `a3`, ends in a
+  traceback with exit 1 where no entry stands under that name, and the tool scans the tree; where a
+  link of that name to a subtree stands beside the top, the script searches that subtree and passes a
+  line outside it that the tool refuses, on the strict side. The pre-push tool's scan runs inside the
+  work tree, where `--show-cdup` gives a relative top that no codec changes.
 - A line opened by a character that Python's `\s` holds and that `[[:space:]]` of the script's
   `git grep` locale does not: U+001C to U+001F under every locale; in glibc's UTF-8 locales, U+0085,
   U+00A0, U+2007 and U+202F among others; and every space outside ASCII, such as U+3000, under
   `LC_ALL=C`, a C locale on a host with no UTF-8 character type, or a single-byte locale. The tool
   refuses the file at that line, where the script passes the file or refuses it at a later line or for
-  another attribute. A `git grep` that fails prints its message untranslated, and the command in that
-  line names the tool's pattern.
+  another attribute. A line that opens with an ASCII `#` and holds a space outside ASCII inside the
+  attribute, such as `#[`, U+0085 in UTF-8 and `bench]`, is a second input of that kind: under
+  `zh_TW.big5` the script passes the file and the tool refuses it, since under a legacy multibyte
+  locale the script's pattern does not cross bytes that are no character of that locale, and the
+  tool's selection reads bytes. A `git grep` that fails prints its message untranslated, and the
+  command in that line names the tool's pattern.
 - Where `LC_ALL` is unset or empty, the character type resolves to C and `LC_MESSAGES` names a
-  translation, the script's Git children run with a UTF-8 character type and the tool's with the
-  caller's, so a failed `rev-parse` or `ls-tree` can write its translated message in other bytes, with
-  the same exit.
+  translation, the script's Git children run with a UTF-8 character type where the interpreter
+  coerces the C locale, which it does only where its coercion is enabled and a target locale exists
+  on the host, and the tool's with the caller's, so a failed `rev-parse` or `ls-tree` can write its
+  translated message in other bytes, with the same exit.
 - Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
   found through `PATH` from the caller's directory, where the script's `git grep` child searches a
   relative `PATH` entry from the work tree's top. Where the caller's `PATH` differs from the tool's
