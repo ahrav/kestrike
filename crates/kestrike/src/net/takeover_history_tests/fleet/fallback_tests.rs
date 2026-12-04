@@ -210,6 +210,19 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             );
         }
     }
+    let last = versions(&legal).len() - 1;
+    let own = altered(&|report| {
+        record(report, last, &|cold| {
+            let session = (cold.generation.get() << 32) | (u64::from(cold.attempts) * 2);
+            cold.checkpoint =
+                seeded.map(|named| crate::failover::records::NamedCheckpoint { session, ..named });
+        })
+    });
+    assert_eq!(
+        hosts::expected(&own).rule(),
+        Some(checkpoint),
+        "a later checkpoint of the cold tenure's own session, which no capture row publishes"
+    );
     let drop = |report: &mut Report, edit: &dyn Fn(&mut Dropped)| {
         edit(&mut report.evidence.drops[0]);
     };
