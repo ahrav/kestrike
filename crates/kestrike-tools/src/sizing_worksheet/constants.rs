@@ -426,16 +426,16 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// each `.rs` name of the listing for a regular file. It then asks `kind` for each entry of the
 /// listing and walks an entry whose kind is a directory, with every directory below it, before it
 /// asks for the next entry. For an entry whose kind is a symlink the walk asks `status` and stays
-/// out of the entry. A `kind` error of `EACCES` or `EPERM`, or such an error of `status`, ends the
-/// walk of the directory
+/// out of the entry. An error of `kind`, or of `status` for a symlink, that is `EACCES` or `EPERM`
+/// ends the walk of the directory
 /// that holds the entry, and the walk goes on with the next entry of the directory above. If
 /// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory.
 ///
 /// # Errors
 ///
 /// `walked` returns the first fault in the order of its visits: a directory-listing error other
-/// than `EACCES` and `EPERM`, an error from `is_file` on a `.rs` entry, or an error of `kind`
-/// other than those two and outside `crate::ownership::ignored`.
+/// than `EACCES` and `EPERM`, an error from `is_file` on a `.rs` entry, or an error of `kind`,
+/// or of `status` for a symlink, other than those two and outside `crate::ownership::ignored`.
 fn walked(
     directory: &Path,
     list: impl Fn(&Path) -> io::Result<Vec<fs::DirEntry>>,
@@ -477,18 +477,19 @@ fn walked(
             frames.pop();
             continue;
         };
-        match kind(&entry) {
-            Ok(kind) if kind.is_dir() => {
+        let entering = kind(&entry).and_then(|kind| {
+            if kind.is_symlink() {
+                status(entry.path())?;
+            }
+            Ok(kind.is_dir())
+        });
+        match entering {
+            Ok(true) => {
                 let mut inner = names.clone();
                 inner.push(Text::from_os(&entry.file_name()));
                 entered = Some((entry.path(), inner));
             }
-            Ok(kind) if kind.is_symlink() => {
-                if status(entry.path()).is_err_and(|error| refused(&error)) {
-                    frames.pop();
-                }
-            }
-            Ok(_) => {}
+            Ok(false) => {}
             Err(error) if crate::ownership::ignored(&error) => {}
             Err(error) if refused(&error) => {
                 frames.pop();

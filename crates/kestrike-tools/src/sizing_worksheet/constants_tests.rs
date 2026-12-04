@@ -1783,11 +1783,21 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
         assert_eq!(kinds, [&order[..], &above].concat(), "{code}");
         assert_eq!(statuses, link, "{code}");
     }
-    let others = [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP];
-    for code in others.into_iter().chain([libc::EIO, libc::ENAMETOOLONG]) {
+    for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
         let (found, kinds, statuses) = run(Some(code));
         assert_eq!(found, Ok(every.to_vec()), "{code}");
         assert_eq!(kinds, [&order[..], &behind, &above].concat(), "{code}");
+        assert_eq!(statuses, link, "{code}");
+    }
+    for code in [libc::EIO, libc::ENAMETOOLONG] {
+        let (found, kinds, statuses) = run(Some(code));
+        let sentence = text!(
+            Text::from_os(link[0].as_os_str()).repr(),
+            ": ",
+            io::Error::from_raw_os_error(code).to_string()
+        );
+        assert_eq!(faulted(found), (Kind::Fault, sentence), "{code}");
+        assert_eq!(kinds, order, "{code}");
         assert_eq!(statuses, link, "{code}");
     }
 }
@@ -1822,6 +1832,14 @@ fn a_link_into_a_directory_that_cannot_be_searched_ends_its_directory_s_descent_
     } else {
         assert_eq!(found, Ok(every.to_vec()));
     }
+    let long = root.join("next/long");
+    symlink("x".repeat(300), &long).expect("the link is made");
+    let sentence = text!(
+        Text::from_os(long.as_os_str()).repr(),
+        ": ",
+        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    );
+    assert_eq!(faulted(walk()), (Kind::Fault, sentence));
 }
 
 #[test]
