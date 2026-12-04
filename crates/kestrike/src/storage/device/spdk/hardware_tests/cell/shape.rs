@@ -183,7 +183,7 @@ impl Dry {
                 queue_depth: granted.depth,
             },
             limits,
-            facts: facts_for(capacity, values.buffer_bytes),
+            facts: facts_for(capacity, granted.transfer),
         })
     }
 }
