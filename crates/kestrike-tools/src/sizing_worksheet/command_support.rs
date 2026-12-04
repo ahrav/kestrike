@@ -18,6 +18,7 @@ use crate::measurement_frame::tracked_tree::{
     sources as tree_sources, starts as log_lines, tracked_tree,
 };
 use crate::measurement_frame::{Sources, VARIANT};
+use crate::paths::plain;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::check_support::{self, word};
@@ -135,8 +136,9 @@ pub(crate) fn one_tree() -> OneTree {
 }
 
 /// `one_tree_under` builds the recorded tree for the producers and anchors of `frame`, where
-/// [`one_tree`] takes those of the recorded frame. It plants a file and a reply for each anchor of
-/// `frame` that the recorded files lack.
+/// [`one_tree`] passes the recorded frame. For each anchor path of `frame` that the recorded files
+/// lack, `one_tree_under` plants a file and a reply; for an anchor path the recorded files hold, it
+/// appends the anchor's missing symbols to that file's recorded reply.
 pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     let mut files: Vec<(String, String)> = items(check_support::recorded("files"))
         .iter()
@@ -186,7 +188,14 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     }
     let mut manifests = Vec::new();
     for (path, symbols) in anchors(frame) {
-        if let Some((_, text)) = files.iter().find(|(known, _)| *known == path) {
+        assert!(
+            !path.is_empty() && plain(Path::new(&path)).is_ok(),
+            "{path:?} names a file below the tree"
+        );
+        if let Some((_, text)) = files
+            .iter()
+            .find(|(known, _)| Path::new(known) == Path::new(&path))
+        {
             framed.push(hexdigest(text.as_bytes()));
             let rows = rust
                 .get_mut(&hexdigest(text.as_bytes()))

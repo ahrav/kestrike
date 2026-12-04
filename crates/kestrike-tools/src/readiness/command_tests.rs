@@ -726,9 +726,7 @@ fn recorded_document(path: &str) -> Option<&'static str> {
     }
     let name = path.strip_prefix("verification/measurement/")?;
     let records = object_of(recorded_worksheet::recorded("records"));
-    Some(word(records.get(name).unwrap_or_else(|| {
-        panic!("the worksheet's recorded records hold {name}")
-    })))
+    Some(word(member(records, name)))
 }
 
 /// The tree of the whole check's base row and the `Sources` of its stand-ins, with the row's record
