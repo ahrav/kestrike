@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::links::{Outcome, check};
-use crate::paths::resolve;
+use crate::paths::{resolve, walks_whole};
 use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
 use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
 
@@ -41,7 +41,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         return written(
             io::stderr().as_fd(),
-            &[format!("{PREFIX}SIGXFSZ cannot be caught: {error}\n")],
+            [format!("{PREFIX}SIGXFSZ cannot be caught: {error}\n")],
             2,
         );
     }
@@ -67,8 +67,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }];
     let commands = Commands::new(super::NAME, USAGE, &help, &words);
     match commands.parse(args) {
-        Parsed::Help(text) => written(io::stdout().as_fd(), &[text], 0),
-        Parsed::Refused { code, text } => written(io::stderr().as_fd(), &[text], code),
+        Parsed::Help(text) => written(io::stdout().as_fd(), [text], 0),
+        Parsed::Refused { code, text } => written(io::stderr().as_fd(), [text], code),
         Parsed::Run((_, values)) => {
             let root = values
                 .get("--root")
@@ -79,7 +79,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 /// `checked` installs the handlers ahead of the check, whose probe reads [`INTERRUPT`]. A signal recorded
-/// by the time `check` returns gives its status in place of the outcome's lines.
+/// by the time `check` returns gives its status in place of the outcome's lines. `checked` refuses a root
+/// whose walk stops at a looping link.
 fn checked(root: &Path) -> u8 {
     if let Err(error) = install_handlers() {
         return refused(&format!("the signal handlers cannot be installed: {error}"));
@@ -87,8 +88,15 @@ fn checked(root: &Path) -> u8 {
     if let Err(reason) = refuse_ignored_sigchld() {
         return refused(&reason);
     }
-    let root = match resolve(root) {
-        Ok(root) => root,
+    let walk = walks_whole(root.as_os_str().as_encoded_bytes());
+    let named = crate::text::Text::from_os(root.as_os_str());
+    let root = match resolve(root).and_then(|root| Ok((root, walk?))) {
+        Ok((root, true)) => root,
+        Ok((_, false)) => {
+            return refused(&format!(
+                "the walk of the root {named} stops at a looping link"
+            ));
+        }
         Err(error) => return refused(&format!("the root cannot be resolved: {error}")),
     };
     let errors = match io::stderr().as_fd().try_clone_to_owned() {
@@ -100,28 +108,25 @@ fn checked(root: &Path) -> u8 {
     let lines = match (INTERRUPT.recorded(), outcome) {
         (Some(signal), _) => return signalled(signal),
         (None, Outcome::Refused(lines)) if lines.is_empty() => {
-            return written(io::stdout().as_fd(), &[PASS.to_owned()], 0);
+            return written(io::stdout().as_fd(), [PASS.to_owned()], 0);
         }
         (None, Outcome::Refused(lines)) => lines,
         (None, Outcome::Ended(line)) => vec![line],
         (None, Outcome::Stopped) => return refused("the check stopped with no signal recorded"),
     };
-    let lines: Vec<String> = lines
-        .iter()
-        .map(|line| format!("{PREFIX}{line}\n"))
-        .collect();
-    written(io::stderr().as_fd(), &lines, 2)
+    let lines = lines.iter().map(|line| format!("{PREFIX}{line}\n"));
+    written(io::stderr().as_fd(), lines, 2)
 }
 
 fn refused(line: &str) -> u8 {
-    written(io::stderr().as_fd(), &[format!("{PREFIX}{line}\n")], 2)
+    written(io::stderr().as_fd(), [format!("{PREFIX}{line}\n")], 2)
 }
 
 /// `written` writes `lines` in order to `stream`, so a descriptor opened read-only fails
 /// the write, and returns `code`. Each slice of at most [`SLICE`] bytes waits in [`writable`] until the
 /// stream becomes writable, and `emit` then writes it. A signal observed during that wait, after a line
 /// or at the final check returns its status; a write that fails returns that status or [`UNWRITTEN`].
-fn written(stream: BorrowedFd<'_>, lines: &[String], code: u8) -> u8 {
+fn written(stream: BorrowedFd<'_>, lines: impl IntoIterator<Item = String>, code: u8) -> u8 {
     for line in lines {
         let mut rest = line.as_str();
         while !rest.is_empty() {
