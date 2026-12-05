@@ -10,7 +10,10 @@
 //! state directory is a persistent 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
 //! `/var/run`, such as `/var/lib/kestrike/owner-1`. Each owner process binds its volume and ENI into its
-//! own state directory, and each client process its ENI; each process runs
+//! own state directory, and each client process its ENI. Right before an owner's bind,
+//! `scripts/bind-holders.sh` exits 0 for its volume's controller: no process holds the volume's
+//! namespace open, which the bind's own check can miss
+//! (`docs/runbooks/failover/RB-bind-volume.md`). Each process runs
 //! as root, pinned to its own core with `taskset`, with hugepages reserved.
 //! At a client, `KESTRIKE_PEER` names the owner's ENI address and
 //! `KESTRIKE_CLIENT` the client's index among the owner's peers (0 by
@@ -36,8 +39,9 @@
 //! the PUT to its volume; the reader compares it against bytes it generates
 //! itself.
 //!
-//! For the two-owner runs, each owner binds into its own state directory
-//! with `kestrike-bind --state-dir <own> --other-state-dir <other>
+//! For the two-owner runs, each owner binds into its own state directory,
+//! behind the same exit 0 of `scripts/bind-holders.sh` for its volume's
+//! controller, with `kestrike-bind --state-dir <own> --other-state-dir <other>
 //! --volume <id> --eni <id> --peer <client 0> --peer <client 1>`, and each
 //! client its ENI with `--peer` for both owners. Start the two owners from
 //! their own cores, each listing both client addresses, record
@@ -204,7 +208,7 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
 /// that starts `close requested by SIGTERM`, which the hardware lane reads
 /// as a cut-short run that earns no credit.
 #[test]
-#[ignore = "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves_the_volume() {
     let (mappings, mut lock) = mappings();
     let authority = crate::soak::tenure_authority(&mut lock);
@@ -751,7 +755,7 @@ fn ended_by_stop(outcome: Outcome) -> bool {
 }
 
 #[test]
-#[ignore = "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_client_fetches_the_volume() {
     let (mappings, _lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
@@ -1008,7 +1012,7 @@ fn read_put_back<'m, D: Datagrams<'m>>(
 /// arena release. Run it with the owner serving, before
 /// `an_independent_client_reads_the_put_back`.
 #[test]
-#[ignore = "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_client_puts_an_object_onto_the_volume() {
     let (mappings, _lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
@@ -1060,7 +1064,7 @@ fn the_client_puts_an_object_onto_the_volume() {
 /// `TooLarge` one metadata byte below; it then GETs the PUT until the
 /// owner's close ends one.
 #[test]
-#[ignore = "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn an_independent_client_reads_the_put_back() {
     let (mappings, _lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.

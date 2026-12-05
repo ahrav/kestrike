@@ -533,7 +533,8 @@ in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
 `fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
 `judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
-verdicts the `judged` table holds for its scenario, in their order, with
+verdicts the `judged` table holds for its scenario, in their order, each
+with the word `pass`, with
 every required situation reached, and a hostile line only when its credit
 and its count of required situations equal the `hostile` table's, it names
 the verdicts that table holds for its scenario, in their order, each with

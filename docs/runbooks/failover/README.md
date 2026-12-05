@@ -210,7 +210,9 @@ only on the form it can read in full, and every other form is held:
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point.
+  of this list states for an entry point, and a change of
+  `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
+  RB-bind-volume and raises its revision in the same change.
 - `check` holds the rule above: it refuses an entry whose runbook cites a
   `.rs` or `.py` file outside test code, by its path from the repository's
   root or by the tail of it (as `failover/restart.rs`), where no action of the
@@ -229,8 +231,10 @@ only on the form it can read in full, and every other form is held:
   git tracks no file there. `check` reads a link definition in one form: its
   label opens the line, behind quote and list markers and at most one
   ordinal, and holds no closing bracket. A line that names a `.rs` or `.py`
-  file and holds `]:` outside a code span in any other place is refused, and
+  file and holds `]:` in any other place is refused, and
   so is one that names such a file behind a line that ends in `](` or `]:`.
+  A `]:` inside a code span counts where the span holds no unescaped
+  opening bracket ahead of it.
   A tail that more than one production source ends
   in is refused: cite a path that names one file. A Rust file that `check`
   cannot place in a build (no `mod` line it reads declares the file) is
