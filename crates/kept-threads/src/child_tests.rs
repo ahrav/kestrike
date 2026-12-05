@@ -275,28 +275,43 @@ fn noted(command: &mut Command) -> io::Result<Child> {
 struct Unreaped {
     case: &'static str,
     pid: libc::pid_t,
+    status: Option<libc::c_int>,
 }
 
-impl Drop for Unreaped {
-    fn drop(&mut self) {
-        let Self { case, pid } = *self;
+impl Unreaped {
+    fn reap(&mut self) -> Result<libc::c_int, String> {
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        let Self { case, pid, .. } = *self;
         let until = Instant::now() + REAP;
-        let outstanding = loop {
+        loop {
             let mut status = 0;
             // SAFETY: `status` provides writable storage for one `c_int`
             // throughout the `waitpid` call.
             let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
             if waited == pid {
-                return;
+                self.status = Some(status);
+                return Ok(status);
             }
             if waited != 0 {
                 let error = io::Error::last_os_error();
-                break format!("{case}: the wait for child {pid} fails: {error}");
+                return Err(format!("{case}: the wait for child {pid} fails: {error}"));
             }
             if Instant::now() >= until {
-                break format!("{case}: child {pid} of a failed start still runs after {REAP:?}");
+                return Err(format!(
+                    "{case}: child {pid} of a failed start still runs after {REAP:?}"
+                ));
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Unreaped {
+    fn drop(&mut self) {
+        let Err(outstanding) = self.reap() else {
+            return;
         };
         if std::thread::panicking() {
             eprintln!("{outstanding}");
@@ -445,7 +460,11 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             panic!("the start spawned no child: {:?}", started.err());
         };
         let pid = libc::pid_t::try_from(spawned).unwrap();
-        let unreaped = Unreaped { case: id, pid };
+        let mut unreaped = Unreaped {
+            case: id,
+            pid,
+            status: None,
+        };
         let after = (open_descriptors(), signals_sent());
         let Err(error) = started else {
             panic!("a start owns a descriptor that takes no signal 0");
@@ -462,6 +481,13 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
         assert_eq!(after, (before.0 + 1, before.1));
         names_process(returned, pid, proc_numbers_caller().unwrap())
             .unwrap_or_else(|error| panic!("behind the failed start: {error}"));
+        let status = unreaped
+            .reap()
+            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        assert!(
+            !(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL),
+            "a `SIGKILL` ended the child of the refused start: wait status {status:#x}"
+        );
         drop(unreaped);
 
         let outcome = stalled.kill();

@@ -475,7 +475,6 @@ impl ExactChild {
     /// Counts one attempt and sends `SIGKILL` through `descriptor`. A send
     /// that fails with `ESRCH` settles the supervisor.
     fn signal(&mut self) -> io::Result<()> {
-        SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
         let sent = send_kill(&self.descriptor);
         self.settled |= sent
             .as_ref()
@@ -722,6 +721,9 @@ fn send_kill(descriptor: &OwnedFd) -> io::Result<()> {
 }
 
 fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
+    if signal == libc::SIGKILL {
+        SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
+    }
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
     // absent. `descriptor` stays open across the call.
