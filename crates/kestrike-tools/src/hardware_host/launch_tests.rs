@@ -1,8 +1,11 @@
 //! Each stand-in `git` stands alone on a `PATH` of its own directory, and each case writes its bytes in
 //! a scratch directory of its own.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
@@ -136,6 +139,207 @@ fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
         None,
         "git was killed before its own end"
     );
+}
+
+/// A descriptor of a `git` process, opened while the case held the process unreaped, so it names
+/// that process alone. The drop sends SIGKILL through the descriptor and reaps the process
+/// through it.
+struct Held(OwnedFd);
+
+/// What a [`Held`] reads of its process.
+#[derive(Debug, PartialEq, Eq)]
+enum Stands {
+    Running,
+    EndedUnreaped,
+    Reaped,
+}
+
+impl Held {
+    /// Opens the descriptor of `child`, which the caller holds unreaped. Where the open fails,
+    /// `of` kills and reaps `child` before it panics.
+    fn of(child: &mut Child) -> Self {
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits");
+        // SAFETY: `pidfd_open` takes a process id and a flag word and reads no memory of the
+        // caller.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        let Some(fd) = i32::try_from(fd).ok().filter(|fd| *fd >= 0) else {
+            let error = io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("pidfd_open: {error}");
+        };
+        // SAFETY: `fd` is the descriptor `pidfd_open` returned, owned by no other value.
+        Self(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// One `waitid` on the descriptor with `options` added to `WEXITED`. `Some(true)` is an
+    /// ended process, `Some(false)` one that runs, and `None` a process this one has reaped.
+    fn waited(&self, options: libc::c_int) -> Option<bool> {
+        let id = libc::id_t::try_from(self.0.as_raw_fd()).expect("a descriptor is not negative");
+        loop {
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
+            // `si_pid` reads the member `waitid` sets, which stays 0 where no child has ended.
+            let (status, ended) = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let status =
+                    libc::waitid(libc::P_PIDFD, id, &raw mut info, libc::WEXITED | options);
+                (status, info.si_pid() != 0)
+            };
+            if status == 0 {
+                return Some(ended);
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ECHILD) => return None,
+                Some(libc::EINTR) => {}
+                _ => panic!("waitid: {error}"),
+            }
+        }
+    }
+
+    fn stands(&self) -> Stands {
+        match self.waited(libc::WNOHANG | libc::WNOWAIT) {
+            Some(false) => Stands::Running,
+            Some(true) => Stands::EndedUnreaped,
+            None => Stands::Reaped,
+        }
+    }
+
+    fn kill(&self) {
+        // SAFETY: `pidfd_send_signal` takes a descriptor, a signal number, a `siginfo_t` pointer
+        // that is null and a flag word.
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            );
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.kill();
+        let begun = Instant::now();
+        while self.waited(libc::WNOHANG) == Some(false) && begun.elapsed() < BOUND {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// How the `kill` of [`unkilled`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kill {
+    /// The kill sends nothing and fails.
+    Refused,
+    /// The kill ends `git`, waits for that end without reaping it, and fails.
+    RefusedBehindTheEnd,
+    /// The process's own kill.
+    Sent,
+}
+
+/// Starts a stand-in `git` that blocks until `<scratch>/release` exists, which no arm makes, or
+/// for 60 seconds, and then writes `<scratch>/ended`, and runs the wait on it. With `no_reader`
+/// the start of the reader threads fails; otherwise the check raises 15 on its first call.
+/// Returns the wait's result, what `git` reads as at the return, whether it wrote `ended` by
+/// then, and the count of the wait's calls of the kill.
+fn unkilled(
+    label: &str,
+    no_reader: bool,
+    kill: Kill,
+) -> (
+    Result<Result<String, RevisionError>, i32>,
+    Stands,
+    bool,
+    usize,
+) {
+    let scratch = Scratch::new(label);
+    let body = format!(
+        "state=\"${{0%/*}}/..\"; {WAITS}; printf 'ended\\n' > \"$state/ended\"; printf 'abc123\\n'"
+    );
+    let blocks = stand_in(&scratch, "blocks", &body);
+    let mut command = crate::git::command(&blocks, "git");
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("the stand-in starts");
+    let git = Held::of(&mut child);
+    let kills = Cell::new(0);
+    let refused = || Err(io::Error::from_raw_os_error(libc::EPERM));
+    let killed = |child: &mut Child| {
+        kills.set(kills.get() + 1);
+        match kill {
+            Kill::Sent => child.kill(),
+            Kill::Refused => refused(),
+            Kill::RefusedBehindTheEnd => {
+                git.kill();
+                assert_eq!(git.waited(libc::WNOWAIT), Some(true), "git ended");
+                refused()
+            }
+        }
+    };
+    let readers = |child: &mut Child| {
+        if no_reader {
+            return Err(io::Error::other("no reader thread"));
+        }
+        super::readers(child)
+    };
+    let raised = || if no_reader { Ok(()) } else { Err(15) };
+    let ended = super::waited(child, raised, readers, killed);
+    let wrote = whole(&scratch, "ended").is_some();
+    (ended, git.stands(), wrote, kills.get())
+}
+
+/// The control arm's kill succeeds, and the wait then reaps `git`. Behind a kill that fails,
+/// `git` runs on unreaped and has not reached its own end when the wait returns the signal.
+/// Where `git` has ended ahead of the failed kill's return, the wait's one look reaps it.
+#[test]
+fn a_raised_signal_behind_a_kill_that_fails_is_returned_with_no_wait_for_git() {
+    for (name, kill, stands) in [
+        ("launch-raised-sent", Kill::Sent, Stands::Reaped),
+        ("launch-raised-refused", Kill::Refused, Stands::Running),
+        (
+            "launch-raised-ended",
+            Kill::RefusedBehindTheEnd,
+            Stands::Reaped,
+        ),
+    ] {
+        let (ended, stood, wrote, kills) = unkilled(name, false, kill);
+        assert!(matches!(ended, Err(15)), "{name}: {ended:?}");
+        assert_eq!(stood, stands, "{name}");
+        assert!(!wrote, "{name}: git reached its own end");
+        assert_eq!(kills, 1, "{name}: the wait called the kill once");
+    }
+}
+
+/// The three arms of the case above, for a reader thread that cannot start: each returns the
+/// start's error.
+#[test]
+fn a_reader_that_cannot_start_behind_a_kill_that_fails_is_returned_with_no_wait_for_git() {
+    for (name, kill, stands) in [
+        ("launch-reader-sent", Kill::Sent, Stands::Reaped),
+        ("launch-reader-refused", Kill::Refused, Stands::Running),
+        (
+            "launch-reader-ended",
+            Kill::RefusedBehindTheEnd,
+            Stands::Reaped,
+        ),
+    ] {
+        let (ended, stood, wrote, kills) = unkilled(name, true, kill);
+        match ended {
+            Ok(Err(RevisionError::Start(error))) => {
+                assert_eq!(error.to_string(), "no reader thread", "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(stood, stands, "{name}");
+        assert!(!wrote, "{name}: git reached its own end");
+        assert_eq!(kills, 1, "{name}: the wait called the kill once");
+    }
 }
 
 /// The check writes the release file on its second call, so the stand-in prints its revision only
