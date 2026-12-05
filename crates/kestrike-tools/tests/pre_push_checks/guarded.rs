@@ -5,6 +5,7 @@ use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
 use super::push::{Fixture, ZERO, finished, top};
+use super::sent::tracks_an_unrelated_root;
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
@@ -204,6 +205,7 @@ fn a_new_ref_reads_the_records_of_commits_only_another_remote_holds() {
     fx.git(&["update-ref", "refs/remotes/origin/fork/x", &leaked]);
     fx.git(&["config", "remote.origin/fork.url", "elsewhere"]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let head = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -321,6 +323,7 @@ fn a_new_branch_without_origin_main_guards_the_chaos_records_of_its_tip() {
     ]);
     let head = fx.link("chaos/runs/linked/run.json", "../../elsewhere.json");
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     for line in [

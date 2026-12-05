@@ -4,6 +4,7 @@
 
 use super::admit_base::{SCRIPT, admitted, argv, taught, words};
 use super::push::{Fixture, ZERO};
+use super::sent::tracks_an_unrelated_root;
 
 const FULL: &str = "refs/remotes/origin/main";
 const LOGGED: &str = r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#;
@@ -258,6 +259,7 @@ fn a_ref_of_the_full_name_without_shared_history_is_refused_where_no_remote_trac
 fn an_empty_listing_starts_no_merge_base_where_a_branch_carries_the_full_name() {
     let history = catalog();
     history.fx.git(&["update-ref", "-d", FULL]);
+    tracks_an_unrelated_root(|args| history.fx.git(args));
     history.fx.git(&["branch", FULL, &history.tip]);
     history.fx.wrap_git_around(LOGGED);
     let every = [
