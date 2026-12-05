@@ -3071,11 +3071,12 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
             (8, 0, 1),
             "premise: {ending:?}: the device holds the confirming read of slot A's first block"
         );
+        let halted = volume.readiness();
         assert_eq!(
-            (volume.is_lost(), volume.readiness()),
+            (halted, volume.is_lost()),
             match ending {
-                Confirmed::Latched => (true, State::Withheld),
-                _ => (false, State::Loading),
+                Confirmed::Latched => (State::Withheld, true),
+                _ => (State::Loading, false),
             },
             "{ending:?}: a loss latched at the accepted submit halts the volume on that tick"
         );
