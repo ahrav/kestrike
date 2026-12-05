@@ -3,14 +3,18 @@
 //! remaining fields.
 
 use std::fs::{self, File};
+use std::io;
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use super::{
     CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, sparse,
 };
 use crate::json::{self, Value};
+use crate::measurement_frame::frame_support::written;
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
+use crate::recovery_packages::repeat_support::create;
 use crate::restart::{Start, started_again};
 
 /// The `/`-joined path of each member `filled` sets, with its value as `json.dumps` writes it.
@@ -160,43 +164,59 @@ fn the_sparse_child_case_runs_only_with_the_token_of_its_start() {
 const WRITE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_WRITE_CHILD";
 const WRITE_CASE: &str =
     "a_write_fails_its_case_and_keeps_the_file_where_the_soft_file_size_limit_is_below_the_length";
+/// Each `WRITERS` entry selects a writer through a directory of that name in a child's start
+/// directory.
+const WRITERS: [&str; 4] = ["file", "again", "written", "create"];
 
-/// The child sets its own soft file-size limit to 512 bytes and writes `held` with 512 bytes
-/// through `file`. Where `new` stands in the directory of its start, `placed_again` panics on 513
-/// bytes before it removes `held`; where `new` is absent, `file` panics on 513 bytes and leaves
-/// that path absent. Each child's case fails with exit code 101 and `held` keeps its 512 bytes.
+/// The child sets its own soft file-size limit to 512 bytes, writes `held` with 512 bytes through
+/// `file`, and asks the writer that its start directory names for 513 bytes: `file` and
+/// `repeat_support::create` at `new`, `frame_support::written` at `made/new`, and `placed_again`
+/// at `held`. Each writer panics before it makes or removes an entry: the child's case fails with
+/// exit code 101, `held` keeps its 512 bytes, and `new` and `made` stay absent. The parent waits
+/// for each child for at most 60 seconds.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_write_fails_its_case_and_keeps_the_file_where_the_soft_file_size_limit_is_below_the_length() {
     if let Some(place) = started_again(WRITE_CHILD) {
         soften(512);
-        let held = place.join("held");
+        let (held, new, bytes) = (place.join("held"), place.join("new"), [b'b'; 513]);
         file(&held, &[b'a'; 512]);
-        if place.join("new").try_exists().expect("the place lists") {
-            placed_again(&held, &[b'b'; 513]);
-        } else {
-            file(&place.join("new"), &[b'b'; 513]);
+        let named =
+            |writer: &str| fs::symlink_metadata(place.join(writer)).is_ok_and(|mark| mark.is_dir());
+        match WRITERS.into_iter().find(|writer| named(writer)) {
+            Some("file") => file(&new, &bytes),
+            Some("again") => placed_again(&held, &bytes),
+            Some("written") => written(&place.join("made").join("new"), &bytes),
+            Some("create") => create(&new, &bytes),
+            other => panic!("the start names one writer, not {other:?}"),
         }
         return;
     }
-    for again in [false, true] {
+    for writer in WRITERS {
         let scratch = Scratch::new("write-limit");
         let mut command = restarting(&scratch, WRITE_CASE);
         let start = Start::of(&mut command, WRITE_CHILD);
-        if again {
-            fs::create_dir(start.place().join("new")).expect("the mark is made");
-        }
-        let output = command.output().expect("the child runs");
+        fs::create_dir(start.place().join(writer)).expect("the mark is made");
+        let output = crate::restart::bounded(command, Duration::from_secs(60));
         let shown = shown(&output);
-        assert_eq!(output.status.code(), Some(101), "{again}: {shown}");
+        assert_eq!(output.status.code(), Some(101), "{writer}: {shown}");
         assert!(
             shown.contains("a fixture of 513 bytes needs a higher soft file size limit"),
-            "{again}: {shown}"
+            "{writer}: {shown}"
         );
+        let failed = format!("test hit_gate::test_support::tests::{WRITE_CASE} ... FAILED");
+        assert!(shown.contains(&failed), "{writer}: {shown}");
         start.expect_taken();
         let held = fs::read(start.place().join("held")).expect("the first file stands");
-        assert_eq!(held, [b'a'; 512], "{again}");
-        let new = fs::symlink_metadata(start.place().join("new")).map(|status| status.is_dir());
-        assert_eq!(new.ok(), again.then_some(true), "{again}");
+        assert_eq!(held, [b'a'; 512], "{writer}");
+        for refused in ["new", "made"] {
+            let found = fs::symlink_metadata(start.place().join(refused));
+            assert_eq!(
+                found.map(|_| ()).map_err(|error| error.kind()),
+                Err(io::ErrorKind::NotFound),
+                "{writer}: {refused}"
+            );
+        }
         assert_eq!(names_in(&scratch.0), Vec::<String>::new());
     }
 }
@@ -204,5 +224,5 @@ fn a_write_fails_its_case_and_keeps_the_file_where_the_soft_file_size_limit_is_b
 #[cfg(target_os = "linux")]
 #[test]
 fn the_write_child_case_runs_only_with_the_token_of_its_start() {
-    crate::restart::runs_its_own_rows(module_path!(), WRITE_CASE, WRITE_CHILD, &[], 2);
+    crate::restart::runs_its_own_rows(module_path!(), WRITE_CASE, WRITE_CHILD, &[], WRITERS.len());
 }

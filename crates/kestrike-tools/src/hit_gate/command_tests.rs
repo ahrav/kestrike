@@ -393,7 +393,8 @@ struct Ran {
 }
 
 /// `ran_under` runs `command` over `args` with the top `top`, and writes `{dir}` for the scratch path
-/// `dir` in its streams.
+/// `dir` in its streams. It runs `command` with the thread's limit lifted, so a case that needs a
+/// limit calls [`ran_within`].
 fn ran_under(top: &Path, args: &[OsString], dir: &str) -> Ran {
     ran_within(usize::MAX, top, args, dir)
 }
@@ -745,7 +746,6 @@ fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
 fn credited(manifest_sha256: &str) -> (Campaign, Object) {
     let arranged = Campaign::new();
     let samples = arranged.samples_text(200, text("none"), None, &[]);
-    fitting(arranged.dir(), samples.len());
     let mut run = arranged.write_run(EPISODE, MAIN, &samples, REQUESTS, 1);
     for role in ["owner", "client"] {
         arranged.edit_receipt(EPISODE, role, |hardware| {

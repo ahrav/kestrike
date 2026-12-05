@@ -135,7 +135,7 @@ mod tests {
         // was last given: a refused reallocation leaves the block under its first layout. The
         // closure passes only non-null pointers to `realloc` and `dealloc`.
         let entries = || unsafe {
-            let released = |block: *mut u8, layout: Layout| {
+            let null_or_released = |block: *mut u8, layout: Layout| {
                 let null = block.is_null();
                 if !null {
                     COUNTING.dealloc(block, layout);
@@ -148,17 +148,18 @@ mod tests {
                 if grown.is_null() {
                     COUNTING.dealloc(block, at);
                 }
-                released(grown, above)
+                null_or_released(grown, above)
             });
+            let (plain, zeroed) = (COUNTING.alloc(above), COUNTING.alloc_zeroed(above));
             Nulls {
                 at: block.is_null(),
                 grown,
-                above: released(COUNTING.alloc(above), above),
-                zeroed_above: released(COUNTING.alloc_zeroed(above), above),
-                zeroed_at: released(COUNTING.alloc_zeroed(at), at),
+                above: null_or_released(plain, above),
+                zeroed_above: null_or_released(zeroed, above),
+                zeroed_at: null_or_released(COUNTING.alloc_zeroed(at), at),
             }
         };
-        let observed = |refused: bool| Nulls {
+        let expected = |refused: bool| Nulls {
             at: false,
             grown: Some(refused),
             above: refused,
@@ -166,8 +167,8 @@ mod tests {
             zeroed_at: false,
         };
         let under = limited(96, entries);
-        assert_eq!(under, observed(true), "under the limit of 96 bytes");
-        assert_eq!(entries(), observed(false), "with the limit lifted");
+        assert_eq!(under, expected(true), "under the limit of 96 bytes");
+        assert_eq!(entries(), expected(false), "with the limit lifted");
     }
 
     /// A refused request is counted: the count is of bytes requested.
@@ -202,8 +203,9 @@ mod tests {
     fn another_thread_keeps_its_own_limit() {
         let reserved = limited(4096, || {
             let here = Vec::<u8>::new().try_reserve_exact(8192).is_ok();
-            let there = std::thread::spawn(|| Vec::<u8>::new().try_reserve_exact(8192).is_ok());
-            (here, there.join().ok())
+            let there = std::thread::Builder::new()
+                .spawn(|| Vec::<u8>::new().try_reserve_exact(8192).is_ok());
+            (here, there.ok().and_then(|there| there.join().ok()))
         });
         assert_eq!(reserved, (false, Some(true)));
     }

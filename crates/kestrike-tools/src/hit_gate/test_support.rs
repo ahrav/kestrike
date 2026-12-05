@@ -3,7 +3,9 @@
 //! committed manifest with the open items an approved campaign fills.
 //!
 //! [`sparse`] sizes the file a case plants at or past a read limit and panics where the soft
-//! file-size limit is below the length.
+//! file-size limit is below the length. [`fitting`] makes the same refusal for a fixture's whole
+//! length before a writer's first byte: [`file`] and [`placed_again`] call it, and so do the
+//! fixture writers of other modules' test support.
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::Write;
@@ -172,7 +174,7 @@ pub(crate) fn file(path: &Path, bytes: &[u8]) {
 
 /// `placed_again` removes the file at `path` and makes it anew through [`file`], which sets the
 /// mode 0600 regardless of the previous file's mode. `placed_again` checks `bytes.len()` through
-/// [`fitting`] before the removal, so a refused length leaves `path` unchanged.
+/// [`fitting`] before the removal, so a length refused at that check leaves `path` unchanged.
 pub(crate) fn placed_again(path: &Path, bytes: &[u8]) {
     fitting(path, bytes.len());
     std::fs::remove_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

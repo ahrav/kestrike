@@ -73,15 +73,15 @@ struct Stand {
 
 impl Stand {
     /// `new` writes the stand-in with `body` after its first lines, and each of `answers` as the file
-    /// of its number. The directory is one entry of `PATH`, so no other `python3` can start.
+    /// of its number. `PATH` contains only the stand-in's directory, so `python3` resolves to the
+    /// stand-in. `new` panics when the soft file size limit forbids an answer's length.
     fn new(label: &str, body: &str, answers: &[&str]) -> Self {
         let scratch = Scratch::new(label);
         let path = single_path(&scratch.0);
         crate::fixtures::tests::script(&scratch.0.join("python3"), &format!("{PRELUDE}{body}"));
         for (number, answer) in answers.iter().enumerate() {
-            let place = scratch.0.join(number.to_string());
-            crate::hit_gate::test_support::fitting(&place, answer.len());
-            fs::write(&place, answer).expect("an answer is written");
+            let answered = scratch.0.join(number.to_string());
+            crate::hit_gate::test_support::file(&answered, answer.as_bytes());
         }
         fs::create_dir(scratch.0.join("root")).expect("the root is made");
         let env = vec![("PATH".into(), path)];

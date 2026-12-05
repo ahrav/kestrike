@@ -249,6 +249,8 @@ struct Ran {
     err: String,
 }
 
+/// `ran` runs `command` with the thread's limit lifted, so a case that needs a limit calls
+/// [`ran_within`].
 fn ran(top: &Path, args: &[String], sources: &mut Sources) -> Ran {
     ran_within(usize::MAX, top, args, sources)
 }

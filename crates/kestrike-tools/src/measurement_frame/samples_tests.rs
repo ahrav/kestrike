@@ -1066,10 +1066,9 @@ fn a_sample_line_whose_value_finds_no_room_is_a_fault_and_reads_as_a_reason_of_i
     let fitting = shown(limited(UNFIT_LIMIT, || raw(&plain)));
     assert_eq!(fitting, read(&plain), "the file without the line");
     assert!(fitting.is_ok());
-    let call = || read(&data);
     let unfit = limited(UNFIT_LIMIT, || raw(&data)).expect_err("the line's value finds no room");
     assert!(unfit.is_unfit(), "{unfit:?}");
     assert_eq!(reason(&unfit), word("MemoryError: "));
-    let (kind, sentence) = refusal(call());
+    let (kind, sentence) = refusal(read(&data));
     assert_eq!((kind, sentence.as_str()), (Kind::Refused, SHAPE));
 }
