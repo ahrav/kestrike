@@ -1806,7 +1806,7 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
 
 fn cast(tokens: &[&str], at: usize) -> bool {
     let named = |first: char| first.is_alphanumeric() || first == '_';
-    let path = |token: &&str| *token == "::" || token.starts_with(named);
+    let path = |token: &&str| matches!(*token, "::" | "*" | "&") || token.starts_with(named);
     let ahead = tokens[..at]
         .iter()
         .rposition(|token| *token == "as" || !path(token));
@@ -1815,16 +1815,21 @@ fn cast(tokens: &[&str], at: usize) -> bool {
 
 fn closure_end(tokens: &[&str], body: usize) -> usize {
     let typed = tokens[body..].starts_with(&["-", ">"]);
-    let (mut nested, mut angles, mut block) = (0_usize, 0_usize, false);
+    let (mut nested, mut angles, mut block) = (0_usize, Vec::<usize>::new(), false);
     for at in body..tokens.len() {
         let before = tokens[at - 1];
         let returned = typed && !block;
         let shift = before == "<" && before.as_ptr().wrapping_add(1) == tokens[at].as_ptr();
         let opens = || before == "::" || !(operand(before) || shift) || cast(tokens, at);
+        let level = angles.last().is_none_or(|open| *open == nested);
+        let named = |first: char| first.is_alphanumeric() || first == '_';
+        let invoked = before == "!" && tokens[at - 2].starts_with(named);
         match tokens[at] {
-            "<" if returned || angles > 0 || opens() => angles += 1,
-            ">" if angles > 0 && before != "-" => angles -= 1,
-            "{" if returned && angles == 0 && nested == 0 => {
+            "<" if ((returned || !angles.is_empty()) && level) || opens() => angles.push(nested),
+            ">" if angles.last() == Some(&nested) && before != "-" => {
+                angles.pop();
+            }
+            "{" if returned && angles.is_empty() && nested == 0 && !invoked => {
                 block = true;
                 nested += 1;
             }
@@ -1836,7 +1841,7 @@ fn closure_end(tokens: &[&str], body: usize) -> usize {
                     return at + 1;
                 }
             }
-            "," | ";" if nested == 0 && angles == 0 && !typed => return at,
+            "," | ";" if nested == 0 && angles.is_empty() && !typed => return at,
             _ => {}
         }
     }
@@ -1894,11 +1899,19 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
                 }
                 ("drop", _) => {
                     let call = &tokens[at + 1..];
+                    let reach = match call.starts_with(&["::", "<"]) {
+                        true => call.iter().position(|token| *token == ";"),
+                        false => Some(1),
+                    };
+                    let passed = |name: &str| {
+                        (0..reach.unwrap_or(call.len())).any(|from| {
+                            let args = &call[from..];
+                            args.starts_with(&["(", name, ")"])
+                                || args.starts_with(&["(", name, ",", ")"])
+                        })
+                    };
                     for (.., guard) in &mut open {
-                        if let Some((name, _)) = *guard
-                            && (call.starts_with(&["(", name, ")"])
-                                || call.starts_with(&["(", name, ",", ")"]))
-                        {
+                        if guard.is_some_and(|(name, _)| passed(name)) {
                             *guard = None;
                         }
                     }
@@ -1952,7 +1965,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 60] = [
+    let planted: [(&str, Read); 73] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2220,6 +2233,58 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let g = spawn_quiet();\n    drop(g,);\n    let _f = || n < <Buf<{1 < 2}>>::LEN;\n    { let h = spawn_quiet(); }\n    let _ = 1 > 0;\n    c.status();\n}\n",
             &[(7, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || take::<{4 >> 1}, 2>(c.status());\n    drop(g);\n    f();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || -> Buf<{4 >> 1}, {2}> { c.spawn(); Buf };\n    drop(g);\n    f();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let _f = || num::<{1 << 2}>();\n    c.output();\n}\n",
+            &[(4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let _f = || -> Buf<{1 << 2}> { Buf };\n    c.output();\n}\n",
+            &[(4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let _f = || pick::<{ 1 < 2 }, B>();\n    c.output();\n}\n",
+            &[(4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || p as *const Pair<u8, u8> == { c.status(); std::ptr::null() };\n    drop(g);\n    f();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let f = || p as *const Pair<<T as Tr>::Out, u8> == { c.status(); std::ptr::null() };\n    c.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || -> ty!{} { c.spawn(); };\n    c.output();\n    drop(g);\n    f();\n}\n",
+            &[(3, ".spawn()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || -> ! { c.spawn(); loop {} };\n    c.output();\n}\n",
+            &[(3, ".spawn()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(g);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(g,);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<Buf<{4 >> 1}>>(g);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(h);\n    c.status();\n}\n",
+            &[(4, ".status()", true)],
         ),
     ];
     for (text, expected) in planted {
