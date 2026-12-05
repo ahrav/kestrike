@@ -530,7 +530,7 @@ release and its escalation.
   escalation unless its loss rule applies: step 4 removes nothing for this cause. A row outside the identity
   codec is one whose host ID is all zeros, also where it stands alone under an ended attach's key and test 4
   classes it `Registration::Ended`, or one whose key holds 0 or `0xFFFF_FFFF` in its epoch, bits 63 to 32, or in
-  its incarnation, bits 31 to 0 (`Key::decode` in `failover/identity.rs`).
+  its incarnation, bits 31 to 0 (`Exhid::new` and `Key::decode` in `failover/identity.rs`).
   That Report's read is `TBD - BLOCKS EXECUTION` (step F1): until it exists the second
   case does not start, and the request stands at step 3's escalation. `{approver}`, who approved step 4 or
   checked those two reads, agrees to the restart.
