@@ -1,9 +1,9 @@
 //! Commands prepared by `git::command` or `git::git_command` pass through `git::ready` before they
-//! start, except at the start sites of [`UNREADY`].
+//! start.
 //!
 //! The test checks the source forms of the Rust files Git tracks under `src/` whose names end
 //! neither in `_tests.rs` nor in `/tests.rs`; it follows no data flow and reads no `cfg`. A function that calls a maker must call `git::ready`, or a function in [`READIES`],
-//! after each maker call and before the next, or around it, unless [`MAKERS`] or [`UNREADY`] lists
+//! after each maker call and before the next, or around it, unless [`MAKERS`] lists
 //! the function. Between a maker call and its `ready` the function calls no `spawn`, `output` or
 //! `status` method, and after its last `ready` it calls no method that changes a command's
 //! program image. The test recognizes bare calls to either Git constructor in `src/git.rs` and
@@ -72,12 +72,6 @@ const READIES: [Row; 3] = [
         "output",
         "src/tools/mutants_diff/runner.rs",
     ),
-];
-
-/// The check exempts these functions from the `ready` requirement when they start a maker's command.
-const UNREADY: [(&str, &str); 1] = [
-    // `start_leader` runs its session hook before the standard library calls `execvp`.
-    ("src/test_run/supervise.rs", "start_leader"),
 ];
 
 /// These functions change, behind their `ready` call, a command that no maker prepared.
@@ -237,7 +231,7 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
         let t = tokens(text);
         for (name, range) in functions(&t) {
             let made: Vec<usize> = range.clone().filter(|&at| makes(path, &t, at)).collect();
-            if made.is_empty() || listed(&makers, path, name) || listed(&UNREADY, path, name) {
+            if made.is_empty() || listed(&makers, path, name) {
                 continue;
             }
             let readied: Vec<usize> = range.clone().filter(|&at| readies(path, &t, at)).collect();
@@ -281,13 +275,13 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
     found
 }
 
-/// `stale` names each row of the three lists whose function no longer does what its list states.
+/// `stale` names each row of [`MAKERS`] whose function calls no maker in `sources` and each row
+/// of [`READIES`] whose function calls no `ready` there.
 fn stale(sources: &[(String, String)]) -> Vec<String> {
     let makers = MAKERS.iter().map(|(file, name, _)| (*file, *name, true));
-    let unready = UNREADY.iter().map(|(file, name)| (*file, *name, true));
     let readies = READIES.iter().map(|(file, name, _)| (*file, *name, false));
     let mut found = Vec::new();
-    for (file, name, maker) in makers.chain(unready).chain(readies) {
+    for (file, name, maker) in makers.chain(readies) {
         let held = sources.iter().any(|(path, text)| {
             if path != file {
                 return false;
@@ -422,6 +416,6 @@ fn each_command_of_a_maker_passes_through_ready_before_its_start() {
             "{text}"
         );
     }
-    let rows = MAKERS.len() + READIES.len() + UNREADY.len();
+    let rows = MAKERS.len() + READIES.len();
     assert_eq!(stale(&[]).len(), rows);
 }
