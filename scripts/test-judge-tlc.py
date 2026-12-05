@@ -509,6 +509,20 @@ class JudgeTlc(unittest.TestCase):
                 self.refused(1, "DevNoRaceLoss's tlc.log records a counterexample that does not end with a step of ['Lose']")
                 self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: original)
 
+    def test_a_log_that_is_not_utf8_is_refused(self):
+        """`exclude-keeps-binding`'s `tlc.log` with a byte that is not UTF-8 inside the arguments of its last
+        `Exclude` step, its digest rebound to those bytes, is refused by name as a tool failure; a replacing
+        decode would read the step whole."""
+        name = "exclude-keeps-binding"
+        exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        planted = self.logs[name]["tlc.log"].encode().replace(exclude.encode(), exclude.replace("(1)", "(1\0)").encode().replace(b"\0", b"\xff"))
+        self.assertIn(b"\xff", planted)
+        self.results[name]["logs"]["tlc.log"] = hashlib.sha256(planted).hexdigest()
+        self.write()
+        (self.evidence / "tlc" / name / "tlc.log").write_bytes(planted)
+        self.written[name, "tlc.log"] = planted
+        self.refused(2, f"{name}'s tlc.log is not UTF-8", write=False)
+
     def test_a_kill_whose_last_header_is_another_step_is_a_mismatch(self):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
@@ -787,6 +801,9 @@ class JudgeTlc(unittest.TestCase):
         with self.subTest("a trace that ends with the named step"):
             result = run((*initial, lose), declared)
             self.assertEqual((result["case"], result["returncode"]), ("DevNoRaceLoss", declared))
+        with self.subTest("a log that is not UTF-8"):
+            with self.assertRaisesRegex(RuntimeError, "DevNoRaceLoss: tlc.log is not UTF-8"):
+                run((*initial, lose.replace("Lose(2)", "Lose(2$(printf '\\377'))")), declared)
 
     def test_the_runner_refuses_an_unread_kill_case_before_it_starts_tlc(self):
         """A mutation case declaring the violation of `TypeOK` by the initial state, and one whose mutation edits

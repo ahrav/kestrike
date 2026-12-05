@@ -1045,7 +1045,10 @@ def run_case(case, source, output, jar, workers):
         completed = subprocess.run(command, cwd=directory, stdout=log_file,
                                    stderr=subprocess.STDOUT)
     log_bytes = (directory / "tlc.log").read_bytes()
-    log = log_bytes.decode("utf-8")
+    try:
+        log = log_bytes.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise RuntimeError(f"{case.name}: tlc.log is not UTF-8 ({error}); see {directory / 'tlc.log'}") from error
     if outcomes(log) != [case.expected] or completed.returncode != exit_status(case.expected):
         raise RuntimeError(f"{case.name}: unexpected TLC outcome or exit {completed.returncode}; see {directory / 'tlc.log'}")
     if completed.returncode == 0 and (missing := uncovered(case, log)):
