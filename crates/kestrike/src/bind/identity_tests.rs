@@ -8120,3 +8120,34 @@ fn a_mount_point_spelled_with_an_octal_escape_is_placed_as_its_plain_spelling() 
         );
     }
 }
+
+#[test]
+fn a_parent_link_to_a_mount_point_below_the_child_makes_the_table_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let resolve = |rows: &str| {
+        fixture.file("proc/thread-self/mountinfo", &format!("{root}{rows}"));
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    let inverted =
+        "21 22 0:25 / /sys rw - sysfs sysfs rw\n22 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        resolve(inverted),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a sysfs at /sys whose parent is a tmpfs at /sys/class/nvme"
+    );
+    let below =
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        resolve(below),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a tmpfs on the listing below the sysfs"
+    );
+    let stack = "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:25 / /sys rw - sysfs sysfs rw\n";
+    assert_eq!(
+        resolve(stack),
+        Err(IdentityError::NotFound),
+        "two whole sysfs mounts stacked at /sys"
+    );
+}

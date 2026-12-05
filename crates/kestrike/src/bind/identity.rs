@@ -2631,6 +2631,15 @@ pub(super) fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
         }
         path.drain(..).for_each(|index| done[index] = true);
     }
+    for index in 0..table.len() {
+        if let Some(parent) = links.parent(&table, index)
+            && let (Some(child), Some(above)) =
+                (unescaped(table[index].at), unescaped(table[parent].at))
+            && !child.starts_with(&above)
+        {
+            return None;
+        }
+    }
     Some((table, links))
 }
 
