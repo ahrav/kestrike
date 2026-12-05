@@ -225,7 +225,11 @@ impl Opens {
     /// the queue holds one entry for the two, and the count can be one below the test process's
     /// opens. An open by another process whose two events fall on either side of the last reads of
     /// a call is split between two calls: the call that holds its group event alone can count one
-    /// below this process's opens, and the call that holds its inotify event alone one above.
+    /// below this process's opens, and the call that holds its inotify event alone one above. An
+    /// open by another process that overlaps an open of another file by this process can stand in
+    /// the two queues in opposite orders; when the foreign open's inotify entry follows this
+    /// process's first open of the same name, [`own_among`] keeps that entry, and the count is one
+    /// above this process's opens.
     ///
     /// # Panics
     ///
@@ -450,8 +454,30 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 /// entries. For each `false` event of a kept name,
 /// `own_among` takes as candidates the remaining entries of that name between the fixed places
 /// around the event. Behind the name's `true` event it reserves the name's first remaining entry.
-/// `own_among` skips the event if fewer than two entries of the name remain or the candidate set
-/// is empty. Otherwise, it leaves out the first candidate or panics as described below.
+/// `own_among` skips the event if fewer than two entries of the name remain. If the candidate set
+/// is empty, `own_among` uses the order of this process's first opens. Otherwise, it leaves out
+/// the first candidate or panics.
+///
+/// The inotify queue and the group take one open at two instants, so two opens by two processes
+/// that overlap can stand in the two queues in opposite orders. The other process's entry then
+/// can lie outside the fixed places around its event. The candidate set is empty if no eligible
+/// entry of that name lies between those places.
+///
+/// For an empty candidate set of a `false` event of the name `n` that stands ahead of the `true`
+/// event of `n`, `own_among` reads two orders: the order of the `true` events, which is the
+/// order of this process's first opens of each name, and the order of `names`. Both hold this
+/// process's opens in the order it made them while each of its opens of the directory's files
+/// returns before its next begins, as the opens of one thread do. Let `w` be a name whose first
+/// event is `true` and stands ahead of the `true` event of `n`. This process first opened `w` at
+/// the first entry of `w` or behind it, and first opened `n` behind that, so another process
+/// opened each entry of `n` ahead of the first entry of `w`. `own_among` leaves out the first
+/// remaining entry of `n` ahead of the first entry of such a `w`.
+///
+/// Every other entry of `n` outside the fixed places stays: an entry behind the first entry of
+/// each such `w`, and each entry where the `false` event stands behind the `true` event of `n`.
+/// For these the two lists fit an open of `n` by another process and also a second open of `n`
+/// by this process, so the count of `n` is one above this process's opens where another process
+/// opened the entry.
 ///
 /// # Panics
 ///
@@ -507,6 +533,21 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
             let first = usize::from(!ahead);
             let candidates: Vec<usize> = standing[first..].iter().copied().filter(within).collect();
             let Some((&entry, &last)) = candidates.first().zip(candidates.last()) else {
+                let opened = events
+                    .iter()
+                    .position(|(other, mine)| *mine && other == name)
+                    .expect("a kept name has a `true` event");
+                let earlier = events[..opened]
+                    .iter()
+                    .zip(&places)
+                    .filter_map(|((_, mine), place)| place.filter(|_| *mine))
+                    .max();
+                let foreign = standing
+                    .iter()
+                    .find(|&&entry| ahead && earlier.is_some_and(|earlier| entry < earlier));
+                if let Some(&entry) = foreign {
+                    left_out[entry] = true;
+                }
                 continue;
             };
             let next = places[at + 1..].iter().position(Option::is_some);

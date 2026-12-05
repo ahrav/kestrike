@@ -555,6 +555,95 @@ fn lists(names: &[&str], events: &[(&str, bool)]) -> (Vec<String>, Vec<(String, 
     (names, events)
 }
 
+/// Each row holds its history, the inotify names, the group's events and the names kept. Another
+/// process opens `n` once while this process opens `b`, and the two queues hold the two opens in
+/// opposite orders, so no entry of `n` lies between the fixed places around the `false` event.
+/// Where this process first opens `n` behind `c`, one entry of `n` ahead of the first entry of
+/// `c` is another process's and is left out. Where this process opened `n` first of all, the
+/// second entry of `n` fits a second open by this process and stays.
+#[test]
+fn own_among_leaves_out_an_entry_ahead_of_this_process_s_first_open_of_its_name() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], &'a [&'a str]);
+    let rows: &[Row<'_>] = &[
+        (
+            "ahead of this process's first open of n: the inotify queue holds the other \
+             process's open ahead of the open of b, the group behind it",
+            &["a", "n", "b", "c", "n"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+                ("n", true),
+            ],
+            &["a", "b", "c", "n"],
+        ),
+        (
+            "ahead of this process's first open of n: the group holds the other process's open \
+             ahead of the open of b, the inotify queue behind it",
+            &["a", "b", "n", "c", "n"],
+            &[
+                ("a", true),
+                ("n", false),
+                ("b", true),
+                ("c", true),
+                ("n", true),
+            ],
+            &["a", "b", "c", "n"],
+        ),
+        (
+            "two entries of n ahead of this process's first open of n and one event: one is \
+             left out",
+            &["a", "n", "n", "b", "c", "n"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+                ("n", true),
+            ],
+            &["a", "n", "b", "c", "n"],
+        ),
+        (
+            "an event of n whose entry an earlier read took, ahead of this process's two opens \
+             of n behind b: both stay",
+            &["b", "n", "n"],
+            &[("n", false), ("b", true), ("n", true)],
+            &["b", "n", "n"],
+        ),
+        (
+            "behind this process's first open of n: the inotify queue holds the other \
+             process's open ahead of the open of b, the group behind it",
+            &["n", "a", "n", "b", "c"],
+            &[
+                ("n", true),
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+            ],
+            &["n", "a", "n", "b", "c"],
+        ),
+        (
+            "behind this process's first open of n: the group holds the other process's open \
+             ahead of the open of b, the inotify queue behind it",
+            &["n", "a", "b", "n", "c"],
+            &[
+                ("n", true),
+                ("a", true),
+                ("n", false),
+                ("b", true),
+                ("c", true),
+            ],
+            &["n", "a", "b", "n", "c"],
+        ),
+    ];
+    for (history, names, events, kept) in rows {
+        let (names, events) = lists(names, events);
+        assert_eq!(own_among(names, &events), *kept, "{history}");
+    }
+}
+
 /// Each row holds the inotify names, the group's events, what `own_among` makes of the two (the
 /// names kept, or `None` where it panics over the order) and what `present_among` returns for the
 /// events. The first three rows are histories whose order one reading of the lists decides:
