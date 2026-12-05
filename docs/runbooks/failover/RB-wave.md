@@ -351,7 +351,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   or a later one, or of another release id once no unreleased action of another release stands. Each such send goes through
   step 2, or for a `Rollback` through [RB-rollback](RB-rollback.md) step 2, whose action reads the two lists
   ahead of it. Behind an abandoned canary the way forward is the replacement's `Start` under a current
-  authorization for that release, through step 2, and a renewal of the installed release admits nothing. A
+  authorization for that release, through step 2, or a `Rollback` of another release id, which
+  [RB-rollback](RB-rollback.md) step 2 alone governs; a renewal of the installed release admits nothing. A
   `Start` of an
   earlier color of the installed release, and a repeat of the installed release and authorization, read
   `Accepted` and leave the installed authorization, so the hold stays. `moved` clears when another release id
@@ -513,8 +514,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   ([RB-rollback](RB-rollback.md)). Send that `Start` through step 2 and that `Rollback` through RB-rollback
   step 2: each action reads the two lists ahead of the send. Where the send goes in a batch behind a `Resume`,
   the `Resume` goes behind step 6's read for the installed release's target. Where the wave reads `Held` with
-  `authorization`, the replacement stands under step 4's precondition, and this step supplies its proof and the
-  release id.
+  `authorization`, the replacement's `Start` stands under step 4's precondition, and a `Rollback` of another
+  release id stands under [RB-rollback](RB-rollback.md) step 2's precondition alone, also at `Held` with
+  `authorization`; this step supplies the proof and the release id for both.
 - **Retry or reconcile:** a lost reply: read the target proof again and, while it holds, send the `Abandon` of
   the same id again; it is idempotent by action id (`Command::Abandon`). The next document shows `gate.state` and
   `gate.reason` only and does not show an action's release (that readback: `TBD - BLOCKS EXECUTION`).
