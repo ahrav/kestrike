@@ -124,9 +124,17 @@ pub(super) fn shaping(name: &OsString) -> bool {
         .any(|prefix| name.strip_prefix(prefix).is_some_and(word))
 }
 
+/// The variable that sets the codegen units of a release build.
+pub(super) const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+
+/// The codegen units of the loom tests' release build of the library test target, as
+/// `LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh` sets them for the loom lane: the release profile's one
+/// unit does not fit this target's compiler into a build runner's memory.
+pub(super) const LIBRARY_TEST_UNITS: &str = "16";
+
 /// `lane_env` is the loom lane's environment: `environ` without each name [`shaping`] holds, then the
-/// pins, [`TERM`], `RUSTFLAGS="--cfg loom"`, and `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at
-/// `work/target-loom`, each set as [`crate::environ::set`] sets it.
+/// pins, [`TERM`], `RUSTFLAGS="--cfg loom"`, [`UNITS`] at [`LIBRARY_TEST_UNITS`], and `CARGO_TARGET_DIR`
+/// and `CARGO_BUILD_BUILD_DIR` at `work/target-loom`, each set as [`crate::environ::set`] sets it.
 pub(super) fn lane_env(
     environ: &[(OsString, OsString)],
     work: &Path,
@@ -141,6 +149,7 @@ pub(super) fn lane_env(
     overlay(&mut env, pins);
     for (name, value) in [
         ("RUSTFLAGS", OsString::from("--cfg loom")),
+        (UNITS, OsString::from(LIBRARY_TEST_UNITS)),
         ("CARGO_TARGET_DIR", target.clone()),
         ("CARGO_BUILD_BUILD_DIR", target),
     ] {

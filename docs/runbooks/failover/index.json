@@ -913,6 +913,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
      "symbol": "pub fn command",
      "sha256": null
