@@ -58,7 +58,9 @@ fn names(directory: &Path) -> Vec<String> {
 /// create and close writes the new text.
 #[test]
 fn a_failed_create_or_close_leaves_the_previous_version() {
-    let scratch = Scratch::new("fis-whole-steps");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("fis-whole's-steps");
     let (directory, target) = place(&scratch, "create");
     let refused = |_: &Path| Err(io::Error::from_raw_os_error(libc::EACCES));
     let error = write_file_by(

@@ -162,7 +162,9 @@ fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
 /// stays.
 #[test]
 fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
-    let scratch = Scratch::new("write-failures");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("write's-failures");
     let (directory, target) = place(&scratch, "step3");
     fs::write(&target, "old").expect("the file is written");
     fs::create_dir(directory.join("f.json.partial")).expect("the directory is made");

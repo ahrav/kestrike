@@ -455,6 +455,8 @@ fn a_failed_read_behind_an_eligible_record_is_the_read_s_error() {
 fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
     let scratch = scratch();
     let path = scratch.join("mappings");
+    let length = MAPPINGS_BYTES + 2;
+    crate::hit_gate::test_support::fitting(&path, length);
     fs::write(&path, EBS).expect("the mappings file is written");
     let changed = Err(format!(
         "[Errno 16] changed while it was read: {}",
@@ -468,15 +470,6 @@ fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
         "one byte short"
     );
     assert_eq!(read_passes(&path, &[b"", b""]), changed, "no byte read");
-    let length = MAPPINGS_BYTES + 2;
-    // Extending a file past the soft file size limit raises SIGXFSZ, whose default action ends the
-    // whole test process.
-    if let Err(error) = crate::fixtures::fits(length) {
-        panic!(
-            "{}: a fixture of {length} bytes needs a higher soft file size limit: {error}",
-            path.display()
-        );
-    }
     let large = fs::OpenOptions::new()
         .write(true)
         .open(&path)

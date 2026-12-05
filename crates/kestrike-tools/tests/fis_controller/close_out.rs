@@ -115,7 +115,9 @@ fn an_arming_that_fails_sends_no_start_and_discovers_none() {
 
 #[test]
 fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
-    let mut scene = Scene::new("close-stays", LATENCY);
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let mut scene = Scene::new("close-stay's", LATENCY);
     fs::create_dir_all(scene.marker()).expect("a directory stands at the marker's name");
     let closed = scene.closed(Run {
         aws: refused_target(),
