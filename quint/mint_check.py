@@ -30,7 +30,9 @@ RUNS = {
          "deliver(1, 2)", "deliver(1, 1)", "deliver(2, 3)", "deliver(2, 2)"],
         'st.incs.get(1) == {phase: "issued", e: 1, ver: 0, ready: true, end: "", bump: "committed", sent: 2} and '
         'st.incs.get(2) == {phase: "issued", e: 1, ver: 0, ready: true, end: "", bump: "refused", sent: 2} and '
-        "st.commits == Set((1, 1)) and st.acks == Set() and st.quit == Set() and st.mints == Set()",
+        'st.incs.get(3) == {phase: "idle", e: 0, ver: 0, ready: false, end: "", bump: "none", sent: 0} and '
+        "st.rec == {e: 2, ver: 1, bind: 1} and not(st.wrote) and st.commits == Set((1, 1)) and st.acks == Set() and "
+        "st.quit == Set() and st.mints == Set() and st.crossings == Set()",
         {"STARTS": "Set(1)"}),
 }
 # In `mint-mutant-lost-reply-adopts-the-record`, slots 1 and 2 read `E = 1`; slot 1 commits, accepts its own reply
