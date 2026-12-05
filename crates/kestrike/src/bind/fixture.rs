@@ -84,7 +84,7 @@ pub(super) struct Fixture {
 /// A fixture made [`unlisted`](Fixture::unlisted) holds only paths and no
 /// open descriptor, and stays outside this count, so its test may spawn
 /// while it holds it.
-static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
+pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// A fixture's or a lock-holding test's membership in [`LIVE`].
 pub(super) struct Live;
@@ -125,13 +125,29 @@ pub(super) const QUIET: Duration = Duration::from_secs(300);
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
 pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<'static, u32> {
+    quiet_noting(bound, expired, || ())
+}
+
+/// [`quiet_within`], calling `waiting` with the lock of [`LIVE`] held each
+/// time the wait finds the count above zero. The first call follows the read
+/// of `expired` as unset and precedes the wait's first release of the lock.
+pub(super) fn quiet_noting(
+    bound: Duration,
+    expired: &AtomicBool,
+    mut waiting: impl FnMut(),
+) -> MutexGuard<'static, u32> {
     let live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
     let latched = expired.load(Ordering::Relaxed);
     let live = if latched {
         live
     } else {
         LIVE.1
-            .wait_timeout_while(live, bound, |live| *live > 0)
+            .wait_timeout_while(live, bound, |live| {
+                if *live > 0 {
+                    waiting();
+                }
+                *live > 0
+            })
             .unwrap_or_else(PoisonError::into_inner)
             .0
     };

@@ -17,7 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, Live, QUIET, inotify_premise, output_quiet, quiet_within, spawn_quiet, status_quiet,
+    EXPIRED, LIVE, Live, QUIET, inotify_premise, output_quiet, quiet_noting, quiet_within,
+    spawn_quiet, status_quiet,
 };
 
 /// How long a test holds its state before it reads what the other thread
@@ -334,17 +335,23 @@ fn a_wait_entered_unlatched_clears_a_latch_set_while_it_waited() {
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let live = Live::enter();
         let expired = Arc::new(AtomicBool::new(false));
-        let (calling, called) = mpsc::channel();
+        let (waiting, waited) = mpsc::channel();
         let waiter = thread::spawn({
             let expired = Arc::clone(&expired);
-            move || {
-                calling.send(()).unwrap();
-                *quiet_within(QUIET, &expired)
-            }
+            let mut waiting = Some(waiting);
+            let noted = move || {
+                if let Some(waiting) = waiting.take() {
+                    let _ = waiting.send(());
+                }
+            };
+            move || *quiet_noting(QUIET, &expired, noted)
         });
-        called.recv().unwrap();
-        thread::sleep(HELD);
+        waited
+            .recv_timeout(LET_IN)
+            .expect("the waiter entered no wait within its limit");
+        let entered = LIVE.0.lock().unwrap();
         expired.store(true, Ordering::Relaxed);
+        drop(entered);
         drop(live);
         assert_eq!(waiter.join().unwrap(), 0, "the guard holds a count of zero");
         assert!(!expired.load(Ordering::Relaxed), "the wait kept the latch");
