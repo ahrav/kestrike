@@ -1396,79 +1396,80 @@ class JudgeKani(unittest.TestCase):
             self.assertRaisesRegex(OSError, "a.rs'? is not read whole: .*the read would block", harness_census, base, [b"a.rs"])
 
     def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(self):
-        text, harnesses, tracked = self.subject_inputs()
-        value = json.loads(text)
-        rows = value["harnesses"]
-        # The unsorted-row plant reverses the row, which changes a row of two paths or more.
-        key = next(name for name, row in rows.items() if len(row) >= 2)
-        second = next(name for name in rows if name != key)
-        other, another = sorted(name for name in tracked - harnesses if name.endswith(".rs"))[:2]
-        shape, form = "the subject list is no object of `harnesses`", "the subject list is not its own value written in the form"
+        """Each list stands over one fixed table with harness and tracked files of the case's own, and its faults equal
+        the sentences beside it, each whole and in the order the check gives them."""
+        key, second = "m/h_kani.rs", "m/i.rs"
+        harnesses = {"a.rs", key, second, "z.rs"}
+        tracked = harnesses | {"m/p.rs", "m/q.rs", "rustfmt.toml", "zz/t.rs", "zz/u.rs"}
+        rows = {"./a.rs": [], key: ["./rustfmt.toml", "m/p.rs", "m/q.rs"], second: ["m/p.rs"], "./z.rs": []}
+        no_json, form = "the subject list is no JSON", "the subject list is not its own value written in the form"
+        shape = "the subject list is no object of `harnesses` and an optional `by_hand` mapping files to lists of files"
 
         def written(table, **members):
             return subject_text({"harnesses": table, **members})
-        plants = {
-            "a truncated text": (text[:-3], "the subject list is no JSON"),
-            "a byte order mark": ("\ufeff" + text, "the subject list is no JSON"),
-            "a list of rows": (json.dumps(list(rows.values())), shape),
-            "a third member": (json.dumps({**value, "rows": {}}), shape),
-            "no harnesses": (json.dumps({"by_hand": rows}), shape),
-            "a table of no object": (json.dumps({"harnesses": list(rows)}), shape),
-            "a row of one string": (json.dumps({"harnesses": {**rows, key: key}}), shape),
-            "a path of no string": (json.dumps({"harnesses": {**rows, key: [1]}}), shape),
-            "a removed key": (written({name: row for name, row in rows.items() if name != key}), f"the harness file {key} is no key of the list"),
-            "two removed keys": (written({name: row for name, row in rows.items() if name not in (key, second)}),
-                                 (f"the harness file {key} is no key of the list", f"the harness file {second} is no key of the list")),
-            "a key kept by hand alone": (written({name: row for name, row in rows.items() if name != key}, by_hand={key: rows[key]}),
-                                         f"the harness file {key} is no key of the list"),
-            "a key of no harness file": (written({**rows, other: []}), f"the harnesses key {other} is no harness file"),
-            "two keys of no harness file": (written({other: [], **rows, another: []}),
-                                            tuple(f"the harnesses key {name} is no harness file" for name in (other, another))),
-            "a hand key of no harness file": (written(rows, by_hand={other: []}), f"the by_hand key {other} is no harness file"),
-            "a key spelt from the root": (written({**rows, "./" + key: rows[key]}), f"the harnesses key ./{key} is no harness file"),
-            "an untracked path": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs"])}),
-                                  f"the harnesses row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
-            "two untracked paths": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs", "crates/kestrike/src/absent_too.rs"])}),
-                                    tuple(f"the harnesses row of {key} names crates/kestrike/src/{name}, no tracked file" for name in ("absent.rs", "absent_too.rs"))),
-            "untracked paths of two rows": (written({**rows, **{name: sorted(rows[name] + ["crates/kestrike/src/absent.rs"]) for name in (key, second)}}),
-                                            tuple(f"the harnesses row of {name} names crates/kestrike/src/absent.rs" for name in (key, second))),
-            "a path with its line": (written({**rows, key: [rows[key][0] + ":1"]}), f"the harnesses row of {key} names {rows[key][0]}:1"),
-            "a root file without its dot": (written({**rows, key: sorted(rows[key] + ["Cargo.toml"])}),
-                                            f"the harnesses row of {key} names Cargo.toml, no tracked file"),
-            "an untracked hand path": (written(rows, by_hand={key: ["crates/kestrike/src/absent.rs"]}),
-                                       f"the by_hand row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
-            "a row holding its key": (written({**rows, key: sorted(rows[key] + [key])}), f"the harnesses row of {key} holds its own key"),
-            "two rows holding their keys": (written({**rows, **{name: sorted(rows[name] + [name]) for name in (key, second)}}),
-                                            tuple(f"the harnesses row of {name} holds its own key" for name in (key, second))),
-            "a hand row holding its key": (written(rows, by_hand={key: [key]}), f"the by_hand row of {key} holds its own key"),
-            "a repeated key": (text.replace('"harnesses": {\n', '"harnesses": {\n  ' + json.dumps(key) + ": [],\n", 1), form),
-            "reversed keys": (written(dict(reversed(list(rows.items())))), form),
-            "an unsorted row": (written({**rows, key: rows[key][::-1]}), form),
-            "a repeated path": (written({**rows, key: rows[key] + rows[key][-1:]}), form),
-            "a hand member ahead": (subject_text({"by_hand": {key: []}, "harnesses": rows}), form),
-            "an empty hand member": (written(rows, by_hand={}), form),
-            "a missing final newline": (text[:-1], form),
+
+        def without(*names):
+            return {name: row for name, row in rows.items() if name not in names}
+        text = written(rows)
+        self.assertEqual(subject_faults(text, harnesses, tracked), [])
+        lists = {
+            "a truncated text": (text[:-3], [no_json]),
+            "a byte order mark": ("\ufeff" + text, [no_json]),
+            "a list of rows": (json.dumps(list(rows.values())), [shape]),
+            "a third member": (json.dumps({"harnesses": rows, "rows": {}}), [shape]),
+            "no harnesses": (json.dumps({"by_hand": rows}), [shape]),
+            "a table of no object": (json.dumps({"harnesses": list(rows)}), [shape]),
+            "a row of one string": (json.dumps({"harnesses": {**rows, key: key}}), [shape]),
+            "a path of no string": (json.dumps({"harnesses": {**rows, key: [1]}}), [shape]),
+            "a removed key": (written(without(key)), ["the harness file m/h_kani.rs is no key of the list"]),
+            "two removed keys": (written(without(key, second)),
+                                 ["the harness file m/h_kani.rs is no key of the list", "the harness file m/i.rs is no key of the list"]),
+            "a key kept by hand alone": (written(without(key), by_hand={key: rows[key]}), ["the harness file m/h_kani.rs is no key of the list"]),
+            "a key of no harness file": (written({**rows, "zz/t.rs": []}), ["the harnesses key zz/t.rs is no harness file"]),
+            "two keys of no harness file": (written({**rows, "zz/t.rs": [], "zz/u.rs": []}),
+                                            ["the harnesses key zz/t.rs is no harness file", "the harnesses key zz/u.rs is no harness file"]),
+            "a hand key of no harness file": (written(rows, by_hand={"zz/t.rs": []}), ["the by_hand key zz/t.rs is no harness file"]),
+            "a key spelt from the root": (written({"./a.rs": [], key: rows[key], "./" + key: rows[key], second: rows[second], "./z.rs": []}),
+                                          ["the harnesses key ./m/h_kani.rs is no harness file"]),
+            "an untracked path": (written({**rows, second: ["m/absent.rs", "m/p.rs"]}), ["the harnesses row of m/i.rs names m/absent.rs, no tracked file"]),
+            "two untracked paths": (written({**rows, second: ["m/absent.rs", "m/absent_too.rs", "m/p.rs"]}),
+                                    ["the harnesses row of m/i.rs names m/absent.rs, no tracked file",
+                                     "the harnesses row of m/i.rs names m/absent_too.rs, no tracked file"]),
+            "untracked paths of two rows": (written({**rows, key: ["./rustfmt.toml", "m/absent.rs", "m/p.rs", "m/q.rs"], second: ["m/absent.rs", "m/p.rs"]}),
+                                            ["the harnesses row of m/h_kani.rs names m/absent.rs, no tracked file",
+                                             "the harnesses row of m/i.rs names m/absent.rs, no tracked file"]),
+            "a path with its line": (written({**rows, second: ["m/p.rs:1"]}), ["the harnesses row of m/i.rs names m/p.rs:1, no tracked file"]),
+            "a root file without its dot": (written({**rows, second: ["m/p.rs", "rustfmt.toml"]}),
+                                            ["the harnesses row of m/i.rs names rustfmt.toml, no tracked file"]),
+            "a nested path with a dot": (written({**rows, second: ["./m/p.rs"]}), ["the harnesses row of m/i.rs names ./m/p.rs, no tracked file"]),
+            "an untracked hand path": (written(rows, by_hand={key: ["m/absent.rs"]}), ["the by_hand row of m/h_kani.rs names m/absent.rs, no tracked file"]),
+            "a row holding its key": (written({**rows, second: ["m/i.rs", "m/p.rs"]}), ["the harnesses row of m/i.rs holds its own key"]),
+            "two rows holding their keys": (written({**rows, key: ["./rustfmt.toml", "m/h_kani.rs", "m/p.rs", "m/q.rs"], second: ["m/i.rs", "m/p.rs"]}),
+                                            ["the harnesses row of m/h_kani.rs holds its own key", "the harnesses row of m/i.rs holds its own key"]),
+            "a hand row holding its key": (written(rows, by_hand={key: [key]}), ["the by_hand row of m/h_kani.rs holds its own key"]),
+            "a repeated key": (text.replace('"harnesses": {\n', '"harnesses": {\n  "m/i.rs": [],\n', 1), [form]),
+            "reversed keys": (written(dict(reversed(list(rows.items())))), [form]),
+            "root harnesses first": (written({"./a.rs": [], "./z.rs": [], **without("./a.rs", "./z.rs")}), [form]),
+            "root harnesses last": (written({**without("./a.rs", "./z.rs"), "./a.rs": [], "./z.rs": []}), [form]),
+            "an unsorted row": (written({**rows, key: rows[key][::-1]}), [form]),
+            "a root file last in a row": (written({**rows, key: ["m/p.rs", "m/q.rs", "./rustfmt.toml"]}), [form]),
+            "a repeated path": (written({**rows, key: rows[key] + ["m/q.rs"]}), [form]),
+            "a hand member ahead": (subject_text({"by_hand": {key: []}, "harnesses": rows}), [form]),
+            "an empty hand member": (written(rows, by_hand={}), [form]),
+            "hand keys out of their order": (written(rows, by_hand={"./z.rs": [], key: ["zz/t.rs"]}), [form]),
+            "an unsorted hand row": (written(rows, by_hand={key: ["zz/u.rs", "zz/t.rs"]}), [form]),
+            "a missing final newline": (text[:-1], [form]),
+            "a hand table in its form": (written(rows, by_hand={"./a.rs": ["zz/u.rs"], key: ["./rustfmt.toml", "zz/t.rs", "zz/u.rs"], "./z.rs": []}), []),
+            "a hand table of empty rows": (written(rows, by_hand={key: [], "./z.rs": []}), []),
         }
-        for name, (planted, expected) in plants.items():
-            with self.subTest(plant=name):
+        for name, (planted, expected) in lists.items():
+            with self.subTest(list=name):
                 self.assertNotEqual(planted, text, "the plant left the list unchanged")
-                found = subject_faults(planted, harnesses, tracked)
-                for fault in (expected,) if isinstance(expected, str) else expected:
-                    self.assertTrue(any(entry.startswith(fault) for entry in found), found)
-        roots = {"./a.rs": [], **rows, "./z.rs": []}
-        exact = {"root harnesses in their places": (written(roots), []), "root harnesses first": (written({"./a.rs": [], "./z.rs": [], **rows}), [form]),
-                 "root harnesses last": (written({**rows, "./a.rs": [], "./z.rs": []}), [form]),
-                 "a hand row": (written(roots, by_hand={key: [other], "./z.rs": []}), []),
-                 "a root file in a row": (written({**roots, key: sorted(rows[key] + ["./rustfmt.toml"])}), []),
-                 "a root file last in a row": (written({**roots, key: rows[key] + ["./rustfmt.toml"]}), [form])}
-        for name, (planted, expected) in exact.items():
-            with self.subTest(exact=name):
-                self.assertNotEqual(planted, text, "the plant left the list unchanged")
-                self.assertEqual(subject_faults(planted, harnesses | {"a.rs", "z.rs"}, tracked | {"a.rs", "z.rs"}), expected)
+                self.assertEqual(subject_faults(planted, harnesses, tracked), expected)
         self.assertEqual(subject_faults(subject_text({"harnesses": {}}), set(), tracked), [])
         read, path = judge_kani.verus.utf8_text, Path(self.temp.name) / "subjects.json"
         for name, (data, expected) in {"CRLF": (text.replace("\n", "\r\n"), form), "lone CR": (text.replace("\n", "\r"), form),
-                                       "a final CRLF": (text[:-1] + "\r\n", form), "a byte order mark": ("\ufeff" + text, "the subject list is no JSON")}.items():
+                                       "a final CRLF": (text[:-1] + "\r\n", form), "a byte order mark": ("\ufeff" + text, no_json)}.items():
             with self.subTest(read=name):
                 self.assertNotEqual(data, text, "the plant left the list unchanged")
                 path.write_bytes(data.encode("utf-8"))
