@@ -788,10 +788,12 @@ const SUMMARY: &str = "let summary = match &self.run {";
 const SUMMARY_END: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        };";
 const LEFT_COMPARED: &str = "the arm Some(replayed) of fn compared stands behind a return whose \
                              path to the body of fn compared passes a |, an async or an fn of a \
-                             statement, as a closure, an async block or a nested fn does";
+                             statement, as a closure, an async block or a nested fn does, or the \
+                             input of a macro, whose expansion can make one";
 const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands behind a return \
                            whose path to the body of fn ending passes a |, an async or an fn of \
-                           a statement, as a closure, an async block or a nested fn does";
+                           a statement, as a closure, an async block or a nested fn does, or the \
+                           input of a macro, whose expansion can make one";
 
 #[test]
 fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class() {
@@ -1181,8 +1183,6 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
 /// The enclosing syntax determines whether an arm's `return` exits the function under test.
 #[test]
 fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_function() {
-    const MACRO: &str = "as a closure, an async block or a nested fn does, or the input of a macro, \
-                         whose expansion can make one";
     const CLOSED: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        } };";
     const NESTED: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        } }\n        \
                           let summary = run(self);";
@@ -1349,7 +1349,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                 (SUMMARY, "let summary = wrap! { match &self.run {"),
                 (SUMMARY_END, CLOSED),
             ],
-            MACRO,
+            LEFT_ENDING,
         ),
         (
             "the input of a macro's call in parentheses is refused",
@@ -1360,7 +1360,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                     "None => return Ending::Suspect(\"no terminal\".into()),\n        });",
                 ),
             ],
-            MACRO,
+            LEFT_ENDING,
         ),
         (
             "the input of a macro's call in square brackets is refused",
@@ -1371,7 +1371,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                     "None => return Ending::Suspect(\"no terminal\".into()),\n        }];",
                 ),
             ],
-            MACRO,
+            LEFT_ENDING,
         ),
         (
             "the body of a macro_rules in parentheses is refused",
@@ -1386,7 +1386,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                      let summary = wrap!();",
                 ),
             ],
-            MACRO,
+            LEFT_ENDING,
         ),
         (
             "the body of a macro_rules is refused",
@@ -1401,7 +1401,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                      let summary = wrap!();",
                 ),
             ],
-            MACRO,
+            LEFT_ENDING,
         ),
         (
             "the body of a macro_rules in square brackets is refused",
@@ -1416,7 +1416,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                      let summary = wrap!();",
                 ),
             ],
-            MACRO,
+            LEFT_ENDING,
         ),
         (
             "an arm block whose first word is return is read as a return",
