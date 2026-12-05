@@ -238,21 +238,32 @@ mod verification {
             unit[to] == logical[q],
             "spread puts each logical byte at its destination"
         );
+        let tags: [u8; TAGS] = kani::any();
         for sector in 1..SECTORS {
-            let tag: [u8; TAG] = kani::any();
-            unit[sector * SECTOR..sector * SECTOR + TAG].copy_from_slice(&tag);
+            unit[sector * SECTOR..sector * SECTOR + TAG]
+                .copy_from_slice(&tags[(sector - 1) * TAG..sector * TAG]);
         }
-        gather(&mut unit);
         let i: usize = kani::any();
         kani::assume(i < UNIT);
+        let held = unit[i];
+        let tagged = in_tag(i);
+        assert!(
+            tagged == (SECTOR <= i && i % SECTOR < TAG),
+            "the tag ranges are the first 16 bytes of sectors 1 to 7"
+        );
+        assert!(
+            !tagged || held == tags[(i / SECTOR - 1) * TAG + i % SECTOR],
+            "the harness writes every byte of each tag range"
+        );
+        gather(&mut unit);
         let want = if i < LOGICAL { logical[i] } else { 0 };
         let header: usize = kani::any();
         kani::assume(header < SECTOR);
         kani::cover!(q < SECTOR && to == q);
         kani::cover!(q == SECTOR && to == SECTOR + TAG);
         kani::cover!(q == LOGICAL - 1 && to == UNIT - 1);
-        kani::cover!(SECTOR <= i && i < LOGICAL);
-        kani::cover!(i >= LOGICAL && logical[i] != 0);
+        kani::cover!(tagged && held != logical[i]);
+        kani::cover!(i >= LOGICAL && held != 0);
         kani::cover!(header == 0);
         kani::cover!(header == SECTOR - 1);
         assert!(

@@ -339,8 +339,8 @@ when the step's test selection or the nightly pin changes.
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
   stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
   under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
-  process peaked at 1.52 GiB resident and wrote 1.18 GB of JSON, and a run
-  of it alone that built the crate took 85 seconds, 50 of them in
+  process peaked at 1.57 GiB resident and wrote 1.46 GB of JSON, and a run
+  of it alone that built the crate took 94 seconds, 59 of them in
   verification.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
