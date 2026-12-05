@@ -117,7 +117,8 @@ pub enum Effect {
 }
 
 /// `settled` returns `content` with each line end as one line feed and then each closed anchor
-/// ([`CLOSED`]) as one space, both read on the text as written.
+/// ([`CLOSED`]) as one space, both read on the text as written. The anchor's pattern is read in the
+/// case it is written in, so an anchor in capitals stays standing.
 fn settled(content: &str) -> String {
     let ended = LINE_END.replace_all(content, "\n");
     ANCHOR.replace_all(&ended, " ").into_owned()
