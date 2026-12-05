@@ -31,6 +31,17 @@ fn scanned(head: &str, base: &str) -> String {
     )
 }
 
+fn swept(sent: &[&str]) -> String {
+    sent.iter()
+        .map(|commit| {
+            format!(
+                "pre-push: {}: tool.sh scan-research-artifacts\n",
+                &commit[..12]
+            )
+        })
+        .collect()
+}
+
 /// `hold_removal` holds `git worktree remove` until `.release` appears or ten seconds pass, after it logs
 /// `leader-alive` where the check's leader still runs and then `remove` to the `.git` log.
 fn hold_removal(fx: &Fixture) {
@@ -121,7 +132,7 @@ fn a_signal_after_a_failed_add_exits_while_its_group_holds_standard_error_ends_t
         "the tool exits {elapsed:?} after the signal"
     );
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    assert_eq!(run.stderr, scanned(&head, &fx.base));
+    assert_eq!(run.stderr, scanned(&head, &fx.base) + &swept(&[&head]));
     assert!(ended, "the holder in the add's group ends");
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
@@ -189,7 +200,7 @@ fn a_signal_during_worktree_creation_leaves_no_worktree() {
     fx.wrap_git();
     let run = fx.push_signalled(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    assert_eq!(run.stderr, scanned(&head, &fx.base));
+    assert_eq!(run.stderr, scanned(&head, &fx.base) + &swept(&[&head]));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
@@ -418,7 +429,7 @@ fn a_signal_while_worktree_add_runs_stops_the_add() {
         "the tool exits {elapsed:?} after the signal"
     );
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    assert_eq!(run.stderr, scanned(&head, &fx.base));
+    assert_eq!(run.stderr, scanned(&head, &fx.base) + &swept(&[&head]));
     assert!(ended, "the add's sleep ends");
     assert!(group_ended(add), "the add's group ends");
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
@@ -589,7 +600,7 @@ fn a_signal_during_the_first_read_of_the_guard_starts_no_later_read() {
     );
     let run = fx.push_signalled(&[(&head, &base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    assert_eq!(run.stderr, scanned(&head, &base));
+    assert_eq!(run.stderr, scanned(&head, &base) + &swept(&[&head]));
     let invoked = invoked(&fx);
     assert_eq!(
         invoked.last().map(String::as_str),
@@ -610,7 +621,7 @@ fn a_signal_during_the_first_read_of_the_guard_starts_no_later_read() {
 fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
     let fx = Fixture::new();
     let base = contract(&fx);
-    fx.commit(&[(
+    let recorded = fx.commit(&[(
         "chaos/receipts/run/row.json",
         r#"{"account": 123456789012}"#,
     )]);
@@ -623,7 +634,10 @@ fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
     );
     let run = fx.push_signalled(&[(&clean, &base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    assert_eq!(run.stderr, scanned(&clean, &base));
+    assert_eq!(
+        run.stderr,
+        scanned(&clean, &base) + &swept(&[&clean, &recorded])
+    );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     let logged = invoked(&fx);
     assert_eq!(

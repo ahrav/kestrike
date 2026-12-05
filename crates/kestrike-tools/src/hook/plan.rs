@@ -1,5 +1,6 @@
 //! [`Plan`] reads a push's ref lines one at a time and keeps, in first-seen order, each tip's checks, the
-//! scan ranges, the tips whose chaos records are guarded and the commits the push may send.
+//! scan ranges, the tips whose chaos records are guarded, the commits the push may send under the record
+//! directories, and each commit the push sends, which the research-artifact scan reads.
 //! It also keeps the base that each tip's admission names, which [`Plan::line`] reads for a line whose
 //! checks hold `Check::Admit`.
 
@@ -14,7 +15,7 @@ use crate::text::{Text, words};
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, destination_refs, git, holds,
-    holds_check, links, null_id, sources,
+    holds_check, links, null_id, sent_commits, sources,
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
@@ -48,6 +49,8 @@ pub struct Plan {
     guarded: Vec<Text>,
     pushed: Vec<Text>,
     seen: HashSet<Text>,
+    sent: Vec<Text>,
+    scanned: HashSet<Text>,
 }
 
 impl fmt::Debug for Plan {
@@ -58,6 +61,7 @@ impl fmt::Debug for Plan {
             .field("scans", &self.scans)
             .field("guarded", &self.guarded)
             .field("pushed", &self.pushed)
+            .field("sent", &self.sent)
             .finish_non_exhaustive()
     }
 }
@@ -96,6 +100,8 @@ impl Plan {
             guarded: Vec::new(),
             pushed: Vec::new(),
             seen: HashSet::new(),
+            sent: Vec::new(),
+            scanned: HashSet::new(),
         })
     }
 
@@ -115,6 +121,12 @@ impl Plan {
     /// `scans` are the (base, tip) pairs the weakened-test scan reads, in first-seen order, each once.
     pub fn scans(&self) -> &[(Text, Text)] {
         &self.scans
+    }
+
+    /// `sent` is each commit the push sends as a full object id, once, in first-seen order over the
+    /// push's lines.
+    pub fn sent(&self) -> &[Text] {
+        &self.sent
     }
 
     /// `checks` returns each tip that needs a check, in first-seen order, with its checks in run order.
@@ -173,7 +185,8 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
-    /// in up to three Git reads, before its pushed commits.
+    /// in up to three Git reads, before its pushed commits. `line` reads the commits it sends last, in
+    /// up to three Git reads. If any of these reads fails, `line` leaves the plan unchanged.
     ///
     /// # Errors
     ///
@@ -211,7 +224,9 @@ impl Plan {
             None
         };
         let known = base.as_ref() == Some(&remote);
-        let commits = self.record_commits(&local, known.then_some(&remote))?;
+        let held = known.then_some(&remote);
+        let commits = self.record_commits(&local, held)?;
+        let sent = sent_commits(reads, &local, held, &self.tracked)?;
         if let Some(base) = base {
             let pair = (base, local.clone());
             if !self.scans.contains(&pair) {
@@ -224,6 +239,11 @@ impl Plan {
         for commit in commits {
             if self.seen.insert(commit.clone()) {
                 self.pushed.push(commit);
+            }
+        }
+        for commit in sent {
+            if self.scanned.insert(commit.clone()) {
+                self.sent.push(commit);
             }
         }
         let (_, planned, planned_base) =

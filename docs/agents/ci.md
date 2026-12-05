@@ -3073,6 +3073,31 @@ each only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 
+Behind the weakened-test scans and before the guard, the tool scans each
+commit the push sends with the research-artifact scan of
+`scan-research-artifacts`, called inside the tool with the push's environment
+and the tool's standard error for its refusal lines and its summary. A ref
+line that pushes a commit sends each commit its tip reaches that no bound
+reaches. The bounds are the remote commit where it is the line's comparison
+base, the destination's remote-tracking refs, and each object that
+`git for-each-ref` lists under `refs/remotes/origin/main`. With no bound, or
+with bounds that `git rev-list --max-count=1` answers with no commit, the line
+sends its tip alone, and a tip a bound reaches sends nothing. Each sent commit
+is scanned once, in first-seen order over the push's lines, behind the line
+`pre-push: COMMIT: tool.sh scan-research-artifacts` with the id cut to 12
+characters. Every code of the scan other than 0 (1 for a refusal, 2 for a
+tree it cannot judge, 120 for a failed write of its lines) is a failed check,
+named `scripts/tool.sh scan-research-artifacts --head COMMIT` with the id in
+full, and the later scans, the guard and the worktree checks still run behind
+it. A failed read of the sent commits ends the push with exit 2 and Git's
+words, as every read of the plan does; with `refs/remotes/origin/main` at an
+object the clone lacks, that read fails. A scan in flight runs to its end
+before a recorded signal ends the push with `128 + n`. The scan reads no
+file's content by its path; Git tests one name at the work tree's top, the
+scanned commit's full id, and an entry of that name makes the scan exit 2, a
+failed check of the push. No deadline stands over a scan and no cap over the
+count of commits: a push costs one scan for each commit it sends.
+
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative

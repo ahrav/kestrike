@@ -85,6 +85,13 @@ fn announced(base: &str, head: &str) -> String {
     )
 }
 
+fn swept(head: &str) -> String {
+    format!(
+        "pre-push: {}: tool.sh scan-research-artifacts\n",
+        &head[..12]
+    )
+}
+
 fn block(base: &str, head: &str) -> String {
     format!(
         "Weakened-test scan of {}..{}:\n\n```text\n{REPORT}```\n",
@@ -154,7 +161,7 @@ fn a_push_whose_standard_error_stands_at_the_file_size_limit_exits_120() {
         let run = appending(command, &Fixture::input(&[(&head, &base)]), &errors);
         let (code, added) = match soft {
             Some(_) => (120, String::new()),
-            None => (0, announced(&base, &head) + REPORT),
+            None => (0, announced(&base, &head) + REPORT + &swept(&head)),
         };
         assert_eq!(run.code, Some(code), "{soft:?}");
         assert_eq!(grown(&errors), added, "{soft:?}");
@@ -177,16 +184,17 @@ fn a_push_whose_step_summary_stands_at_the_file_size_limit_fails_with_the_scan()
             Fixture::input(&[(&head, &base)]),
         ));
         let lines = announced(&base, &head) + REPORT;
+        let swept = swept(&head);
         let (code, stderr, added) = match soft {
             Some(_) => (
                 1,
                 format!(
-                    "{lines}{TOO_LARGE}pre-push: failed: scripts/tool.sh scan-weakened-tests --base \
+                    "{lines}{TOO_LARGE}{swept}pre-push: failed: scripts/tool.sh scan-weakened-tests --base \
                      {base} --head {head}\n"
                 ),
                 String::new(),
             ),
-            None => (0, lines, block(&base, &head)),
+            None => (0, lines + &swept, block(&base, &head)),
         };
         assert_eq!((run.code, run.stderr), (Some(code), stderr), "{soft:?}");
         assert_eq!(grown(&summary), added, "{soft:?}");
@@ -389,12 +397,24 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
             "pre-push: failed: scripts/tool.sh scan-weakened-tests --base {base} --head {head}\n"
         );
         fs::write(&errors, "x".repeat(limit - announced.len())).expect("the file is written");
-        let mut command = fx.tool();
+        let unsent = soft.is_some() && emptied;
+        let mut command = if emptied {
+            let main = if unsent { head } else { &fx.base };
+            fx.git(&["update-ref", "refs/remotes/origin/main", main]);
+            let mut command = fx.command(BINARY);
+            let destination = if unsent { "fork" } else { "origin" };
+            command
+                .arg(&fx.top)
+                .args(["pre-push-checks", destination, "url"]);
+            command
+        } else {
+            fx.tool()
+        };
         started(&mut command, libc::SIG_DFL, soft);
         let run = appending(command, &Fixture::input(&[(head, &base)]), &errors);
         let (code, written, ran) = match (soft, emptied) {
             (Some(_), false) => (120, announced, Vec::new()),
-            (None, false) => (0, format!("{announced}{REPORT}"), Vec::new()),
+            (None, false) => (0, format!("{announced}{REPORT}{}", swept(head)), Vec::new()),
             (Some(_), true) => (
                 1,
                 format!("{announcements}{failed}"),

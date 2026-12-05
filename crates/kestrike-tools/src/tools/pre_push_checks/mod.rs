@@ -8,11 +8,21 @@
 //! user owns in a directory its group or other users can write. It then reads
 //! standard input whole, decodes it as UTF-8 with each other byte kept as a surrogate, and splits it into
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
-//! object id. [`Plan`] decides each line's checks, scans and guarded records; the tool then runs the
-//! weakened-test scan of each range through [`scan_range`], with standard error as its report stream, the
-//! chaos record guard, and each tip's checks in a worktree of the tip that the run adds and removes. Every
-//! failure is printed as `pre-push: failed: <failure>` at the end.
+//! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
+//! runs the weakened-test scan of each range through [`scan_range`], with standard error as its report
+//! stream, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
+//! standard error as both of its streams, the chaos record guard, and each tip's checks in a worktree of
+//! the tip that the run adds and removes. The tool prints every failure as `pre-push: failed: <failure>`
+//! at the end.
 //! Where the plan names a base for a tip's admission, `--base` and that commit follow the admission's words.
+//!
+//! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The bounds
+//! are the line's remote commit where it is the comparison base, the destination's remote-tracking refs,
+//! and each object that `git for-each-ref` lists under `refs/remotes/origin/main`; with no bound, or with
+//! bounds that `git rev-list --max-count=1` answers with no commit, the line sends its tip alone. Each
+//! sent commit gets one scan, in first-seen order across ref lines. Before each scan, the tool prints
+//! `pre-push: <commit, 12>: tool.sh scan-research-artifacts`, and any nonzero scan exit code is the
+//! failure `scripts/tool.sh scan-research-artifacts --head <commit>`.
 //!
 //! Exit 0 passes; 1 is a failed check or a failed step of the tool's own, a scratch directory whose
 //! status cannot be read, a Git start error with a raw OS error code and a
@@ -34,7 +44,7 @@
 //! branch or tag named `origin/main` decides nothing. Where the listing holds a line equal to the full
 //! name, a `git merge-base` that exits 1 with no output names no base; where it holds none, each answer
 //! of `git merge-base`, a commit or that exit 1, is a refusal with exit 2. 120 is a
-//! failed write to standard error; 101 a panic in the scan; and
+//! failed write to standard error; 101 a panic in either scan; and
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard
 //! input, after each Git read of a ref line's plan and
@@ -56,6 +66,11 @@
 //! [`block_file_size_signal`] and writes its diagnostic. With the signal blocked it exits 2, or 120
 //! where the write fails; where the block fails as well, the write runs under the action and the mask
 //! SIGXFSZ had at the tool's start.
+//!
+//! The research-artifact scan asks its caller for three dispositions, and the tool's start gives each:
+//! SIGXFSZ caught; SIGPIPE ignored, as Rust's start-up sets it; and SIGCHLD at its default, which
+//! [`cancel`] sets. A write of the scan's lines that fails, past the file size limit or to a pipe with no
+//! reader, is the scan's code 120 and one failed check.
 
 mod cancel;
 mod clock;
@@ -71,6 +86,7 @@ use std::path::Path;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
+use crate::research_artifacts;
 use crate::stream::{SLICE, block_file_size_signal, catch_file_size_signal, emit, writable};
 use crate::text::Text;
 use crate::tools::scan_weakened_tests::scan_range;
@@ -253,6 +269,23 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
         if code != 0 {
             failures.push(format!(
                 "scripts/tool.sh scan-weakened-tests --base {base} --head {tip}"
+            ));
+        }
+    }
+    let stderr = io::stderr();
+    for commit in plan.sent() {
+        let said = say(&format!(
+            "pre-push: {}: tool.sh scan-research-artifacts",
+            short(commit)
+        ));
+        cancel::check()?;
+        said?;
+        let code =
+            research_artifacts::scan(environ, &argument(commit), stderr.as_fd(), stderr.as_fd());
+        cancel::check()?;
+        if code != 0 {
+            failures.push(format!(
+                "scripts/tool.sh scan-research-artifacts --head {commit}"
             ));
         }
     }

@@ -7,7 +7,7 @@ use std::process::Output;
 use crate::environ::Environ;
 use crate::git::{self as library, GitError};
 use crate::rust_text::{FUNCTION, IGNORE};
-use crate::text::Text;
+use crate::text::{Text, strip_str, words};
 
 use super::members::{Members, link_inputs, verus_sources};
 use super::table::LINKS_REGISTRY;
@@ -145,6 +145,41 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
         ));
     }
     Ok(base.map(Text::from))
+}
+
+/// `sent_commits` returns the commits the push of `local` sends, in the order `git rev-list` lists them:
+/// those `local` reaches and no bound reaches. The bounds are `held`, the words of `tracked`, then each
+/// object id that `git for-each-ref` lists for `refs/remotes/origin/main`, which matches by prefix. With no
+/// bound, or with bounds that `git rev-list --max-count=1` answers with no commit, the result is `local`
+/// alone.
+pub(super) fn sent_commits(
+    reads: Reads<'_>,
+    local: &Text,
+    held: Option<&Text>,
+    tracked: &[OsString],
+) -> Result<Vec<Text>, Failure> {
+    let listed = git(
+        reads,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/remotes/origin/main",
+        ],
+    )?;
+    let mut bounds: Vec<OsString> = held.map(argument).into_iter().collect();
+    bounds.extend(tracked.iter().cloned());
+    bounds.extend(words(&listed).map(OsString::from));
+    if bounds.is_empty() {
+        return Ok(vec![local.clone()]);
+    }
+    let mut named = vec![OsString::from("rev-list"), "--max-count=1".into()];
+    named.extend(bounds.iter().cloned());
+    if strip_str(&git(reads, &named)?).is_empty() {
+        return Ok(vec![local.clone()]);
+    }
+    let mut sent = vec![OsString::from("rev-list"), argument(local), "--not".into()];
+    sent.extend(bounds);
+    Ok(words(&git(reads, &sent)?).map(Text::from).collect())
 }
 
 /// The admission's script, whose text at a tip decides whether its `admit` takes a base.

@@ -1,5 +1,6 @@
 //! Before checks start, [`Plan`] determines each pushed tip's checks in run order, the ranges of the
-//! weakened-test scan and the failures of the chaos record guard, or returns the [`Failure`] that ends the
+//! weakened-test scan, the commits the push sends, which the research-artifact scan reads through
+//! [`Plan::sent`], and the failures of the chaos record guard, or returns the [`Failure`] that ends the
 //! push. The plan also holds the base that each tip's admission names, through [`Plan::admission_base`].
 //!
 //! [`Plan::line`] reads one ref line of Git's pre-push input, `<local ref> <local sha> <remote ref>

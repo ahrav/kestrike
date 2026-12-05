@@ -131,6 +131,9 @@ Apply these rules to every commit and PR.
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
   with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  The pre-push hook scans every commit a push sends with the tool `scan-research-artifacts`, which refuses a commit whose tree holds a bench target, a benchmark
+  harness crate in a dependency table, a path under a `benches` directory or a profiler's output file; `verification/end-to-end-benchmarks.json` admits an
+  end-to-end benchmark by name with its reason. The scan reads no research note or log; that rule stays the reviewer's.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
