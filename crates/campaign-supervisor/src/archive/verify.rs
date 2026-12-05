@@ -40,7 +40,6 @@ pub struct Archive {
     /// The record's libraries as names, with their digests, in name order.
     libraries: Vec<(Name, Digest)>,
     id: Digest,
-    approved: Option<Vec<Identity>>,
 }
 
 /// A use of an archive that passed verification. Its executable and
@@ -49,7 +48,8 @@ pub struct Archive {
 #[derive(Debug)]
 #[must_use = "a use ends with `finish`, the check after it"]
 pub struct Approved<'a> {
-    archive: &'a mut Archive,
+    archive: &'a Archive,
+    began: Vec<Identity>,
 }
 
 impl Archive {
@@ -90,7 +90,6 @@ impl Archive {
             record,
             libraries,
             view,
-            approved: None,
         })
     }
 
@@ -131,12 +130,11 @@ impl Archive {
     /// gives the use's exit: 2 before a worker ran, or 4 for a host fault
     /// or after a worker ran.
     pub fn verify(&mut self) -> Result<Approved<'_>, Invalid> {
-        let current = self.identities()?;
-        // Clearing `approved` first ensures that a `check` error leaves
-        // the archive unapproved.
-        self.approved = None;
-        self.approved = Some(self.check(current)?);
-        Ok(Approved { archive: self })
+        let began = self.check(self.identities()?)?;
+        Ok(Approved {
+            archive: self,
+            began,
+        })
     }
 
     /// The identities of the archive's directory, the record, the
@@ -325,21 +323,18 @@ impl Approved<'_> {
     /// # Errors
     ///
     /// [`Unfinished`] holding [`Invalid::Changed`] when a file's identity
-    /// differs from the one the use began with, even when its bytes match
-    /// the record again, or any other [`Invalid`] reason. A failure
-    /// clears the approval, and the next use's `verify` runs the full
-    /// check.
+    /// differs from the one the use began with, even when the file's bytes
+    /// match the build record's digest, or holding the [`Invalid`] reason
+    /// the full check returns.
     pub fn finish(self) -> Result<(), Unfinished> {
-        let began = self.archive.approved.take();
         let now = self
             .archive
             .identities()
             .and_then(|now| self.archive.check(now))
             .map_err(Unfinished)?;
-        if began.as_ref() != Some(&now) {
+        if now != self.began {
             return Err(Unfinished(Invalid::Changed));
         }
-        self.archive.approved = Some(now);
         Ok(())
     }
 }
