@@ -336,7 +336,9 @@ impl Walk<'_> {
     ///
     /// `declarations` refuses `data` that is not UTF-8 with `its parent module <path>: the bytes are
     /// not UTF-8 from byte <offset>`, where `<path>` is the file's path below the walk's root and
-    /// the offset is the length of the longest UTF-8 prefix of `data`. `declarations` prefixes a
+    /// the offset is the length of the longest UTF-8 prefix of `data`. `gates` returns that refusal
+    /// for a file above the target at once, and `beside` keeps it for a file beside the target
+    /// while it reads the other files beside. `declarations` prefixes a
     /// refusal of the lister with `its parent module <path>: `, and a fault of the lister passes
     /// through.
     fn declarations(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {

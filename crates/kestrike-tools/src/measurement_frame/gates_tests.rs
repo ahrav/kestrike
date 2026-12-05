@@ -793,23 +793,39 @@ fn a_file_beside_that_is_not_utf_8_is_refused_only_where_pathed_matches_it() {
     assert_eq!(unlisted.read, recorded_reads(name));
 }
 
-/// In `beside_refused_then_placed`, the ungated line in `src/good.rs` takes precedence over the
-/// refusal of `src/bad.rs` with the byte 0xFF, so the walk still returns `false`. In
-/// `beside_same_refused_twice` the walk answers with the refusal of `src/b1.rs`, the file beside
-/// it reads first: the lister's refusal with the byte 0xFF in `src/b2.rs`, and the refusal of the
-/// bytes with the byte 0xFF in `src/b1.rs`.
+/// The walk requires the entire sibling file to decode as UTF-8 before it can use a `#[path]`
+/// declaration. The walk retains a sibling's refusal while it checks later siblings for a
+/// declaration.
 #[test]
-fn a_file_beside_that_is_not_utf_8_keeps_its_refusal_as_one_the_lister_refuses_does() {
-    let name = "beside_refused_then_placed";
-    let unparsed = b"// path = nothing\nfn (\n";
-    let placed = walked(name, &marred(name, 2, "src/bad.rs", unparsed), &[]);
+fn a_file_beside_that_is_not_utf_8_refuses_the_target_unless_an_ungated_line_beside_places_it() {
+    let name = "beside_placed";
+    let files = recorded_files(name);
+    let line = b"#[path = \"helper.rs\"]\nmod support;\n";
+    assert_eq!(files[3], (b"src/side.rs".to_vec(), line.to_vec()));
+    let marred = [&line[..], b"// \xff\n"].concat();
+    let mut alone = files.clone();
+    alone[3].1.clone_from(&marred);
+    let refusal = walked(name, &alone, &[]);
+    assert_eq!(
+        refusal.found,
+        refused("its parent module src/side.rs: the bytes are not UTF-8 from byte 38")
+    );
+    assert_eq!(refusal.listed, listed(name)[..1]);
+    assert_eq!(refusal.read, recorded_reads(name)[..3]);
+    let mut second = files;
+    second.push((b"src/bad.rs".to_vec(), marred));
+    let placed = walked(name, &second, &[]);
     assert_eq!(placed.found, agreed(name));
     assert_eq!(placed.found, Outcome::Value(false));
-    let [above, _, good] = &listed(name)[..] else {
-        panic!("the row lists three sources");
-    };
-    assert_eq!(placed.listed, [above.clone(), good.clone()]);
-    assert_eq!(placed.read, recorded_reads(name));
+    assert_eq!(placed.listed, listed(name));
+    let mut reads = recorded_reads(name);
+    reads.insert(1, (Text::from("<root>/src/bad.rs"), Text::from("source")));
+    assert_eq!(placed.read, reads);
+}
+
+#[test]
+fn the_first_refused_file_beside_is_the_answer_whichever_of_the_two_is_not_utf_8() {
+    let unparsed = b"// path = nothing\nfn (\n";
     let name = "beside_same_refused_twice";
     let later = walked(name, &marred(name, 3, "src/b2.rs", unparsed), &[]);
     assert_eq!(later.found, agreed(name));
