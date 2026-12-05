@@ -1326,10 +1326,10 @@ impl Frozen<'_> {
         )
     }
 
-    /// A command for `program` with the archived worker's environment,
-    /// which starts it as the leader of its own process group, which
-    /// [`end`] kills as one, with the signal mask of the thread that
-    /// starts it. The kernel kills the process when that thread exits,
+    /// A command for `program` with the archived worker's environment.
+    /// [`crate::sys::spawn_leader`] starts each worker or gate as the leader
+    /// of its own process group. [`end`] kills the entire process group.
+    /// The kernel kills the process when the thread that starts it exits,
     /// so a worker in a run does not outlive a sweep that a signal to its
     /// own group ended. A thread reaps each process it starts before it
     /// starts the next or returns.
