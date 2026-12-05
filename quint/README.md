@@ -8266,7 +8266,7 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[overlap_check.py](overlap_check.py) declares 63 cases. Each target and
+[overlap_check.py](overlap_check.py) declares 65 cases. Each target and
 control case sets `WATCH` to the one target or control it searches; each
 `end` case, the mutant ones included, sets it to `H1`, whose oracle records
 the genuine naming sends `endBounded` reads; each `lock` case to `none`. A
@@ -8305,16 +8305,20 @@ for `anyRecord`, a reply naming another record also follows N's commit.
 `answerTime` renews an attached, serving F before its detach, so it reaches
 H1 there. `L` runs no `lateEnd` case for H2 to H4. `lateEnd` reaches H1
 in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
-cases hold the boundary of both oracles. A reached control is
+cases hold the boundary of both oracles. A fourth mutant, `lapsed`, starts F
+serving with a lapsed window and its reads spent: N's acknowledgment finds a
+live, serving F that cannot admit, and H3 stays unreached in `D` (776 states)
+and `U` (380), so those two cases hold the window in H3's oracle. A reached control is
 no defect.
 
 Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
 `WATCH` `every`, which allows the one hit and the one refusal a case takes at
 most wherever their guards hold, and N's crossing, so every unmutated history of
 a case is a history of `every` with as many steps. A mutant changes the value a
-renewal takes and no action's cap, a counter or a one-shot field, so the same
+renewal takes, or for `lapsed` F's start, and raises no action's cap, a counter or a one-shot field, so the same
 caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
-exhaustive within the instance. The model leaves out of a case what no step
+exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
+in `U`: the longest history takes 26 steps in `L` and `D` and 23 in `U`. The model leaves out of a case what no step
 of it reads: unwatched ghost fields, hits and refusals that record nothing,
 N's steps after its commit where no acknowledgment is watched, and in `U` the
 detach and the release; a field no later step reads takes one value.

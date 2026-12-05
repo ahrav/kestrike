@@ -2,7 +2,7 @@
   "id": "contract-change-1527",
   "kind": "contract-change",
   "pull_request": 1527,
-  "changed": "The Quint registry verification/quint/expected.json gains the 63 cases of the family overlap, a hunt of a former single-reach owner and the next execution on its host, each with its declared outcome and, for each completed search, its distinct-state count; quint/check.py loads the family. The hunt states no property of the cache and adds no obligation record.",
+  "changed": "The Quint registry verification/quint/expected.json gains the 65 cases of the family overlap, a hunt of a former single-reach owner and the next execution on its host, each with its declared outcome and, for each completed search, its distinct-state count; quint/check.py loads the family. The hunt states no property of the cache and adds no obligation record.",
   "property_action": {
     "action": "none",
     "reason": "No property, record, control or credit changes: the hunt's targets are hypotheses, marked inferred, and its verdicts are about a model; no obligation record names the new cases, and the registry's other cases, their outcomes and their counts stand as they were."

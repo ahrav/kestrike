@@ -4,13 +4,17 @@ Each target case checks one target's negation as an invariant: a completed check
 violation "reached". Each control case must reach its witness. Each mutant case weakens one rule of the renewal and
 must reach the target it names, or break `endBounded` where its `end` case says so, or, where a premise of the
 configuration excludes the target, leave it unreached. `lateEnd` ends a renewed window one tick late, so its reach of
-H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names.
+H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names. `lapsed` starts F serving
+with a lapsed window and its reads spent, so N's acknowledgment finds an F that cannot admit: H3 stays unreached
+in `D` and `U`, which holds the window in H3's oracle.
 The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break; its
 `end` case checks that a serving F's window that ends past the clock ends at or below its last naming send plus
 `DELTA`; and its `bound`
 case searches one step past `BOUND` under `WATCH` `every`, which takes every step an unmutated case takes, so no
 history of such a case is longer than the longest of `every`; a mutant keeps every action's cap, so the same caps
-bound its histories. Each target and control case sets `WATCH` to the one target or control
+bound its histories. Each `bound` case declares its search's depth, the steps of the longest history of `every`
+(`LONGEST`) and the initial state, which fails a search that stops counting steps or drops a step `every` takes.
+Each target and control case sets `WATCH` to the one target or control
 it searches; each `end` case, the mutant ones included, sets it to `END_WATCH`, `H1`, whose oracle records F's genuine
 naming sends that `endBounded` reads; each `lock` case to `none`. A reach of a target case must hold more states than
 its shortest trace less one, and every violation at most `BOUND + 1`. A target that no live `rec` call of the model
@@ -33,9 +37,11 @@ OWED = {"L": ("witnessAckAfterRelease", "witnessLockBarsN"),
         "U": ("witnessAck", "witnessLiveStall", "witnessNamingAfterCommit")}
 RENEWAL = 'val stepped = if (r.result == "naming") refresh(m, r.sentAt)'
 MUTANTS = {
-    "anyRecord": (RENEWAL, 'val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)'),
-    "answerTime": (RENEWAL, 'val stepped = if (r.result == "naming") refresh(m, st.clock)'),
-    "lateEnd": ("at + DELTA else later(m.end, at + DELTA)}", "at + DELTA + 1 else later(m.end, at + DELTA + 1)}"),
+    "anyRecord": [(RENEWAL, 'val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)')],
+    "answerTime": [(RENEWAL, 'val stepped = if (r.result == "naming") refresh(m, st.clock)')],
+    "lateEnd": [("at + DELTA else later(m.end, at + DELTA)}", "at + DELTA + 1 else later(m.end, at + DELTA + 1)}")],
+    "lapsed": [("sent: 1, lastSend: 0,", "sent: F_READS, lastSend: 0,"),
+               ("start: 0, end: DELTA,", "start: 0, end: 0,")],
 }
 MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end", "violation"),
                 ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"), ("L", "answerTime", "H4", "ok"),
@@ -43,8 +49,10 @@ MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end
                 ("D", "answerTime", "H1", "violation"), ("D", "anyRecord", "H2", "violation"),
                 ("D", "anyRecord", "end", "violation"),
                 ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"),
-                ("L", "lateEnd", "H1", "violation"), ("D", "lateEnd", "H2", "violation"))
+                ("L", "lateEnd", "H1", "violation"), ("D", "lateEnd", "H2", "violation"),
+                ("D", "lapsed", "H3", "ok"), ("U", "lapsed", "H3", "ok"))
 LOCK_OUTCOME = {"L": "ok", "D": "ok", "U": "violation"}
+LONGEST = {"L": 26, "D": 26, "U": 23}
 END_WATCH = "H1"
 OWED_BY_CONFIG = {config: CONTROLS + OWED[config] for config in CONFIGS}
 
@@ -105,12 +113,12 @@ def cases(Case):
                    family="overlap", settings=settings(config, "none"),
                    after=1 if LOCK_OUTCOME[config] == "violation" else None)
         yield Case(f"overlap-{config}-bound", invariant="withinBound", family="overlap",
-                   settings=settings(config, "every", str(int(CONSTANTS["BOUND"]) + 1)))
+                   settings=settings(config, "every", str(int(CONSTANTS["BOUND"]) + 1)), depth=LONGEST[config] + 1)
     for config, mutant, target, expected in MUTANT_CASES:
         end = target == "end"
         yield Case(f"overlap-{config}-mutant-{mutant}-{target}", invariant="endBounded" if end else f"no{target}",
                    expected=expected, family="overlap", settings=settings(config, END_WATCH if end else target),
-                   mutations=[MUTANTS[mutant]], after=1 if expected == "violation" else None)
+                   mutations=list(MUTANTS[mutant]), after=1 if expected == "violation" else None)
 
 
 def inputs(case, source):
