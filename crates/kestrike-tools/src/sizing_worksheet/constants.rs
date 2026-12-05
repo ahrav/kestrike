@@ -145,10 +145,12 @@ impl Constants {
 
 /// `anchored` returns the problem [`resolve`] gives for the producer anchor of `path` and `symbol`,
 /// or `None` for a production declaration. A read of the file that [`resolve`] refuses is such a
-/// problem, and `constants` keeps it like any other.
+/// problem, and `constants` keeps it like any other. A `path` whose resolved name ends in
+/// anything other than `.rs` has the problem `source <path> resolves to <target>, which is no
+/// Rust file`. `anchored` returns the resolution problem if `path` fails to resolve.
 ///
-/// A call can start Git, Cargo to build the lister, the lister, and the Python command where `path`
-/// resolves to a file whose name ends in `.py`, under the conditions of [`resolve`]: the call is each
+/// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
+/// [`resolve`]: the call is each
 /// child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
@@ -166,9 +168,8 @@ pub(super) fn anchored(
     kept(sources, constants, path, symbol).map(Anchor::problem)
 }
 
-/// `kept` returns the [`Anchor`] that [`classed`] gives the producer anchor of `path` and `symbol`:
-/// the one the table of `constants` holds, or a new one that it stores there. Its conditions and
-/// its errors are those of [`anchored`].
+/// `kept` classifies (`path`, `symbol`) as a producer anchor and caches the resulting [`Anchor`]
+/// in `constants`.
 fn kept(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -180,10 +181,22 @@ fn kept(
     if let Some(class) = constants.anchors.get(&key) {
         return Ok(class.clone());
     }
-    let mut anchor = Object::new();
-    anchor.insert("path", Value::String(path.clone()));
-    anchor.insert("symbol", Value::String(symbol.clone()));
-    let class = classed(sources, &Value::Object(anchor), true, None, None)?;
+    let class = match spelled_path(sources.root(), path) {
+        Err(problem) => Anchor::Refused(problem),
+        Ok((_, target)) if !target.as_bytes().ends_with(b".rs") => Anchor::Refused(text!(
+            "source ",
+            path,
+            " resolves to ",
+            target,
+            ", which is no Rust file"
+        )),
+        Ok((_, target)) => {
+            let mut anchor = Object::new();
+            anchor.insert("path", Value::String(path.clone()));
+            anchor.insert("symbol", Value::String(symbol.clone()));
+            classed(sources, &Value::Object(anchor), true, None, Some(&target))?
+        }
+    };
     constants.anchors.insert(key, class.clone());
     Ok(class)
 }
@@ -269,9 +282,8 @@ fn rust_constants(
 /// `production` pairs `path` with the value text of each `const` item of the file at `path` under
 /// `name` whose anchor is [`Anchor::Production`], in the lister's row order. It skips an item
 /// whose anchor is [`Anchor::Excluded`] or [`Anchor::Unplaced`], and refuses an item whose anchor
-/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`. It refuses the same way, ahead of
-/// the anchor's check, an item of a file whose path resolves to a name that does not end in `.rs`:
-/// the items are the Rust lister's, and the anchor's check lists a `.py` name as Python. An item's
+/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`.
+/// An item's
 /// value text is the
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
 /// row text, or `None` without such a row. When a matching row exists, items with the same row text
@@ -286,18 +298,6 @@ fn production(
     let refused = |problem: Text| Refusal::refused(text!("Rust source ", path, ": ", problem));
     let mut found = Vec::new();
     for item in items.get(name).into_iter().flatten() {
-        if let Ok((_, target)) = spelled_path(sources.root(), path)
-            && !target.as_bytes().ends_with(b".rs")
-        {
-            let other = text!(
-                "source ",
-                path,
-                " resolves to ",
-                target,
-                ", which is no Rust file"
-            );
-            return Err(refused(other));
-        }
         match kept(sources, constants, path, &item.symbol)? {
             Anchor::Production => found.push((path.clone(), item.value.clone())),
             Anchor::Excluded(_) | Anchor::Unplaced(_) => {}
@@ -322,8 +322,8 @@ fn production(
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
 /// read of the file stands under the blob limit of `sources`.
 ///
-/// A call can start Git, Cargo to build the lister, the lister, and the Python command where `path`
-/// resolves to a file whose name ends in `.py`, under the conditions of [`resolve`]: the call is each
+/// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
+/// [`resolve`]: the call is each
 /// child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
@@ -870,8 +870,8 @@ fn value(
 /// keywords of Python 3.9, except `True`, `False` or `None` as a first name, which has
 /// no value. `constant` looks up and evaluates a constant again at each reference to it.
 ///
-/// A call can start Git, Cargo to build the lister, the lister, and the Python command where a
-/// path resolves to a file whose name ends in `.py`, under the conditions of [`resolve`]: the call
+/// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
+/// [`resolve`]: the call
 /// is each child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.

@@ -135,8 +135,8 @@
 //! The sizing worksheet's check leaves out a `const` item whose file the walk finds undeclared and
 //! refuses one whose file's only ungated declaring line stands in a file for which the walk above
 //! found no placement, though a build can compile that file.
-//! It refuses a `const` item in a crate source whose path resolves to a name that does not end in
-//! `.rs`.
+//! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
+//! in `.rs`.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target

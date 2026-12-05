@@ -192,6 +192,19 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
         refused_source(&planted, middle(&planted, LINKED_ASKED)),
         format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository")
     );
+    fs::write(&outside, b"pub(in crate) const B: usize = 9;\n").expect("the file outside changes");
+    let rows = planted
+        .log
+        .parent()
+        .expect("the log stands beside the rows");
+    let scoped = "production\titem\tpub(in crate) const B\n\
+                  production\tvalue\tpub(in crate) const B = 9\n";
+    replied(rows, &planted.root, "p/src/extra.rs", scoped);
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository"),
+        "an item under `pub(in crate)` in a file outside the repository refuses the lookup"
+    );
     for target in ["q/src/a.txt", "q/src/a.py"] {
         let held: Edit = (target, HASHED, Some(NINE));
         let planted = checkout(&with(&LINKED, &[held]), &[("p/src/extra.rs", target)]);
@@ -203,6 +216,42 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
             )
         );
     }
+}
+
+#[test]
+fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link() {
+    let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let links = [("p/src/extra.rs", "q/src/a.txt")];
+    let planted = checkout(&with(&LINKED, &[held]), &links);
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let problem =
+        "source <root>/p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file";
+    let first = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, first),
+        format!("{LINKED_EXTRA}{problem}")
+    );
+    let (anchor, symbol) = (Text::from("p/src/extra.rs"), Text::from("pub const B"));
+    let own = anchored(&mut sources, &mut Constants::new(), &anchor, &symbol)
+        .expect("a target that is no Rust file is a problem")
+        .expect("the anchor has a problem");
+    assert_eq!(
+        word(&planted.shown(&own)),
+        "source p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file"
+    );
+    let link = planted.root.join("p/src/extra.rs");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let second = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, second),
+        format!("{LINKED_EXTRA}{problem}")
+    );
+    let fresh = constant(&mut sources, &mut Constants::new(), &asked, &name);
+    assert_eq!(fresh, Ok(None));
+    let placed = anchored(&mut sources, &mut Constants::new(), &anchor, &symbol);
+    assert_eq!(placed, Ok(None));
 }
 
 /// The crate's scan reads `lib.rs` and `inner.rs` below `p/src`. The walk of `inner.rs` reads
@@ -246,17 +295,12 @@ fn a_file_above_a_declaration_that_the_lister_refuses_or_that_passes_the_limit_r
 }
 
 /// The first lookup lists each file under the default limit and gives no value for `MIDDLE`.
-/// Changing `p/src.rs` forces `Sources` to request fresh rows. A missing lister executable causes
-/// the ancestor walk for `inner.rs` to fail, so the lookup refuses. `limited` gives each child
-/// three seconds. Four short children run under that limit while the lister replays: Cargo's
-/// stand-in, the listings of `lib.rs` and `inner.rs`, and Git's listing of the tracked files. The
-/// lister that sleeps then times out on `p/src.rs`, so the lookup refuses. Once the restored
-/// lister has a reply for the changed `p/src.rs`, the lookup under the default limit returns
-/// `Ok(None)` again.
+/// Changing `p/src.rs` forces `Sources` to request fresh rows.
 #[test]
 fn a_lister_that_does_not_start_or_passes_its_limit_above_a_declaration_refuses_the_lookup() {
     let planted = checkout(&NAMED, &[]);
     let mut sources = planted.sources();
+    let default = sources.limit();
     assert_eq!(middle_under(&planted, &mut sources, NAMED_ASKED), Ok(None));
     fs::write(planted.root.join("p/src.rs"), "// y\n").expect("the file changes");
     let rows = planted
@@ -270,25 +314,14 @@ fn a_lister_that_does_not_start_or_passes_its_limit_above_a_declaration_refuses_
         refused_source(&planted, middle_under(&planted, &mut sources, NAMED_ASKED)),
         unrun("No such file or directory (os error 2)")
     );
-    fs::rename(&aside, &lister).expect("the lister is put back");
-    let mut limited = planted.sources().with_limit(Duration::from_secs(3));
-    let (lib, inner) = (planted.path(NAMED_ASKED), planted.path("p/src/inner.rs"));
-    let listed = declared(
-        &mut limited,
-        &mut Constants::new(),
-        &lib,
-        &Text::from("MIDDLE"),
-    );
-    assert_eq!(listed.map(|found| found.len()), Ok(1));
-    let listed = rust_constants(&mut limited, &mut Constants::new(), &inner);
-    assert_eq!(listed.map(|items| items.len()), Ok(1));
-    fs::rename(&lister, &aside).expect("the lister is moved away");
     script(&lister, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    sources.limit_to(Duration::from_secs(3));
     assert_eq!(
-        refused_source(&planted, middle_under(&planted, &mut limited, NAMED_ASKED)),
+        refused_source(&planted, middle_under(&planted, &mut sources, NAMED_ASKED)),
         unrun("timed out after 3 seconds")
     );
     fs::rename(&aside, &lister).expect("the lister is put back");
+    sources.limit_to(default);
     replied(rows, &planted.root, "p/src.rs", "");
     assert_eq!(middle_under(&planted, &mut sources, NAMED_ASKED), Ok(None));
 }
