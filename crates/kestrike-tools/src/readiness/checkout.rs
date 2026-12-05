@@ -51,7 +51,7 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// byte outside a well-formed sequence as its escape surrogate, and the list holds each name once, in
 /// [`Text`]'s order.
 ///
-/// [`command`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
+/// [`git::command`], finished by [`git::ready`], starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
 /// [`checkout_commit`] spells `top`, the variables of `environ`, the caller's standard input and working
 /// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` in
 /// `environ` selects the repository and its index, and a `GIT_WORK_TREE` selects the working tree `git`

@@ -653,10 +653,10 @@ children take the environment as the caller hands it. Where the tool differs fro
   translated message in other bytes, with the same exit.
 - Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
   found through `PATH` from the caller's directory, where the script's `git grep` child searches a
-  relative `PATH` entry from the work tree's top. Where the caller's `PATH` differs from the tool's
-  own, the tool starts the first candidate it may execute, and a start that fails there, such as a
-  script whose interpreter is missing, ends the scan with exit 1 where the script tries the next
-  entry.
+  relative `PATH` entry from the work tree's top. Git's child tries each candidate along the
+  caller's `PATH`: a missing or denied candidate and a script whose interpreter is missing pass
+  the search on, and a candidate the kernel refuses with `ENOEXEC` ends the scan with exit 1 where
+  the script tries the next entry.
 - Where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or another thread reaps a Git child, the wait
   for Git fails and the tool exits 1, where the script reads the wait as status 0 and judges.
 - A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python

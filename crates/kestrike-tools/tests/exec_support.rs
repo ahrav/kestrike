@@ -1,5 +1,6 @@
 //! A start by a raw `execve`, whose environment block holds the given entries as they are: a name
-//! twice, or an entry with an empty name, which the standard library's `Command` cannot pass.
+//! twice, which the standard library's `Command` holds once, and an entry with an empty name,
+//! which the standard library's reading of its own block skips.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::io;

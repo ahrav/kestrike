@@ -17,12 +17,13 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::environ::Environ;
+use crate::process::capture;
+pub(super) use crate::process::exit_code;
 use crate::process::{
     Environment, GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, exec_last,
     file_size_signal_default, handled_set, leader_left_within, stop_group,
 };
 pub use crate::process::{INTERRUPT, Interrupt, ignore_signals, install_handlers};
-pub(super) use crate::process::{capture, exit_code};
 
 use super::stop::{Fault, Stop};
 

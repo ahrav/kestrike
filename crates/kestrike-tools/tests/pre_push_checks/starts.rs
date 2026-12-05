@@ -277,17 +277,18 @@ impl Drop for Reopened {
 
 /// A script whose interpreter is missing, a file without the execute bit and a directory that
 /// denies the lookup, each ahead of Git in the first `PATH` of the tool's environment, are passed
-/// over: the scan and the push start the Git of a later entry, and the second `PATH` value's Git
-/// never runs. The directory of mode 0000 is left out where this process can look an entry up in
-/// it.
+/// over: every Git the scan and the push start is the one of the next entry of that `PATH`, and
+/// the second `PATH` value's Git never runs. The directory of mode 0000 is left out where this
+/// process can look an entry up in it.
 #[test]
 fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_passed_over() {
     use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    let b = directory(&fx, "b");
+    let (b, later) = (directory(&fx, "b"), directory(&fx, "later"));
     let git = which("git");
     logging(&b, "git", "b", &git);
+    logging(&later, "git", "later", &git);
     let missing = directory(&fx, "missing");
     let (plain, closed) = (directory(&fx, "plain"), directory(&fx, "closed"));
     executable(&missing.join("git"), "#!/nonexistent/interpreter\n");
@@ -304,12 +305,20 @@ fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_pa
         if !held {
             continue;
         }
-        for environ in [searched(&fx, &[ahead, &b]), searched(&fx, &[ahead])] {
+        let first = PathBuf::from(format!("{}:{}", ahead.display(), later.display()));
+        for environ in [searched(&fx, &[&first, &b]), searched(&fx, &[&first])] {
             let run = scan(&fx, &environ, &fx.base, &head);
             assert_eq!(run.code, Some(0), "{}: {}", ahead.display(), run.stderr);
+            let started = |fx: &Fixture| {
+                let ran = which_log(fx);
+                let all = ran.iter().all(|line| line.starts_with("git later "));
+                assert!(!ran.is_empty() && all, "{}: {ran:?}", ahead.display());
+                fs::remove_file(fx.logged(".which")).expect("the log is removed");
+            };
+            started(&fx);
             let run = push(&fx, &environ, &head, &fx.base);
             assert_eq!(run.code, Some(0), "{}: {}", ahead.display(), run.stderr);
-            assert_eq!(which_log(&fx), Vec::<String>::new(), "{}", ahead.display());
+            started(&fx);
         }
     }
 }
@@ -361,10 +370,24 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     }
 }
 
+/// `last_of_each` keeps the last entry of each name of `environ` and every entry of `PATH`, so the
+/// block repeats no name a start would have to set for another reason than `PATH`.
+fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
+    let mut kept = Vec::new();
+    for (at, (name, value)) in environ.iter().enumerate() {
+        let later = environ[at + 1..].iter().any(|(other, _)| other == name);
+        if name == "PATH" || !later {
+            kept.push((name.clone(), value.clone()));
+        }
+    }
+    kept
+}
+
 /// The tool's own environment block holds an entry with an empty name, `=NAMELESS`, and otherwise
-/// exactly the variables the tool gives a check, with `PATH` once and then twice. Each check's
-/// block holds no such entry. The control arm starts the same stand-in by the raw start with the
-/// same block, and it counts one.
+/// exactly the variables the tool gives a check, each name once, with `PATH` once and then twice.
+/// Each check's block holds no such entry. The stand-in counts the whole records of its own block
+/// that equal the entry. The control arm starts the same stand-in by the raw start with the same
+/// block, and it counts one.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_s_environment_holds_no_entry_without_a_name() {
@@ -373,7 +396,7 @@ fn a_check_s_environment_holds_no_entry_without_a_name() {
     let counts = directory(&fx, "counts");
     executable(
         &counts.join("python3"),
-        "#!/bin/sh\ncount=$(tr '\\0' '\\n' < /proc/$$/environ | grep -c '^=NAMELESS$')\n\
+        "#!/bin/sh\ncount=$(grep -zcxF -e '=NAMELESS' /proc/$$/environ)\n\
          printf 'nameless %s\\n' \"$count\" >> \"$STUB_LOG.which\"\n",
     );
     let b = directory(&fx, "b");
@@ -381,6 +404,7 @@ fn a_check_s_environment_holds_no_entry_without_a_name() {
     for mut environ in [searched(&fx, &[&counts]), searched(&fx, &[&counts, &b])] {
         environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
         environ.push((OsString::new(), "NAMELESS".into()));
+        let environ = last_of_each(&environ);
         let control = finished(spawn_with_input(
             &mut raw(&stand_in, &[], &environ, &fx.repo),
             "",
