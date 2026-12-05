@@ -2544,11 +2544,7 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read
         let seams = Seams::default().pair(bound(&read)).reader(counted(&parses));
         let mut opens = Opens::own(c.dir());
         let receipt = taken(c.report(log(), &supported(), seams));
-        let opened = opens
-            .opened()
-            .iter()
-            .filter(|name| *name == "cell-0")
-            .count();
+        let opened = opens.counted().get("cell-0").copied().unwrap_or(0);
         let identity = key_of(
             &id_of(records(), NO_PATCH),
             "hit_latency",
