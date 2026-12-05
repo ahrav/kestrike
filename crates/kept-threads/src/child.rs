@@ -33,10 +33,6 @@
 //! sends no signal.
 //! A child can remain running after a wait error.
 //!
-//! The check shows what the returned value names. That the supervisor alone
-//! owns it rests on one premise: until a child's `start` returns, no other
-//! code of the process opens a process descriptor for that child.
-//!
 //! A child's command starts through a [`Start`]: `Command::spawn` itself,
 //! or a caller's function that holds what its crate needs held across the
 //! spawn. Until the child executes it shares the parent's open files, so a
