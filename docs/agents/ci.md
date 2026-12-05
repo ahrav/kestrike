@@ -2386,8 +2386,14 @@ pull request that cites a mutation report, follow
   `python3 scripts/subject-lists.py write` makes both lists from the map and
   from each file's imports, by the rule its header states, so a list is not
   edited by hand: after a change that adds, removes or renames a Rust file
-  under a crate's `src/`, or that changes the text of a Kani harness or a
-  Loom model, run it and commit the lists. The program reads the files that
+  under a crate's `src/`, that changes the text of a Kani harness or a
+  Loom model, or that changes a `mod` item with a `path` attribute or one
+  that declares by name a file that such an attribute names, run it and
+  commit the lists. The program reads a file as code, with its comments
+  and literals set aside, and takes a file's module from the `mod` item
+  that names it by a `path` attribute: `crates/kept-threads/src/workers.rs`
+  declares `kept_model.rs` so, and the model's `super` is that file. The
+  program reads the files that
   Git tracks, so stage a new, removed or renamed file (`git add`, `git rm`,
   `git mv`) before the run: a file that is not staged is no part of the
   list that `write` makes, and the job then refuses that list. The rule takes each Rust file
@@ -2411,9 +2417,9 @@ pull request that cites a mutation report, follow
   runs it through its self-test `scripts/test-agent-hooks.py`, so a change
   to it changes a gate's command. A second case of that file holds each
   list of an entry with `listed_in` to what `scripts/subject-lists.py write`
-  gives for the tree, so a harness whose imports change, or below whose
-  imported module a Rust file is added, removed or renamed, fails the job
-  until its list is written again; the workflow is the one caller of that check,
+  gives for the tree, so a harness whose imports change, whose module a
+  `path` attribute moves, or below whose imported module a Rust file is
+  added, removed or renamed, fails the job until its list is written again; the workflow is the one caller of that check,
   so its `judges` holds the two list kinds. The declarations of the barrier scan and the tag
   comparison stay records, and the case names the two. A tool's `judges`
   holds each kind its own commands decide, and a tool that starts each

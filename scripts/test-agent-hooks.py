@@ -3547,7 +3547,6 @@ class SubjectLists(unittest.TestCase):
         "crates/a/tests/it.rs": "use crate::tes::a::src::ring;\n#[proof]\nfn f() {}\n",
         HARNESS_SOURCE + "bare.rs": "use child::item;\n#[proof]\nfn f() {}\n",
         HARNESS_SOURCE + "lib.rs": "use crate::ring;\nmod verification;\n#[proof]\nfn g() {}\n",
-        HARNESS_SOURCE + "net/mod.rs": "use super::outside::Thing;\n#[proof]\nfn f() {}\n",
         HARNESS_SOURCE + "plain.rs": "use crate::deep;\n#[proof]\nfn f() {}\n// mod verification\n",
         HARNESS_SOURCE + "notes.txt": "use crate::ring;\n#[proof]\n",
         HARNESS_SOURCE + "ring.rs": (
@@ -3566,9 +3565,8 @@ class SubjectLists(unittest.TestCase):
             "mod verification {\n    use crate::net::frame::Frame;\n    #[proof]\n    fn f() {}\n}\n"),
         # A crate's root file with a block: `lib.rs` of a second crate and `main.rs` of the first.
         "crates/b/src/lib.rs": (
-            "mod verification {\n    use super::part::Thing;\n    // super::super::spare::f, as the reader counts\n"
-            "    #[proof]\n    fn f() {}\n}\n"),
-        "crates/b/src/part.rs": "pub fn f() {}\n",
+            "mod verification {\n    use super::part::Thing;\n    use super::part::shared::Thing as Shared;\n"
+            "    // super::super::spare::f, as the reader counts\n    #[proof]\n    fn f() {}\n}\n"),
         "crates/b/src/spare.rs": "pub fn f() {}\n",
         HARNESS_SOURCE + "main.rs": (
             "mod verification {\n    use super::outside::Thing;\n    #[proof]\n    fn f() {}\n}\n"),
@@ -3582,7 +3580,7 @@ class SubjectLists(unittest.TestCase):
         # A module with a keyword's name, which a path writes as a raw identifier.
         HARNESS_SOURCE + "raw.rs": (
             "use crate::r#type::Thing;\n#[proof]\nfn f() { super::r#match::go(); crate::r#type::go(); }\n"),
-        HARNESS_SOURCE + "type.rs": "pub fn f() {}\n",
+        HARNESS_SOURCE + "type.rs": 'pub fn f() {}\n#[path = "owed.rs"]\nmod lent;\n',
         HARNESS_SOURCE + "match.rs": "pub fn f() {}\n",
         HARNESS_SOURCE + "r.rs": "pub fn f() {}\n",
         # A file whose only words `mod verification` stand in a longer name and in a comment.
@@ -3603,10 +3601,127 @@ class SubjectLists(unittest.TestCase):
         HARNESS_SOURCE + "deep/worded.rs": (
             "// The harness and the ring use one layout.\nuse super::{leaf::check};\n"
             "// Both use the other.\n    pub(crate) use super::{other};\n#[proof]\nfn f() {}\n"),
+        # A group with a brace, a comma and a semicolon in its comments, one of them nested in another.
+        HARNESS_SOURCE + "grouped.rs": (
+            "use crate::{deep /* } */, outside};\nuse crate::{\n"
+            "    elsewhere, // a brace } and a semicolon ; in a line comment\n"
+            "    net /* a comma, in /* a nested */ comment, */ as wire,\n};\n#[proof]\nfn f() {}\n"),
+        # A block with a semicolon and a brace in the comments between its name and its brace, and a
+        # declaration with a brace in the comment ahead of its semicolon.
+        HARNESS_SOURCE + "between.rs": (
+            "use crate::elsewhere::Unread;\nmod verification /* ; */ // {\n{\n"
+            "    use crate::deep::leaf::check;\n    #[proof]\n    fn f() {}\n}\n"),
+        HARNESS_SOURCE + "declared.rs": "use crate::deep;\nmod verification /* { */;\n#[proof]\nfn f() {}\n",
+        # A block with a brace behind an escaped quote in a string, a lifetime ahead of its import and a
+        # character literal behind it, and a brace in a byte string and in a raw byte string that holds a
+        # quote.
+        HARNESS_SOURCE + "lifetime.rs": (
+            "mod verification {\n    const QUOTE: &str = \"\\\" }\";\n"
+            "    fn held<'a>(text: &'a str) -> &'a str { text }\n"
+            "    use crate::deep::leaf::check;\n    const TICK: char = 'x';\n    const BYTES: &[u8] = b\"}\";\n"
+            "    const RAW: &[u8] = br#\"}\" {\"#;\n    #[proof]\n    fn f() {}\n}\nuse crate::elsewhere::Unread;\n"),
+        # A block comment that the file's end cuts, with a declaration in it.
+        HARNESS_SOURCE + "open.rs": "use crate::deep;\n#[proof]\nfn f() {}\n/* use crate::{elsewhere};",
+        # A path in a comment and one in a string.
+        HARNESS_SOURCE + "written.rs": (
+            "// The harness reads crate::outside::Thing.\n"
+            'const WORDS: &str = "super::elsewhere::Unread";\n#[proof]\nfn f() {}\n'),
+        # A path with comments between its segments.
+        HARNESS_SOURCE + "cut.rs": "#[proof]\nfn f() { crate::deep /* a */ :: /* b */ leaf::check(); }\n",
+        # Files that a `mod` item names by a `path` attribute. `moved.rs` is the module `elsewhere::model`,
+        # and the files that it declares by name stand beside it, one module below. `elsewhere.rs` also
+        # holds the words of an item in a comment, a value in a comment inside an attribute, an item and a
+        # block that no build compiles, and a test module in a file of another name.
+        HARNESS_SOURCE + "elsewhere.rs": (
+            'pub fn f() {}\n// #[path = "decoy.rs"] mod model;\n#[cfg(test)]\n'
+            '#[path /* = "decoy.rs" */ = "moved.rs"]\nmod model;\n'
+            '#[cfg(any())]\n#[path = "decoy.rs"]\nmod unbuilt;\n'
+            '#[cfg(false)]\nmod off {\n    #[path = "../../inline/kept.rs"]\n    mod held;\n}\n'
+            '#[cfg(test)]\n#[path = "checks.rs"]\nmod tests;\n'),
+        HARNESS_SOURCE + "moved.rs": (
+            "use super::{Unread};\nuse super::super::outside::Thing;\nuse super::deep::leaf::check;\n"
+            "mod child;\nmod kin;\nmod r#loop;\n"
+            '#[path = "far.rs"]\nmod far;\n#[path = "far_tests.rs"]\nmod far_cases;\n'
+            '#[path = "moved.rs"]\nmod again;\n#[proof]\nfn f() {}\n'),
+        # `child.rs`, which `moved.rs` declares by name, names a file by a value of its own.
+        HARNESS_SOURCE + "child.rs": (
+            "use super::super::outside::Thing;\nmod grand;\n"
+            '#[path = "sent.rs"]\nmod sent;\n#[proof]\nfn f() {}\n'),
+        HARNESS_SOURCE + "sent.rs": "use super::super::grand::f;\n#[proof]\nfn g() {}\n",
+        HARNESS_SOURCE + "child/grand.rs": "use super::super::super::outside::Thing;\n#[proof]\nfn f() {}\n",
+        HARNESS_SOURCE + "kin/mod.rs": "mod leaf;\npub fn f() {}\n",
+        HARNESS_SOURCE + "kin/leaf.rs": "use super::super::super::outside::Thing;\n#[proof]\nfn f() {}\n",
+        HARNESS_SOURCE + "far.rs": "use super::super::outside::Thing;\n#[proof]\nfn f() {}\n",
+        # An item in an inline block of a file that is no `mod.rs`, its one attribute with a comment ahead of
+        # the value, and an item in a block of a `mod.rs`, which also holds an item with one file for each of
+        # two targets and a block with a value of its own.
+        HARNESS_SOURCE + "deep.rs": (
+            'pub fn f() {}\nmod inline {\n    #[path /* the file */ = "kept.rs"]\n    mod held;\n}\n'),
+        HARNESS_SOURCE + "net/mod.rs": (
+            "use super::outside::Thing;\n#[proof]\nfn f() {}\n"
+            'mod inline {\n    #[path = "kept.rs"]\n    mod held;\n}\n'
+            '#[cfg_attr(unix, path = "unix.rs")]\n#[cfg_attr(windows, path = "windows.rs")]\npub mod platform;\n'
+            '#[path = "../deep"]\nmod borrowed {\n    mod lent;\n}\n'),
+        HARNESS_SOURCE + "reaches.rs": (
+            "#[proof]\nfn f() {\n    crate::deep::inline::held::f();\n    crate::net::inline::held::f();\n"
+            "    crate::net::platform::f();\n    crate::net::borrowed::lent::f();\n    crate::r#type::lent::f();\n"
+            "    crate::decoy::f();\n    crate::inline::kept::f();\n    crate::moved::f();\n"
+            "    crate::child::sent::f();\n}\n"),
+        HARNESS_SOURCE + "below.rs": (
+            "#[proof]\nfn f() {\n    crate::elsewhere::model::f();\n    crate::elsewhere::tests::f();\n}\n"),
+        # A harness outside `src/` that an item of the crate names, and a file of the first crate that an
+        # item of the second names.
+        HARNESS_SOURCE + "outside.rs": 'pub fn f() {}\n#[path = "../shared/model.rs"]\nmod model;\n',
+        "crates/a/shared/model.rs": "use super::below::Thing;\n#[proof]\nfn f() {}\n",
+        "crates/b/src/part.rs": 'pub fn f() {}\n#[path = "../../a/src/type.rs"]\nmod shared;\n',
+        # A third crate, whose `host.rs` names each of its files by a `path` value. Two values are raw strings,
+        # one plain and one with a mark, one item stands under a `cfg_attr` that holds the words of a
+        # condition that no build meets, and one item names two files, one of them a harness. `twice.rs` is
+        # named by a value of `host.rs` and by its name in `lib.rs`, and names a file by a value of its own;
+        # `pool/mod.rs` is named by a value alone and declares `pool/fish.rs` by name. `lib.rs` also names
+        # `aside.rs` by a value and declares `pool/fish.rs` in a block with a value. Three items have their
+        # one value inside a `cfg_attr`, with a file at the item's default place too: `sync` in the root
+        # file, `deep` in `pool/mod.rs`, which a value names, and the block `shelf` of `host.rs`. The default
+        # file of `deep` declares a file by name, and `extra.rs` stands at the default place of the item
+        # that names `aside.rs` by a plain value.
+        "crates/d/src/lib.rs": (
+            'mod host;\nmod twice;\n#[path = "aside.rs"]\nmod extra;\n'
+            '#[path = "pool"]\nmod pond {\n    mod fish;\n}\n'
+            '#[cfg_attr(loom, path = "sync_loom.rs")]\nmod sync;\n#[path = "cafe.rs"]\nmod caf\u00e9;\n'),
+        "crates/d/src/host.rs": (
+            'pub fn f() {}\n#[path = r"plain_raw.rs"]\nmod alias;\n#[path = r#"marked_raw.rs"#]\nmod marked;\n'
+            '#[cfg_attr(any(), cfg(any()))]\n#[path = "kept_under.rs"]\nmod kept;\n'
+            '#[cfg_attr(kani, path = "twin_kani.rs")]\n#[cfg_attr(not(kani), path = "twin.rs")]\nmod twin;\n'
+            '#[path = "twice.rs"]\nmod again;\n#[path = "pool/mod.rs"]\nmod lake;\n'
+            '#[cfg_attr(loom, path = "alt")]\nmod shelf {\n    mod item;\n}\n'),
+        "crates/d/src/twice.rs": 'use super::spare::f;\n#[path = "lent.rs"]\nmod lent;\n#[proof]\nfn g() {}\n',
+        "crates/d/src/pool/mod.rs": (
+            'mod fish;\npub fn f() {}\n#[cfg_attr(loom, path = "deep_loom.rs")]\nmod deep;\n'),
+        **{"crates/d/src/" + name: "pub fn f() {}\n" for name in (
+            "alt/item.rs", "aside.rs", "extra.rs", "host/shelf/item.rs", "lent.rs", "pool/deep/kid.rs",
+            "pool/deep_loom.rs", "pool/fish.rs", "spare.rs", "sync.rs", "sync_loom.rs")},
+        "crates/d/src/pool/deep.rs": "mod kid;\npub fn f() {}\n",
+        "crates/d/src/twin_kani.rs": "use crate::host::twin::Thing;\n#[proof]\nfn f() {}\n",
+        "crates/d/src/twin.rs": "pub struct Thing;\n",
+        "crates/d/src/kept_under.rs": "use super::f;\n#[proof]\nfn g() {}\n",
+        # A qualified path with a segment outside ASCII, and a module whose name is the ASCII start of it.
+        # The root file names the first module's file by a value, since rustc loads no file by such a name.
+        "crates/d/src/reads.rs": (
+            "#[proof]\nfn f() {\n    crate::caf\u00e9::check();\n    crate::twice::f();\n"
+            "    crate::twice::lent::f();\n    crate::pool::fish::f();\n    crate::aside::f();\n"
+            "    crate::sync::f();\n    crate::host::lake::deep::f();\n    crate::host::shelf::item::f();\n"
+            "    crate::extra::f();\n}\n"),
+        "crates/d/src/names.rs": "#[proof]\nfn f() {\n    crate::pool::deep::f();\n}\n",
+        "crates/d/src/cafe.rs": "pub fn check() {}\n",
+        "crates/d/src/caf.rs": "pub fn check() {}\n",
+        "crates/d/src/plain_raw.rs": "use super::f;\n#[proof]\nfn g() {}\n",
+        "crates/d/src/marked_raw.rs": "use super::f;\n#[proof]\nfn g() {}\n",
         **{HARNESS_SOURCE + name: "pub fn f() {}\n" for name in (
-            "bare/child.rs", "deep.rs", "deep/leaf.rs", "deep/other.rs", "deep/leaf_kani/below.rs", "elsewhere.rs",
+            "bare/child.rs", "checks.rs", "decoy.rs", "deep/inline/kept.rs", "deep/leaf.rs", "deep/lent.rs",
+            "deep/other.rs", "deep/leaf_kani/below.rs", "far_tests.rs", "grand.rs", "inline/kept.rs", "loop.rs",
             "net/frame.rs", "net/frame/layout.md", "net/frame/tests.rs", "net/frame/wire_tests.rs",
-            "net/frame/wire_tests/case.rs", "outside.rs", "outside/below.rs", "tests.rs")},
+            "net/frame/wire_tests/case.rs", "net/inline/kept.rs", "net/unix.rs", "net/windows.rs", "outside/below.rs",
+            "owed.rs", "tests.rs")},
     }
     LIST = {
         # A file at the top is written `./name`, since the reader counts a string that holds a `/`.
@@ -3644,8 +3759,11 @@ class SubjectLists(unittest.TestCase):
         HARNESS_SOURCE + "net/frame/wire.rs": [HARNESS_SOURCE + "net/frame.rs"],
         # A crate's root file is the root module, not a module `lib` or `main`, so one `super` in its block
         # is the crate's root. Two `super` in the block, which stand in a comment alone, keep the count of the
-        # map's reader from a module `lib`, and name a module of the root too.
-        "crates/b/src/lib.rs": ["crates/b/src/part.rs", "crates/b/src/spare.rs"],
+        # map's reader from a module `lib`, and name a module of the root too. `part::shared` is the file of
+        # the first crate that the second crate's item names, and the file that this one names in turn
+        # stands below it.
+        "crates/b/src/lib.rs": [HARNESS_SOURCE + "owed.rs", HARNESS_SOURCE + "type.rs", "crates/b/src/part.rs",
+                                "crates/b/src/spare.rs"],
         HARNESS_SOURCE + "main.rs": [HARNESS_SOURCE + "outside.rs"],
         # A brace in a comment, a string, a raw string or a character literal ends no block, so the import
         # behind them is read, and the block still ends at its own brace, ahead of `elsewhere`: the opening
@@ -3666,6 +3784,88 @@ class SubjectLists(unittest.TestCase):
         # The word `use` in a comment takes no declaration with it, plain or `pub(crate)`: each tree behind
         # such a comment gives its path.
         HARNESS_SOURCE + "deep/worded.rs": [HARNESS_SOURCE + "deep/leaf.rs", HARNESS_SOURCE + "deep/other.rs"],
+        # A brace, a comma and a semicolon in a comment split no group and end no declaration, and a block
+        # comment ends where its nested comments have ended.
+        HARNESS_SOURCE + "grouped.rs": [HARNESS_SOURCE + name for name in (
+            "deep.rs", "elsewhere.rs", "net/mod.rs", "outside.rs")],
+        # A semicolon in a comment makes a block no declaration, so the block alone is read; a brace in a
+        # comment makes a declaration no block, so the file is read whole.
+        HARNESS_SOURCE + "between.rs": [HARNESS_SOURCE + "deep/leaf.rs"],
+        HARNESS_SOURCE + "declared.rs": [HARNESS_SOURCE + "deep.rs"],
+        # A path is read past the comments between its segments, so it names its own module and not the
+        # module of the part ahead of the first comment.
+        HARNESS_SOURCE + "cut.rs": [HARNESS_SOURCE + "deep/leaf.rs"],
+        # An escaped quote ends no string. A quote that no second quote closes belongs to a lifetime, so
+        # the code behind it is read, and a raw byte string ends at its own mark, so the block ends at its
+        # brace, ahead of `elsewhere`.
+        HARNESS_SOURCE + "lifetime.rs": [HARNESS_SOURCE + "deep/leaf.rs"],
+        # A comment that the file's end cuts is a comment to that end, so its declaration is not read.
+        HARNESS_SOURCE + "open.rs": [HARNESS_SOURCE + "deep.rs"],
+        # A qualified path counts in a comment and in a string.
+        HARNESS_SOURCE + "written.rs": [HARNESS_SOURCE + "elsewhere.rs", HARNESS_SOURCE + "outside.rs"],
+        # A file that a `path` attribute names is the module of the item and not the module of its name, so
+        # one `super` of `moved.rs` is `elsewhere.rs` and `super::deep` names no module of the root. The words
+        # of an item in a comment, and a value in a comment inside the attribute, name no file, and the item
+        # by which `moved.rs` names itself gives it no second module.
+        HARNESS_SOURCE + "moved.rs": [HARNESS_SOURCE + "elsewhere.rs", HARNESS_SOURCE + "outside.rs"],
+        # A file that `moved.rs` declares by name stands in its directory, one module below it, and so does
+        # one that it names by a value. A file that such a file declares stands below that file's stem, and
+        # one that a `mod.rs` declares beside the `mod.rs`.
+        HARNESS_SOURCE + "child.rs": [HARNESS_SOURCE + "elsewhere.rs", HARNESS_SOURCE + "moved.rs"],
+        HARNESS_SOURCE + "child/grand.rs": [HARNESS_SOURCE + "elsewhere.rs", HARNESS_SOURCE + "moved.rs"],
+        HARNESS_SOURCE + "kin/leaf.rs": [HARNESS_SOURCE + "elsewhere.rs", HARNESS_SOURCE + "moved.rs"],
+        HARNESS_SOURCE + "far.rs": [HARNESS_SOURCE + "elsewhere.rs", HARNESS_SOURCE + "moved.rs"],
+        # `child.rs` is the module `elsewhere::model::child` alone, so the file that it names by a value is
+        # the module `elsewhere::model::child::sent` and no module `child::sent`: two `super` of `sent.rs`
+        # name `moved.rs` and not the root, where `grand.rs` stands.
+        HARNESS_SOURCE + "sent.rs": [HARNESS_SOURCE + "child/grand.rs", HARNESS_SOURCE + "moved.rs"],
+        # A module path leads to the file that its item names: below the stem of `deep.rs` and the block
+        # for an item in the block of that file, below the directory and the block for one of a `mod.rs`,
+        # each file of an item that names two, and, in a block with a value of its own, the directory that
+        # the value names. `type.rs` is a module of its own crate too, though the second crate names it. An
+        # item that no build compiles, alone or in such a block, names no file, so `decoy.rs` and
+        # `inline/kept.rs` are the modules of their names; `moved.rs` is not the module of its name, and
+        # the crate has no module `child::sent`.
+        HARNESS_SOURCE + "reaches.rs": [HARNESS_SOURCE + name for name in (
+            "decoy.rs", "deep/inline/kept.rs", "deep/lent.rs", "inline/kept.rs", "net/inline/kept.rs",
+            "net/unix.rs", "net/windows.rs", "owed.rs")],
+        # The files below a module whose item is imported are the files that its items name, in turn, with a
+        # raw identifier as the file of its word. A test module is no subject by the module of its item,
+        # `elsewhere::tests` in `checks.rs`, nor by the module of its name, `far_tests.rs`.
+        HARNESS_SOURCE + "below.rs": [HARNESS_SOURCE + name for name in (
+            "child.rs", "child/grand.rs", "far.rs", "kin/leaf.rs", "kin/mod.rs", "loop.rs", "moved.rs", "sent.rs")],
+        # A file under no `src/` is a module of the crate whose item names it, and its imports resolve there.
+        "crates/a/shared/model.rs": [HARNESS_SOURCE + "outside/below.rs"],
+        # A `path` value written as a raw string, plain or with a mark, names its file as a string does, so
+        # the `super` of each of the two files is `host.rs`.
+        "crates/d/src/plain_raw.rs": ["crates/d/src/host.rs"],
+        "crates/d/src/marked_raw.rs": ["crates/d/src/host.rs"],
+        # `cfg(any())` inside a `cfg_attr` is no attribute of the item, so the item names its file.
+        "crates/d/src/kept_under.rs": ["crates/d/src/host.rs"],
+        # A segment of a qualified path is an identifier as Rust takes one, so a letter outside ASCII ends
+        # no path: the module is the one of the whole word and not `caf`. `twice.rs` is the module `twice`
+        # too, and the file that it names by a value stands below that module as well. `pool/mod.rs` is the
+        # module `host::lake` alone, which no item declares by its name, so `pool/fish.rs` is no module
+        # `pool::fish` though an item without a value declares it there, and though the root file declares
+        # it in a block with a value, as `pond::fish`. An item with a value in the root file gives
+        # `aside.rs` no module of its name: it is the module `extra`, and `extra.rs`, at the default place
+        # of that item with a plain value, is not. An item whose one value stands inside a `cfg_attr` names
+        # the file of that value and the file at its default place, since a build that does not meet the
+        # condition takes the second: `sync` is both files, and so is `host::lake::deep`, whose default file
+        # is that module. The file that the default file declares by name stands below its stem, as below a
+        # file that no value names. A block with such a value is both directories.
+        "crates/d/src/reads.rs": ["crates/d/src/" + name for name in (
+            "alt/item.rs", "aside.rs", "cafe.rs", "host/shelf/item.rs", "lent.rs", "pool/deep.rs",
+            "pool/deep/kid.rs", "pool/deep_loom.rs", "sync.rs", "sync_loom.rs", "twice.rs")],
+        # The default file of an item in a file that a value names is the module of that item and not the
+        # module of its own name: the crate has no module `pool::deep`.
+        "crates/d/src/names.rs": [],
+        # A file that a value names and that an item without a value declares by its name is both modules:
+        # one `super` of `twice.rs` is `host.rs` from `host::again` and the root from `twice`.
+        "crates/d/src/twice.rs": ["crates/d/src/host.rs", "crates/d/src/spare.rs"],
+        # A module of two files, one of them the harness: the harness is no subject of its own, and the
+        # other file of the module is one.
+        "crates/d/src/twin_kani.rs": ["crates/d/src/twin.rs"],
     }
 
     def checkout(self, stack, change=None, **files):
@@ -3700,6 +3900,10 @@ class SubjectLists(unittest.TestCase):
         for path, rows in made.items():
             with self.subTest(list=path):
                 self.assertTrue(any(rows.values()), rows)
+        # `workers.rs` declares the model `kept_model.rs` by a `path` attribute, so the model's `super` is
+        # that file.
+        self.assertIn("crates/kept-threads/src/workers.rs",
+                      made["verification/loom/subjects.json"]["crates/kept-threads/src/kept_model.rs"])
 
     def test_a_small_tree_gets_the_subjects_that_the_rule_names_and_a_list_that_differs_is_refused(self):
         lists = subject_lists()
@@ -3754,7 +3958,8 @@ class SubjectLists(unittest.TestCase):
             "a harness with a new import": (
                 {source + "lib.rs": "use crate::deep;\n#[proof]\n"},
                 f"under {source}lib.rs it and what `write` gives differ in {source}deep.rs"),
-            "a new harness": ({source + "outside.rs": "#[proof]\n"}, f"it lacks {source}outside.rs, which its entry"),
+            "a new harness": (
+                {source + "deep/other.rs": "#[proof]\n"}, f"it lacks {source}deep/other.rs, which its entry"),
             # A change that touches no harness: a file below a module whose item a harness imports.
             "a new file below a module whose item is imported": (
                 {source + "net/frame/extra.rs": "pub fn f() {}\n"},
@@ -3826,7 +4031,7 @@ class SubjectLists(unittest.TestCase):
             self.assertIn(f"{SUBJECTS}: the list cannot be read", out.getvalue())
             self.assertEqual(lists.main(["write"]), 0)
             self.assertEqual((root / SUBJECTS).read_text(encoding="utf-8"), lists.rendered(self.LIST))
-            self.assertIn(f"subject-lists: wrote {SUBJECTS}: 19 files, 15 subjects\n", out.getvalue())
+            self.assertIn(f"subject-lists: wrote {SUBJECTS}: 42 files, 46 subjects\n", out.getvalue())
             self.assertEqual(lists.main(["check"]), 0)
             # A call with another argument and a map that the program cannot read end with 2 and write no list.
             self.assertEqual(lists.main([]), 2)

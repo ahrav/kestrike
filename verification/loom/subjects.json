@@ -12,8 +12,6 @@
   "crates/kestrike/src/net/client/route_model.rs": [
     "crates/kestrike/src/failover/identity.rs",
     "crates/kestrike/src/failover/route.rs",
-    "crates/kestrike/src/net/client.rs",
-    "crates/kestrike/src/net/client/early_retire.rs",
     "crates/kestrike/src/net/client/route.rs",
     "crates/kestrike/src/net/ownership.rs"
   ],
@@ -88,7 +86,6 @@
   ],
   "crates/kestrike/src/storage/store/client/volume_memo/volume_memo_model.rs": [
     "crates/kestrike/src/failover/records.rs",
-    "crates/kestrike/src/failover/takeover.rs",
     "crates/kestrike/src/storage/store/client/volume_memo.rs"
   ],
   "crates/kestrike/src/storage/volume/helpers_model.rs": [
@@ -123,6 +120,7 @@
     "crates/kestrike/src/storage/fill.rs"
   ],
   "crates/kept-threads/src/kept_model.rs": [
-    "crates/kept-threads/src/modeled.rs"
+    "crates/kept-threads/src/modeled.rs",
+    "crates/kept-threads/src/workers.rs"
   ]
 }
