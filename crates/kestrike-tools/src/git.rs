@@ -138,6 +138,13 @@ const LIBRARY_START: &str = "==";
 /// `ENOEXEC`, as it refuses an executable text file with no `#!` line: the start fails with
 /// `Exec format error` and no shell runs the file. A `program` that is empty or holds a `/` is the
 /// one file the start attempts.
+///
+/// The standard library reports `ENOEXEC` as `Exec format error` when it uses `posix_spawn`: on
+/// glibc 2.24 or later, and for a command with a working directory on glibc 2.29 or later, for a
+/// caller that adds arguments, standard streams, a process group and a working directory alone. A
+/// `pre_exec` hook, a user ID, a group ID, supplementary groups and a root directory each move the
+/// library's start to `execvp`, which in glibc hands a file the kernel refuses with `ENOEXEC` to
+/// `/bin/sh`.
 pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
     let own: Environ = std::env::vars_os().collect();
     prepared(environ, program.as_ref(), &own)
