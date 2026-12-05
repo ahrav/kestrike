@@ -1,19 +1,21 @@
 {
   "domain": "asan",
-  "date": "2026-10-16",
-  "host": "Linux 6.12.110-135.202.amzn2023.x86_64 x86_64, 128-CPU workstation, four-CPU affinity mask (taskset -c 0-3), CARGO_BUILD_JOBS=4, RUST_TEST_THREADS=4, cold target directory",
+  "date": "2026-12-04",
+  "host": "Linux 7.0.0-1018-aws x86_64 (Ubuntu 24.04), 16 CPUs, 61 GiB, four-CPU affinity mask (taskset -c 0-3), the two build steps at two Cargo jobs, RUST_TEST_THREADS=4, cold target directory",
   "cpus": 4,
   "memory_mib": 12288,
-  "toolchain": "rustc 1.99.0-nightly (dc3f85158 2026-07-26), -Zbuild-std, RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes, ASAN_OPTIONS=detect_leaks=0, CARGO_PROFILE_DEV_OPT_LEVEL=1, CARGO_PROFILE_DEV_DEBUG=line-tables-only",
-  "install": "SPDK v25.05.1 44b23be7c35469bc0aba4b942c08c935125e2315 with bundled DPDK 25.03.0 cf36799c473a686fa14fde9af97f917a2125d3d5, configured with --enable-asan, CONFIG_ARCH native",
-  "build_seconds": 175,
-  "build_peak_rss_mib": 3468,
-  "run_seconds": 61,
-  "peak_rss_mib": 8815,
+  "toolchain": "rustc 1.99.0-nightly (dc3f85158 2026-07-26), -Zbuild-std, RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes, ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1, CARGO_PROFILE_DEV_OPT_LEVEL=1, CARGO_PROFILE_DEV_DEBUG=line-tables-only",
+  "install": "SPDK v25.05.1 44b23be7c35469bc0aba4b942c08c935125e2315 with bundled DPDK 25.03.0 cf36799c473a686fa14fde9af97f917a2125d3d5, configured with --target-arch=x86-64-v2 --enable-asan",
+  "build_jobs": 2,
+  "build_seconds": 931,
+  "build_peak_rss_mib": 11377,
+  "run_seconds": 713,
+  "peak_rss_mib": 3674,
   "executed": {
-    "kestrike": 2464,
-    "spdk_sys": 17
+    "kestrike": 8761,
+    "net_unit": 2922,
+    "spdk_sys": 49
   },
-  "method": "the summed VmRSS of the command's whole process tree sampled every two seconds, an upper bound that counts shared pages once per process",
-  "caveats": "the affinity mask bounded the CPUs; the process tree ran with the host's memory available, and the 12 GiB figure is the runner quota the peak is read against; re-measure on the runner at its first dispatch and update this record; the suite has since grown by the capture lifetime test and its sanitizer control, each running a child process of the test binary, so the re-measure at the runner's first dispatch also covers the grown suite"
+  "method": "the summed resident memory of each step's whole process tree sampled every two seconds, an upper bound that counts shared pages once per process",
+  "caveats": "the host held 16 CPUs and 61 GiB: the affinity mask bounded the CPUs, the process tree ran with the host's memory available, and the 12 GiB figure is the runner quota the peaks are read against; the two build steps ran at two Cargo jobs, and at four the first peaked at 13066 MiB, above the quota; build_seconds and build_peak_rss_mib are the longer and the higher of the two build steps, `build` at 931 s and 11377 MiB and `build-net` at 688 s and 10715 MiB; the run ended with status 101: of the library's 8761 executed tests 8755 passed and six failed on premises of the host (a umask, a listing's order, two thread tests under load), `net_unit` passed 2922 and `spdk_sys` 49, and the run's output held no line `ERROR: AddressSanitizer`; taken at revision 1dd27c70f9f7, whose lane set neither the job count nor the allocator option: the measuring run supplied both; re-measure on the runner at its first dispatch and whenever the suite or the toolchain grows, and update this record"
 }

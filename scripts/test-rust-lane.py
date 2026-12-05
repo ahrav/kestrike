@@ -2873,30 +2873,30 @@ class LaneCancellation(unittest.TestCase):
         self.assertRegex(envelope["native"]["compilers"], r"^(GCC|clang)")
         self.assertEqual(envelope["runtime"]["sha256"], hashlib.sha256(b"!<arch>\n").hexdigest())
         self.assertEqual((envelope["runtime"]["rustc"], envelope["runtime"]["llvm"]), ("rustc nightly-2026-07-27 (stub)", "22.1.8"))
-        self.assertEqual(envelope["deadlines"]["build_minutes"] * 60, 13 * 60)
+        self.assertEqual((envelope["deadlines"]["build_minutes"], envelope["deadlines"]["run_minutes"]), (63, 119))
         required_count = len(json.loads((ROOT / "scripts/test-inventory.json").read_text())["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": 1 + required_count})
         self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
         self.assertEqual((receipt["completion"], receipt["selection"]["cfg"], receipt["executions"]), ("completed", "asan", 7 + required_count))
         self.assertIn("qualified.json", receipt["inputs"])
-        # The two targets that compile Kestrike's module tree build in a step each, and the listings and the
-        # run behind them name both.
+        # The two targets that compile Kestrike's module tree build in a step each, on the lane's own two
+        # jobs, and the listings and the run behind them name both.
         sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike"
         self.assertEqual([call.removeprefix("encoded unset ") for call in calls if " test --locked -Zbuild-std " in call],
-                         [f"{sanitized} --lib --no-run", f"{sanitized} --test net_unit --no-run",
+                         [f"{sanitized} --jobs 2 --lib --no-run", f"{sanitized} --jobs 2 --test net_unit --no-run",
                           f"{sanitized} --lib --test net_unit -- --list", f"{sanitized} --lib --test net_unit -- --list --ignored",
                           f"{sanitized} --lib --test net_unit --no-fail-fast"], calls)
         self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
         dumped = env_dump(self.dir / "cargo-env.txt")
         self.assertEqual(dumped.get("RUSTFLAGS"), "-Zsanitizer=address -Cforce-frame-pointers=yes")
-        self.assertEqual(dumped.get("ASAN_OPTIONS"), "detect_leaks=0")
+        self.assertEqual(dumped.get("ASAN_OPTIONS"), "detect_leaks=0:allocator_may_return_null=1")
         self.assertEqual(dumped.get("CARGO_PROFILE_DEV_OPT_LEVEL"), "1")
-        self.assertIn("RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes; ASAN_OPTIONS=detect_leaks=0", (evidence / "pins.txt").read_text())
+        self.assertIn("RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes; ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1\n", (evidence / "pins.txt").read_text())
         self.assertIn(f"- llvm-symbolizer {self.dir / 'bin' / 'llvm-symbolizer'}; LLVM (http://llvm.org/): LLVM version 22.1.8\n",
                       (evidence / "pins.txt").read_text())
         self.assertIn("CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=", (evidence / "replay.txt").read_text())
-        self.assertIn("ASAN_OPTIONS=detect_leaks=0 cargo +nightly-2026-07-27 test --locked -Zbuild-std", (evidence / "replay.txt").read_text())
+        self.assertIn("ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 cargo +nightly-2026-07-27 test --locked -Zbuild-std", (evidence / "replay.txt").read_text())
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "asan"], cwd=ROOT, env=self.env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         summary = (self.dir / "summary.md").read_text()
@@ -3740,6 +3740,39 @@ class LaneCancellation(unittest.TestCase):
         nested = [minutes["BUILD"]] * len(builds) + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+
+    def test_the_asan_builds_take_the_job_count_their_measurement_was_taken_at(self):
+        """A sanitized compiler of a target that holds Kestrike's module tree peaks near a runner's memory,
+        and the process tree of a build step passes it where Cargo starts more compilers beside that one. Each
+        of the two build steps therefore names the lane's own job count on its command line, which Cargo takes
+        ahead of the `CARGO_BUILD_JOBS` the workflow gives every job, and the count is the one the committed
+        measurement states for the build's seconds and peak."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
+        jobs = re.findall(r"(?m)^ASAN_BUILD_JOBS=(\d+)$", script)
+        self.assertEqual(jobs, ["2"])
+        named = re.findall(r'\n  step (\S+) deadline "\$\{ASAN_BUILD_MINUTES\}m" "\$\{sanitized\[@\]\}" --jobs "\$ASAN_BUILD_JOBS" ', lane)
+        self.assertEqual(named, ["build", "build-net"])
+        measured = json.loads((ROOT / "verification/asan/measurement.json").read_text())
+        self.assertEqual(measured.get("build_jobs"), int(jobs[0]))
+
+    def test_the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide(self):
+        """The lane exports one `ASAN_OPTIONS` value, and its pin line and its replay line print that variable. The
+        value keeps leak detection off and has the sanitizer's allocator return null for a size it refuses, as the
+        system allocator does, so a test of a refused reservation sees the refusal and not the sanitizer's abort.
+        The hardware cases of the native chain run their body in a child that refuses any other value, and the
+        guide's reproduction bullet names the value for a rebuild in the lane's environment, so each of the two
+        reads as the lane's export does."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
+        options = matched(r'(?m)^  export RUSTFLAGS="\$ASAN_RUSTFLAGS" ASAN_OPTIONS=(\S+)$', lane).group(1)
+        self.assertEqual(options, "detect_leaks=0:allocator_may_return_null=1")
+        self.assertEqual(re.findall(r"ASAN_OPTIONS=(\S+)", lane), [options, '$ASAN_OPTIONS"', "%s"],
+                         "the pin line and the replay line print the exported variable")
+        real = (ROOT / "crates/kestrike/src/native/chain_tests/real.rs").read_text()
+        self.assertEqual(re.findall(r'std::env::var\("ASAN_OPTIONS"\)\.as_deref\(\),\s*Ok\("([^"]*)"\)', real), [options])
+        guide = " ".join((ROOT / "docs/agents/ci.md").read_text().split())
+        self.assertIn(f"`ASAN_OPTIONS={options}`, as `scripts/rust-lane.sh asan` sets them.", guide)
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is

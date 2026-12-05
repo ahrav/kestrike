@@ -662,16 +662,24 @@ loom() {
 
 ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
+# The Cargo job count of each of the two sanitized build steps. A sanitized
+# compiler of a target that holds Kestrike's whole module tree peaks
+# near a runner's memory: with a four-CPU mask on an x86-64 host the process
+# tree of the `build` step peaked at 13066 MiB on four jobs, above a
+# runner's 12288 MiB, and at 11377 MiB on two.
+# verification/asan/measurement.json records the build at this count.
+ASAN_BUILD_JOBS=2
 # Deadlines in minutes for each of the two sanitized build steps, for each
 # sanitized listing, which builds nothing, and for the run;
 # scripts/qualified-envelope.py refuses the build's or the run's below its
-# factor times the basis verification/asan/measurement.json records. The
-# five deadlines sum to 50 minutes, as the lane's three did while its first
-# listing built, so the workflow's 55-minute step keeps five minutes beyond
-# them and a step that runs out of time ends at its own deadline.
-ASAN_BUILD_MINUTES=13
+# factor times the basis verification/asan/measurement.json records: four
+# times the 931 s of the longer build step and ten times the run's 713 s,
+# each rounded up to whole minutes. The five deadlines sum to 249 minutes,
+# and the workflow's step holds five minutes beyond them, so a step that
+# runs out of time ends at its own deadline.
+ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
-ASAN_RUN_MINUTES=20
+ASAN_RUN_MINUTES=119
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
 # the library's test target and `net_unit`, built
@@ -699,7 +707,10 @@ asan() {
   done
   target_dir asan
   unset CARGO_ENCODED_RUSTFLAGS
-  export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0
+  # The sanitizer's allocator ends the process at a request above its largest size unless it may return null.
+  # The library's tests hold a reservation the allocator must refuse, and under the option they get the null
+  # the system allocator returns.
+  export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
   runtime=$sysroot/lib/rustlib/$ASAN_TARGET/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
@@ -724,9 +735,10 @@ asan() {
   # The library's test target and `net_unit` each compile Kestrike's whole module tree, and the two
   # compilers at once pass a runner's memory. `build` therefore builds the two library test targets and
   # `build-net` builds `net_unit` behind it, and the listings and the run, which name both, compile nothing.
+  # Each build step names the lane's job count, which Cargo takes ahead of the environment's CARGO_BUILD_JOBS.
   sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike)
-  step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --lib --no-run
-  step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --test net_unit --no-run
+  step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
+  step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit)
   listings --cfg asan
   RUN=("${sanitized[@]}" --lib --test net_unit --no-fail-fast)
