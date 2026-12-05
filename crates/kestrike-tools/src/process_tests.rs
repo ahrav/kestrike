@@ -273,8 +273,8 @@ fn beside(leader: &Held) -> Second {
 }
 
 /// `answers` writes the line `x` to the standard input of `second` and returns `true` if the write
-/// succeeds, [`readable`] returns `true` for its standard output with [`WAIT`] as the poll budget,
-/// and one read returns that line.
+/// succeeds and the reads of its standard output, each behind a [`readable`] that returns `true`
+/// with [`WAIT`] as the poll budget, give that line.
 fn answers(second: &mut Second) -> bool {
     use std::io::{Read, Write};
     use std::os::fd::AsFd;
@@ -282,11 +282,17 @@ fn answers(second: &mut Second) -> bool {
     let (Some(input), Some(output)) = (child.stdin.as_mut(), child.stdout.as_mut()) else {
         return false;
     };
-    let mut line = [0; 2];
-    input.write_all(b"x\n").is_ok()
-        && readable(output.as_fd(), WAIT)
-        && matches!(output.read(&mut line), Ok(2))
-        && line == *b"x\n"
+    if input.write_all(b"x\n").is_err() {
+        return false;
+    }
+    let (mut line, mut bytes) = (Vec::new(), [0; 2]);
+    while line.len() < 2 && readable(output.as_fd(), WAIT) {
+        match output.read(&mut bytes) {
+            Ok(count) if count > 0 => line.extend_from_slice(&bytes[..count]),
+            _ => break,
+        }
+    }
+    line == b"x\n"
 }
 
 /// `spared` returns `false` where `second` gives no answer. Where it answers, `spared` runs the
@@ -320,7 +326,8 @@ fn spared(mut second: Second) -> bool {
 
 /// `unreaped` asserts that `pinned` reads the leader as unreaped. A case calls it ahead of a kill
 /// or a wait through the leader's handle, which go by the leader's id: the id names the leader
-/// while it is unreaped and the case is its only waiter.
+/// while it is unreaped, the case is its only waiter, and SIGCHLD is neither ignored nor set with
+/// `SA_NOCLDWAIT`, from this read through that kill or wait.
 ///
 /// # Panics
 ///
@@ -409,10 +416,10 @@ impl Held {
     /// This process ignores SIGCHLD or carries `SA_NOCLDWAIT`, under which the kernel reaps a
     /// child as it ends and can give its id to another process; [`waitable`] finds no child at
     /// the id; or the pidfd cannot be opened. On the first two, `new` drops the `Child` handle.
-    /// On the third, `new` sends SIGKILL to the group the id names and to the child, waits for
-    /// the child through its handle and resumes the panic. The first panic's message must leave
-    /// out the sentence of [`super::SIGCHLD_IGNORED`]: the case of the starters reads that
-    /// sentence as a starter's refusal ahead of its spawn.
+    /// If opening the pidfd panics, [`pin_of`] attempts SIGKILL first on the group named by the
+    /// child's PID and then on the child. It calls `wait` if `child.kill()` succeeds and resumes
+    /// the panic. The SIGCHLD check panics with [`UNWAITED`]. The starter test treats
+    /// [`super::SIGCHLD_IGNORED`] as a refusal before spawn.
     pub(crate) fn new(mut child: std::process::Child) -> Self {
         assert!(super::refuse_ignored_sigchld().is_ok(), "{UNWAITED}");
         let pid = pid_of(&child);
@@ -420,16 +427,28 @@ impl Held {
             waitable(pid, false).is_some(),
             "a guard pins a child that no wait has reaped: {pid}"
         );
-        let opened = std::panic::AssertUnwindSafe(|| Pinned::child(&child));
-        match std::panic::catch_unwind(opened) {
-            Ok(pinned) => Self { child, pinned },
-            Err(panic) => {
-                // SAFETY: `killpg` takes two integers and touches no memory of the caller.
-                unsafe { libc::killpg(pid, libc::SIGKILL) };
-                let _ = child.kill();
+        let pinned = pin_of(&mut child);
+        Self { child, pinned }
+    }
+}
+
+/// `pin_of` opens the pidfd pin of `child`, an unreaped child of this process that the caller alone
+/// waits for while SIGCHLD is neither ignored nor set with `SA_NOCLDWAIT`. Where the open panics,
+/// `pin_of` sends SIGKILL to the group the child's id names and to the child through its handle,
+/// waits through the handle if that second send succeeded, and resumes the panic.
+pub(crate) fn pin_of(child: &mut std::process::Child) -> Pinned {
+    let opened = std::panic::AssertUnwindSafe(|| Pinned::child(child));
+    match std::panic::catch_unwind(opened) {
+        Ok(pinned) => pinned,
+        Err(panic) => {
+            // SAFETY: `killpg` takes two integers and touches no memory of the caller. The child
+            // is unreaped and the caller is its only waiter, so the id names the group the child
+            // leads or no group.
+            unsafe { libc::killpg(pid_of(child), libc::SIGKILL) };
+            if child.kill().is_ok() {
                 let _ = child.wait();
-                std::panic::resume_unwind(panic)
             }
+            std::panic::resume_unwind(panic)
         }
     }
 }
@@ -456,7 +475,8 @@ impl Drop for Held {
             Ok(true) => {
                 // SAFETY: `killpg` takes two integers and touches no memory of the caller. The
                 // pin has just read the child as unreaped, so the id names the group the child
-                // leads or no group while the case is the child's only waiter.
+                // leads or no group while the case is the child's only waiter and SIGCHLD is
+                // neither ignored nor set with `SA_NOCLDWAIT`.
                 unsafe { libc::killpg(self.pinned.pid, libc::SIGKILL) };
                 match self.pinned.signal(libc::SIGKILL) {
                     Ok(true) => 0,
@@ -616,12 +636,12 @@ fn a_child_dropped_before_its_stop_is_killed_and_reaped() {
         spared(second),
         "the second child of an ended leader's group"
     );
-    let mut gone = group_leader("exec sleep 120");
+    let mut gone = Held::new(group_leader("exec sleep 120"));
     let stale = Pinned::child(&gone);
     gone.kill().expect("the case kills its child");
     gone.wait().expect("the case reaps its child");
-    let other = group_leader("exec sleep 120");
-    let (pid, pinned) = (pid_of(&other), Pinned::child(&other));
+    let mut other = group_leader("exec sleep 120");
+    let (pid, pinned) = (pid_of(&other), pin_of(&mut other));
     drop(Held {
         child: other,
         pinned: stale,
@@ -3833,6 +3853,7 @@ fn a_cleanup_whose_own_sigkill_returns_esrch_leaves_the_status_in_place() {
         ("unfound", libc::ESRCH, false),
     ] {
         let mut child = lingerer(&scratch.0.join(name));
+        let _second = beside(&child);
         let pinned = Pinned::child(&child);
         let mut kills = 0;
         let stopped = super::stop_with(
@@ -3850,15 +3871,15 @@ fn a_cleanup_whose_own_sigkill_returns_esrch_leaves_the_status_in_place() {
             &mut super::leader_under,
         );
         let reaped = pinned.reaped();
+        if !reaps {
+            unreaped(&pinned, name);
+        }
         let error = stopped.expect_err(name);
         assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{name}");
         assert_eq!(kills, 1, "{name}");
         assert_eq!(reaped, reaps, "{name}: the cleanup reaped the leader");
-        if !reaps {
-            unreaped(&pinned, name);
-            let status = child.wait().expect("the case reaps its child");
-            assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
-        }
+        let status = child.wait().expect("the case reaps its child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
         pinned.released();
     }
 }

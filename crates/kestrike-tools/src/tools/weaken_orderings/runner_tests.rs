@@ -14,7 +14,7 @@ use crate::orderings::sources::tests::{LIB, SPLICE};
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
-use crate::process::tests::{Held, open_record, pid_of, released, waitable};
+use crate::process::tests::{Held, open_record, pid_of, pin_of, released, waitable};
 use crate::process_support::Pinned;
 
 thread_local! {
@@ -1241,13 +1241,21 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
     );
 }
 
-/// The copy's two children with a pidfd pin of each. The drop sends SIGKILL through each pin and,
+/// The copy's children with a pidfd pin of each. The drop sends SIGKILL through each pin and,
 /// when `pin.signal` returns `Ok(true)`, waits on the matching `Child`. The PID still identifies
 /// the child during `wait` because the pin found the child unreaped and the test is its only
 /// waiter.
+#[derive(Default)]
 struct Copies {
-    children: [std::process::Child; 2],
-    pins: [Pinned; 2],
+    children: Vec<std::process::Child>,
+    pins: Vec<Pinned>,
+}
+
+impl Copies {
+    fn start(&mut self, mut child: std::process::Child) {
+        self.pins.push(pin_of(&mut child));
+        self.children.push(child);
+    }
 }
 
 impl Drop for Copies {
@@ -1286,21 +1294,17 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     assert!(!released(&kept), "the control is unreaped");
     drop(control);
     assert!(released(&kept), "the guard reaped the control");
-    let children = [spawn(0), spawn(0)];
-    let pins = children.each_ref().map(Pinned::child);
-    let mut copies = Copies { children, pins };
-    let _seconds = copies
-        .children
-        .each_ref()
-        .map(|child| Held::new(spawn(pid_of(child))));
-    let records = copies
-        .children
-        .each_ref()
-        .map(|child| open_record(pid_of(child)));
+    let mut copies = Copies::default();
+    copies.start(spawn(0));
+    copies.start(spawn(0));
+    let grouped = |child: &std::process::Child| Held::new(spawn(pid_of(child)));
+    let _seconds: Vec<Held> = copies.children.iter().map(grouped).collect();
+    let recorded = |child: &std::process::Child| open_record(pid_of(child));
+    let records: Vec<std::fs::File> = copies.children.iter().map(recorded).collect();
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let waited = super::waited(&mut copies.children, &interrupt);
-    let reaped = records.each_ref().map(released);
+    let reaped: Vec<bool> = records.iter().map(released).collect();
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
