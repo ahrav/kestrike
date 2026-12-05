@@ -1270,3 +1270,47 @@ fn a_copy_whose_scoped_file_or_model_source_holds_a_lone_carriage_return_stops_t
     );
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
 }
+
+/// A `git` or a `tar` first on `PATH` without an interpreter line fails its start with the kernel's
+/// `ENOEXEC` (os error 8), and its text never runs: the run exits 1 with no report. The same text
+/// behind an interpreter line writes its marker and hands over to the host's program, and the run
+/// reports.
+#[test]
+fn a_git_or_a_tar_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    use crate::scratch_support::{MARK, delegating, executable_on};
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    for (program, delegate) in [("git", "REAL_GIT"), ("tar", "REAL_TAR")] {
+        let real = executable_on(program, &path);
+        for interpreter in [false, true] {
+            let fixture = Fixture::new("refused-start");
+            fixture.commit();
+            executable(
+                &fixture.base.join("bin").join(program),
+                &delegating(interpreter, MARK, delegate),
+            );
+            let real = real.to_str().expect("a UTF-8 path").to_owned();
+            let ran = fixture.run_with(
+                &[RUN_FENCE],
+                Opts {
+                    env: vec![(delegate, Some(real))],
+                    ..Opts::default()
+                },
+            );
+            let marker = fixture.base.join("bin/ran").exists();
+            let arm = format!("{program}, interpreter line {interpreter}: {}", ran.stderr);
+            assert_eq!(marker, interpreter, "{arm}");
+            if interpreter {
+                assert_eq!(ran.code(), Some(0), "{arm}");
+                assert!(ran.report.is_some(), "{arm}");
+            } else {
+                assert_eq!(ran.code(), Some(1), "{arm}");
+                assert_eq!(
+                    ran.stderr.lines().last(),
+                    Some("weaken-orderings: Exec format error (os error 8)"),
+                    "{arm}"
+                );
+                assert!(ran.report.is_none(), "{arm}");
+            }
+        }
+    }
+}

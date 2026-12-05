@@ -24,7 +24,8 @@ use crate::orderings::sites::EXTERNAL;
 use crate::ownership::status;
 use crate::plants::{Gate, UNANNOUNCED};
 use crate::process::{
-    INTERRUPT, Interrupt, Interrupted, blocked, capture, install_handlers, refuse_ignored_sigchld,
+    Environment, INTERRUPT, Interrupt, Interrupted, blocked, capture, install_handlers,
+    refuse_ignored_sigchld,
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
@@ -75,7 +76,7 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
             .arg("--")
             .args(JUDGING)
             .env("GIT_NO_REPLACE_OBJECTS", "1");
-        with_defaults(&mut git);
+        with_defaults(&mut git, Environment::Inherited)?;
         let listed = capture(&mut git, &INTERRUPT)??;
         if !listed.status.success() {
             let _ = err.write_all(&listed.stderr);
@@ -531,8 +532,12 @@ impl Report {
 
 /// `captured_text` runs `command`, killing it on a signal recorded in `interrupt`, and returns its exit
 /// code and its standard output as UTF-8.
-fn captured_text(command: &mut Command, interrupt: &Interrupt) -> Result<(i32, String), Halt> {
-    with_defaults(command);
+fn captured_text(
+    command: &mut Command,
+    environment: Environment,
+    interrupt: &Interrupt,
+) -> Result<(i32, String), Halt> {
+    with_defaults(command, environment)?;
     let output = capture(command, interrupt)??;
     let text = String::from_utf8(output.stdout).map_err(Halt::failed)?;
     Ok((returncode(output.status), text))
@@ -824,7 +829,7 @@ fn run(
         .current_dir(&runner.copy)
         .env_clear()
         .envs(lane_env(&runner.environ, work, &runner.pins));
-    let (code, listed) = captured_text(&mut tree, launch.interrupt)?;
+    let (code, listed) = captured_text(&mut tree, Environment::Cleared, launch.interrupt)?;
     let words = Text::from(listed.as_str()).split();
     let resolved = match (code, words.get(1)) {
         (0, Some(version)) => version.clone(),
@@ -852,7 +857,7 @@ fn run(
     );
     let mut rustc = Command::new("rustc");
     rustc.args([stable.as_str(), "--version"]);
-    let (_, version) = captured_text(&mut rustc, launch.interrupt)?;
+    let (_, version) = captured_text(&mut rustc, Environment::Inherited, launch.interrupt)?;
     pins.insert("rustc", Value::String(Text::from(version.as_str()).strip()));
     pins.insert("host", Value::String(machine()?));
     pins.insert("cpus", cpus());
