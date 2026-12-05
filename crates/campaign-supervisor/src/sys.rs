@@ -1277,10 +1277,13 @@ mod tests {
         if !child::enters(ID, CHILD_DEADLINE) {
             return;
         }
+        let mut entered = false;
         let failed = super::before_exec(std::process::id(), ABOVE_EVERY_PID, || {
+            entered = true;
             Err(io::Error::from_raw_os_error(libc::EPERM))
         })
         .unwrap_err();
+        assert!(entered);
         assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
     }
 
