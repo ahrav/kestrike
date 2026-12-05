@@ -836,14 +836,13 @@ entry exits 101 with one line. Either command exits 120 in place of each code
 above from 0 to 5 once a write to its standard error has failed: the text of a
 refused command line, the line of an error the controller does not catch, or
 the receipt's line `receipt: ` or `receipt unwritten: `, whose failure also
-ends the run as rejected input and starts no further profile. A run that
-writes nothing to standard error keeps its code. Either command also exits 120
-where a write of the help, of a held host's line or of the rejected input's
-line, or the last flush of standard output, fails. A descriptor opened for
-reading alone, a full device and a pipe with no reader each fail the write. A
-verdict's line, an unrun line or the matrix line that cannot be written ends
-the run as rejected input, whose line meets the same stream. A run that writes
-nothing to standard output keeps its code. Exit 120 says nothing about
+ends the run as rejected input and starts no further profile. Either command
+also exits 120 where a write of the help, of a held host's line or of the
+rejected input's line fails. A descriptor opened for reading alone, a full
+device and a pipe with no reader each fail the write. A verdict's line, an
+unrun line or the matrix line that cannot be written ends the run as rejected
+input, whose line meets the same stream. A stream that a run attempts no write
+to does not change the run's code. Exit 120 says nothing about
 the receipt or about custody: for each episode that ran, the receipt and the
 marker are those the same episode leaves with working streams, and a campaign
 runs no profile behind the failed line. Where that episode would exit 4 for a

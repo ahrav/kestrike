@@ -1045,7 +1045,7 @@ fn removable() -> String {
     )
 }
 
-fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
+pub(super) fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
     let custody = fixture.at("custody");
     fs::create_dir(&custody).expect("the custody directory is made");
     for (name, text) in markers {
@@ -1240,7 +1240,7 @@ fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, 
 
 /// The base episode's words with `--aws` naming the absent `no-such-aws`, so the episode ends
 /// `INCONCLUSIVE` at the target check with a receipt.
-pub(super) fn undescribed(fixture: &Fixture) -> Vec<OsString> {
+fn undescribed(fixture: &Fixture) -> Vec<OsString> {
     let absent = fixture.at("no-such-aws");
     let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
     let mut args = table_args(fixture, &Inputs::base());
@@ -1258,6 +1258,11 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
         into_broken_err(&refused, &environ),
         (120, String::new()),
         "a refused command line whose text standard error refuses"
+    );
+    assert_eq!(
+        into_err(&refused, &environ, &mut Broken { on_write: false }),
+        (120, String::new()),
+        "a refused command line whose text standard error takes and whose flush fails"
     );
 
     let mut nested = table_args(&fixture, &Inputs::base());
