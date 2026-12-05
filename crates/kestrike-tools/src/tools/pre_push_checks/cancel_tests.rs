@@ -1912,19 +1912,33 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
         };
         let (lock, tip) = (Ok(held), tip());
         let settled = if ends {
-            finished(lock, &mut groups, result, &path, &tip, say, |groups| {
-                lingering_by(
-                    groups,
-                    Child::try_wait,
-                    absent,
-                    || Monotonic(Instant::now()),
-                )
-            })
+            finished(
+                lock,
+                &mut groups,
+                |_| result,
+                &path,
+                &tip,
+                say,
+                |groups| {
+                    lingering_by(
+                        groups,
+                        Child::try_wait,
+                        absent,
+                        || Monotonic(Instant::now()),
+                    )
+                },
+            )
         } else {
             let probes = RefCell::new(Vec::new());
-            finished(lock, &mut groups, result, &path, &tip, say, |groups| {
-                lingering_by(groups, Child::try_wait, absent, || Paced::new(&probes))
-            })
+            finished(
+                lock,
+                &mut groups,
+                |_| result,
+                &path,
+                &tip,
+                say,
+                |groups| lingering_by(groups, Child::try_wait, absent, || Paced::new(&probes)),
+            )
         };
         RECORD.store(0, Ordering::SeqCst);
         let locked = if ends {
@@ -1993,7 +2007,7 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
 /// both removals run.
 #[test]
 fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
-    use super::super::worktree::{Ended, cleared, ended, kept_line, undrained};
+    use super::super::worktree::{Ended, cleared, ended, kept_line, unadded_line, undrained};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("row-unstopped");
     let tree = scratch.0.join("tree");
@@ -2094,13 +2108,11 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
     let (lines, removals, clears, result) = cleared_after(&tree, undrained(&reader, stop()));
     assert_eq!(
         lines,
-        kept(&format!(
-            "no thread; the stop that followed failed: {permission}"
-        ))
-        .iter()
-        .map(|line| line.replace("cargo: ", "git: "))
-        .collect::<Vec<_>>(),
-        "an add whose stop failed keeps its worktree"
+        [
+            format!("pre-push-checks: git: no thread; the stop that followed failed: {permission}"),
+            unadded_line(&tree, &tip()),
+        ],
+        "an add whose stop failed keeps its worktree and names the guide's paragraph"
     );
     assert_eq!((removals, clears, result), (0, 0, Err(1)));
     let (_, removals, clears, result) = cleared_after(&tree, undrained(&reader, Ok(())));
@@ -2211,9 +2223,15 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
             Ok(())
         };
         let ran = Ok(vec!["a failed check".to_owned()]);
-        let settled = finished(Ok(held), &mut groups, ran, &path, &tip(), say, |groups| {
-            lingering_by(groups, reap, probe, || Paced::new(&pauses))
-        });
+        let settled = finished(
+            Ok(held),
+            &mut groups,
+            |_| ran,
+            &path,
+            &tip(),
+            say,
+            |groups| lingering_by(groups, reap, probe, || Paced::new(&pauses)),
+        );
         let locked = held_now();
         if let Some(holder) = holder {
             ended_of(holder);
@@ -2322,7 +2340,7 @@ fn a_signal_recorded_while_the_group_probe_runs_ends_the_row_with_its_code() {
         let settled = finished(
             Ok(held),
             &mut groups,
-            Ok(failures()),
+            |_| Ok(failures()),
             &path,
             &tip(),
             say,
@@ -2335,6 +2353,252 @@ fn a_signal_recorded_while_the_group_probe_runs_ends_the_row_with_its_code() {
     };
     assert_eq!(row(true), (true, Err(143), true, 0));
     assert_eq!(row(false), (true, Ok(failures()), true, 1));
+}
+
+/// When both reaps fail, the row attempts the two reap diagnostics in leader order before any group
+/// diagnostic. If either reap write alone fails, the row returns exit 120 and writes the remaining
+/// diagnostics. If the failed write records `SIGTERM`, the row returns exit 143 after the second reap
+/// diagnostic. When all writes succeed, the row returns exit 1.
+#[test]
+fn the_first_reap_line_that_cannot_be_written_decides_the_row_s_exit() {
+    use super::super::lock;
+    use super::super::worktree::finished;
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("row-unwritten-reap");
+    let row = |unwritten: Option<usize>, recorded: bool| {
+        let path = scratch.0.join(format!("{unwritten:?}-{recorded}.lock"));
+        let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
+        let mut groups = vec![
+            (leader("exit 0"), path.clone()),
+            (leader("exit 0"), path.clone()),
+        ];
+        for (leader, _) in &mut groups {
+            end(leader);
+        }
+        let ids: Vec<u32> = groups.iter().map(|(leader, _)| leader.id()).collect();
+        let reap = |_: &mut Child| Err(std::io::Error::from_raw_os_error(libc::ECHILD));
+        let probe = |group: libc::pid_t| -> std::io::Result<()> {
+            panic!("the group {group} of a leader whose reap failed gets a probe")
+        };
+        let pauses = RefCell::new(Vec::new());
+        let lines = RefCell::new(Vec::new());
+        let say = |line: &str| {
+            let at = lines.borrow().len();
+            lines.borrow_mut().push(line.to_owned());
+            if unwritten != Some(at) {
+                return Ok(());
+            }
+            if recorded {
+                RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+            }
+            Err(120)
+        };
+        let ran = Ok(vec!["a failed check".to_owned()]);
+        let settled = finished(
+            Ok(held),
+            &mut groups,
+            |_| ran,
+            &path,
+            &tip(),
+            say,
+            |groups| lingering_by(groups, reap, probe, || Paced::new(&pauses)),
+        );
+        RECORD.store(0, Ordering::SeqCst);
+        for (leader, _) in groups {
+            ended_of(leader);
+        }
+        let named: Vec<bool> = [
+            format!("the reap of the row's process {} failed", ids[0]),
+            format!("the reap of the row's process {} failed", ids[1]),
+            format!("the row's process group {} may still run", ids[0]),
+        ]
+        .iter()
+        .zip(lines.borrow().iter())
+        .map(|(words, line)| line.contains(words.as_str()))
+        .collect();
+        (settled, named)
+    };
+    assert_eq!(
+        row(None, false),
+        (Err(1), vec![true; 3]),
+        "each line is written"
+    );
+    assert_eq!(
+        row(Some(0), false),
+        (Err(120), vec![true; 3]),
+        "the first reap line cannot be written and the second can"
+    );
+    assert_eq!(
+        row(Some(1), false),
+        (Err(120), vec![true; 3]),
+        "the second reap line cannot be written"
+    );
+    assert_eq!(
+        row(Some(0), true),
+        (Err(143), vec![true; 2]),
+        "a signal recorded beside the failed write outranks it"
+    );
+}
+
+/// At each diagnostic of the cleanup, `held_past` allows up to [`LIMIT`] for the lock to become free
+/// because a child that another test thread forked holds a copy of the descriptor until its `execve`.
+#[test]
+fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lock() {
+    use super::super::lock;
+    use super::super::worktree::{Ended, cleared, finished, kept_line, unadded, unadded_line};
+    use crate::git::GitError;
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("row-lines-behind-close");
+    let tree = scratch.0.join("tree");
+    let row = |name: &str, ran: Result<Vec<String>, Ended>, uncleared: bool| {
+        let path = scratch.0.join(format!("{name}.lock"));
+        let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
+        let removals = RefCell::new(Vec::new());
+        let lines = RefCell::new(Vec::new());
+        let say = |line: &str| {
+            let held = held_past(&path, LIMIT);
+            lines.borrow_mut().push((line.to_owned(), held));
+            Ok(())
+        };
+        let cleanup = |say: &dyn Fn(&str) -> Result<(), u8>| {
+            let remove = || {
+                removals.borrow_mut().push(taken(&path));
+                Ok(true)
+            };
+            let clear = || {
+                removals.borrow_mut().push(taken(&path));
+                if uncleared {
+                    Err(std::io::Error::from_raw_os_error(libc::EBUSY))
+                } else {
+                    Ok(())
+                }
+            };
+            cleared(ran, &tree, &tip(), say, remove, clear)
+        };
+        let mut groups: Vec<(Child, std::path::PathBuf)> = Vec::new();
+        let pauses = RefCell::new(Vec::new());
+        let settled = finished(
+            Ok(held),
+            &mut groups,
+            cleanup,
+            &path,
+            &tip(),
+            say,
+            |groups| lingering_by(groups, Child::try_wait, absent, || Paced::new(&pauses)),
+        );
+        (settled, removals.into_inner(), lines.into_inner())
+    };
+    let free = |lines: &[String]| -> Vec<(String, bool)> {
+        lines.iter().map(|line| (line.clone(), false)).collect()
+    };
+    let busy = std::io::Error::from_raw_os_error(libc::EBUSY);
+    let stop = || std::io::Error::from_raw_os_error(libc::EPERM);
+    assert_eq!(
+        row(
+            "start",
+            Err(Ended::Fault("python3: no start".to_owned())),
+            false
+        ),
+        (
+            Err(1),
+            vec![true, true],
+            free(&["pre-push-checks: python3: no start".to_owned()])
+        )
+    );
+    assert_eq!(
+        row(
+            "add",
+            Err(Ended::Git(GitError::NotUtf8("worktree add".to_owned()))),
+            false
+        ),
+        (
+            Err(2),
+            vec![true, true],
+            free(&[format!(
+                "pre-push: {}",
+                GitError::NotUtf8("worktree add".to_owned())
+            )])
+        )
+    );
+    assert_eq!(
+        row("directory", Ok(vec![]), true),
+        (
+            Err(1),
+            vec![true, true],
+            free(&[format!("pre-push-checks: {}: {busy}", tree.display())])
+        )
+    );
+    assert_eq!(
+        row(
+            "check",
+            Err(Ended::Unstopped(1, format!("python3: {}", stop()))),
+            false
+        ),
+        (
+            Err(1),
+            vec![],
+            free(&[
+                format!("pre-push-checks: python3: {}", stop()),
+                kept_line(&tree, &tip())
+            ])
+        )
+    );
+    assert_eq!(
+        row(
+            "unadded",
+            Err(unadded(Unwaited::Unstopped(1, stop()))),
+            false
+        ),
+        (
+            Err(1),
+            vec![],
+            free(&[
+                format!("pre-push-checks: git: {}", stop()),
+                unadded_line(&tree, &tip())
+            ])
+        )
+    );
+    assert_eq!(
+        row("passed", Ok(vec!["a failed check".to_owned()]), false),
+        (
+            Ok(vec!["a failed check".to_owned()]),
+            vec![true, true],
+            vec![]
+        ),
+        "a cleanup that writes no line holds the lock through both removals"
+    );
+}
+
+#[test]
+fn the_line_of_an_add_that_could_not_be_stopped_names_the_guide_s_paragraph() {
+    use super::super::worktree::{kept_line, unadded_line};
+    let tree = std::path::Path::new("/tmp/plain/tree");
+    let line = unadded_line(tree, &tip());
+    let words = "a git worktree add that could not be stopped";
+    assert_eq!(
+        line,
+        format!(
+            "pre-push: 0123456789ab: the worktree /tmp/plain/tree stays, since the git worktree add \
+             that could not be stopped may still write it; once that add has ended, clear the \
+             worktree as docs/agents/ci.md says under Pre-push checks for {words}"
+        )
+    );
+    let command = "git worktree remove --force --force";
+    assert!(!line.contains(command), "{line}");
+    assert!(kept_line(tree, &tip()).contains(command));
+    let guide = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agents/ci.md");
+    let guide = std::fs::read_to_string(&guide).expect("the guide reads");
+    let (_, section) = guide
+        .split_once("\n## Pre-push checks\n")
+        .expect("the guide holds the section");
+    let section = section.split("\n## ").next().expect("the section has text");
+    let plain = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    let opening = "A `git worktree add` that could not be stopped";
+    assert_eq!(opening.to_lowercase().replace('`', ""), words);
+    assert!(
+        plain.contains(opening),
+        "a sentence of the section on the pre-push checks opens with {opening:?}"
+    );
 }
 
 #[test]
