@@ -47,7 +47,7 @@ def settings(config, watch, bound=CONSTANTS["BOUND"]):
 
 def recorded(text):
     """Return the targets the model's oracle records through `rec` and the witnesses it defines."""
-    return set(re.findall(r'rec\("(H\d)"\)', text)), set(re.findall(r"(?m)^  val (witness\w+) =", text))
+    return set(re.findall(r'rec\(\s*"(H\d)"\s*\)', text)), set(re.findall(r"(?m)^  val (witness\w+) =", text))
 
 
 def check_model(text):

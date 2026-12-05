@@ -10,8 +10,9 @@
 /// - `D`: `L` with the second premise dropped: F's machine keeps the window it had after the detach.
 /// - `U`: the lock left unchecked: N connects whatever F holds.
 ///
-/// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, an answered read
-/// leaves F's outstanding set, and N's machine holds no bound once it acknowledged. Every step adds one to a count
+/// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, a read leaves F's
+/// outstanding set once its reply stepped F or landed after F's end, and N's machine holds no bound once it
+/// acknowledged. Every step adds one to a count
 /// the state keeps (the clock, the sends, the replies, the replies handed over after a stall, the stall and its end,
 /// the detach, the release, the end, N's phase, reads and readiness, and the one ghost field a case watches), so in
 /// a case that watches one field two histories that reach one state take the same number of steps.
@@ -63,7 +64,8 @@ module overlap {
     if (not(stepping(m)) or (m.closed != NONE and at <= m.closed)) m
     else {...m, start: if (m.start == NONE) at else later(m.start, at),
       end: if (m.end == NONE) at + DELTA else later(m.end, at + DELTA)}
-  /// `Machine::expire`: the last close moves to `now` and the end to the sooner of the end and `now`.
+  /// `Machine::expire`: the last close moves to the later of itself and `now`, and the end to the sooner of the end
+  /// and `now`.
   pure def expire(m: Machine, now: int): Machine =
     if (not(stepping(m))) m
     else {...m, closed: if (m.closed == NONE) now else later(m.closed, now),
@@ -72,7 +74,7 @@ module overlap {
   pure def readFailed(m: Machine, sentAt: int): Machine =
     if (not(stepping(m)) or (m.start != NONE and sentAt <= m.start)) m else expire(m, sentAt)
   /// `Machine::withdraw`: a record naming another tenure withdraws (`Cause::Flipped`, which
-  /// `OwnershipView::observe` chooses) and drops both bounds.
+  /// `OwnerView::observe` in `net/owner_view.rs` chooses) and drops both bounds.
   pure def withdraw(m: Machine): Machine = if (not(stepping(m))) m else GONE
 
   pure def alive(st: S): bool = not(st.ended)
