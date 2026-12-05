@@ -2175,13 +2175,19 @@ class JudgeKani(unittest.TestCase):
         """A checkout on an unborn branch samples as no revision on a changed tree, however clean its index, and Git's
         revision lookup returns None there rather than the text Git printed; the judge refuses a judged revision that
         is no commit object id, a record of none included. The repository's own revision is read first, under the
-        caller's environment; from the fixture on the case runs under the fixture's."""
+        caller's environment; from the fixture on the case runs under the fixture's. The fixture is a repository whose
+        `HEAD` names a branch with no commit, which the case asserts ahead of the judge's calls: a directory that is
+        no repository gives the judge the same two values."""
         self.assertEqual(judge_kani.rc11.git_revision(), subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
                                                                       text=True, check=True).stdout.strip())
         root = Path(self.temp.name) / "unborn"
         root.mkdir()
         self.fixture_git()
         subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        named, born = (subprocess.run(["git", "-C", str(root), *query], capture_output=True).returncode
+                       for query in (("symbolic-ref", "HEAD"), ("rev-parse", "--verify", "HEAD")))
+        self.assertEqual(named, 0, "the scratch root is no repository whose HEAD names a branch")
+        self.assertNotEqual(born, 0, "the scratch root's HEAD names a commit")
         (root / "untracked.txt").write_text("u\n")
         with mock.patch.object(judge_kani, "ROOT", root), mock.patch.object(judge_kani.rc11, "ROOT", root):
             self.assertIsNone(judge_kani.rc11.git_revision())
