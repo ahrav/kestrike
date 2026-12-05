@@ -199,7 +199,15 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold.
   Where the wave ends on a refusal with no wave of the release
   installed, the hold ends with that refusal: no wave is left to finish or stop. A `Done` ends the hold only once
-  no host of the color that owns no shard is left for the controller to move outside the gate (step 3). The send:
+  no host of the color that owns no shard is left for the controller to move outside the gate (step 3).
+  A stop ends the hold only once each abandoned restart toward the target holds one of the three proofs of
+  [RB-emergency-stop](RB-emergency-stop.md) step 4. An `Abandon` cancels no request: a copy still in transit is
+  taken whenever it reaches its owner at the action's tenure, and it then restarts that host toward the target.
+  While such a proof is missing, or waits on a read that runbook marks `TBD - BLOCKS EXECUTION`, the hold stands.
+  Example: an accepted wave is stopped, and one abandoned restart shows none of the three proofs; a host whose
+  build declares writes of `0x8005` is then about to attach a device of the zone. The hold still stops that
+  attach: the abandoned request can yet move its owner to a target that decodes no `0x8005` root.
+  The send:
   `TBD - BLOCKS EXECUTION`. The start is
   `Command::Start { release, authorization }` through
   `ZoneLoop::command`; the reconciler service never opens the deploy phase (`ZoneLoop::open_deploy` needs

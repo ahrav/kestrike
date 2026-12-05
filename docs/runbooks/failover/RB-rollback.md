@@ -216,6 +216,13 @@ generations only rise across it.
   of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold. Where the procedure ends on a refusal with no wave of this rollback
   installed, the hold ends with that refusal: no wave is left to finish or stop. A `Done` ends the hold only once
   no host of the color that owns no shard is left for the controller to move outside the gate (step 3).
+  A stop ends the hold only once each abandoned restart toward the artifact holds one of the three proofs of
+  [RB-emergency-stop](RB-emergency-stop.md) step 4. An `Abandon` cancels no request: a copy still in transit is
+  taken whenever it reaches its owner at the action's tenure, and it then restarts that host toward the artifact.
+  While such a proof is missing, or waits on a read that runbook marks `TBD - BLOCKS EXECUTION`, the hold stands.
+  Example: an accepted rollback is stopped, and one abandoned restart shows none of the three proofs; a host
+  whose build declares writes of `0x8005` is then about to attach a device of the zone. The hold still stops that
+  attach: the abandoned request can yet move its owner to an artifact that decodes no `0x8005` root.
   The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.
@@ -292,7 +299,8 @@ generations only rise across it.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
   admits and delivers restarts: the hold of step 2's action stands until the wave reads `Done` or is
-  stopped with every unreleased restart toward the artifact accounted for. Ahead of a `Resume` of this wave,
+  stopped with every unreleased restart toward the artifact accounted for, the two ends that step 2's action
+  states. Ahead of a `Resume` of this wave,
   alone or in a batch, read both lists of step 1 again and apply both of its stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`. A host of the color that owns no shard takes no restart
