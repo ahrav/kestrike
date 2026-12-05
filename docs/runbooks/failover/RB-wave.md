@@ -183,7 +183,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `Done` step 1's invariant fits. For every other `Start`, the precondition of the step that sends the operator
   here, in place of step 1's invariant on `gate.state`: step 4 for the renewal of an authorization under a held
   wave; step 6 for a batch behind a halt, which governs the batch's `Resume` and its `Start` of another release
-  id alike; and step 7 for a `Start` of another release id behind an abandoned canary. For every send, the
+  id alike, also where the halted wave's canary is abandoned; and step 7 for a `Start` of another release id
+  behind an abandoned canary that no batch behind a halt sends. For every send, the
   action's read of its two lists ahead of it; an authorization the controller minted for this release, zone and
   color.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
