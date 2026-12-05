@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -82,8 +82,23 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   `recorded-holder` of kind `lineage` included (`holds_device` and `device_hold` in
   `failover/zone_loop/plan.rs`). For a holding host other than the owner, read its entry and its check and record them
   as this step's first Deviation directs, whatever the owner's entry reads and before a route below leaves this
-  section: none of these routes applies to it. That Deviation's reads and its stop are that host's alone: where the
-  owner's entry also reads `entries.phase` held, go on with the owner's entry by the routes below. For the owner's
+  section: none of these routes applies to it. That Deviation's reads and its stop are that host's alone. Where the
+  owner's entry also reads `entries.phase` held, go on with the owner's entry by the routes below. Where it reads
+  `entries.phase` withdrawn or parked, the owner stays out of service on a cause of its own that the row does not
+  print, and the routes below, a held entry's, do not apply to it: a withdrawal on a recorded holder raises
+  `RecordedHolderHold` whatever the phase reads (`recorded_holder` in `failover/zone_loop/plan.rs`), which the other
+  host's blocker prints ahead of, and an `unheld` or `unverified` withdrawal and a parked restart's entry raise none.
+  The reads above are the holding host's and give none of that entry's fields. Read the owner's entry as
+  [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) does, then route it by
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), whose rows match on each of step 2's
+  fields and take the first that matches: a withdrawal label alone names no row, since the rows of an `unheld`,
+  `conflict` or `preempt-aborted` withdrawal match only beside `entries.flip` false, and a check alone names none
+  either, since its rows match `entries.recovery.next`, `.store` or `.kind` beside it. An entry that reads
+  `entries.flip` true requests the volume's retirement, which the planner reads ahead of every hold
+  (`requests_retirement`, the first return of `assess` in `failover/zone_loop/plan.rs`): a row the planner assesses
+  with that entry reads state `RetirementRequested` and not this blocker, and the Deviation of
+  [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) routes that state. Step D2 does not run for that
+  entry. For the owner's
   entry reached through the blocker: a check `recorded-holder` of kind `lineage` is the arm's refusal or a full
   table; go to [step L1](#step-l1-read-the-arms-refusal). Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
@@ -102,7 +117,8 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's own entry then raises no device
   hold, or it raises one and another host holds beside it; an owner's entry that holds, at a device step or on another
-  cause such as a recorded holder, keeps the Action's route for it. The blocker stops the shard's standby enrollment
+  cause such as a recorded holder, keeps the Action's route for it, whether it reads `entries.phase` held, withdrawn
+  or parked. The blocker stops the shard's standby enrollment
   while another attached host holds and the owner's entry is absent, is a device hold itself, or does not serve with
   `entries.phase` null, starting or recovering (DEVICE-HOLD-GUARD), withholds the steps of a slot host that holds
   (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`.
@@ -110,8 +126,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   Record the holding host, its entry and its check, and read that host's next reports: the row keeps the blocker while
   a report of that host keeps the held entry. The entry still stands after `{recovery_wait}`: escalate to
   `{escalation_owner}` with the row and the entry, and stop the reading of that host. That stop ends the procedure
-  where the owner has no entry that reads `entries.phase` held; an owner's entry that reads it goes on by the
-  Action's route, beside these reads and past this escalation. No host's entry for the shard and volume reads phase
+  where the owner has no entry that reads `entries.phase` held, withdrawn or parked; an owner's entry that reads one
+  of them goes on by the Action's route for it, beside these reads and past this escalation. No host's entry for the
+  shard and volume reads phase
   held: record the row and the reports read, and escalate to `{escalation_owner}`. `health` reads `healthy` with no
   standby named: no takeover ends the hold; it ends at a rerun, the fresh-host attach or a replacement on
   control-plane evidence of volume loss. The shard record names another owner of the alarm's volume at the same
@@ -440,9 +457,14 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   and the host-side blocker, and what keeps the owner from serving reads in its own entry. Add these reads to the
   provider case of step V3 where one is open; a row whose blocker reads `DeviceFailureHold` opens
   [step D1](#step-d1-read-the-hold), and any other row goes by RB-blocker step 1. The row no longer reads
-  `VolumeImpaired` or the volume reads `ok`, another of these conditions stays short and no branch above matches: read
-  again on later ticks for at most `{recovery_wait}`, then escalate to `{escalation_owner}` with the row, the EC2
-  replies and the owner entry, and stop.
+  `VolumeImpaired`, or the volume reads `ok` in state `in-use` or `available`, another of these conditions stays
+  short and no branch above matches: read again on later ticks for at most `{recovery_wait}`, then escalate to
+  `{escalation_owner}` with the row, the EC2 replies and the owner entry, and stop. A volume that reads `ok` in state
+  `creating`, `deleting` or `deleted`, or in state `error` on fewer than `loss_ticks` complete observations in a row,
+  has not cleared: the loop reads a volume available only for status `ok` in state `in-use` or `available`, and
+  impaired for status `ok` in each of those other states (`volume_health` in `failover/zone_loop/evidence.rs`).
+  Neither this branch nor the two above it, which read a volume that cleared, match such a volume, and steps V2 and
+  V3 run for it where no earlier branch matches.
 - **Retry or reconcile:** read again on later ticks; `loss_ticks` complete `error` observations in a row make the
   volume lost.
 - **Rollback or roll-forward:** none.
