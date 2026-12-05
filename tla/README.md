@@ -48,12 +48,17 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace's last header candidate, the last line that holds, outside a quoted
-string, `State` before a number, a colon or the line's end, or TLC's
-`Back to state` marker, to be one
+the trace's last header candidate, the last line that holds, outside a closed
+quoted string, `State` in either case before a number, a colon, a mark other
+than a field's, or the line's end, or TLC's `Back to state` marker, to be one
 well-formed step of one of them; the runner and the judge refuse a trace whose
 last candidate is another action's step, a lasso's back edge, a header they
-cannot read or a line that holds two headers. A liveness case or a case whose
+cannot read, a line with an open string, or a line that holds two headers.
+The reader takes the last candidate of the whole log and cuts lines at LF
+alone, so a header behind another line break stays on the line before it. A
+trace whose last header TLC never printed reads as the header before it; the
+rule establishes the action of the last header in the log, not that the
+trace is complete. A liveness case or a case whose
 outcome is a temporal-property violation declares no `ends`: its
 counterexample is a lasso, and the runner refuses such a declaration. Re-run the
 entire suite when the checker changes.

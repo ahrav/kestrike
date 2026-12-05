@@ -288,8 +288,9 @@ def takes_step(tlc_log, actions):
 def ends_with(tlc_log, actions):
     """Whether the last header candidate of the counterexample of `tlc_log` is a step `step` reads that names one
     of the action names in the tuple `actions`. Each line is masked once, and the candidate test and `step` read
-    that text, so header text inside a quoted action argument is argument data. Lines are cut at `\\n`, so a
-    header behind another line break stays on the line before it. The last candidate fails when it is the
+    that text, so header text inside a quoted action argument is argument data. The reader takes the last
+    candidate of the whole log and cuts lines at `\\n` alone, so a header behind another line break stays on the
+    line before it. The last candidate fails when it is the
     initial state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, a
     line with an open string or two headers or two locations, or a step whose arguments do not nest; a log
     without a candidate fails. A bare string for `actions` raises TypeError."""
