@@ -25,6 +25,8 @@
 //! [`try_parse_unique`], [`try_indented_by_nonfinite`] and [`try_indented_in_order_by`] return a
 //! failed reservation as [`Unfit`]. Every other reader and writer of the module calls the same code
 //! and passes a failed reservation to [`std::alloc::handle_alloc_error`], which ends the process.
+//! A caller that reports an [`Unfit`] builds the sentence and the line of its refusal through the
+//! allocator, allocations of a fixed bound, so a failed allocation there ends the process.
 
 use std::alloc::{Layout as Request, handle_alloc_error};
 use std::cmp::Ordering;
@@ -34,7 +36,7 @@ use std::fmt::{self, Write as _};
 use std::ops::Range;
 
 use crate::decimal::{Unfolded, spells_shortest, try_nearest_double};
-use crate::python::repr_float;
+use crate::python::{FLOAT_TEXT_BYTES, repr_float, with_float_text};
 pub use crate::text::Text;
 
 /// The deepest nesting of arrays and objects the reader takes.
@@ -1467,7 +1469,12 @@ fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<()
             }
             push(out, &integer.digits)?;
         }
-        Value::Float(value) if value.is_finite() => push(out, &repr_float(*value))?,
+        Value::Float(value) if value.is_finite() => {
+            // When the float's text exceeds its array, `Unfit.bytes` reports the array's capacity.
+            with_float_text(*value, |text| push(out, text)).map_err(|_| Unfit {
+                bytes: FLOAT_TEXT_BYTES,
+            })??;
+        }
         Value::Float(value) if layout.finite_only => {
             return Err(Unwritten::NonFinite(NonFinite(*value)));
         }
