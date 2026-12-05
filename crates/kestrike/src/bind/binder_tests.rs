@@ -3379,14 +3379,15 @@ fn wait_until(
 }
 
 /// Runs test `id` alone in a child of this executable, with `base` in [`RELEASE_BASE`] and the child's output in
-/// files under `base`. If the wait up to `deadline` returns `Ok(None)` or an error, [`one_test_child`] calls `kill`
+/// files under `base`. If the wait up to `deadline` returns `Ok(None)`, [`one_test_child`] calls `kill`
 /// on `child` and waits up to [`REAP`] for its exit status. `Ok` means the child exited
 /// with success after one test that entered the case and passed.
 ///
 /// # Panics
 ///
-/// The parent panics and leaves `base` in place if the wait after `kill` returns an error or reaches its [`REAP`]
-/// deadline with the child still running.
+/// Only `Ok(None)` from the initial wait triggers `child.kill()`. On an initial wait error, the parent panics
+/// immediately and preserves `base`. The parent also panics and preserves `base` if the wait after `kill` returns
+/// an error or reaches its [`REAP`] deadline with the child still running.
 fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
     use std::time::Instant;
     let output = |name: &str| {
@@ -3406,20 +3407,24 @@ fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Resul
     let mut child = spawned.map_err(|error| format!("spawn: {error}"))?;
     let ended = match wait_until(&mut child, Instant::now() + deadline) {
         Ok(Some(status)) => Ok(status),
-        unsettled => {
+        Ok(None) => {
             let killed = child.kill();
             match wait_until(&mut child, Instant::now() + REAP) {
-                Ok(Some(_)) => Err(unsettled.err().map_or_else(
-                    || format!("stalled: killed at its deadline of {deadline:?} and reaped"),
-                    |error| format!("wait: {error}; killed and reaped"),
+                Ok(Some(_)) => Err(format!(
+                    "stalled: killed at its deadline of {deadline:?} and reaped"
                 )),
                 unreaped => panic!(
-                    "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unsettled:?}, then {unreaped:?}; {} stays",
+                    "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unreaped:?}; the cleanup could not be completed and {} stays",
                     child.id(),
                     base.display()
                 ),
             }
         }
+        Err(error) => panic!(
+            "{id}: the wait for child {} failed ({error}) and no signal was sent; the cleanup could not be completed and {} stays",
+            child.id(),
+            base.display()
+        ),
     };
     let text = |name: &str| {
         fs::read_to_string(base.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
