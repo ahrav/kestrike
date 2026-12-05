@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use super::check::{capture_failed, settled_after};
@@ -439,18 +439,20 @@ fn sha256_reads_every_block_of_its_reader() {
 }
 
 pub(super) const STOPPED_ROLE: &str = "GUEST_STOPPED_VERSION_STARTED";
+pub(super) const TRACE_CASE_ROLE: &str = "GUEST_TRACE_CASE_STARTED";
 const STOPPED_PID: &str = "GUEST_STOPPED_VERSION_PID";
 
 /// In its role the test executable writes its process id into the file `STOPPED_PID` names, makes
 /// its parent the tracer of its thread and replaces itself with `/usr/bin/sleep`, whose `execve`
-/// stops it with SIGTRAP; both outputs of the sleep are `/dev/null`.
+/// stops it with SIGTRAP. Both outputs of the sleep are `/dev/null` unless a file `open` stands
+/// beside the id's file; then the sleep keeps the outputs the role inherited.
 #[test]
 fn role_of_a_stopped_version() {
     if started_again(STOPPED_ROLE).is_none() {
         return;
     }
-    let pid = std::env::var_os(STOPPED_PID).expect("the role is given its file");
-    fs::write(pid, std::process::id().to_string()).expect("the id is written");
+    let pid = PathBuf::from(std::env::var_os(STOPPED_PID).expect("the role is given its file"));
+    fs::write(&pid, std::process::id().to_string()).expect("the id is written");
     let null = || {
         fs::OpenOptions::new()
             .write(true)
@@ -458,47 +460,65 @@ fn role_of_a_stopped_version() {
             .expect("/dev/null opens")
     };
     let mut sleep = Command::new("/usr/bin/sleep");
-    sleep.arg("30").stdout(null()).stderr(null());
+    sleep.arg("30");
+    if !pid.with_file_name("open").exists() {
+        sleep.stdout(null()).stderr(null());
+    }
     crate::restart::trace_me();
     panic!("the role is replaced: {}", sleep.exec());
 }
 
-/// The version's child stops for its tracer, the process that runs `check`, at its `execve`, with
-/// its standard output and standard error on `/dev/null`. `check` reads the stop as exit -5 and
-/// kills and reaps the child, whose `/proc` entry is gone when `check` returns.
+/// The version's child stops for its tracer, the process that runs `check`, at its `execve`. With
+/// its outputs on `/dev/null`, `check` reads the stop as exit -5; with the capture's pipes kept
+/// open, `check` reports `it ran past 10 seconds`. In both cases `check` kills and reaps the child,
+/// whose `/proc` entry is gone when `check` returns. The stand-in reads the `STOPPED_ROLE` value
+/// from the sibling file `start` and the test executable's path from `exe`.
 #[test]
-fn a_version_child_stopped_by_its_trace_is_killed_and_reaped() {
-    let scratch = Scratch::new("guest-stopped");
-    let start = Start::new(STOPPED_ROLE);
-    let pid = scratch.0.join("pid");
+fn a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role() {
+    if started_again(TRACE_CASE_ROLE).is_none() {
+        return;
+    }
     let exe = std::env::current_exe().expect("the test executable");
     let (_, module) = module_path!()
         .split_once("::")
         .expect("a module of the crate");
-    let body = format!(
-        "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 64\nexec /usr/bin/env \
-         LLVM_PROFILE_FILE=/dev/null {STOPPED_ROLE}='{}' {STOPPED_PID}='{}' '{}' --exact \
-         {module}::role_of_a_stopped_version --test-threads=1 >/dev/null 2>&1\n",
-        start.place().display(),
-        pid.display(),
-        exe.display()
-    );
-    inputs_in(&scratch.0, &body);
-    let checked = check(&args_in(&scratch.0));
-    assert!(start.taken(), "the role claimed its start");
-    let Err(Ended::Stopped(stop)) = checked else {
-        panic!("a stopped version is refused: {checked:?}");
-    };
-    let reason = stop.reason().to_str().expect("a UTF-8 reason").to_owned();
-    assert!(
-        reason.ends_with(" --version failed: it exited -5"),
-        "{reason}"
-    );
-    let pid = fs::read_to_string(&pid).expect("the role wrote its id");
-    assert!(
-        !alive(pid.trim().parse().expect("a pid")),
-        "the child is reaped"
-    );
+    for (open, tail) in [(false, "it exited -5"), (true, "it ran past 10 seconds")] {
+        let scratch = Scratch::new("guest-stopped");
+        let start = Start::new(STOPPED_ROLE);
+        fs::write(
+            scratch.0.join("start"),
+            start.place().as_os_str().as_bytes(),
+        )
+        .expect("the start is written");
+        fs::write(scratch.0.join("exe"), exe.as_os_str().as_bytes()).expect("the exe is written");
+        if open {
+            fs::write(scratch.0.join("open"), "").expect("the mode is written");
+        }
+        let redirect = if open { "" } else { " >/dev/null 2>&1" };
+        let body = format!(
+            "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 64\nd=\"${{0%/*}}\"\n\
+             exec /usr/bin/env LLVM_PROFILE_FILE=/dev/null \
+             \"{STOPPED_ROLE}=$(/usr/bin/cat \"$d/start\")\" \"{STOPPED_PID}=$d/pid\" \
+             \"$(/usr/bin/cat \"$d/exe\")\" --exact {module}::role_of_a_stopped_version \
+             --test-threads=1{redirect}\n"
+        );
+        inputs_in(&scratch.0, &body);
+        let checked = check(&args_in(&scratch.0));
+        assert!(start.taken(), "open {open}: the role claimed its start");
+        let Err(Ended::Stopped(stop)) = checked else {
+            panic!("open {open}: a stopped version is refused: {checked:?}");
+        };
+        let reason = stop.reason().to_str().expect("a UTF-8 reason").to_owned();
+        assert!(
+            reason.ends_with(&format!(" --version failed: {tail}")),
+            "{reason}"
+        );
+        let pid = fs::read_to_string(scratch.0.join("pid")).expect("the role wrote its id");
+        assert!(
+            !alive(pid.trim().parse().expect("a pid")),
+            "open {open}: the child is reaped"
+        );
+    }
 }
 
 pub(super) const ENOEXEC_ROLE: &str = "GUEST_ENOEXEC_STARTED";
@@ -541,5 +561,15 @@ fn a_bare_qemu_name_is_refused_at_a_first_candidate_with_no_interpreter_line() {
         "a_bare_qemu_name_stops_at_a_path_candidate_the_kernel_refuses",
         ENOEXEC_ROLE,
         &[chdir.as_str(), path.as_str()],
+    );
+}
+
+#[test]
+fn a_version_child_stopped_by_its_trace_is_killed_and_reaped() {
+    restarted(
+        module_path!(),
+        "a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role",
+        TRACE_CASE_ROLE,
+        &[],
     );
 }

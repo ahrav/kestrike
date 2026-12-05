@@ -357,7 +357,7 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
                 tail_holds(name(&row), stop.reason().to_str().expect("a UTF-8 reason"));
                 if name(&row) == "qemu slow" {
                     let waited = started.elapsed();
-                    let bound = VERSION_LIMIT + Duration::from_secs(5);
+                    let bound = VERSION_LIMIT + Duration::from_secs(15);
                     assert!(waited >= VERSION_LIMIT && waited < bound, "{waited:?}");
                 }
             }

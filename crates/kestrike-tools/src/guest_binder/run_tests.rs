@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::check_tests::{
-    BARE_ROLE, ENOEXEC_ROLE, STOPPED_ROLE, VERSION, args_in, inputs_in, restarted,
+    BARE_ROLE, ENOEXEC_ROLE, STOPPED_ROLE, TRACE_CASE_ROLE, VERSION, args_in, inputs_in, restarted,
 };
 use super::run::{abspath, parent_named, seconds_since_epoch};
 use super::{
@@ -316,6 +316,37 @@ fn a_panic_of_the_removal_yields_to_one_of_the_supervision() {
     );
 }
 
+/// `Bomb`'s drop starts an unwind, which aborts the process where it runs inside another unwind.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        resume_unwind(Box::new("the removal's payload is dropped"))
+    }
+}
+
+#[test]
+fn a_removal_payload_whose_drop_panics_leaves_the_supervision_s_panic_to_the_caller() {
+    let scratch = bench("guest-bomb");
+    let mut run = Run::new(args_in(&scratch.0));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        run.guest(
+            &environment(Some(&scratch.0.join("tmp"))),
+            |_, _| resume_unwind(Box::new("the supervision panics")),
+            |private| {
+                remove_tree(private);
+                resume_unwind(Box::new(Bomb))
+            },
+        )
+    }));
+    let resumed = unwound.expect_err("a panic resumes");
+    assert_eq!(
+        resumed.downcast_ref::<&str>(),
+        Some(&"the supervision panics")
+    );
+    assert_eq!(run.record().backing_removed, Some(true));
+}
+
 #[test]
 fn the_digests_read_the_paths_behind_the_version_s_capture() {
     let scratch = bench("guest-digest");
@@ -365,15 +396,26 @@ fn the_digests_read_the_paths_behind_the_version_s_capture() {
 }
 
 /// A kernel that the version's stand-in removes fails at the digest's open, and one it replaces by
-/// a directory fails at the judgment of the opened file; both are refused harness resources
-/// before the run makes its directory.
+/// a directory or by a link to `/dev/null` fails the regular-file check after opening; each is a
+/// refused harness resource before the run makes its directory or starts the supervision.
 #[test]
 fn a_kernel_gone_by_the_digest_is_a_refused_harness_resource() {
-    for (step, error) in [
-        ("/usr/bin/rm \"$d/bzImage\"", libc::ENOENT),
+    let device = io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the opened file is no regular file",
+    );
+    for (step, refused) in [
+        (
+            "/usr/bin/rm \"$d/bzImage\"",
+            io::Error::from_raw_os_error(libc::ENOENT),
+        ),
         (
             "/usr/bin/rm \"$d/bzImage\" && /usr/bin/mkdir \"$d/bzImage\"",
-            libc::EISDIR,
+            io::Error::from_raw_os_error(libc::EISDIR),
+        ),
+        (
+            "/usr/bin/rm \"$d/bzImage\" && /usr/bin/ln -s /dev/null \"$d/bzImage\"",
+            device,
         ),
     ] {
         let scratch = bench("guest-gone");
@@ -384,11 +426,14 @@ fn a_kernel_gone_by_the_digest_is_a_refused_harness_resource() {
         );
         let mut run = Run::new(args_in(&scratch.0));
         let tmp = scratch.0.join("tmp");
-        let ended = run.guest(&environment(Some(&tmp)), |_, _| Ok(Outcome::Failed), |_| {});
+        let ended = run.guest(
+            &environment(Some(&tmp)),
+            |_, _| panic!("{step}: the supervision starts"),
+            |_| {},
+        );
         let Err(Ended::Stopped(stop)) = ended else {
             panic!("{step}: the kernel is refused: {ended:?}");
         };
-        let refused = io::Error::from_raw_os_error(error);
         assert_eq!(stop, Stop::resource(&refused), "{step}");
         assert!(
             run.dir().is_none() && !scratch.0.join("artifacts").exists(),
@@ -677,6 +722,11 @@ fn the_guest_roles_run_only_behind_their_start_tokens() {
             BARE_ROLE,
         ),
         (checks, "role_of_a_stopped_version", STOPPED_ROLE),
+        (
+            checks,
+            "a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role",
+            TRACE_CASE_ROLE,
+        ),
         (
             checks,
             "a_bare_qemu_name_stops_at_a_path_candidate_the_kernel_refuses",

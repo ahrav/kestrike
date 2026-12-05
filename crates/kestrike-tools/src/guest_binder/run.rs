@@ -171,7 +171,9 @@ impl Run {
     /// A soft `RLIMIT_FSIZE` below the backing's size ends the process by SIGXFSZ at the backing's
     /// `set_len` where SIGXFSZ keeps its default action; the caller ignores it or installs a handler
     /// such as [`crate::stream::catch_file_size_signal`] first. The caller keeps the SIGCHLD
-    /// disposition as [`check`](fn@check) requires it.
+    /// disposition as [`check`](fn@check) requires it and leaves `check` the sole waiter of the
+    /// `<qemu> --version` child until `check` reaps it, since the cleanup kills and waits by the
+    /// child's id.
     ///
     /// # Errors
     ///
@@ -209,7 +211,15 @@ impl Run {
         let removed = fs::metadata(&private).is_err();
         self.record.backing_removed = Some(removed);
         let outcome = match (supervised, removal) {
-            (Err(panicked), _) | (Ok(_), Err(panicked)) => panic::resume_unwind(panicked),
+            (Err(panicked), removal) => {
+                // A payload whose drop panics would abort the process while the supervision's
+                // panic unwinds, so `guest` forgets the removal's panic payload.
+                if let Err(payload) = removal {
+                    std::mem::forget(payload);
+                }
+                panic::resume_unwind(panicked)
+            }
+            (Ok(_), Err(panicked)) => panic::resume_unwind(panicked),
             (Ok(outcome), Ok(())) => outcome?,
         };
         if !removed {

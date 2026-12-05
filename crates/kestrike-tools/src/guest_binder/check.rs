@@ -45,8 +45,9 @@ impl Checked {
 /// can execute. `kvm` requires read and write access to `/dev/kvm`. `check` rejects a SIGCHLD
 /// disposition that ignores the signal or enables automatic child reaping. It also rejects a
 /// `<qemu> --version` that does not start, exits other than 0 or runs past [`VERSION_LIMIT`]. When
-/// `--qemu` contains no slash, `posix_spawnp` searches `PATH` and stops at the first candidate the
-/// kernel refuses with `ENOEXEC`.
+/// `--qemu` contains no slash, `posix_spawnp` searches `PATH`, passes over a candidate whose start
+/// fails with `EACCES`, `ENOENT`, `ESTALE` or `ENOTDIR`, and stops at the first candidate whose start
+/// fails with another error, such as `ENOEXEC` or the `ELOOP` of a link loop.
 ///
 /// From the disposition check to the reap of the version's child, SIGCHLD keeps its disposition and
 /// `check` is the child's sole waiter: the capture and its cleanup poll and signal the child by its
