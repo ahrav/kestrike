@@ -4,8 +4,7 @@
 //!
 //! SELF-READABLE: every [`FormatSet`] reads each version it writes, family by family, so [`compatible`] admits a
 //! build beside itself. [`FormatSet::new`] refuses a row that writes outside its own reads, and each row of
-//! [`FormatSet::current`] reads the range it writes or, for the shard record, that range and the single-reach
-//! format past it or, for the attachment era, every era from its floor up.
+//! [`FormatSet::current`] reads at least the range it writes.
 
 use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
 
@@ -213,18 +212,13 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// each family reads every version it writes, the shard record's reads alone running past its writes, and the
-    /// attachment era's floor lies at or below the era this build writes.
+    /// Each family reads every version it writes. The shard record and the recovery block also read versions above
+    /// their write ranges.
     ///
     /// The shard record's write range holds the versions this build's writers give a record they originate
     /// (CREATE-WITHIN-WRITES in `records`), and a writer that rewrites a single-reach record keeps its format 4.
     /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
     /// writes 2 to 3 beside this one in both directions.
-    ///
-    /// The recovery block family declares the atomic root version readable and writable alone. Its read range states
-    /// what an attach of this build recovers and its write range what a writer of this build originates: an area
-    /// admitted as atomic reads a whole sealed root as a root of another format, and under the sealed verdict this
-    /// build's attach returns `SpdkAttachError::Unsupplied` before any root read or write.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -248,7 +242,14 @@ impl FormatSet {
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
-            Family::RecoveryBlock => Versions::one(version(crate::storage::RECOVERY_BLOCK_VERSION)),
+            Family::RecoveryBlock => {
+                let atomic = version(crate::storage::RECOVERY_BLOCK_VERSION);
+                let sealed = version(crate::storage::RECOVERY_SEALED_VERSION);
+                Versions {
+                    reads: (atomic, sealed),
+                    writes: (atomic, atomic),
+                }
+            }
             Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),
