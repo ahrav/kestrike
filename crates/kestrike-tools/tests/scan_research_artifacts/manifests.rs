@@ -1481,10 +1481,11 @@ fn the_deepest_manifest_the_parser_takes_is_judged() {
 const STACK_ROLE: &str = "SCAN_RESEARCH_ARTIFACTS_STACK_ROLE";
 
 /// The child of the test executable scans `HEAD` from a thread with a stack of 256 KiB, so an overflow
-/// of that stack ends the child and fails the case. `HEAD` holds the deepest manifest the TOML parser
-/// takes, beside a bench target, and an admissions file nested 992 levels deep that admits nothing.
+/// of that stack ends the child and fails the case; the case holds the manifest's TOML parse on the
+/// scan's own thread. `HEAD` holds the deepest manifest the TOML parser takes, beside a bench target,
+/// and an admissions file nested 992 levels deep that admits nothing.
 #[test]
-fn a_caller_on_a_small_stack_reads_the_deepest_manifest_and_admissions_file() {
+fn a_caller_on_a_small_stack_parses_the_deepest_manifest_on_the_scan_s_thread() {
     if started_again(STACK_ROLE).is_some() {
         let caller = std::thread::Builder::new()
             .stack_size(256 << 10)
@@ -1523,7 +1524,7 @@ fn a_caller_on_a_small_stack_reads_the_deepest_manifest_and_admissions_file() {
     expect_child(&place);
     let id = crate::case_id(
         module_path!(),
-        "a_caller_on_a_small_stack_reads_the_deepest_manifest_and_admissions_file",
+        "a_caller_on_a_small_stack_parses_the_deepest_manifest_on_the_scan_s_thread",
     );
     let mut command = repo.command(std::env::current_exe().expect("the test executable is known"));
     command
