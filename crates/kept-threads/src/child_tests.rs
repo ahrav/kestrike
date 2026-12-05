@@ -15,10 +15,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    ExactChild, FDINFO_LIMIT, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, Word, bounded, child_of,
-    credited, entered, enters, in_own_namespace, in_proc, is_child, names_pid, names_process,
-    open_descriptor, opened, proc_numbers_caller, proc_root, raw, record, regular, report, run,
-    send, signals_sent, waits,
+    DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, UNREAPED,
+    Word, bounded, child_of, credited, entered, enters, in_own_namespace, in_proc, is_child,
+    names_pid, names_process, open_descriptor, opened, proc_numbers_caller, proc_root, raw, record,
+    regular, report, run, send, signals_sent, waits,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -759,6 +759,122 @@ fn a_refused_open_leaves_its_descriptor_open() {
             "a start refused at the root's kind closes the descriptor a filter answered"
         );
         assert_eq!(open_descriptors(), held);
+    });
+}
+
+fn state_of(pid: u32) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, state) = stat.rsplit_once(") ")?;
+    state.chars().next()
+}
+
+fn exits(pid: u32) {
+    let until = Instant::now() + REAP;
+    while state_of(pid) != Some('Z') {
+        assert!(
+            Instant::now() < until,
+            "premise: the released child {pid} exits inside {REAP:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn unreaped() -> usize {
+    UNREAPED.lock().unwrap().len()
+}
+
+#[test]
+fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
+    let id = "child::tests::a_cleanup_behind_a_refused_kill_returns_inside_its_bound";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let slack = Duration::from_secs(5);
+        let held_child = || {
+            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+                .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
+            let release = HELD.take().expect("the start made the child's pipe");
+            (child, release)
+        };
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        let probed = send(child.descriptor.as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            probed,
+            Err(Some(libc::EPERM)),
+            "premise: the filter refuses a signal through the descriptor"
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        assert!(matches!(outcome, Outcome::Unreaped { .. }), "{outcome:?}");
+        assert!(!credited(CONTROL, &outcome), "{outcome:?}");
+        assert!(
+            format!("{outcome:?}").starts_with("left running behind a refused kill\n"),
+            "{outcome:?}"
+        );
+        assert!(took >= GRACE && took < GRACE + DRAINS + slack, "{took:?}");
+        assert_eq!(signals_sent() - sent, 1);
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "the child ended ahead of its release"
+        );
+        assert_eq!(unreaped(), 1);
+        drop(release);
+        exits(pid);
+
+        let (prompt, release) = held_child();
+        assert_eq!(
+            state_of(pid),
+            None,
+            "a later start leaves child {pid} unreaped"
+        );
+        assert_eq!(unreaped(), 0);
+        let prompt_pid = prompt.id();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(release);
+        });
+        let began = Instant::now();
+        let outcome = prompt.finish(began);
+        let took = began.elapsed();
+        releaser.join().unwrap();
+        assert!(matches!(outcome, Outcome::Stalled { .. }), "{outcome:?}");
+        assert!(took < GRACE, "{took:?}");
+        assert_eq!(
+            state_of(prompt_pid),
+            None,
+            "the cleanup leaves its child unreaped"
+        );
+        assert_eq!(unreaped(), 0);
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        let began = Instant::now();
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.kill()));
+        let took = began.elapsed();
+        let told = killed
+            .err()
+            .and_then(|payload| payload.downcast_ref::<String>().cloned());
+        let eperm = io::Error::from_raw_os_error(libc::EPERM);
+        assert_eq!(told, Some(format!("kill child {pid}: {eperm}")));
+        assert!(took >= GRACE && took < GRACE + slack, "{took:?}");
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "the child ended ahead of its release"
+        );
+        assert_eq!(unreaped(), 1);
+        drop(release);
+        exits(pid);
+        let outcome = control("pass").finish(Instant::now() + DEADLINE);
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+        assert_eq!(
+            state_of(pid),
+            None,
+            "a later start leaves child {pid} unreaped"
+        );
+        assert_eq!(unreaped(), 0);
     });
 }
 

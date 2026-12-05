@@ -59,6 +59,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,23 @@ pub const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
 /// ends did not join: a reader whose pipe stayed open past its drain, and
 /// the readers of a child dropped before its end.
 static READERS: Kept<()> = Kept::new();
+
+/// [`GRACE`] bounds the wait for the child to exit after the kernel refuses
+/// the supervisor's `SIGKILL` with an error other than `ESRCH`.
+pub const GRACE: Duration = Duration::from_secs(5);
+
+/// The children that still ran when [`GRACE`] ended. Each start of a
+/// supervisor and each later addition reaps the listed children that have
+/// exited.
+static UNREAPED: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+
+/// Each call reaps children in [`UNREAPED`] that have exited, including
+/// `kept` if it has exited. A child whose wait fails leaves the list.
+fn reap_unreaped(kept: Option<Child>) {
+    let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
+    unreaped.extend(kept);
+    unreaped.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+}
 
 thread_local! {
     /// Counts each `SIGKILL` attempt by supervisors on this thread, including
@@ -220,6 +238,16 @@ pub enum Outcome {
         stdout: Vec<String>,
         stderr: Vec<String>,
     },
+    /// The child was still running at the deadline, the kernel refused the
+    /// supervisor's `SIGKILL` with an error other than `ESRCH`, and the
+    /// child was still running when [`GRACE`] ended. The module keeps the
+    /// child and reaps it at a later start, once it has exited. `stdout`
+    /// and `stderr` hold the lines collected before `finish` returned.
+    Unreaped {
+        reports: Vec<String>,
+        stdout: Vec<String>,
+        stderr: Vec<String>,
+    },
 }
 
 impl fmt::Debug for Outcome {
@@ -237,6 +265,9 @@ impl fmt::Debug for Outcome {
                 stderr,
             } => (format!("crashed by signal {signal}"), stdout, stderr),
             Self::Stalled { stdout, stderr, .. } => ("stalled".into(), stdout, stderr),
+            Self::Unreaped { stdout, stderr, .. } => {
+                ("left running behind a refused kill".into(), stdout, stderr)
+            }
         };
         write!(
             f,
@@ -250,13 +281,17 @@ impl fmt::Debug for Outcome {
 /// One supervised child running one test ID. Dropping an unsettled
 /// supervisor attempts to kill and reap its child.
 pub struct ExactChild {
-    child: Child,
+    /// `None` after a cleanup moves a child it could neither kill nor
+    /// reap to [`UNREAPED`]. That cleanup settles the supervisor.
+    child: Option<Child>,
+    pid: u32,
     /// `start` opens `descriptor` ahead of its first `try_wait`. If the child
     /// keeps its process ID from the spawn through that `try_wait`,
     /// `descriptor` names that child.
     descriptor: OwnedFd,
-    /// True once a wait for the child returned its status or failed, or a
-    /// signal to the child failed with `ESRCH`. The supervisor signals the
+    /// True once a wait for the child returned its status or failed, a
+    /// signal to the child failed with `ESRCH`, or a cleanup moved the
+    /// child to [`UNREAPED`]. The supervisor signals the
     /// child through `descriptor` only while `settled` is false.
     settled: bool,
     stdout: Lines,
@@ -337,6 +372,7 @@ impl ExactChild {
         for (key, value) in env {
             command.env(key, value);
         }
+        reap_unreaped(None);
         let root = proc_root()?;
         let numbered = proc_numbers_caller(&root)?;
         let mut child = start(&mut command)?;
@@ -348,21 +384,28 @@ impl ExactChild {
             .map_err(|error| setup_error("make the first wait for", pid, &error))?
             .is_some();
         let mut supervised = Self {
-            child,
+            child: Some(child),
+            pid,
             descriptor,
             settled,
             stdout: Lines::closed(),
             stderr: Lines::closed(),
             seen: Vec::new(),
         };
-        supervised.stdout = Lines::of(supervised.child.stdout.take());
-        supervised.stderr = Lines::of(supervised.child.stderr.take());
+        supervised.stdout = Lines::of(supervised.child().stdout.take());
+        supervised.stderr = Lines::of(supervised.child().stderr.take());
         Ok(supervised)
     }
 
     /// The child's process ID.
     pub fn id(&self) -> u32 {
-        self.child.id()
+        self.pid
+    }
+
+    fn child(&mut self) -> &mut Child {
+        self.child
+            .as_mut()
+            .expect("a supervisor holds its child until the cleanup that settles it")
     }
 
     /// Waits until `until` for the child's next report line. Every line it
@@ -382,7 +425,9 @@ impl ExactChild {
 
     /// Waits until `deadline` for the child to exit and classifies its end.
     /// The supervisor attempts to kill and reap a child still running at the
-    /// deadline.
+    /// deadline. If `signal` returns an error and leaves the supervisor
+    /// unsettled, and the child still runs when [`GRACE`] ends, `finish`
+    /// returns [`Outcome::Unreaped`] after draining both pipes.
     ///
     /// # Panics
     ///
@@ -396,7 +441,7 @@ impl ExactChild {
     /// The returned stderr includes diagnostics when the outcome is `Outcome::Completed`.
     pub fn finish_observed(mut self, deadline: Instant) -> (Outcome, Vec<String>) {
         loop {
-            match self.child.try_wait() {
+            match self.child().try_wait() {
                 Ok(Some(status)) => {
                     self.settled = true;
                     return self.exited(status);
@@ -405,21 +450,28 @@ impl ExactChild {
                     thread::sleep(Duration::from_millis(10));
                 }
                 Ok(None) => {
-                    self.kill_and_reap();
+                    let reaped = self.kill_and_reap();
                     let stdout = self.drain_stdout();
                     let stderr = self.stderr.drain();
-                    return (
+                    let reports = reports(&stdout);
+                    let outcome = if reaped {
                         Outcome::Stalled {
-                            reports: reports(&stdout),
+                            reports,
                             stdout,
                             stderr: stderr.clone(),
-                        },
-                        stderr,
-                    );
+                        }
+                    } else {
+                        Outcome::Unreaped {
+                            reports,
+                            stdout,
+                            stderr: stderr.clone(),
+                        }
+                    };
+                    return (outcome, stderr);
                 }
                 Err(error) => {
                     self.settled = true;
-                    panic!("wait for child {}: {error}", self.child.id())
+                    panic!("wait for child {}: {error}", self.pid)
                 }
             }
         }
@@ -437,12 +489,11 @@ impl ExactChild {
         if !self.settled
             && let Err(error) = self.signal()
         {
-            panic!("kill child {}: {error}", self.child.id());
+            panic!("kill child {}: {error}", self.pid);
         }
-        let waited = self.child.wait();
+        let waited = self.child().wait();
         self.settled = true;
-        let status =
-            waited.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.child.id()));
+        let status = waited.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.pid));
         self.exited(status).0
     }
 
@@ -469,13 +520,32 @@ impl ExactChild {
         (outcome, stderr)
     }
 
-    fn kill_and_reap(&mut self) {
-        if !self.settled {
-            let _ = self.signal();
-            if !self.settled {
-                let _ = self.child.wait();
+    /// Returns `false` when `signal` returned an error and left the
+    /// supervisor unsettled, the child was still running when [`GRACE`]
+    /// ended, and the child moved to [`UNREAPED`].
+    fn kill_and_reap(&mut self) -> bool {
+        if self.settled {
+            return true;
+        }
+        let sent = self.signal();
+        if self.settled {
+            return true;
+        }
+        self.settled = true;
+        if sent.is_ok() {
+            let _ = self.child().wait();
+            return true;
+        }
+        let until = Instant::now() + GRACE;
+        loop {
+            match self.child().try_wait() {
+                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    reap_unreaped(self.child.take());
+                    return false;
+                }
+                Ok(Some(_)) | Err(_) => return true,
             }
-            self.settled = true;
         }
     }
 
