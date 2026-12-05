@@ -21,9 +21,9 @@
 //! `start` opens a process descriptor for the child with `pidfd_open` and
 //! owns the value that call returns once `/proc` shows it as a process
 //! descriptor of the child, so a start needs `/proc` mounted. A start reads
-//! two `/proc` records, the caller's status and the descriptor's `fdinfo`,
-//! and fails unless `fstatfs` reports the process file system for each
-//! opened record. It then calls
+//! three `/proc` records, the caller's status, the descriptor's `fdinfo`
+//! and the child's status, and fails unless `fstatfs` reports the process
+//! file system for each opened record. It then calls
 //! `try_wait` once. `signal` sends each `SIGKILL` through that descriptor
 //! with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has
 //! released fails with `ESRCH`. If the open, that check or that `try_wait`
@@ -50,11 +50,11 @@
 use std::cell::Cell;
 use std::ffi::CString;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -341,7 +341,7 @@ impl ExactChild {
         let numbered = proc_numbers_caller(&root)?;
         let mut child = start(&mut command)?;
         let pid = child.id();
-        let descriptor = open_descriptor(&child, &root, numbered)
+        let descriptor = open_descriptor(pid, &root, numbered)
             .map_err(|error| setup_error("open a process descriptor for", pid, &error))?;
         let settled = child
             .try_wait()
@@ -519,22 +519,23 @@ unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
-/// Opens a process descriptor for the process that holds `child`'s process
-/// ID at the call, and owns the value `pidfd_open` returns once
-/// [`names_process`] has read it as a process descriptor of that process
-/// and [`waits`] has found through it a process the caller may wait on: its
-/// child, or a process it traces.
+/// Opens a process descriptor for the process that holds process ID
+/// `child` at the call and takes ownership of the descriptor after three
+/// checks succeed: [`names_process`] reads it as a process descriptor of
+/// that process, [`waits`] finds through it a process the caller may wait
+/// on (its child, or a process it traces), and [`parented`] reads the
+/// calling process as that process's parent.
 /// `pidfd_open` needs Linux 5.3 or later.
 ///
 /// # Errors
 ///
 /// - The `pidfd_open` error, including `ESRCH` when no process holds
-///   `child`'s process ID.
-/// - If either check fails, `open_descriptor` returns that check's error
+///   process ID `child`.
+/// - If a check fails, `open_descriptor` returns that check's error
 ///   and leaves any descriptor opened by `pidfd_open` open and unowned in
 ///   the caller.
-fn open_descriptor(child: &Child, root: &File, numbered: u64) -> io::Result<OwnedFd> {
-    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Result<OwnedFd> {
+    let pid = libc::pid_t::try_from(child).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
     // no memory.
     let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
@@ -551,6 +552,7 @@ fn open_descriptor(child: &Child, root: &File, numbered: u64) -> io::Result<Owne
             ),
         )
     })?;
+    parented(root, fd, pid, numbered)?;
     // SAFETY: `names_process` just read `fd`, in this thread's descriptor
     // table, as an open process descriptor of the process that holds `pid`.
     // Where the kernel answered the `pidfd_open` above, `fd` is the new
@@ -610,13 +612,13 @@ fn waits(descriptor: RawFd) -> io::Result<()> {
 ///   that follows another file-type-specific line.
 fn names_process(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     let entry = format!("thread-self/fdinfo/{fd}");
-    let (info, device) = record(root, Path::new(&entry), FDINFO_LIMIT).map_err(|error| {
+    let read = record(root, Path::new(&entry), FDINFO_LIMIT).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("`pidfd_open` returned {fd}, whose fdinfo is unread: {error}"),
         )
     })?;
-    if device != numbered {
+    if read.device != numbered {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -625,9 +627,9 @@ fn names_process(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io:
             ),
         ));
     }
-    let info = String::from_utf8(info)
+    let info = std::str::from_utf8(&read.bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if !names_pid(&info, pid) {
+    if !names_pid(info, pid) {
         let named: Vec<&str> = info
             .lines()
             .filter(|line| line.starts_with("Pid:"))
@@ -640,33 +642,135 @@ fn names_process(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io:
             ),
         ));
     }
+    read.close();
     Ok(())
 }
 
 const FDINFO_LIMIT: u64 = 4 << 10;
 const STATUS_LIMIT: u64 = 1 << 20;
 
+fn parented(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
+    let entry = format!("{pid}/status");
+    let read = record(root, Path::new(&entry), STATUS_LIMIT).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "`pidfd_open` returned {fd} for process {pid}, whose status is unread: {error}"
+            ),
+        )
+    })?;
+    if read.device != numbered {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "`pidfd_open` returned {fd} for process {pid}, whose status stands on another \
+                 file system than the caller's status"
+            ),
+        ));
+    }
+    let status = String::from_utf8_lossy(&read.bytes);
+    let own = std::process::id();
+    if !child_of(&status, own) {
+        let parents: Vec<&str> = status
+            .lines()
+            .filter(|line| line.starts_with("PPid:"))
+            .collect();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "`pidfd_open` returned {fd} for process {pid}, which is no child of process \
+                 {own}: its status holds the `PPid:` lines {parents:?}"
+            ),
+        ));
+    }
+    drop(status);
+    read.close();
+    Ok(())
+}
+
+fn child_of(status: &str, parent: u32) -> bool {
+    let mut parents = status.lines().filter(|line| line.starts_with("PPid:"));
+    parents.next() == Some(format!("PPid:\t{parent}").as_str()) && parents.next().is_none()
+}
+
+/// `Unowned` holds a record's bytes and device with the raw descriptor
+/// number used to read them. Dropping an `Unowned` leaves that number open.
+struct Unowned {
+    number: RawFd,
+    bytes: Vec<u8>,
+    device: u64,
+}
+
+impl Unowned {
+    /// Call `close` after validating `bytes` and `device`.
+    fn close(self) {
+        // SAFETY: `OwnedFd::from_raw_fd` requires `number` to be an open
+        // descriptor that this value alone owns. `record` successfully
+        // called `fstat` and `fstatfs` on `number` and read the record
+        // through it. Soundness requires `opened` to transfer exclusive
+        // ownership of the descriptor to `record` and that ownership to
+        // persist until `close`.
+        drop(unsafe { OwnedFd::from_raw_fd(self.number) });
+    }
+}
+
 /// `record` opens `name` beneath `root` once, with `O_NONBLOCK` so that a FIFO opens
 /// without a writer, and returns the bytes and the device of a regular file
 /// for which `fstatfs` reports the process file system's type, provided
 /// the file contains at most `limit` bytes. It returns `InvalidData` if
 /// `fstatfs` reports another type, for a file of another kind, or if the
-/// read reaches `limit + 1` bytes.
-fn record(root: &File, name: &Path, limit: u64) -> io::Result<(Vec<u8>, u64)> {
-    let file = opened(root, name)?;
-    let device = regular(&file)?;
-    in_proc(&file)?;
-    Ok((bounded(file, limit)?, device))
+/// read reaches `limit + 1` bytes. Each such error leaves the raw
+/// descriptor open.
+fn record(root: &File, name: &Path, limit: u64) -> io::Result<Unowned> {
+    let number = opened(root, name)?;
+    let device = regular(number)?;
+    in_proc(number)?;
+    let bytes = bounded(number, limit)?;
+    Ok(Unowned {
+        number,
+        bytes,
+        device,
+    })
 }
 
+const ROOT_FLAGS: libc::c_int =
+    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// `proc_root` transfers the `/proc` descriptor into a `File` after both
+/// checks succeed. Each failed check leaves the raw descriptor open.
 fn proc_root() -> io::Result<File> {
-    let root = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open("/proc")
-        .map_err(|error| io::Error::new(error.kind(), format!("open `/proc`: {error}")))?;
-    in_proc(&root)?;
-    Ok(root)
+    // SAFETY: The `/proc` C string remains valid throughout `openat`.
+    let fd = unsafe {
+        raw(
+            libc::SYS_openat,
+            [
+                Word::from(libc::AT_FDCWD),
+                c"/proc".as_ptr() as usize as Word,
+                Word::from(ROOT_FLAGS),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("open `/proc`: {error}"),
+        ));
+    }
+    let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
+    if kind(fd)?.0 != libc::S_IFDIR {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the open of `/proc` returned {fd}, which is no directory"),
+        ));
+    }
+    in_proc(fd)?;
+    // SAFETY: `openat` must transfer exclusive ownership of an open `fd` to
+    // `proc_root` for `File::from_raw_fd` to take ownership.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// Record names resolve beneath the held root. Resolution fails on procfs
@@ -676,7 +780,7 @@ const CONFINED: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc
 /// `opened` resolves `name` beneath `root` under [`CONFINED`]. `O_NONBLOCK`
 /// lets a FIFO open without a writer. `openat2` needs Linux 5.6 or later
 /// and fails with `ENOSYS` on an earlier kernel.
-fn opened(root: &File, name: &Path) -> io::Result<File> {
+fn opened(root: &File, name: &Path) -> io::Result<RawFd> {
     let name = CString::new(name.as_os_str().as_bytes())?;
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY;
     // SAFETY: All-zero bytes form a valid `open_how` because every field
@@ -703,23 +807,20 @@ fn opened(root: &File, name: &Path) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-    // SAFETY: `File::from_raw_fd` requires `fd` to be a fresh, exclusively
-    // owned descriptor. A successful kernel-executed `openat2` satisfies
-    // that requirement.
-    Ok(unsafe { File::from_raw_fd(fd) })
+    RawFd::try_from(fd).map_err(io::Error::other)
 }
 
 /// `in_proc` returns `InvalidData` unless `fstatfs` reports
-/// `PROC_SUPER_MAGIC` as the file-system type of the open `file`. If
+/// `PROC_SUPER_MAGIC` as the file-system type of the file at `fd`. If
 /// `fstatfs` fails, `in_proc` returns `io::Error::last_os_error()`.
-fn in_proc(file: &File) -> io::Result<()> {
+fn in_proc(fd: RawFd) -> io::Result<()> {
     // SAFETY: `statfs` holds integers alone, so all-zero bytes are a value
     // of it.
     let mut found: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `file` keeps its descriptor open across the call, and `found`
-    // is writable storage for one `statfs`.
-    let read = unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut found) };
+    // SAFETY: `fstatfs` takes `fd` by value and writes `found`, storage
+    // for one `statfs`. The kernel returns `EBADF` for an unassigned
+    // descriptor number.
+    let read = unsafe { libc::fstatfs(fd, &raw mut found) };
     if read != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -732,22 +833,42 @@ fn in_proc(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn regular(file: &File) -> io::Result<u64> {
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
+    // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
+    // of it.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat` takes `fd` by value and writes `found`, storage for
+    // one `stat`. The kernel returns `EBADF` for an unassigned descriptor
+    // number.
+    let read = unsafe { libc::fstat(fd, &raw mut found) };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((found.st_mode & libc::S_IFMT, found.st_dev))
+}
+
+fn regular(fd: RawFd) -> io::Result<u64> {
+    let (kind, device) = kind(fd)?;
+    if kind != libc::S_IFREG {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the entry is no regular file",
         ));
     }
-    Ok(metadata.dev())
+    Ok(device)
 }
 
-/// `bounded` returns `InvalidData` if the read of `file` reaches
-/// `limit + 1` bytes.
-fn bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
+/// `bounded` returns `InvalidData` if the read of the file at `fd` reaches
+/// `limit + 1` bytes. The read leaves `fd` open.
+fn bounded(fd: RawFd, limit: u64) -> io::Result<Vec<u8>> {
+    // SAFETY: The caller must keep `fd` open for the entire read. The
+    // `File` stays inside `ManuallyDrop`, so `fd` stays open when the read
+    // ends.
+    let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    (&*file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).map_or(true, |read| read > limit) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -774,15 +895,17 @@ fn names_pid(info: &str, pid: libc::pid_t) -> bool {
 /// namespace before the child starts.
 fn proc_numbers_caller(root: &File) -> io::Result<u64> {
     let status = Path::new("thread-self/status");
-    let (status, device) = record(root, status, STATUS_LIMIT).map_err(|error| {
+    let read = record(root, status, STATUS_LIMIT).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("read the caller's status in `/proc`: {error}"),
         )
     })?;
-    let status = String::from_utf8_lossy(&status);
+    let status = String::from_utf8_lossy(&read.bytes);
     let own = std::process::id();
     if in_own_namespace(&status, own) {
+        let device = read.device;
+        read.close();
         return Ok(device);
     }
     let lines: Vec<&str> = status

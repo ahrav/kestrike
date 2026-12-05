@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -15,9 +15,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, Word, bounded, credited, entered, enters,
-    in_own_namespace, in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller,
-    proc_root, raw, record, regular, report, run, send, signals_sent, waits,
+    ExactChild, FDINFO_LIMIT, Outcome, ROOT_FLAGS, STATUS_LIMIT, Word, bounded, child_of, credited,
+    entered, enters, in_own_namespace, in_proc, is_child, names_pid, names_process,
+    open_descriptor, opened, proc_numbers_caller, proc_root, raw, record, regular, report, run,
+    send, signals_sent, waits,
 };
 use crate::detaches::detaches;
 
@@ -42,6 +43,16 @@ fn a_control_child() {
             io::stdin()
                 .read_to_end(&mut held)
                 .expect("premise: the child's standard input is a pipe");
+            report("passing");
+        }
+        Ok("bears") => {
+            let mut borne = Command::new("cat")
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("premise: `cat` starts");
+            report(&format!("bore {}", borne.id()));
+            let ended = borne.wait().expect("premise: the child waits for `cat`");
+            assert!(ended.success(), "premise: `cat` ends at its input's end");
             report("passing");
         }
         Ok("panic") => panic!("the control child's test fails"),
@@ -246,22 +257,30 @@ fn install(filter: &mut [libc::sock_filter]) {
 /// The filter answers `pidfd_send_signal` with `EPERM` where the low word
 /// of the signal argument is 0 and allows every other system call.
 fn refuses_signal_zero() {
+    let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+    answered_where(libc::SYS_pidfd_send_signal, 1, 0, refusal);
+}
+
+/// The filter returns `verdict` for `call` where the low word of the
+/// argument at `index`, counted from 0, equals `word`. It allows every
+/// other system call.
+fn answered_where(call: libc::c_long, index: u32, word: u32, verdict: u32) {
     let equal = |k: u32, jf: u8| libc::sock_filter {
         jf,
         ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
     };
-    // `seccomp_data` holds the second argument, the signal, as 8 bytes at
-    // offset 24. A big-endian target stores its low word 4 bytes further.
-    let signal = if cfg!(target_endian = "big") { 28 } else { 24 };
+    // `seccomp_data` holds each argument as 8 bytes from offset 16. A
+    // big-endian target stores an argument's low word 4 bytes further.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-        equal(u32::try_from(libc::SYS_pidfd_send_signal).unwrap(), 3),
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, signal),
-        equal(0, 1),
+        equal(u32::try_from(call).unwrap(), 3),
         statement(
-            libc::BPF_RET,
-            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            16 + 8 * index + low,
         ),
+        equal(word, 1),
+        statement(libc::BPF_RET, verdict),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ];
     install(&mut filter);
@@ -269,6 +288,14 @@ fn refuses_signal_zero() {
 
 fn proc() -> fs::File {
     proc_root().expect("premise: `/proc` is the process file system")
+}
+
+fn recorded(root: &fs::File, name: &Path, limit: u64) -> Recorded {
+    record(root, name, limit).map(|read| {
+        let text = (read.bytes.clone(), read.device);
+        read.close();
+        text
+    })
 }
 
 fn opens(process: libc::pid_t) -> libc::c_long {
@@ -589,6 +616,233 @@ fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
     });
 }
 
+fn placed_at_zero(held: RawFd) {
+    // SAFETY: `dup2` takes both descriptors by value. It makes descriptor
+    // 0 a duplicate of `held`, which stays open across the call.
+    let duplicated = unsafe { libc::dup2(held, 0) };
+    assert_eq!(
+        duplicated,
+        0,
+        "premise: descriptor 0 duplicates a held descriptor: {}",
+        io::Error::last_os_error()
+    );
+}
+
+fn read_through_zero() -> io::Result<Vec<u8>> {
+    let mut bytes = [0_u8; 64];
+    // SAFETY: `bytes` provides writable storage for 64 bytes throughout
+    // the `read` call.
+    let read = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    Ok(bytes[..read].to_vec())
+}
+
+#[test]
+fn a_refused_open_leaves_its_descriptor_open() {
+    let id = "child::tests::a_refused_open_leaves_its_descriptor_open";
+    run(id, DEADLINE, || {
+        let before = open_descriptors();
+        let outcome = control("pass").finish(Instant::now() + DEADLINE);
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+        assert_eq!(
+            open_descriptors(),
+            before,
+            "a start through genuine opens changes the descriptor table"
+        );
+
+        let name = "/proc/thread-self/comm";
+        let named = fs::read(name).expect("premise: `/proc` shows the thread's name");
+        let mut comm = fs::File::open(name).expect("premise: `/proc` shows the thread's name");
+        let pipe = |text: &[u8]| {
+            let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+            write.write_all(text).unwrap();
+            read
+        };
+        let (of_record, of_root) = (pipe(b"record"), pipe(b"root"));
+        let refused = |told: &str| {
+            let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
+            let Err(error) = started else {
+                panic!("a start owns descriptor 0, the value a filter answered for an open");
+            };
+            assert_eq!(
+                (error.kind(), error.to_string().as_str()),
+                (io::ErrorKind::InvalidData, told)
+            );
+        };
+
+        answered(&[libc::SYS_openat2], libc::SECCOMP_RET_ERRNO);
+        let root = proc();
+        let answer = opened(&root, Path::new("thread-self/status")).ok();
+        assert_eq!(
+            answer,
+            Some(0),
+            "premise: the filter answers `openat2` with 0"
+        );
+        drop(root);
+        placed_at_zero(of_record.as_raw_fd());
+        let held = open_descriptors();
+        refused("read the caller's status in `/proc`: the entry is no regular file");
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(b"record".to_vec()),
+            "a start refused at a record's kind closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
+
+        placed_at_zero(comm.as_raw_fd());
+        refused(&format!(
+            "`/proc` numbers processes in another PID namespace than that of process {}: its \
+             status holds []",
+            std::process::id()
+        ));
+        comm.rewind().unwrap();
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(named),
+            "a start refused at a record's text closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
+
+        answered_where(
+            libc::SYS_openat,
+            2,
+            u32::try_from(ROOT_FLAGS).unwrap(),
+            libc::SECCOMP_RET_ERRNO,
+        );
+        placed_at_zero(of_root.as_raw_fd());
+        refused("the open of `/proc` returned 0, which is no directory");
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(b"root".to_vec()),
+            "a start refused at the root's kind closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
+    });
+}
+
+#[test]
+fn only_one_parent_line_of_the_caller_passes() {
+    let status = |lines: &str| format!("Name:\tcase\nTgid:\t9\n{lines}TracerPid:\t7\n");
+    assert!(child_of(&status("PPid:\t7\n"), 7));
+    let named_in_other_bytes = String::from_utf8_lossy(b"Name:\t\xff\nPPid:\t7\n");
+    assert!(child_of(&named_in_other_bytes, 7));
+    for refused in [
+        "PPid:\t8\n",
+        "PPid:\t70\n",
+        "PPid:\t7\nPPid:\t7\n",
+        "PPid:\t8\nPPid:\t7\n",
+        "PPid:\t7\nPPid:\t8\n",
+        "PPid: 7\n",
+        "PPid:\t7 \n",
+        "",
+    ] {
+        assert!(!child_of(&status(refused), 7), "{refused:?}");
+    }
+}
+
+#[test]
+fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
+    let id = "child::tests::a_process_the_caller_traces_and_did_not_spawn_is_refused";
+    run(id, DEADLINE, || {
+        let mut bearer = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "bears")]).unwrap();
+        let until = Instant::now() + DEADLINE;
+        let borne: libc::pid_t = loop {
+            let line = bearer
+                .next_report(until)
+                .expect("premise: the control child reports its child inside the deadline");
+            if let Some(pid) = line.strip_prefix("bore ") {
+                break pid.parse().expect("premise: the report holds a process ID");
+            }
+        };
+        let mut unwaited = Unreaped {
+            case: id,
+            pid: borne,
+            status: None,
+        };
+        let release = HELD.take();
+        let (root, own) = (proc(), std::process::id());
+        let numbered = proc_numbers_caller(&root).unwrap();
+        let direct = open_descriptor(bearer.id(), &root, numbered);
+        drop(direct.unwrap_or_else(|error| panic!("a direct child is refused: {error}")));
+
+        let named = RawFd::try_from(opens(borne)).unwrap();
+        assert!(
+            named > 0,
+            "premise: the case opens a process descriptor for process {borne}: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: `named` is the new descriptor that the `pidfd_open` above
+        // returned. The caller transfers sole ownership of `named` to the
+        // `OwnedFd`.
+        let named = unsafe { OwnedFd::from_raw_fd(named) };
+        let untraced = waits(named.as_raw_fd()).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            untraced,
+            Err(Some(libc::ECHILD)),
+            "premise: no wait finds a process of another parent"
+        );
+        let seize = Word::from(libc::PTRACE_SEIZE);
+        // SAFETY: `PTRACE_SEIZE` takes the process ID by value, ignores the
+        // address and reads the data word as options, here none.
+        let seized = unsafe { raw(libc::SYS_ptrace, [seize, Word::from(borne), 0, 0, 0, 0]) };
+        let refusal = io::Error::last_os_error();
+        if seized != 0 && refusal.raw_os_error() == Some(libc::EPERM) {
+            eprintln!("not run: this host refuses the trace of a descendant: {refusal}");
+        } else {
+            assert_eq!(
+                seized, 0,
+                "premise: the case traces process {borne}: {refusal}"
+            );
+            waits(named.as_raw_fd()).expect("premise: a wait finds a process the caller traces");
+            names_process(&root, named.as_raw_fd(), borne, numbered)
+                .expect("premise: the descriptor names the traced process");
+
+            let before = open_descriptors();
+            let adopted = open_descriptor(u32::try_from(borne).unwrap(), &root, numbered);
+            let Err(error) = adopted else {
+                panic!("a start owns a descriptor of a process that another process spawned");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+            let text = error.to_string();
+            let parent = [format!("PPid:\t{}", bearer.id())];
+            let returned: RawFd = text
+                .strip_prefix("`pidfd_open` returned ")
+                .and_then(|rest| {
+                    rest.strip_suffix(&format!(
+                        " for process {borne}, which is no child of process {own}: its status \
+                         holds the `PPid:` lines {parent:?}"
+                    ))
+                })
+                .and_then(|number| number.parse().ok())
+                .unwrap_or_else(|| panic!("{text}"));
+            assert!(!before.contains(&returned), "{text}");
+            let left: Vec<RawFd> = open_descriptors().difference(&before).copied().collect();
+            let [status] = left
+                .iter()
+                .filter(|number| **number != returned)
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("the refusal leaves the descriptors {left:?} beside the earlier ones");
+            };
+            assert!(left.contains(&returned), "{left:?}");
+            assert_eq!(
+                fs::read_link(format!("/proc/thread-self/fd/{status}")).ok(),
+                Some(PathBuf::from(format!("/proc/{borne}/status"))),
+                "the refusal leaves a descriptor of another file than the refused status"
+            );
+            names_process(&root, returned, borne, numbered)
+                .unwrap_or_else(|error| panic!("behind the refusal: {error}"));
+        }
+
+        drop(release);
+        unwaited
+            .reap()
+            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        let outcome = bearer.finish(Instant::now() + DEADLINE);
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+    });
+}
+
 #[test]
 fn only_a_leading_pid_line_of_the_wanted_process_passes() {
     let head = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\n";
@@ -731,8 +985,8 @@ fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)
         .and_then(|file| {
-            regular(&file)?;
-            bounded(file, limit)
+            regular(file.as_raw_fd())?;
+            bounded(file.as_raw_fd(), limit)
         })
         .map_err(|error| format!("premise: {path:?} is unread: {error}"))
 }
@@ -1154,7 +1408,7 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         let dir = fs::File::open(".").unwrap();
         let read = |path: &Path| {
             opened(&dir, path).and_then(|file| {
-                regular(&file)?;
+                regular(file)?;
                 bounded(file, FDINFO_LIMIT)
             })
         };
@@ -1176,19 +1430,19 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         assert!(names_pid(&padded(limit + 1), 123));
         assert_eq!(read(full).unwrap(), padded(limit).into_bytes());
 
-        let recorded =
-            |root: &fs::File, name: &Path| record(root, name, FDINFO_LIMIT).map(|(read, _)| read);
-        assert_eq!(recorded(&dir, fifo).map_err(text), other_kind);
-        let followed = recorded(&dir, link).map_err(|error| error.raw_os_error());
+        let bytes =
+            |root: &fs::File, name: &Path| recorded(root, name, FDINFO_LIMIT).map(|(read, _)| read);
+        assert_eq!(bytes(&dir, fifo).map_err(text), other_kind);
+        let followed = bytes(&dir, link).map_err(|error| error.raw_os_error());
         assert_eq!(followed, Err(Some(libc::ELOOP)));
         assert_eq!(
-            recorded(&dir, full).map_err(text),
+            bytes(&dir, full).map_err(text),
             Err((
                 io::ErrorKind::InvalidData,
                 "the entry stands outside the process file system".to_owned()
             ))
         );
-        let table = recorded(&proc(), Path::new("thread-self/fd"));
+        let table = bytes(&proc(), Path::new("thread-self/fd"));
         assert_eq!(table.map_err(text), other_kind);
     }
 }
@@ -1261,7 +1515,7 @@ fn a_wait_through_a_descriptor_leaves_the_exit_status() {
     let until = Instant::now() + DEADLINE;
     loop {
         let (read, _) =
-            record(&root, Path::new(&stat), 4096).expect("premise: `/proc` shows the child");
+            recorded(&root, Path::new(&stat), 4096).expect("premise: `/proc` shows the child");
         let read = String::from_utf8_lossy(&read);
         if read
             .rsplit_once(") ")
@@ -1293,7 +1547,7 @@ fn a_record_outside_the_process_file_system_is_refused() {
     );
     created(&scratch.dir.join("fdinfo"), &matching);
     let elsewhere = fs::File::open(&scratch.dir).unwrap();
-    let refused = record(&elsewhere, Path::new("fdinfo"), FDINFO_LIMIT)
+    let refused = recorded(&elsewhere, Path::new("fdinfo"), FDINFO_LIMIT)
         .map_err(|error| (error.kind(), error.to_string()));
     assert_eq!(
         refused,
@@ -1303,7 +1557,7 @@ fn a_record_outside_the_process_file_system_is_refused() {
         ))
     );
     let genuine = format!("thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
-    let (read, _) = record(&proc(), Path::new(&genuine), FDINFO_LIMIT).unwrap();
+    let (read, _) = recorded(&proc(), Path::new(&genuine), FDINFO_LIMIT).unwrap();
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
 }
 
@@ -1332,10 +1586,10 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
         let root = proc();
         let outside = fs::File::open(std::env::current_exe().unwrap()).unwrap();
         let inside = fs::File::open("/proc/thread-self/comm").unwrap();
-        let check: fn(&fs::File) -> io::Result<()> = std::hint::black_box(in_proc);
+        let check: fn(RawFd) -> io::Result<()> = std::hint::black_box(in_proc);
         let refused = |file: &fs::File| {
             stained();
-            check(file).map_err(|error| (error.kind(), error.to_string()))
+            check(file.as_raw_fd()).map_err(|error| (error.kind(), error.to_string()))
         };
         let elsewhere = Err((
             io::ErrorKind::InvalidData,
@@ -1368,9 +1622,9 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 
         assert_eq!(refused(&outside), elsewhere);
         assert_eq!(refused(&inside), elsewhere);
-        let recorded: fn(&fs::File, &Path, u64) -> Recorded = std::hint::black_box(record);
+        let through: fn(&fs::File, &Path, u64) -> Recorded = std::hint::black_box(recorded);
         stained();
-        let status = recorded(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+        let status = through(&root, Path::new("thread-self/status"), STATUS_LIMIT)
             .map(|_| ())
             .map_err(|error| (error.kind(), error.to_string()));
         assert_eq!(status, elsewhere);
@@ -1389,13 +1643,13 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 fn record_refuses_an_entry_one_byte_past_its_bound() {
     let (root, comm) = (proc(), Path::new("thread-self/comm"));
     let (name, _) =
-        record(&root, comm, 16).expect("premise: `/proc` shows the calling thread's name");
+        recorded(&root, comm, 16).expect("premise: `/proc` shows the calling thread's name");
     let length = u64::try_from(name.len()).unwrap();
     assert!(length > 0, "premise: the name's entry holds a byte");
-    let (read, _) = record(&root, comm, length).unwrap();
+    let (read, _) = recorded(&root, comm, length).unwrap();
     assert_eq!(read, name);
     let refused =
-        record(&root, comm, length - 1).map_err(|error| (error.kind(), error.to_string()));
+        recorded(&root, comm, length - 1).map_err(|error| (error.kind(), error.to_string()));
     assert_eq!(
         refused,
         Err((
@@ -1409,7 +1663,7 @@ fn record_refuses_an_entry_one_byte_past_its_bound() {
 fn the_held_root_is_opened_as_a_path() {
     let root = proc();
     let entry = format!("thread-self/fdinfo/{}", root.as_raw_fd());
-    let (info, _) = record(&root, Path::new(&entry), FDINFO_LIMIT).unwrap();
+    let (info, _) = recorded(&root, Path::new(&entry), FDINFO_LIMIT).unwrap();
     let info = String::from_utf8(info).unwrap();
     let flags = info
         .lines()
@@ -1425,7 +1679,7 @@ fn record_refuses_a_link_of_the_process_file_system() {
     let link = fs::symlink_metadata("/proc/self").expect("premise: `/proc` shows the process");
     assert!(link.is_symlink(), "premise: the entry is a link");
     let refused =
-        record(&proc(), Path::new("self"), FDINFO_LIMIT).map_err(|error| error.raw_os_error());
+        recorded(&proc(), Path::new("self"), FDINFO_LIMIT).map_err(|error| error.raw_os_error());
     assert_eq!(refused, Err(Some(libc::ELOOP)));
 }
 
@@ -1445,7 +1699,7 @@ fn named_outside_utf8() {
                 io::Error::last_os_error()
             );
             let root = proc();
-            let (status, _) = record(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+            let (status, _) = recorded(&root, Path::new("thread-self/status"), STATUS_LIMIT)
                 .expect("premise: `/proc` shows the thread's status");
             assert!(
                 String::from_utf8(status).is_err(),
@@ -1750,18 +2004,19 @@ fn a_record_on_another_mount_is_refused() {
     bound(&leader, "/proc/thread-self/fdinfo");
     let by_path = fs::File::open(format!("/proc/{entry}")).unwrap();
     assert_eq!(
-        regular(&by_path).ok(),
+        regular(by_path.as_raw_fd()).ok(),
         Some(numbered),
         "premise: the mounted record stands on the device of the caller's status"
     );
-    in_proc(&by_path).expect("premise: the mounted record is of the process file system");
-    let text = String::from_utf8(bounded(by_path, FDINFO_LIMIT).unwrap()).unwrap();
+    in_proc(by_path.as_raw_fd())
+        .expect("premise: the mounted record is of the process file system");
+    let text = String::from_utf8(bounded(by_path.as_raw_fd(), FDINFO_LIMIT).unwrap()).unwrap();
     assert!(
         names_pid(&text, pid),
         "premise: the mounted record names the child: {text}"
     );
 
-    let crossed = record(&root, Path::new(&entry), FDINFO_LIMIT).map(|(read, _)| read);
+    let crossed = recorded(&root, Path::new(&entry), FDINFO_LIMIT).map(|(read, _)| read);
     assert_eq!(
         crossed.map_err(|error| error.raw_os_error()),
         Err(Some(libc::EXDEV))
