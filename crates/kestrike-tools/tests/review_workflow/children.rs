@@ -51,9 +51,8 @@ if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n";
 /// The `python3` stand-in passes over its leading options and exits as the interpreter does where its
 /// script operand names no readable regular file: 1 for a directory, 2 otherwise, with nothing on its
 /// standard output. With no operand, the stand-in exits 0 silently. If the operand names a readable
-/// regular file other than `chaos/tools/validate_contract.py` in its working directory, the stand-in
-/// exits 1. For the readable validator, it prints `rendered` and exits with `${FAIL-0}`, 0 where `FAIL`
-/// is unset.
+/// regular file other than the one `$VALIDATOR` names, the stand-in exits 1. For the readable validator,
+/// it prints `rendered` and exits with `${FAIL-0}`, 0 where `FAIL` is unset.
 const PYTHON: &str = "#!/bin/sh\n\
 while [ \"$#\" -gt 0 ]; do\n\
   case $1 in -?*) shift ;; *) break ;; esac\n\
@@ -61,7 +60,7 @@ done\n\
 [ \"$#\" -gt 0 ] || exit 0\n\
 if [ -d \"$1\" ]; then echo \"python3: can't find '__main__' module in '$1'\" >&2; exit 1; fi\n\
 if [ ! -f \"$1\" ] || [ ! -r \"$1\" ]; then echo \"python3: can't open file '$1'\" >&2; exit 2; fi\n\
-if [ ! \"$1\" -ef chaos/tools/validate_contract.py ]; then echo \"python3: '$1' runs no validator\" >&2; exit 1; fi\n\
+if [ ! \"$1\" -ef \"$VALIDATOR\" ]; then echo \"python3: '$1' runs no validator\" >&2; exit 1; fi\n\
 echo rendered\n\
 exit \"${FAIL-0}\"\n";
 
@@ -268,6 +267,7 @@ pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
         .args(["-c", script])
         .current_dir(root)
         .env("FAIL", if fail { "1" } else { "0" })
-        .env("PATH", on_path(&root.join("bin")));
+        .env("PATH", on_path(&root.join("bin")))
+        .env("VALIDATOR", root.join("chaos/tools/validate_contract.py"));
     decoded(bounded(command, LIMIT))
 }

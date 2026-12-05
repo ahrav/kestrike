@@ -154,7 +154,7 @@ fn refused(error: &ownership::PathError) -> bool {
 /// `listed` panics if `fs::read_dir` returns another error, if reading an entry returns any error, or if
 /// an entry's type read fails with another error.
 fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
-    let failed = |error: std::io::Error| {
+    let failed = |error: std::io::Error, path: &Path| {
         let absent = [
             libc::ENOENT,
             libc::ENOTDIR,
@@ -168,11 +168,11 @@ fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
         {
             return None;
         }
-        panic!("{}: {error}", directory.display())
+        panic!("{}: {error}", path.display())
     };
     let listing = match fs::read_dir(directory) {
         Ok(listing) => listing,
-        Err(error) => return failed(error),
+        Err(error) => return failed(error, directory),
     };
     let mut entries = Vec::new();
     for entry in listing {
@@ -181,7 +181,7 @@ fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
             Ok(kind) => kind,
             Err(error) if error.raw_os_error() == Some(libc::EACCES) => break,
             Err(error) => {
-                failed(error);
+                failed(error, &entry.path());
                 continue;
             }
         };
@@ -439,7 +439,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
 #[test]
 fn the_git_stand_in_records_each_value_whole() {
     use children::{Call, calls, fetch};
-    let body = "git one $'x\\r' $'a\\nb' ''\nexport SHELLOPTS\ngit rev-parse --git-path info\n";
+    let body = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' ''\nexport SHELLOPTS\ngit rev-parse --git-path info\n";
     let (run, recorded) = fetch(body, "token");
     assert_eq!(run.code, Some(0), "{run:?}");
     assert!(run.stdout.ends_with("/info\n"), "{run:?}");
@@ -449,7 +449,11 @@ fn the_git_stand_in_records_each_value_whole() {
         [
             Call {
                 argv: argv(&["one", "x\r", "a\nb", ""]),
-                config: std::collections::BTreeMap::new(),
+                config: std::collections::BTreeMap::from([
+                    ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+                    ("GIT_CONFIG_KEY_0".to_owned(), "k\r".to_owned()),
+                    ("GIT_CONFIG_VALUE_0".to_owned(), "v\nw=".to_owned()),
+                ]),
             },
             Call {
                 argv: argv(&["rev-parse", "--git-path", "info"]),
@@ -905,6 +909,7 @@ fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
         (1, Some("rendered\n")),
         "{left:?}"
     );
+    assert_eq!(read(&scratch.path().join("chaos/READINESS.md")), "old\n");
     let moved = "mv() { local kept=(); for word in \"$@\"; do case $word in -*) ;; *) kept+=(\"$word\") ;; esac; done; command mv -- \"${kept[@]}\"; }\n";
     let scratch = tree(Claim::Directory);
     let done = render(&scratch, &format!("{moved}{block}"), false);
