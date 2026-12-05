@@ -3849,7 +3849,12 @@ fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_
         "premise: the close's poll reached Live: {line}"
     );
     assert_eq!(failure, Some(SoakFailure::NeverServing), "{line}");
+    assert!(
+        names_failure(&line, Some(SoakFailure::NeverServing)),
+        "the lifecycle line names the failure whole: {line}"
+    );
     assert!(line.contains("served: false"), "{line}");
+    assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
 
 #[test]
