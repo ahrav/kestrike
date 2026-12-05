@@ -954,6 +954,39 @@ fn a_gone_device_refuses_submits_and_keeps_accepted_commands() {
     assert!(arena.release().is_ok());
 }
 
+#[test]
+fn a_loss_latched_at_an_accepted_submit_reads_lost_and_keeps_the_command() {
+    let arena = arena();
+    let (mut disk, control) = modeled(8);
+    let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let b = arena.acquire(PoolKind::ReadResponse).unwrap();
+    assert!(!disk.lost(), "a device that latched nothing reads no loss");
+    control.latch_gone_at_accept();
+    let past = DeviceRange::new(1 << 40, LEN).unwrap();
+    assert!(submit(&mut disk, Operation::Read, 1, past, &a).is_err());
+    assert!(!disk.lost(), "a refused submit latches nothing");
+    submit(&mut disk, Operation::Read, 2, block(0), &a).unwrap();
+    assert!(disk.lost(), "the accepted submit latched the loss");
+    assert_eq!(
+        submit(&mut disk, Operation::Read, 3, block(1), &b),
+        Err(SubmitRefusal {
+            reason: RefusalReason::DeviceGone,
+            code: None
+        })
+    );
+    assert_eq!(control.outstanding(), 1);
+    control.tick(1);
+    let (picked, _) = pick(&mut disk, 2);
+    assert_eq!(picked.len(), 1, "the accepted command completes");
+    assert_eq!(
+        (picked[0].token, picked[0].status.classify(LEN)),
+        (token(2), Classification::Success)
+    );
+    assert!(disk.lost(), "the latch stands behind the pick");
+    drop((a, b));
+    assert!(arena.release().is_ok());
+}
+
 /// Only reset proves `Stopped`: it drops every outstanding command, and later submits are refused; the hostile `FalseStopped` reports `Stopped` while its commands keep executing and posting. The `AllReturned` case runs on the mode the device starts in, so it shows that the construction mode answers `Pending` while commands keep completing.
 #[test]
 fn quiesce_reports_stopped_only_after_a_reset() {

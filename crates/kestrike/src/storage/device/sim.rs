@@ -608,6 +608,7 @@ struct Core {
     unwind: Option<Unwind>,
     halted: bool,
     gone: bool,
+    latch: bool,
     quiesce: QuiesceMode,
     /// The block size the geometry reports.
     block_size: u32,
@@ -890,6 +891,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         unwind: None,
         halted: false,
         gone: false,
+        latch: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
@@ -1296,6 +1298,7 @@ impl Core {
         });
         self.ordinals += 1;
         self.accepted[slot(op)] += 1;
+        self.gone |= std::mem::take(&mut self.latch);
         self.mark();
         self.log(Event::Submitted(token, op));
         Ok(())
@@ -1933,6 +1936,10 @@ unsafe impl Disk for SimDisk {
         self.0.borrow_mut().calls += 1;
     }
 
+    fn lost(&self) -> bool {
+        self.0.borrow().gone
+    }
+
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
@@ -2564,6 +2571,11 @@ impl SimControl {
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
     pub(crate) fn set_gone(&self) {
         self.0.borrow_mut().gone = true;
+    }
+
+    /// The next submit the device accepts also marks it gone; its command stays outstanding.
+    pub(crate) fn latch_gone_at_accept(&self) {
+        self.0.borrow_mut().latch = true;
     }
 
     /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes

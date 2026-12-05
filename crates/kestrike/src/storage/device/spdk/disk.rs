@@ -2000,6 +2000,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         self.serve_statistics();
     }
 
+    fn lost(&self) -> bool {
+        matches!(self.state, State::Gone(_))
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         Some(&self.facts)
     }
