@@ -1,6 +1,6 @@
 //! The open-loop hit gate's client cell: GETs of the host pair owner's records leave on a
 //! fixed schedule of intended send times, and each sample runs from its intended send to the
-//! client turn that decided the GET. `scripts/hit-gate.py` judges the samples.
+//! client turn that decided the GET. `bash scripts/tool.sh hit-gate judge` judges the samples.
 //!
 //! - INTENDED-SEND: request `i` is intended at `start + floor(i * 1_000_000 / rate)` microseconds;
 //!   a GET the client admits later, behind its request slots or receive buffers, keeps its
@@ -20,7 +20,7 @@
 //! `net::host_pair_tests::the_owner_serves_the_volume`, with the host pair's inputs and
 //! `KESTRIKE_HIT_WORKLOAD` (a name of [`WORKLOADS`]), `KESTRIKE_HIT_RATE` (GETs per
 //! second, at most 1,000,000, so intended times strictly increase), `KESTRIKE_HIT_REQUESTS`
-//! (1 to [`MAX_REQUESTS`]), `KESTRIKE_HIT_SEED` (the seed `scripts/hit-gate.py schedule`
+//! (1 to [`MAX_REQUESTS`]), `KESTRIKE_HIT_SEED` (the seed `bash scripts/tool.sh hit-gate schedule`
 //! prints for the campaign), `KESTRIKE_HIT_PREVIOUS` (the SHA-256 the previous run of the
 //! campaign's cell printed, or `none` for its first run) and `KESTRIKE_HIT_SAMPLES`, an
 //! absolute path at which no entry exists, in a directory whose every ancestor only root or the
@@ -487,9 +487,9 @@ fn the_client_drives_the_open_loop_hit_gate() {
 
 /// Draws follow the weights: a zero-weight record is never read, and over 4,000 draws each
 /// record of positive weight takes strictly between three quarters and five quarters of its
-/// expected share. The draws and intended times pinned here are the ones
-/// `scripts/test-hit-gate.py` pins for the judge, a seed whose `seed + i` wraps past 2^64
-/// included.
+/// expected share. The draws pinned here are the ones `crates/kestrike-tools/src/hit_gate/`
+/// pins for the judge's `draw`, a seed whose `seed + i` wraps past 2^64 included, and the
+/// intended times are the ones it pins for the judge's `bound_samples`.
 #[test]
 fn the_schedule_draws_records_by_the_workload_weights() {
     for workload in &WORKLOADS {
@@ -744,7 +744,7 @@ fn an_open_loop_run_records_each_get_from_its_intended_send_over_the_simulated_o
             "weights",
             "workload"
         ],
-        "scripts/hit-gate.py HEADER_KEYS"
+        "the keys of HEADER_KEYS in crates/kestrike-tools/src/hit_gate/constants.rs, sorted"
     );
     assert_eq!(header["workload"], "request-weighted");
     assert_eq!(header["slots"], SLOTS);
