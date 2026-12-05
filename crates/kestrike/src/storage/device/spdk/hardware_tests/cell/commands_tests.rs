@@ -6664,7 +6664,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
-    if low_cpus_of_an_owner().is_none() {
+    if too_few_low_cpus_for_an_owner() {
         return;
     }
     if let Some(dir) = std::env::var_os(FULL) {
@@ -6695,6 +6695,20 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         "the child's end: {ended}"
     );
     assert!(ended.success(), "{ended}");
+}
+
+fn too_few_low_cpus_for_an_owner() -> bool {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let permitted = crate::storage::CpuSet::current().unwrap();
+    let low: Vec<usize> = (permitted.cpus().filter(|cpu| *cpu < bound))
+        .take(3)
+        .collect();
+    if low.len() < 2 {
+        eprintln!(
+            "skipped: the owner's rows need two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
+        );
+    }
+    low.len() < 2
 }
 
 fn owner_cleanup(blocked_end: bool) -> String {
@@ -6904,9 +6918,12 @@ impl super::commands::Owner for Told<'_> {
     }
 }
 
-fn low_cpus_of_an_owner() -> Option<Vec<usize>> {
+/// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
+#[test]
+fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
+    use crate::storage::CpuSet;
     let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let permitted = crate::storage::CpuSet::current().unwrap();
+    let permitted = CpuSet::current().unwrap();
     let low: Vec<usize> = (permitted.cpus().filter(|cpu| *cpu < bound))
         .take(3)
         .collect();
@@ -6914,18 +6931,8 @@ fn low_cpus_of_an_owner() -> Option<Vec<usize>> {
         eprintln!(
             "skipped: the owner's rows need two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
         );
-        return None;
-    }
-    Some(low)
-}
-
-/// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
-#[test]
-fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
-    use crate::storage::CpuSet;
-    let Some(low) = low_cpus_of_an_owner() else {
         return;
-    };
+    }
     let masked = move || {
         let mask = CpuSet::from_cpus(&low).unwrap();
         mask.apply_current().unwrap();
