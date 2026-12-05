@@ -1096,6 +1096,31 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         "of one and of two listed open records, the last is removed ahead of its read"
     );
 
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+    for ordinal in [1, 2] {
+        let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+        publish(dir, "start", ordinal, &start);
+        let open = open_record(&base, ordinal, &record(Opened::Cold));
+        publish(dir, "open", ordinal, &open);
+    }
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    let mut reads = 0;
+    let mut between = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+        reads += 1;
+        if reads == 1 {
+            std::fs::remove_file(dir.join(record_name("open", 2))).unwrap();
+        }
+        opening(dir, ordinal, base)
+    };
+    let read = stop_exit_by(dir, &base, false, &mut between);
+    let named = "cell-open.2 was listed and its read found no record".to_owned();
+    assert_eq!(
+        (read, reads),
+        (Err(named), 2),
+        "an open record removed behind the first listing, at the ready record's read of another"
+    );
+
     for (valid, torn) in [(1, 2), (2, 1)] {
         for valid_first in [true, false] {
             let scratch = Scratch::new();
