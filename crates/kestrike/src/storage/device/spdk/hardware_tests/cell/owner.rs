@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
-use super::shape::{Record, Values};
+use super::shape::{Planner, Record, Values, planned};
 use super::state;
 use super::tools::sha256_of;
 use crate::failover::records::{
@@ -448,12 +448,7 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// `scope` returns the rig's `(run, cycle)` pair.
     fn scope(&self) -> (&str, u64);
 
-    fn planned(
-        &self,
-        storage: &Storage<TestPlatform>,
-        session: Session,
-        warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
-    ) -> Result<usize, String>;
+    fn planner(&self) -> Planner<'_>;
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused>;
 
@@ -905,7 +900,7 @@ fn scoped<'a, R: CellRig<'a>>(
     }
 }
 
-/// Opens the device by the owner file: absent, cold; of this serial and an earlier session, warm, and where that load is refused, cold under the next session as the harness's fallback; any other file, cold as the fallback with no load attempted. Every cold open removes the owner file, synced, before it attaches.
+/// `open` attempts a warm load when the owner file identifies this serial and an earlier session. On load refusal, `open` falls back to a cold open under the next session. A missing owner file selects a cold open; any other owner file selects a cold fallback. Every cold open syncs owner-file removal before attaching.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1051,7 +1046,7 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
 
 /// `later` returns session 1 of the next generation if that generation is less than `u32::MAX`; otherwise it returns `None`.
 fn later(session: u64) -> Option<Session> {
-    let generation = (session >> 32).checked_add(1)?;
+    let generation = (session >> 32) + 1;
     (generation < u64::from(u32::MAX)).then(|| crate::storage::recovery::session_at(generation, 1))
 }
 
@@ -1062,10 +1057,24 @@ pub(super) fn enveloped<'a, R: CellRig<'a>>(
     file: &OwnerFile,
 ) -> Result<usize, Cut> {
     let refused = |why: String| Cut::new(format!("warm-envelope {why}"));
-    let storage = shape.storage(true).map_err(refused)?;
     let session = later(file.session).ok_or_else(|| refused("Session".to_owned()))?;
-    let source = |authority: &ServingAuthority| sourced(layout, file, authority);
-    rig.planned(&storage, session, &source).map_err(refused)
+    planned(rig.planner(), (shape, layout), file, session).map_err(refused)
+}
+
+fn bound<'a, R: CellRig<'a>>(rig: &R, dir: &Path, (bytes, line): (u64, &str)) -> Result<(), Cut> {
+    let (run, cycle) = rig.scope();
+    let scope = OwnerScope {
+        run: run.to_owned(),
+        cycle,
+        bytes,
+        owner_sha256: sha256_of(line.as_bytes()),
+    };
+    let scope = scope.line();
+    if scope.len() > state::SCOPE_LIMIT {
+        return Err(Cut::new(format!("owner-scope {} bytes", scope.len())));
+    }
+    state::publish(dir, state::SCOPE, scope.as_bytes())
+        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))
 }
 
 fn checkpoint<'a, R: CellRig<'a>>(
@@ -1111,7 +1120,11 @@ fn checkpoint<'a, R: CellRig<'a>>(
         },
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
-    if shape.guard().ok().flatten().is_some() {
+    let guard = shape.guard();
+    if guard
+        .map_err(|why| Cut::new(format!("warm-envelope {why}")))?
+        .is_some()
+    {
         enveloped(rig, (shape, layout), &file)?;
     }
     state::retire(dir, state::OWNER).map_err(failed)?;
@@ -1150,19 +1163,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     if line.len() > state::OWNER_LIMIT {
         return Err(Cut::new(format!("owner-file {} bytes", line.len())));
     }
-    let (run, cycle) = rig.scope();
-    let scope = OwnerScope {
-        run: run.to_owned(),
-        cycle,
-        bytes: shape.bytes,
-        owner_sha256: sha256_of(line.as_bytes()),
-    };
-    let scope = scope.line();
-    if scope.len() > state::SCOPE_LIMIT {
-        return Err(Cut::new(format!("owner-scope {} bytes", scope.len())));
-    }
-    state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
+    bound(rig, dir, (shape.bytes, &line))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }

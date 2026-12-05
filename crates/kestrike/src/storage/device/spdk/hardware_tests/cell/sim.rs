@@ -6,17 +6,16 @@ use std::rc::Rc;
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
-use super::shape::{Dry, Planner, TABLE_DEPTH, planned};
+use super::shape::{Dry, Planner, TABLE_DEPTH};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::recovery::{Session, session_at};
+use crate::storage::recovery::session_at;
 use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
-    WarmSource,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
@@ -38,7 +37,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) serial: String,
     pub(crate) run: String,
     pub(crate) cycle: u64,
-    live: Option<Dry>,
+    pub(crate) live: Option<Dry>,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
@@ -197,20 +196,8 @@ impl<'a> CellRig<'a> for Sim<'a> {
         (&self.run, self.cycle)
     }
 
-    fn planned(
-        &self,
-        storage: &Storage<TestPlatform>,
-        session: Session,
-        warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
-    ) -> Result<usize, String> {
-        let planner = Planner {
-            arena: self.arena,
-            live: self.live.as_ref(),
-            depth: self.depth,
-            tick: TICK,
-            budget: self.budget,
-        };
-        planned(planner, storage, session, warm)
+    fn planner(&self) -> Planner<'_> {
+        Planner::new(self.live.as_ref(), (self.depth, TICK), self.budget)
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {

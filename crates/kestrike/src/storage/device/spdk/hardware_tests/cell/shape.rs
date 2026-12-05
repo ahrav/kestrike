@@ -19,9 +19,9 @@ use crate::storage::recovery::Session;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
-    AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand,
-    ReservationLimits, ServingAuthority, Storage, SubmitRefusal, TickConfig, Volume, WarmSource,
+    AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
+    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
+    ServingAuthority, SubmitRefusal, TickConfig, Volume,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
@@ -250,34 +250,50 @@ unsafe impl Disk for Dry {
 }
 
 pub(crate) struct Planner<'p> {
-    pub(crate) arena: &'p BufferArena<TestPlatform>,
-    pub(crate) live: Option<&'p Dry>,
-    pub(crate) depth: u16,
-    pub(crate) tick: TickConfig,
-    pub(crate) budget: usize,
+    live: Option<&'p Dry>,
+    depth: u16,
+    tick: TickConfig,
+    budget: usize,
 }
 
-/// `planned` returns the attach charge in bytes if it fits `planner.budget`. `warm` receives a fixture authority for `session` with any reservation limits `planner.live` reports; its `WarmSource` determines the authority used for charging.
+impl<'p> Planner<'p> {
+    pub(crate) fn new(
+        live: Option<&'p Dry>,
+        (depth, tick): (u16, TickConfig),
+        budget: usize,
+    ) -> Self {
+        Self {
+            live,
+            depth,
+            tick,
+            budget,
+        }
+    }
+}
+
+/// `planned` returns the warm-attach charge in bytes if the charge fits `planner.budget`. A fresh heap arena models the next attach: its pools have all buffers free, including those the tenure's command table holds for reservation and maintenance in the live arena.
 ///
 /// # Errors
 ///
-/// `planned` returns `Driver` if `planner.live` is `None`, propagates an error string from `warm`, returns the variant name for an `attach_charge` error, or returns `Envelope` if the charge exceeds `planner.budget`.
+/// `planned` returns `Driver` if `planner.live` is `None`, the variant name if `attach_charge` fails, or `Envelope` if the charge exceeds `planner.budget`.
 pub(crate) fn planned(
     planner: Planner<'_>,
-    storage: &Storage<TestPlatform>,
+    (shape, layout): (&Shape, Layout),
+    file: &OwnerFile,
     session: Session,
-    warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
 ) -> Result<usize, String> {
     let disk = planner.live.ok_or("Driver")?;
+    let storage = shape.storage(true)?;
+    let free = shape.try_arena(TestPlatform::heap(PAGE))?;
     let authority = match disk.reservation_limits() {
         Some(limits) => ServingAuthority::fixture_limits_under(limits, session),
         None => ServingAuthority::fixture_under(session),
     };
-    let source = warm(&authority)?;
+    let source = sourced(layout, file, &authority)?;
     let authority = warmed(authority, source);
     let charge = Volume::attach_charge(
-        storage,
-        planner.arena,
+        &storage,
+        &free,
         disk,
         &*ScriptedClock::trusted(),
         &authority,

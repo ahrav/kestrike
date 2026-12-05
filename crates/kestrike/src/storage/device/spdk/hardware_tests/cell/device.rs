@@ -14,14 +14,13 @@ use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
-use super::shape::{Dry, Planner, planned};
+use super::shape::{Dry, Planner};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::recovery::Session;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
-    ServingAuthority, Storage, Volume, WarmSource,
+    ServingAuthority, Storage, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -456,21 +455,8 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         (&self.run, self.cycle)
     }
 
-    fn planned(
-        &self,
-        storage: &Storage<TestPlatform>,
-        session: Session,
-        warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
-    ) -> Result<usize, String> {
-        let (arena, depth) = (self.arena, self.depth);
-        let planner = Planner {
-            arena,
-            live: self.live.as_ref(),
-            depth,
-            tick: TICK,
-            budget: ENGINE_BUDGET,
-        };
-        planned(planner, storage, session, warm)
+    fn planner(&self) -> Planner<'_> {
+        Planner::new(self.live.as_ref(), (self.depth, TICK), ENGINE_BUDGET)
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {

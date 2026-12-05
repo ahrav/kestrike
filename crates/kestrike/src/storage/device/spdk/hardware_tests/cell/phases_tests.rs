@@ -194,13 +194,8 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         self.sim.scope()
     }
 
-    fn planned(
-        &self,
-        storage: &Storage<TestPlatform>,
-        session: crate::storage::recovery::Session,
-        warm: &dyn Fn(&ServingAuthority) -> Result<crate::storage::WarmSource, &'static str>,
-    ) -> Result<usize, String> {
-        self.sim.planned(storage, session, warm)
+    fn planner(&self) -> super::shape::Planner<'_> {
+        self.sim.planner()
     }
 
     fn try_attach<'s>(
@@ -2149,12 +2144,17 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_cuts_the_run_ahead_of_the_re
         let watch = watched(&plan, WARM_TAPE, &scratch, engine);
         let owner = state::read(scratch.path(), state::OWNER).unwrap();
         let scope = state::read(scratch.path(), state::SCOPE).unwrap();
-        (watch, owner.is_some() || scope.is_some())
+        (watch, (owner.is_some(), scope.is_some()))
     };
     let run = |budget: usize| run_with(budget, None);
     let (mut short, mut whole) = (0usize, 1usize << 28);
     let (fits, published) = run(whole);
-    assert_eq!((fits.ran.cut, published), (None, true));
+    assert_eq!(fits.ran.cut, None);
+    assert_eq!(
+        published,
+        (false, true),
+        "the refill's zeroing retires the owner file"
+    );
     while whole - short > 1 {
         let middle = short + (whole - short) / 2;
         match run(middle).0.ran.cut {
@@ -2170,7 +2170,7 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_cuts_the_run_ahead_of_the_re
     );
     let text = cut.ran.samples.text();
     assert_eq!(cut_of(&cut.ran), Some("warm-envelope Envelope"), "{text}");
-    assert!(!published, "no owner file and no scope line stand");
+    assert_eq!(published, (false, false), "no owner file and no scope line");
     let opens: Vec<_> = (cut.ran.opens.iter())
         .map(|open| {
             (
