@@ -4,8 +4,10 @@ what the research-artifact rule keeps out of the tree, and hold this checkout's 
 its entry files and its head, where that is a landing's merge, to the fold of every one of them."""
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -54,26 +56,37 @@ sys.exit(int(os.environ.get("STUB_" + name.replace("-", "_").replace(".py", "").
 """
 
 
-def hook_module():
-    """Load scripts/pre-push-checks.py as a module once, writing no bytecode beside it."""
-    if "pre_push_checks" not in sys.modules:
-        spec = importlib.util.spec_from_file_location("pre_push_checks", ROOT / "scripts/pre-push-checks.py")
+def script_module(name, script):
+    """Load a script of this checkout as the module name once, writing no bytecode beside it."""
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, ROOT / script)
         if spec is None or spec.loader is None:
-            raise ImportError("scripts/pre-push-checks.py cannot be loaded")
+            raise ImportError(f"{script} cannot be loaded")
         module = importlib.util.module_from_spec(spec)
         writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
         try:
             spec.loader.exec_module(module)
         finally:
             sys.dont_write_bytecode = writes
-        sys.modules["pre_push_checks"] = module
-    return sys.modules["pre_push_checks"]
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+def hook_module():
+    """Load scripts/pre-push-checks.py as a module."""
+    return script_module("pre_push_checks", "scripts/pre-push-checks.py")
+
+
+def subject_lists():
+    """Load scripts/subject-lists.py as a module."""
+    return script_module("subject_lists", "scripts/subject-lists.py")
 
 
 ARTIFACT_MAP = "verification/artifact-maps.json"
 # The keys the map's reader takes under each of its three lists. It refuses a map with any other, a map with no
-# list `maps` and a tool with no list `judges`.
-ARTIFACT_MAP_KEYS = {"maps": {"kind", "files", "holds", "rust_imports"}, "records": {"kind", "files", "holds"},
+# list `maps` and a tool with no list `judges`. Under `listed_in` it takes a list of patterns, as under `files`: the
+# files of the entry's kind then stand in a list of the repository, an artifact under one of those patterns.
+ARTIFACT_MAP_KEYS = {"maps": {"kind", "files", "holds", "listed_in"}, "records": {"kind", "files", "holds"},
                      "tools": {"kind", "files", "holds", "judges"}}
 # The barrier scan and the tag comparison read the machine code of a linked test executable, where the map's
 # artifacts are proofs, models, harnesses and the lists of what their checkers must reach. Their scripts stand
@@ -83,7 +96,8 @@ SCAN_DECLARATIONS = ("verification/barriers/expected.json", "verification/tag-co
 # verdict, can change every verdict of that tool, so its `judges` holds each kind of the tool it starts. Each row
 # names a tool of the map by its kind and the tools it starts so:
 # - the workflow starts every lane of `scripts/rust-lane.sh`, the admission, credit, gate and aggregation of
-#   `scripts/verify-receipts.py`, `weaken-orderings.py check` and `judge-verus.py reconcile`;
+#   `scripts/verify-receipts.py`, `weaken-orderings.py check` and `judge-verus.py reconcile`, and it runs this
+#   file, whose `SubjectLists` case calls `faults` of `scripts/subject-lists.py`, the one check of those lists;
 # - the lane driver runs each checker's judge, the TLC and Quint runners, the selection judge's listing and run,
 #   the recipe that provisions the GenMC checker, and the scans, the envelope, the memory bound and the guest
 #   binder of the `judge` entry;
@@ -108,7 +122,7 @@ SCAN_DECLARATIONS = ("verification/barriers/expected.json", "verification/tag-co
 # code scanner of `classify-atomics.py` and `read_source` of `judge-genmc.py` in `weaken-orderings.py`; and
 # `control_text` of `verify-receipts.py` in `classify-atomics.py`. A load between two files of one entry needs no row.
 ARTIFACT_MAP_STARTS = {
-    "CI workflow": ("lane driver", "judge", "ordering catalog check", "Verus judge"),
+    "CI workflow": ("lane driver", "judge", "ordering catalog check", "Verus judge", "subject list check"),
     "lane driver": ("judge", "Verus judge", "Kani judge", "TLC judge", "Quint judge", "RC11 judge", "GenMC judge",
                     "TLC runner", "Quint runner", "test selection judge", "GenMC checker recipe",
                     "model trace replay"),
@@ -128,7 +142,10 @@ def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
     The map's reader is a program outside the repository. It reads a pattern of `files` as a git `glob`
     pathspec and `holds` as a POSIX extended regular expression that one line of the file fits, and hands both to
     `git grep`; so does this check, over the tracked files of root. A fault is a key the reader refuses, a kind
-    under a tool's `judges` that no entry of `maps` or `records` holds, a pattern that matches no file, a judge
+    under a tool's `judges` that no entry of `maps` or `records` holds, a pattern that matches no file, a
+    `listed_in` that is no list of patterns, a pattern of `listed_in` that matches no tracked file, a file under
+    such a pattern that no entry of `maps` matches (the reader takes a list from among the map's artifacts, so
+    it would hold each file of the entry's kind to a list it never reads), a judge
     script (`scripts/judge-*.py`) or the decision fold (`scripts/fold-decisions.py`), which a landing's gate runs
     through this file, that no entry of `tools` matches, a checker's declaration
     (`verification/*/expected.json`) that no entry of `maps` matches, and a declaration of `SCAN_DECLARATIONS`
@@ -138,9 +155,12 @@ def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
     stand as a tool and as no artifact or record. `starts` maps a tool's kind to the kinds
     of the tools it starts: a kind of `starts` that no entry of `tools` has is a fault, and so is a kind that a
     started tool judges and its starter does not. The check does not compute which files an artifact names, nor
-    which tools a tool starts.
+    which tools a tool starts, and it reads no list: `scripts/subject-lists.py` holds each list to its files.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def patterns(value):
+        return isinstance(value, list) and bool(value) and all(isinstance(pattern, str) for pattern in value)
 
     def listed(*args):
         done = subprocess.run(("git", "-C", str(root), *args), capture_output=True, env=env)
@@ -158,18 +178,16 @@ def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
                 "beside it is required"]
     kinds = {entry.get("kind") for key in ("maps", "records") for entry in text.get(key, [])
              if isinstance(entry, dict)}
-    found, files, judged = [], {key: set() for key in ARTIFACT_MAP_KEYS}, {}
+    found, files, judged, lists = [], {key: set() for key in ARTIFACT_MAP_KEYS}, {}, []
     for key, entries in text.items():
         for entry in entries:
             label = f"{key} entry {json.dumps(entry.get('kind') if isinstance(entry, dict) else entry)}"
             if not (isinstance(entry, dict) and set(entry) <= ARTIFACT_MAP_KEYS[key]
                     and isinstance(entry.get("kind"), str) and isinstance(entry.get("holds", ""), str)
-                    and isinstance(entry.get("rust_imports", False), bool)
                     and isinstance(entry.get("judges", [] if key != "tools" else None), list)
-                    and isinstance(entry.get("files"), list) and entry["files"]
-                    and all(isinstance(pattern, str) for pattern in entry["files"])):
-                found.append(f"{label}: a `kind`, a list `files`, for a tool a list `judges`, and no key outside "
-                             f"{sorted(ARTIFACT_MAP_KEYS[key])} are required")
+                    and patterns(entry.get("files")) and patterns(entry.get("listed_in", [""]))):
+                found.append(f"{label}: a `kind`, a list `files`, for a tool a list `judges`, under `listed_in` a "
+                             f"list of patterns, and no key outside {sorted(ARTIFACT_MAP_KEYS[key])} are required")
                 continue
             found += [f"{label}: judges {json.dumps(kind)}, a kind that neither `maps` nor `records` holds"
                       for kind in entry.get("judges", []) if kind not in kinds]
@@ -181,6 +199,13 @@ def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
                     found.append(f"{label}: the pattern {json.dumps(pattern)} matches no tracked file"
                                  + (" with a line that fits `holds`" if entry.get("holds") else ""))
                 files[key] |= hits
+            lists += [(label, pattern) for pattern in entry.get("listed_in", [])]
+    for label, pattern in lists:
+        hits = listed("ls-files", "-z", "--", f":(glob){pattern}")
+        if not hits:
+            found.append(f"{label}: the pattern {json.dumps(pattern)} of `listed_in` matches no tracked file")
+        found += [f"{label}: `listed_in` takes {path}, which no entry of `maps` matches, and the reader reads a "
+                  "list among the map's artifacts" for path in sorted(hits - files["maps"])]
     found += [f"the tools' table: no entry of `tools` has the kind {json.dumps(kind)}"
               for kind in sorted({tool for tool in starts} | {kind for started in starts.values() for kind in started})
               if kind not in judged]
@@ -3339,6 +3364,12 @@ class DecisionFold(unittest.TestCase):
                       "file", result.stderr)
 
 
+# The list of subjects in the small trees of `ArtifactMap` and `SubjectLists`.
+SUBJECTS = "verification/kani/subjects.json"
+# The source directory of the crate in the small tree of `SubjectLists`.
+HARNESS_SOURCE = "crates/a/src/"
+
+
 class ArtifactMap(unittest.TestCase):
     SOUND = {
         "maps": [{"kind": "case list", "files": ["verification/*/expected.json"]},
@@ -3379,6 +3410,14 @@ class ArtifactMap(unittest.TestCase):
             text["maps"][0].update(files=["verification/tlc/expected.json"])
 
         self.assertEqual(self.faults(literal, **scan), [])
+        # An entry with `listed_in` passes where each pattern matches a tracked file that an entry of `maps` takes.
+        subjects = {SUBJECTS: "{}\n"}
+
+        def listed(text):
+            text["maps"][1].update(listed_in=[SUBJECTS])
+            text["maps"].append({"kind": "subjects", "files": [SUBJECTS]})
+
+        self.assertEqual(self.faults(listed, **subjects), [])
         controls = {
             "a pattern that matches no file": (
                 lambda text: text["records"][0]["files"].append("tla/*.cfg"), {},
@@ -3399,8 +3438,25 @@ class ArtifactMap(unittest.TestCase):
             "a tool with no list judges": (
                 lambda text: text["tools"].append({"kind": "driver", "files": ["scripts/judge-tlc.py"]}), {},
                 ('tools entry "driver"', "a list `judges`")),
-            "rust_imports that is no boolean": (
-                lambda text: text["maps"][1].update(rust_imports="yes"), {}, ('maps entry "harness"',)),
+            "the key rust_imports, which the reader refuses": (
+                lambda text: text["maps"][1].update(rust_imports=True), {},
+                ('maps entry "harness"', "no key outside")),
+            "listed_in that is no list": (
+                lambda text: text["maps"][1].update(listed_in=SUBJECTS), subjects,
+                ('maps entry "harness"', "under `listed_in` a list of patterns")),
+            "listed_in with no pattern": (
+                lambda text: text["maps"][1].update(listed_in=[]), subjects,
+                ('maps entry "harness"', "under `listed_in` a list of patterns")),
+            "a pattern of listed_in that is no text": (
+                lambda text: text["maps"][1].update(listed_in=[1]), subjects,
+                ('maps entry "harness"', "under `listed_in` a list of patterns")),
+            "a list that left the tree": (
+                lambda text: (listed(text), text["maps"][1]["listed_in"].append("verification/loom/subjects.json")),
+                subjects,
+                ('maps entry "harness"', '"verification/loom/subjects.json" of `listed_in` matches no tracked file')),
+            "a list that no entry of maps matches": (
+                lambda text: text["maps"][1].update(listed_in=[SUBJECTS]), subjects,
+                ('maps entry "harness"', f"`listed_in` takes {SUBJECTS}, which no entry of `maps` matches")),
             "a key outside an entry's": (
                 lambda text: text["records"][0].update(judges=["case list"]), {}, ('records entry "record"',)),
             "an entry with no pattern": (
@@ -3460,6 +3516,311 @@ class ArtifactMap(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 for part in parts:
                     self.assertIn(part, found[0])
+
+
+class SubjectLists(unittest.TestCase):
+    """`scripts/subject-lists.py` makes each list of an entry with `listed_in` from the files that the entry
+    matches and their imports, and its check refuses a list that differs."""
+    MAP = {"maps": [
+        {"kind": "subjects", "files": [SUBJECTS]},
+        {"kind": "harness", "files": ["**/*.rs"], "holds": "#\\[proof\\]", "listed_in": [SUBJECTS]},
+        {"kind": "note", "files": ["crates/a/src/*.txt"], "holds": "#\\[proof\\]", "listed_in": [SUBJECTS]}]}
+    # Each file with a `#[proof]` line is a harness. The other files are the modules that the imports reach or
+    # must not reach.
+    TREE = {
+        "build.rs": "#[proof]\nfn f() {}\n",
+        "crates/a/tests/it.rs": "use crate::tes::a::src::ring;\n#[proof]\nfn f() {}\n",
+        HARNESS_SOURCE + "bare.rs": "use child::item;\n#[proof]\nfn f() {}\n",
+        HARNESS_SOURCE + "lib.rs": "use crate::ring;\nmod verification;\n#[proof]\nfn g() {}\n",
+        HARNESS_SOURCE + "net/mod.rs": "use super::outside::Thing;\n#[proof]\nfn f() {}\n",
+        HARNESS_SOURCE + "plain.rs": "use crate::deep;\n#[proof]\nfn f() {}\n// mod verification\n",
+        HARNESS_SOURCE + "notes.txt": "use crate::ring;\n#[proof]\n",
+        HARNESS_SOURCE + "ring.rs": (
+            "use crate::elsewhere::Unread;\npub fn push() {}\nmod verification {\n    use super::push;\n"
+            "    use super::super::outside::Shared;\n    use super::elsewhere::Unread;\n"
+            "    use crate::net::frame::Frame;\n    #[proof]\n"
+            "    fn holds() { crate::deep::leaf::check(); }\n}\n"),
+        HARNESS_SOURCE + "ring_kani.rs": (
+            "use crate::{net as wire, deep::leaf};\nuse crate::outside::Thing;\n"
+            "use super::ring::{self, Ring as R};\nmod verification {}\n#[proof]\nfn f() {}\n"),
+        HARNESS_SOURCE + "deep/leaf_kani.rs": (
+            "use super::leaf::check;\nuse crate::net::frame;\nuse crate::tests::fixture;\nmod proofs {\n"
+            "    use super::super::other::thing;\n    #[proof]\n"
+            "    fn f() { crate::deep::leaf_kani::helper(); super::super::super::leaf_kani::below::f(); }\n}\n"),
+        HARNESS_SOURCE + "net/frame/wire.rs": (
+            "mod verification {\n    use crate::net::frame::Frame;\n    #[proof]\n    fn f() {}\n}\n"),
+        # A crate's root file with a block: `lib.rs` of a second crate and `main.rs` of the first.
+        "crates/b/src/lib.rs": (
+            "mod verification {\n    use super::part::Thing;\n    // super::super::spare::f, as the reader counts\n"
+            "    #[proof]\n    fn f() {}\n}\n"),
+        "crates/b/src/part.rs": "pub fn f() {}\n",
+        "crates/b/src/spare.rs": "pub fn f() {}\n",
+        HARNESS_SOURCE + "main.rs": (
+            "mod verification {\n    use super::outside::Thing;\n    #[proof]\n    fn f() {}\n}\n"),
+        # A block with a closing brace in each kind of comment and literal ahead of its import, and an import
+        # behind the block's end.
+        HARNESS_SOURCE + "quoted.rs": (
+            'mod verification {\n    const END: &str = "}\\"";\n    // a brace } in a comment\n'
+            "    const ENDS: [char; 3] = ['\\'','}', '{'];\n    const RAW: &str = r#\"\"}\"#;\n"
+            "    /* } */ use crate::deep::leaf::check;\n    #[proof]\n    fn f() {}\n}\n"
+            "use crate::elsewhere::Unread;\n"),
+        # A module with a keyword's name, which a path writes as a raw identifier.
+        HARNESS_SOURCE + "raw.rs": (
+            "use crate::r#type::Thing;\n#[proof]\nfn f() { super::r#match::go(); crate::r#type::go(); }\n"),
+        HARNESS_SOURCE + "type.rs": "pub fn f() {}\n",
+        HARNESS_SOURCE + "match.rs": "pub fn f() {}\n",
+        HARNESS_SOURCE + "r.rs": "pub fn f() {}\n",
+        # A file whose only words `mod verification` stand in a longer name and in a comment.
+        HARNESS_SOURCE + "helped.rs": (
+            "use crate::outside::Thing;\nmod verification_helpers {\n    use crate::elsewhere::Unread;\n}\n"
+            "// mod verification { crate::tests::fixture }\n#[proof]\nfn f() {}\n"),
+        # The words of the block's declaration in a longer name, in a comment and in a string ahead of it.
+        HARNESS_SOURCE + "named.rs": (
+            "mod verification_helpers {\n    use crate::elsewhere::Unread;\n}\n"
+            "// mod verification { use crate::tests::fixture; }\n"
+            'const WORDS: &str = "mod verification { crate::outside::Thing }";\n'
+            "mod verification {\n    use crate::deep::leaf::check;\n    #[proof]\n    fn f() {}\n}\n"),
+        # A crate's root file with no block, read whole, whose harness stands two modules deep.
+        "crates/c/src/lib.rs": (
+            "mod proofs {\n    mod inner {\n        use super::super::ring::Ring;\n        #[proof]\n"
+            "        fn f() {}\n    }\n}\n"),
+        "crates/c/src/ring.rs": "pub fn f() {}\n",
+        HARNESS_SOURCE + "deep/worded.rs": (
+            "// The harness and the ring use one layout.\nuse super::{leaf::check};\n"
+            "// Both use the other.\n    pub(crate) use super::{other};\n#[proof]\nfn f() {}\n"),
+        **{HARNESS_SOURCE + name: "pub fn f() {}\n" for name in (
+            "bare/child.rs", "deep.rs", "deep/leaf.rs", "deep/other.rs", "deep/leaf_kani/below.rs", "elsewhere.rs",
+            "net/frame.rs", "net/frame/layout.md", "net/frame/tests.rs", "net/frame/wire_tests.rs",
+            "net/frame/wire_tests/case.rs", "outside.rs", "outside/below.rs", "tests.rs")},
+    }
+    LIST = {
+        # A file at the top is written `./name`, since the reader counts a string that holds a `/`.
+        "./build.rs": [],
+        # A file under no `src/` has no subject, whatever module its text names.
+        "crates/a/tests/it.rs": [],
+        # A path that starts at neither `crate` nor `super` is not read.
+        HARNESS_SOURCE + "bare.rs": [],
+        # A file with no block is read whole, though the words stand in it with no brace behind them, and so
+        # is one that declares the module in a file of its own.
+        HARNESS_SOURCE + "plain.rs": [HARNESS_SOURCE + "deep.rs"],
+        HARNESS_SOURCE + "lib.rs": [HARNESS_SOURCE + "ring.rs"],
+        # The module of a `mod.rs` is its directory, so its `super` is the directory's parent.
+        HARNESS_SOURCE + "net/mod.rs": [HARNESS_SOURCE + "outside.rs"],
+        # A file that is no Rust file has no subject, and a second entry's files stand in the list it shares.
+        HARNESS_SOURCE + "notes.txt": [],
+        # The block alone is read, and one `super` in it is the file's own module, so `elsewhere.rs` is no
+        # subject by either path. Two `super` in the block reach the crate's root. `Frame` is one name behind
+        # the two segments `net::frame`, so the Rust files below that module are subjects but for its test
+        # modules. `deep/leaf.rs` comes from a qualified path in a body, as the longest prefix that is a module,
+        # and `push` resolves to the file itself.
+        HARNESS_SOURCE + "ring.rs": [HARNESS_SOURCE + name for name in (
+            "deep/leaf.rs", "net/frame.rs", "net/frame/wire.rs", "outside.rs")],
+        # A `*_kani.rs` file is read whole though it holds a block. An alias is dropped, a tree gives each of
+        # its paths, and one name behind the single segment `outside` takes no file below it.
+        HARNESS_SOURCE + "ring_kani.rs": [HARNESS_SOURCE + name for name in (
+            "deep/leaf.rs", "net/mod.rs", "outside.rs", "ring.rs")],
+        # `super::leaf` is read from the file's module and `super::super::other` from a module inside the
+        # file. `net::frame` names the module itself, so no file below it follows, the top module `tests` is a
+        # subject, and a path into the file's own module takes no file below it. A run of `super` longer than
+        # the file's module path names nothing.
+        HARNESS_SOURCE + "deep/leaf_kani.rs": [HARNESS_SOURCE + name for name in (
+            "deep/leaf.rs", "deep/other.rs", "net/frame.rs", "tests.rs")],
+        # The files below `net/frame` hold the harness itself, which is no subject of its own.
+        HARNESS_SOURCE + "net/frame/wire.rs": [HARNESS_SOURCE + "net/frame.rs"],
+        # A crate's root file is the root module, not a module `lib` or `main`, so one `super` in its block
+        # is the crate's root. Two `super` in the block, which stand in a comment alone, keep the count of the
+        # map's reader from a module `lib`, and name a module of the root too.
+        "crates/b/src/lib.rs": ["crates/b/src/part.rs", "crates/b/src/spare.rs"],
+        HARNESS_SOURCE + "main.rs": [HARNESS_SOURCE + "outside.rs"],
+        # A brace in a comment, a string, a raw string or a character literal ends no block, so the import
+        # behind them is read, and the block still ends at its own brace, ahead of `elsewhere`: the opening
+        # brace in a character literal, one more than the closing ones, does not carry the block past it.
+        HARNESS_SOURCE + "quoted.rs": [HARNESS_SOURCE + "deep/leaf.rs"],
+        # The raw identifier `r#type` names the module `type`, whose file is `type.rs`, in a declaration and
+        # in a qualified path. `crate::r#type::go()` is no path into a module `r`, so `r.rs` is no subject.
+        HARNESS_SOURCE + "raw.rs": [HARNESS_SOURCE + "match.rs", HARNESS_SOURCE + "type.rs"],
+        # A file with no block of that very name is read whole: it gives the paths of its top, of the module
+        # with the longer name and of the comment.
+        HARNESS_SOURCE + "helped.rs": [HARNESS_SOURCE + name for name in ("elsewhere.rs", "outside.rs", "tests.rs")],
+        # The block is the module named `verification` and no other: a module whose name starts with the
+        # word, and the words in a comment or a string, are no block, so their paths stay outside the row.
+        HARNESS_SOURCE + "named.rs": [HARNESS_SOURCE + "deep/leaf.rs"],
+        # A root file read whole keeps the count of the map's reader, which takes the file for a module `lib`
+        # one below the root: two `super` from a module two deep in it name a module of the root.
+        "crates/c/src/lib.rs": ["crates/c/src/ring.rs"],
+        # The word `use` in a comment takes no declaration with it, plain or `pub(crate)`: each tree behind
+        # such a comment gives its path.
+        HARNESS_SOURCE + "deep/worded.rs": [HARNESS_SOURCE + "deep/leaf.rs", HARNESS_SOURCE + "deep/other.rs"],
+    }
+
+    def checkout(self, stack, change=None, **files):
+        """Return a checkout of `TREE` and files under the map after change, with the list of `LIST` unless
+        files names another, removed with the exit stack."""
+        text = json.loads(json.dumps(self.MAP))
+        if change:
+            change(text)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="kestrike-subject-lists-")))
+        subprocess.run(("git", "init", "-q", str(root)), check=True, capture_output=True, env=env)
+        tree = {**self.TREE, ARTIFACT_MAP: json.dumps(text), SUBJECTS: subject_lists().rendered(self.LIST), **files}
+        for name, content in tree.items():
+            if content is not None:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(content, encoding="utf-8")
+        subprocess.run(("git", "-C", str(root), "add", "-A"), check=True, capture_output=True, env=env)
+        return root
+
+    def faults(self, change=None, **files):
+        with contextlib.ExitStack() as stack:
+            return subject_lists().faults(self.checkout(stack, change, **files))
+
+    def test_each_list_of_the_map_is_what_its_files_and_their_imports_give(self):
+        # CI runs this file on every pull request, so a list that a change to a harness leaves stale fails there.
+        lists = subject_lists()
+        self.assertEqual(lists.faults(ROOT), [])
+        # The check reads the lists that the map's entries name: here the two that the map's reader takes, each
+        # with a subject, so the pass above is no pass over an empty set.
+        made = lists.lists(ROOT)
+        self.assertEqual(sorted(made), [SUBJECTS, "verification/loom/subjects.json"])
+        for path, rows in made.items():
+            with self.subTest(list=path):
+                self.assertTrue(any(rows.values()), rows)
+
+    def test_a_small_tree_gets_the_subjects_that_the_rule_names_and_a_list_that_differs_is_refused(self):
+        lists = subject_lists()
+        # The program gives each harness the subjects that the rule names and no other file.
+        with contextlib.ExitStack() as stack:
+            self.assertEqual(lists.lists(self.checkout(stack)), {SUBJECTS: self.LIST})
+        self.assertEqual(self.faults(), [])
+        # A caller's Git variables, as a hook sets them, and its colour setting stay out of the program's
+        # commands, and an entry that matches no file gives a list of no row.
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(ROOT / ".git"), "GIT_WORK_TREE": str(ROOT)}):
+            self.assertEqual(self.faults(), [])
+        with contextlib.ExitStack() as stack:
+            root = self.checkout(stack)
+            subprocess.run(("git", "-C", str(root), "config", "color.ui", "always"), check=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            self.assertEqual(lists.faults(root), [])
+
+        def unmatched(text):
+            for entry in text["maps"][1:]:
+                entry.update(holds="#\\[lemma\\]")
+
+        self.assertEqual(self.faults(unmatched, **{SUBJECTS: "{}\n"}), [])
+        ring, source = HARNESS_SOURCE + "ring.rs", HARNESS_SOURCE
+
+        def edited(change):
+            rows = json.loads(json.dumps(self.LIST))
+            change(rows)
+            return lists.rendered(rows)
+
+        controls = {
+            "an absent list": ({SUBJECTS: None}, "the list cannot be read (No such file or directory)"),
+            "a list that is no JSON": ({SUBJECTS: "{"}, "it is no JSON ("),
+            "a list that is no object": ({SUBJECTS: "[]\n"}, "it is no JSON object"),
+            "a harness that the list lacks": (
+                {SUBJECTS: edited(lambda rows: rows.pop(ring))}, f"it lacks {ring}, which its entry"),
+            "a file that is no harness": (
+                {SUBJECTS: edited(lambda rows: rows.update({source + "deep.rs": []}))},
+                f"it holds {source}deep.rs, which its entry of the map does not match"),
+            "a subject that the list lacks": (
+                {SUBJECTS: edited(lambda rows: rows[ring].remove(source + "outside.rs"))},
+                f"under {ring} it and what `write` gives differ in {source}outside.rs"),
+            "a subject that no import reaches": (
+                {SUBJECTS: edited(lambda rows: rows[ring].append(source + "tests.rs"))},
+                f"under {ring} it and what `write` gives differ in {source}tests.rs"),
+            "subjects out of order": (
+                {SUBJECTS: edited(lambda rows: rows[ring].reverse())}, f"the value of {ring} is no sorted array"),
+            "a value that is no array": (
+                {SUBJECTS: edited(lambda rows: rows.update({ring: ring}))}, f"the value of {ring} is no sorted array"),
+            "the same object in another layout": (
+                {SUBJECTS: json.dumps(self.LIST, sort_keys=True) + "\n"},
+                "its text is not in the form that `write` gives"),
+            "a harness with a new import": (
+                {source + "lib.rs": "use crate::deep;\n#[proof]\n"},
+                f"under {source}lib.rs it and what `write` gives differ in {source}deep.rs"),
+            "a new harness": ({source + "outside.rs": "#[proof]\n"}, f"it lacks {source}outside.rs, which its entry"),
+            # A change that touches no harness: a file below a module whose item a harness imports.
+            "a new file below a module whose item is imported": (
+                {source + "net/frame/extra.rs": "pub fn f() {}\n"},
+                f"under {source}net/frame/wire.rs it and what `write` gives differ in {source}net/frame/extra.rs"),
+            "a harness that lost its proof": (
+                {source + "lib.rs": "use crate::ring;\n"}, f"it holds {source}lib.rs, which its entry"),
+        }
+        for name, (files, part) in controls.items():
+            with self.subTest(control=name):
+                found = self.faults(**files)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f"{SUBJECTS}: {part}", found[0])
+                self.assertIn("run `python3 scripts/subject-lists.py write` and commit the list", found[0])
+        # The program writes one list an entry at one path, and refuses a map it cannot read.
+        for name, listed_in in (("two lists for one entry", [SUBJECTS, "verification/loom/subjects.json"]),
+                                ("a pattern", ["verification/*/subjects.json"]), ("a text of one letter", "l"),
+                                ("a path that is no text", [1]), ("a path above the checkout", ["../subjects.json"]),
+                                ("a path that passes above a directory", ["verification/../../subjects.json"]),
+                                ("a path from the root of the host", ["/subjects.json"])):
+            with self.subTest(control=name), self.assertRaises(lists.Refused) as refused:
+                self.faults(lambda text: text["maps"][1].update(listed_in=listed_in))
+            self.assertIn(f'the `listed_in` of the entry "harness" is {json.dumps(listed_in)}', str(refused.exception))
+        for name, content in (("an absent map", None), ("a map that is no JSON", "{"), ("no list maps", "{}"),
+                              ("an entry that is no object", '{"maps": [1]}')):
+            with self.subTest(control=name), self.assertRaises(lists.Refused) as refused:
+                self.faults(**{ARTIFACT_MAP: content})
+            self.assertIn(f"{ARTIFACT_MAP}: ", str(refused.exception))
+
+    def test_a_list_path_that_is_a_link_or_leads_out_of_the_checkout_is_refused(self):
+        # `write` writes at the list's path, so neither form follows a link there, and neither leaves the checkout
+        # through a linked directory. The file outside keeps its text.
+        lists = subject_lists()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        inside = "verification/kani/held.json"
+        for name, linked, target in (("a link to a file outside the checkout", SUBJECTS, None),
+                                     ("a link to a file of the checkout", SUBJECTS, inside),
+                                     ("a directory that is a link out of the checkout", "verification/kani", None)):
+            with self.subTest(control=name), contextlib.ExitStack() as stack:
+                root = self.checkout(stack, **{SUBJECTS: None, inside: "{}\n"})
+                outside = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="kestrike-outside-")))
+                (outside / "subjects.json").write_text("kept\n", encoding="utf-8")
+                if linked != SUBJECTS:
+                    (root / inside).unlink()
+                    (root / linked).rmdir()
+                    (root / linked).symlink_to(outside, target_is_directory=True)
+                else:
+                    (root / linked).symlink_to(root / target if target else outside / "subjects.json")
+                subprocess.run(("git", "-C", str(root), "add", "-A"), check=True, capture_output=True, env=env)
+                with self.assertRaises(lists.Refused) as refused:
+                    lists.faults(root)
+                self.assertIn(f'the `listed_in` of the entry "harness" is {json.dumps([SUBJECTS])}',
+                              str(refused.exception))
+                stack.enter_context(mock.patch.object(lists, "ROOT", root))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                self.assertEqual(lists.main(["write"]), 2)
+                self.assertIn("a symbolic link", err.getvalue())
+                self.assertEqual((outside / "subjects.json").read_text(encoding="utf-8"), "kept\n")
+                self.assertEqual((root / inside).read_text(encoding="utf-8") if target else "{}\n", "{}\n")
+
+    def test_write_gives_each_list_and_check_then_passes(self):
+        lists = subject_lists()
+        with contextlib.ExitStack() as stack:
+            root = self.checkout(stack, **{SUBJECTS: None})
+            stack.enter_context(mock.patch.object(lists, "ROOT", root))
+            out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            self.assertEqual(lists.main(["check"]), 1)
+            self.assertIn(f"{SUBJECTS}: the list cannot be read", out.getvalue())
+            self.assertEqual(lists.main(["write"]), 0)
+            self.assertEqual((root / SUBJECTS).read_text(encoding="utf-8"), lists.rendered(self.LIST))
+            self.assertIn(f"subject-lists: wrote {SUBJECTS}: 19 files, 15 subjects\n", out.getvalue())
+            self.assertEqual(lists.main(["check"]), 0)
+            # A call with another argument and a map that the program cannot read end with 2 and write no list.
+            self.assertEqual(lists.main([]), 2)
+            self.assertIn("subject-lists.py write", err.getvalue())
+            (root / ARTIFACT_MAP).write_text("{", encoding="utf-8")
+            (root / SUBJECTS).unlink()
+            self.assertEqual(lists.main(["write"]), 2)
+            self.assertIn(f"subject-lists: {ARTIFACT_MAP}: ", err.getvalue())
+            self.assertFalse((root / SUBJECTS).exists())
 
 
 class LinkedTemporaryDirectory(unittest.TestCase):

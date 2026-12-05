@@ -1565,6 +1565,49 @@ every figure of spend.
   mechanism at two costs, with no second backend and no switch a caller sets.
   A count of the watchable shards was set aside: it walks the gate's rows once
   more, where the upper bound costs nothing and errs toward the pass.
+- 2026-12-04 15:55. The TLC lane's allowance and the Kani lane's `scheduled` total in
+  `scripts/rust-lane.sh` each hold twice a measure the script declares beside
+  its rule, `TLC_MEASURED_SECONDS` and `KANI_MEASURED_SECONDS`: the seconds of
+  the profile's longest scheduled run on `kestrike-ci-heavy`, where a run that
+  its limit stopped counts at that limit. The TLC run and each Kani batch
+  write their seconds beside their limits to the lane's output, as a step
+  does, the Kani lane writes the seconds of all batches beside the total, and
+  the TLC lane writes its seconds from its start to the end of its judgment
+  beside its allowance, so a scheduled job's log states the figure each
+  measure is compared with, in the lines `kani-run took` and `tlc-lane took`.
+  The other option for the limits was a tenth above the measure.
+  Reason: both limits stood at their measures, the TLC allowance of 105
+  minutes at scheduled runs of 101 to 105 and the Kani total of 210 minutes at
+  runs of 187 to 210, so a night a few percent slower ended red with no defect
+  in a model or a proof, and the lane credited nothing. Twice is the factor
+  the workspace lane's build steps hold of their builds. A tenth was not
+  taken: on that class one set of cases differs by more than a tenth from
+  night to night, and both profiles grow, the TLC profile by twelve cases in
+  three weeks, so a limit a tenth above a measure is reached again by the
+  profile's own growth. The limit of the workflow's step and the job's
+  `timeout-minutes` follow each allowance. The lane script's self-test holds
+  each step to its lane's deadlines and five minutes and no more, so it fails
+  a measure or a step that moves alone, up or down; it holds a job's
+  `timeout-minutes` to ten minutes or more above the job's steps, so a job's
+  limit raised alone passes it.
+- 2026-12-04 17:15. The Kani lane runs its `scheduled` profile at four workers, where it ran at
+  three, or at `CARGO_BUILD_JOBS` where that is lower; `pr` stays at two. The
+  other options were to leave three and to raise the count past four with a
+  higher `CARGO_BUILD_JOBS` for the job. Reason: the scheduled run sits at its
+  total on the runner class, and a worker count is the one cure that shortens
+  the run and not only lengthens its limit. Four is what a runner service
+  gives: its quota is four CPUs and a worker is one single-threaded CBMC
+  process, so a fifth worker shares a CPU, and the workflow's bound for a job
+  is four. Memory allows it since the profile runs in batches: each proof the
+  declaration weighs runs in a batch of its own, where a second worker has no
+  harness to take, so the profile's peak, one of those proofs, is the same at
+  any count, and the batches of several harnesses hold the proofs of weight 1,
+  which under a runner service's limits on an aarch64 host, an m8g.2xlarge,
+  peaked at 3.25 GiB at the most at four workers, one reading a batch, with
+  no memory-high event; the threshold is 11 GiB. `docs/agents/ci.md` holds
+  the figures. No run on the x86-64 runner has measured the profile at four
+  workers. The scheduled total stays twice the measure of runs at three
+  workers until a scheduled run at four states its own.
 - 2026-12-04 17:31. A `bind` unit test whose fixture builds on a property of the host that the
   test process cannot set reads the property first and states it in a comment,
   and the export fixture of `bind::identity_tests` takes the first base
@@ -1652,6 +1695,44 @@ every figure of spend.
   finds it, which also takes a thread-local read off every unplanted call
   in test builds. Pull request #2983 records the measures, with their
   command, host and commits.
+- 2026-12-04 19:02. The address-sanitized lane (`scripts/rust-lane.sh asan`) exports
+  `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, builds its two
+  targets on two Cargo jobs of its own (`ASAN_BUILD_JOBS`, which each build
+  step names as `--jobs` on every host), and takes its deadlines from a
+  measurement at that count: 63 minutes for each build step, 119 for the
+  run and two for each listing, 249 in sum, so the workflow's step needs
+  254 and its job 274 or more. `verification/asan/measurement.json` holds that
+  measurement, of 4 December 2026 on an x86-64 host against the portable
+  sanitized install, with the job count as its field `build_jobs`, which
+  the lane's self-test holds equal to the lane's. Reason: on its first
+  run to its tests the lane failed in two ways that no code under test
+  caused. The sanitizer's allocator ended the library's test process at a
+  reservation the test requires the allocator to refuse; under
+  `allocator_may_return_null=1`, which the ThreadSanitizer step already
+  sets, it returns null as the system allocator does and the test passes.
+  On the four jobs the workflow gives every job, the process tree of the
+  first build step peaked at 13,066 MiB, above a runner's 12,288 MiB; on
+  two it peaked at 11,377 MiB and the second step at 10,715 MiB. The count
+  is the lane's and holds on every host, not one chosen by a host's
+  memory: the peak and the deadlines rest on one measurement at one count,
+  and a count per host would be a second path that needs a record of its
+  own and that no run on a larger runner would exercise. The count stands
+  on the command line of the two steps that compile, where it shows in
+  each step's command and outranks `CARGO_BUILD_JOBS`; the listings and
+  the run compile nothing. The minutes are the least the lane's rule
+  admits, four times the longer build step's 931 s and ten times the run's
+  713 s, each rounded up; the rule's factors serve the guest lane too and
+  stay. The cost is time: a pass of the measured shape takes about 39
+  minutes where the record of 16 October read four, and a build or a run
+  that hangs now holds its runner until 63 or 119 minutes pass. The margin
+  under the runner's memory is 911 MiB, and one job was not measured. The
+  measured run ended with status 101 on six of the library's tests, which
+  failed on premises of the host and printed no sanitizer report; the
+  record's caveats say so, and its figures are of a run that executed
+  every test. The hardware cases of `native::chain_tests::real` assert the
+  lane's options in their child word for word and follow the new value;
+  they were not run, since they need root, hugepages and a VFIO device
+  under the sanitized install.
 - 2026-12-04 19:19. The read ahead of a bind of a volume is one command,
   `scripts/bind-holders.sh`: step 2 of
   `docs/runbooks/failover/RB-bind-volume.md` names it and no longer
@@ -2119,4 +2200,59 @@ every figure of spend.
   makes the patch anew in the same pull request. A run of the runner in CI
   would give the same verdict at the cost of two builds of the library's
   tests and an archive for each plant.
+- 2026-12-05 16:50. `verification/artifact-maps.json` holds the key `rust_imports` on no entry.
+  Its `Kani harness` and `Loom model` entries name the lists
+  `verification/kani/subjects.json` and `verification/loom/subjects.json`
+  under `listed_in`, each list is an artifact of a kind of its own
+  (`Kani subjects`, `Loom subjects`), and `scripts/subject-lists.py write`
+  makes both from the map and from each file's imports. A case of
+  `scripts/test-agent-hooks.py` refuses a list that differs from what `write`
+  gives. The program stands under `tools` as `subject list check`, and the
+  workflow, whose job is that check's one caller, holds the two kinds and a
+  row of `ARTIFACT_MAP_STARTS`. Reason: the map's reader takes the files that
+  a harness proves from a list of the repository and refuses a map with the
+  key, so the key left both entries; with a list on the harness entry alone, a
+  file that only a Loom model imports would stand in no class. A list written
+  by hand goes stale with the first import that changes, and nothing would
+  fail, so a program writes the lists and CI holds them to it. The check is a
+  case of a file that the `comment-policy` job already runs, as the entry of
+  2026-12-03 19:50 chose for the map's own check, so it needs no rule of the
+  pre-push hook, and `AGENTS.md` gains no line: the refusal names the command.
+  The program applies the rule by which the reader named a harness's files
+  before: the module files that the imports resolve to, and the files below a
+  module whose item is imported. That rule reads text, so it names more files
+  than a harness proves and misses a path that a macro builds; it is kept so
+  that the change moves no file out of its class. In these shapes the
+  program reads a file otherwise than the reader did, and a case of
+  `SubjectLists` holds each. A declaration below a comment that holds the
+  word `use` gives its paths, which the reader lost. One `super` in the
+  `mod verification` block of `src/lib.rs` or `src/main.rs` names a module of
+  the crate's root, which the reader looked up below a module `lib` or
+  `main`; beside that, every run of `super` in a root file, in its block
+  or read whole, is counted as the reader counted it, so two `super` in the
+  block still name a module of the root. A
+  module written as a raw identifier, `crate::r#type::go()`, gives `type.rs`,
+  and `r.rs`, which the reader took for the path cut at the mark, leaves the
+  row. A block ends at the brace that closes it, not at a brace in a comment
+  or a literal, so it holds the paths behind a brace that ended the reader's
+  block too early and lacks those the reader took where its block ran on. A
+  module whose name starts with the word `verification`, and the words
+  `mod verification` in a comment or a literal, are no block: where the block
+  stands behind them the file is read from the block, and a file with no
+  other such words is read whole and gives more paths than the reader's
+  block. No harness and no model of the tree has one of these shapes, so the
+  lists equal what the reader's rule gives on every row. The lists stay as the
+  imports give them. Eight files that a harness's or a model's row named by a
+  path in its own text, and by no import, stand in no list:
+  `crates/kestrike/src/failover/fixtures/volume-v2.rec`,
+  `crates/kestrike/src/failover/fixtures/volume-v3.rec`,
+  `crates/kestrike/src/failover/fixtures/volume-v4.rec`,
+  `verification/kani/expected.json`, `scripts/test-judge-kani.py`,
+  `tla/Identity.tla`, `verification/genmc/expected.json` and
+  `verification/rc11/expected.json`. Each of the eight stays selected by the
+  harness's own row in the class `named by`, no file leaves its class, and a
+  second source in `scripts/subject-lists.py` would repeat that row. The Loom
+  list stands in a directory of its own, `verification/loom/`, since each
+  checker's declarations stand under its own directory and
+  `verification/kani/` is the Kani checker's.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

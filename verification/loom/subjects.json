@@ -1,0 +1,128 @@
+{
+  "crates/kestrike/src/bind/walk/walk_model.rs": [
+    "crates/kestrike/src/bind/walk.rs"
+  ],
+  "crates/kestrike/src/index/scan_model.rs": [
+    "crates/kestrike/src/index/bucket.rs",
+    "crates/kestrike/src/index/scan.rs",
+    "crates/kestrike/src/index/sequence.rs",
+    "crates/kestrike/src/index/summary.rs",
+    "crates/kestrike/src/storage/mod.rs"
+  ],
+  "crates/kestrike/src/net/client/route_model.rs": [
+    "crates/kestrike/src/failover/identity.rs",
+    "crates/kestrike/src/failover/route.rs",
+    "crates/kestrike/src/net/client.rs",
+    "crates/kestrike/src/net/client/early_retire.rs",
+    "crates/kestrike/src/net/client/route.rs",
+    "crates/kestrike/src/net/ownership.rs"
+  ],
+  "crates/kestrike/src/storage/credit_model.rs": [
+    "crates/kestrike/src/storage/budget.rs",
+    "crates/kestrike/src/storage/credit.rs",
+    "crates/kestrike/src/storage/credit_steps.rs",
+    "crates/kestrike/src/storage/lease.rs"
+  ],
+  "crates/kestrike/src/storage/device/spdk/statistics/statistics_model.rs": [
+    "crates/kestrike/src/storage/device/spdk/statistics.rs"
+  ],
+  "crates/kestrike/src/storage/durable_prefix_model.rs": [
+    "crates/kestrike/src/storage/recovery/block.rs",
+    "crates/kestrike/src/storage/recovery/capture.rs",
+    "crates/kestrike/src/storage/recovery/capture_policy.rs",
+    "crates/kestrike/src/storage/recovery/checkpoint.rs",
+    "crates/kestrike/src/storage/recovery/delta.rs",
+    "crates/kestrike/src/storage/recovery/delta_replay.rs",
+    "crates/kestrike/src/storage/recovery/durable.rs",
+    "crates/kestrike/src/storage/recovery/io_share.rs",
+    "crates/kestrike/src/storage/recovery/journal.rs",
+    "crates/kestrike/src/storage/recovery/layout.rs",
+    "crates/kestrike/src/storage/recovery/load_guard.rs",
+    "crates/kestrike/src/storage/recovery/load_guard_kani.rs",
+    "crates/kestrike/src/storage/recovery/mod.rs",
+    "crates/kestrike/src/storage/recovery/persisted.rs",
+    "crates/kestrike/src/storage/recovery/root.rs",
+    "crates/kestrike/src/storage/recovery/session.rs",
+    "crates/kestrike/src/storage/recovery/suffix.rs"
+  ],
+  "crates/kestrike/src/storage/escrow_model.rs": [],
+  "crates/kestrike/src/storage/fill_model.rs": [
+    "crates/kestrike/src/storage/fill.rs",
+    "crates/kestrike/src/storage/row.rs"
+  ],
+  "crates/kestrike/src/storage/grace_model.rs": [
+    "crates/kestrike/src/storage/budget.rs",
+    "crates/kestrike/src/storage/gate.rs",
+    "crates/kestrike/src/storage/grace.rs",
+    "crates/kestrike/src/storage/release.rs",
+    "crates/kestrike/src/storage/word.rs"
+  ],
+  "crates/kestrike/src/storage/lookup_model.rs": [
+    "crates/kestrike/src/index/mod.rs",
+    "crates/kestrike/src/storage/budget.rs",
+    "crates/kestrike/src/storage/grace.rs",
+    "crates/kestrike/src/storage/grace_model.rs",
+    "crates/kestrike/src/storage/word.rs"
+  ],
+  "crates/kestrike/src/storage/parked_model.rs": [
+    "crates/kestrike/src/storage/credit.rs",
+    "crates/kestrike/src/storage/pending.rs",
+    "crates/kestrike/src/storage/word.rs"
+  ],
+  "crates/kestrike/src/storage/policy_model.rs": [
+    "crates/kestrike/src/storage/credit.rs",
+    "crates/kestrike/src/storage/grace_model.rs",
+    "crates/kestrike/src/storage/policy.rs",
+    "crates/kestrike/src/storage/word.rs"
+  ],
+  "crates/kestrike/src/storage/publication_model.rs": [
+    "crates/kestrike/src/index/mod.rs",
+    "crates/kestrike/src/storage/publication.rs",
+    "crates/kestrike/src/storage/word.rs"
+  ],
+  "crates/kestrike/src/storage/readiness.rs": [
+    "crates/kestrike/src/failover/serving.rs",
+    "crates/kestrike/src/storage/mod.rs",
+    "crates/kestrike/src/storage/reserve.rs",
+    "crates/kestrike/src/storage/volume/mod.rs"
+  ],
+  "crates/kestrike/src/storage/store/client/volume_memo/volume_memo_model.rs": [
+    "crates/kestrike/src/failover/records.rs",
+    "crates/kestrike/src/failover/takeover.rs",
+    "crates/kestrike/src/storage/store/client/volume_memo.rs"
+  ],
+  "crates/kestrike/src/storage/volume/helpers_model.rs": [
+    "crates/kestrike/src/storage/recovery/block.rs",
+    "crates/kestrike/src/storage/recovery/capture.rs",
+    "crates/kestrike/src/storage/recovery/capture_policy.rs",
+    "crates/kestrike/src/storage/recovery/checkpoint.rs",
+    "crates/kestrike/src/storage/recovery/delta.rs",
+    "crates/kestrike/src/storage/recovery/delta_replay.rs",
+    "crates/kestrike/src/storage/recovery/durable.rs",
+    "crates/kestrike/src/storage/recovery/io_share.rs",
+    "crates/kestrike/src/storage/recovery/journal.rs",
+    "crates/kestrike/src/storage/recovery/layout.rs",
+    "crates/kestrike/src/storage/recovery/load_guard.rs",
+    "crates/kestrike/src/storage/recovery/load_guard_kani.rs",
+    "crates/kestrike/src/storage/recovery/mod.rs",
+    "crates/kestrike/src/storage/recovery/persisted.rs",
+    "crates/kestrike/src/storage/recovery/root.rs",
+    "crates/kestrike/src/storage/recovery/session.rs",
+    "crates/kestrike/src/storage/recovery/suffix.rs",
+    "crates/kestrike/src/storage/volume/helpers.rs",
+    "crates/kestrike/src/storage/volume/mod.rs"
+  ],
+  "crates/kestrike/src/storage/volume/warm_model.rs": [
+    "crates/kestrike/src/storage/gate.rs",
+    "crates/kestrike/src/storage/readiness.rs",
+    "crates/kestrike/src/storage/volume/mod.rs",
+    "crates/kestrike/src/storage/volume/readiness.rs",
+    "crates/kestrike/src/storage/volume/warm.rs"
+  ],
+  "crates/kestrike/src/storage/writable_model.rs": [
+    "crates/kestrike/src/storage/fill.rs"
+  ],
+  "crates/kept-threads/src/kept_model.rs": [
+    "crates/kept-threads/src/modeled.rs"
+  ]
+}

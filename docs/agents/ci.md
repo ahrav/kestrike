@@ -2363,7 +2363,8 @@ pull request that cites a mutation report, follow
   which are artifacts or their records and which are tools: its `maps`
   entries find the artifacts (the obligation catalog, the Verus inventory,
   the model links, each checker's declaration, the models, proofs,
-  harnesses, litmus tests and kernels, the ordering catalog and the atomic
+  harnesses, litmus tests and kernels, the lists of the files that the Kani
+  harnesses and the Loom models prove, the ordering catalog and the atomic
   census), its `records` entries the stored evidence about them and its
   `tools` entries the programs that judge, run or replay them, and a change
   that adds an artifact kind, or a judge, a runner, a trace writer or a
@@ -2374,20 +2375,46 @@ pull request that cites a mutation report, follow
   extended regular expression, so
   `git grep -l -E -e '<holds>' -- ':(glob)<pattern>'` lists what an entry
   matches. An entry without `holds` fits every line, so it matches each
-  file that has one, and an empty file matches no entry. A file that two of the three lists match stands under the first
+  file that has one, and an empty file matches no entry. An entry of `maps`
+  with `listed_in` owes each file it matches a place in a list of the
+  repository, a JSON object at the path `listed_in` names, and the reader
+  takes the files that such an artifact proves from that list, not from the
+  artifact's own imports: the `Kani harness` entry names
+  `verification/kani/subjects.json` and the `Loom model` entry
+  `verification/loom/subjects.json`. The reader refuses a tree in which a
+  harness or a model stands in no list.
+  `python3 scripts/subject-lists.py write` makes both lists from the map and
+  from each file's imports, by the rule its header states, so a list is not
+  edited by hand: after a change that adds, removes or renames a Rust file
+  under a crate's `src/`, or that changes the text of a Kani harness or a
+  Loom model, run it and commit the lists. The program reads the files that
+  Git tracks, so stage a new, removed or renamed file (`git add`, `git rm`,
+  `git mv`) before the run: a file that is not staged is no part of the
+  list that `write` makes, and the job then refuses that list. The rule takes each Rust file
+  below a module whose item a harness or a model imports, so a new file
+  under `crates/kestrike/src/storage/recovery/` enters the rows of the
+  models that import an item of that module, though the change touches no
+  harness and no model. A file that two of the three lists match stands under the first
   of `tools`, `maps`, `records`: `tla/check.py` is a tool and no model
   record, and `verification/obligations.json` is the statement ledger and no
   verification record. One case of `scripts/test-agent-hooks.py`, which the
   `comment-policy` job runs on every pull request, checks the map against
   the tree: it refuses a key the reader refuses, a judged kind that no entry
-  holds, a pattern that matches no tracked file, a file that a `tools` entry
+  holds, a pattern that matches no tracked file, a `listed_in` that is no
+  list of patterns, that matches no tracked file or that takes a file no
+  `maps` entry matches, a file that a `tools` entry
   and a `maps` entry both match, a `scripts/judge-*.py` that no `tools`
   entry matches, `scripts/fold-decisions.py` where no `tools` entry matches
   it and a `verification/*/expected.json` that no `maps` entry
   matches. The fold stands under `tools` with an empty `judges`: it decides
   the decision record, which is no kind of the map, and a landing's gate
   runs it through its self-test `scripts/test-agent-hooks.py`, so a change
-  to it changes a gate's command. The declarations of the barrier scan and the tag
+  to it changes a gate's command. A second case of that file holds each
+  list of an entry with `listed_in` to what `scripts/subject-lists.py write`
+  gives for the tree, so a harness whose imports change, or below whose
+  imported module a Rust file is added, removed or renamed, fails the job
+  until its list is written again; the workflow is the one caller of that check,
+  so its `judges` holds the two list kinds. The declarations of the barrier scan and the tag
   comparison stay records, and the case names the two. A tool's `judges`
   holds each kind its own commands decide, and a tool that starts each
   judging command of another tool, or loads it and calls the function that
