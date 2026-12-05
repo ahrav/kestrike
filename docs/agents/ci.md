@@ -3066,7 +3066,8 @@ descriptor, and a last hook calls `execve` on each candidate along the first
 builds each candidate before the fork: behind an entry shorter than `PATH_MAX`
 bytes that ends in `/` the name follows directly, as Python's `subprocess`
 joins them for a bare program name, where glibc's `execvp` tries the entry, a
-second `/` and the name. A relative
+second `/` and the name, the spelling that a start through the standard
+library keeps. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with

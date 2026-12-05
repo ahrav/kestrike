@@ -4152,8 +4152,8 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("a/b", Some(b"/x")), ["a/b"]);
     assert_eq!(list("", Some(b"/x")), [""]);
     assert_eq!(
-        list("t", Some(b"/x:a::/a/:/a//:/")),
-        ["/x/t", "a/t", "t", "/a/t", "/a//t", "/t"]
+        list("t", Some(b"/x:a::/a/:/a//:/://")),
+        ["/x/t", "a/t", "t", "/a/t", "/a//t", "/t", "//t"]
     );
     assert_eq!(list("t", Some(b"")), ["t"]);
     let name = "n".repeat(libc::NAME_MAX as usize);
