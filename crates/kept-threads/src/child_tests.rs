@@ -1309,6 +1309,12 @@ fn a_record_outside_the_process_file_system_is_refused() {
 
 /// `stained` writes the process file system's type across 512 words of the
 /// stack below its caller so the next call can reuse those words.
+#[repr(C)]
+struct Marked {
+    aligned: [libc::statfs; 0],
+    bytes: [u8; size_of::<libc::statfs>()],
+}
+
 #[inline(never)]
 fn stained() {
     std::hint::black_box([libc::PROC_SUPER_MAGIC; 512]);
@@ -1345,18 +1351,28 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
         );
 
         answered(&[libc::SYS_fstatfs], libc::SECCOMP_RET_ERRNO);
-        let mut marked = [0xa5_u8; size_of::<libc::statfs>()];
+        let mut marked = Marked {
+            aligned: [],
+            bytes: [0xa5; size_of::<libc::statfs>()],
+        };
         // SAFETY: `inside` keeps its descriptor open across the call, and
         // `marked` provides writable storage the size of one `statfs`.
-        let answer = unsafe { libc::fstatfs(inside.as_raw_fd(), marked.as_mut_ptr().cast()) };
+        let answer = unsafe { libc::fstatfs(inside.as_raw_fd(), (&raw mut marked).cast()) };
         assert_eq!(
-            (answer, marked),
+            (answer, marked.bytes),
             (0, [0xa5; size_of::<libc::statfs>()]),
             "premise: the filter answers `fstatfs` with 0 and nothing is written"
         );
 
         assert_eq!(refused(&outside), elsewhere);
         assert_eq!(refused(&inside), elsewhere);
+        let recorded: fn(&fs::File, &Path, u64) -> io::Result<(Vec<u8>, u64)> =
+            std::hint::black_box(record);
+        stained();
+        let status = recorded(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+            .map(|_| ())
+            .map_err(|error| (error.kind(), error.to_string()));
+        assert_eq!(status, elsewhere);
         let table = record(&root, Path::new("thread-self/fd"), FDINFO_LIMIT)
             .map(|_| ())
             .map_err(|error| (error.kind(), error.to_string()));
