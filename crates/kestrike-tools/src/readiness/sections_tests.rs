@@ -1067,6 +1067,10 @@ fn a_readme_whose_anchor_follows_a_span_forms_sections_only_with_the_span_taken_
         assert!(!sectioned(&shared(first)), "{first}");
         assert!(super::sectioned_joined(&shared(first)), "{first}");
     }
+    // A README with a source's path on its last line, in form only with the span taken out.
+    let cited = "# Runbooks\n\n`x`<a id=\"t\"></a>\n\n## Gate\n\nStep one.\n\n## Other\n\nRun scripts/hit-gate.py.\n";
+    assert!(!sectioned(cited));
+    assert!(super::sectioned_joined(cited));
     for (first, formed) in [
         ("<a id=\"t\"></a>", true),
         ("Step zero.", true),
