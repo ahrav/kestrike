@@ -471,7 +471,9 @@ impl<'a> Source<'a> {
     /// holds the tokens inside an initial block that ends the arm, or the sibling tokens up to the
     /// first comma or group end. A `.` or `?` behind an initial block continues the arm's
     /// expression, so the result includes the block and all following sibling tokens up to the
-    /// first comma or group end. `returned` strips a leading `return` and a block's trailing `;`.
+    /// first comma or group end. `returned` strips a leading `return`, and the final `;` of a block
+    /// whose first token is `return`. A block with another first token keeps its final `;` in the
+    /// result.
     /// It refuses an arm when `exits(body, arrow)` is false. For an empty result or one starting
     /// with a token other than `return`, `returned` also requires that `closes(body, arrow)` hold.
     ///
@@ -513,7 +515,8 @@ impl<'a> Source<'a> {
         let mut result = match behind.first() {
             Some(&block) if self.braced(block) && !continued => {
                 let mut braced = self.inside(Some(block));
-                if braced.last().is_some_and(|&last| self.word(last) == ";") {
+                let ended = braced.last().is_some_and(|&last| self.word(last) == ";");
+                if ended && self.word(braced[0]) == "return" {
                     braced.pop();
                 }
                 braced
@@ -815,6 +818,18 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
     const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
     const VIOLATION_ARM: &str = "Outcome::Violation => Ending::Suspect(\"violation\".into()),";
     const NONE_HEAD: &str = "\"replay differs\",\n";
+    const COMPLETE: &str = "Terminal::Complete { outcome, .. } => match outcome {";
+    /// The block of the arm `Outcome::Violation` ends in `;`, so the arm's value is `()` and
+    /// `fn ending` returns `Ending::Pass` for a violation. `ADDED` holds the `Add` impl that the
+    /// sum takes.
+    const DISCARDED: &str = "Terminal::Complete { outcome, .. } => { Ending::Pass + match { let o = \
+                             outcome; o } { Outcome::Violation => { \
+                             Ending::Suspect(\"violation\".into()); } _ => (), } }";
+    const ADDED: (&str, &str) = (
+        "mod tests;\n",
+        "mod tests;\nimpl std::ops::Add<()> for Ending { type Output = Ending; fn add(self, _: ()) \
+         -> Ending { self } }\n",
+    );
     const BLOCK_CALLED: &str = "..Block::default()\n            }),\n        )),\n    } })()\n    \
                                 .map(|(_, block)| (\"other class\", block))";
     const RETURN_SOME: (&str, &str) = (
@@ -834,6 +849,12 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
     let held = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
     let lookalike = format!("\n{ELSEWHERE}\nfn compared(");
     let lookalike = ("\nfn compared(", lookalike.as_str());
+    let complete = {
+        let from = live.find(COMPLETE).expect(COMPLETE);
+        let last = format!("{VIOLATION_ARM}\n            }}");
+        let to = from + live[from..].find(&last).expect(VIOLATION_ARM) + last.len();
+        &live[from..to]
+    };
     let deep = format!(
         "Some(replayed) => Some((\"replay differs\", Some({}replayed{}))),",
         "(".repeat(20_000),
@@ -885,7 +906,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 36] = [
+    let refused: [(&[(&str, &str)], &str); 37] = [
         (
             &[
                 (MATCHED, "(|| match self::block(&mut rest, seed, listing) {"),
@@ -993,6 +1014,10 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
                 VIOLATION_ARM,
                 "Outcome::Violation => { Ending::Suspect(\"violation\".into()) }.keyed(),",
             )],
+            "the arm Outcome::Violation of fn ending returns another form",
+        ),
+        (
+            &[(complete, DISCARDED), ADDED],
             "the arm Outcome::Violation of fn ending returns another form",
         ),
         (
