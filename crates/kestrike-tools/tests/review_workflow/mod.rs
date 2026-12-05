@@ -14,13 +14,15 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kestrike_tools::classes::{WORD, compiled};
-use kestrike_tools::text::strip_str;
+use kestrike_tools::classes::compiled;
+use kestrike_tools::text::{Text, strip_str};
 
 use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::scratch_root;
 use kestrike_tools::ownership;
-use references::{LOCAL_ONLY_MARK, OUTSIDE_MARK, guidance_length, heading_anchors, unresolved};
+use references::{
+    LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
+};
 use workflow::{
     ACTION, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read, root, spaced,
 };
@@ -106,16 +108,22 @@ fn base64_encodes_the_vectors_of_the_standard() {
 }
 
 /// `guidance` returns `REVIEW.md` first, `AGENTS.md` second, then every entry named `*.md` at any depth
-/// under `docs/agents/` of the working tree, sorted by path. The walk follows a directory link only at
-/// `docs/agents/`. A link whose status read returns `EACCES` stops the walk from queuing later
-/// subdirectories of that listing; the walk still visits the subdirectories already queued.
+/// under `docs/agents/` of the working tree, sorted by path. The walk starts where the status read of
+/// `docs/agents/` finds a directory, which may stand behind a link, and descends into the
+/// [`directories`] of each listing.
 ///
 /// # Panics
 ///
-/// `guidance` panics where [`listed`] or [`linked_dir`] panics.
+/// `guidance` panics where the status read of `docs/agents/` fails with an error other than `ENOENT`,
+/// `ENOTDIR`, `EBADF` or `ELOOP`, or where [`listed`] or [`linked_dir`] panics.
 fn guidance(root: &Path) -> Vec<PathBuf> {
+    let start = root.join("docs/agents");
+    let status = ownership::status(&start).unwrap_or_else(|error| panic!("{error}"));
+    let mut pending = Vec::new();
+    if status.is_some_and(|status| status.is_dir()) {
+        pending.push(start);
+    }
     let mut found = Vec::new();
-    let mut pending = vec![root.join("docs/agents")];
     while let Some(at) = pending.pop() {
         let Some(entries) = listed(&at) else {
             continue;
@@ -125,13 +133,7 @@ fn guidance(root: &Path) -> Vec<PathBuf> {
                 found.push(path.clone());
             }
         }
-        for (path, kind) in entries {
-            if kind.is_dir() {
-                pending.push(path);
-            } else if kind.is_symlink() && linked_dir(&path).is_none() {
-                break;
-            }
-        }
+        pending.extend(directories(&entries, false, linked_dir));
     }
     found.sort();
     [root.join("REVIEW.md"), root.join("AGENTS.md")]
@@ -140,58 +142,83 @@ fn guidance(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn refused(error: &ownership::PathError) -> bool {
-    error.error().raw_os_error() == Some(libc::EACCES)
+/// The type of a listed entry as its own type read found it, links unfollowed. `Absent` stands for a
+/// read that failed by [`absent`], and `Refused` for one that failed by [`refused`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    Link,
+    Other,
+    Absent,
+    Refused,
 }
 
-/// `listed` returns each entry of `directory` with its own type, links unfollowed, and `None` where the
-/// initial `fs::read_dir` call fails with `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or `EACCES`. `listed`
-/// skips an entry if its type read returns one of the first four errors and ends the listing if the read
-/// returns `EACCES`.
+fn absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+    )
+}
+
+fn refused(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+}
+
+/// `listed` returns each entry of `directory` with its [`Kind`], and `None` where `fs::read_dir` fails
+/// by [`absent`] or [`refused`].
 ///
 /// # Panics
 ///
-/// `listed` panics if `fs::read_dir` returns another error, if reading an entry returns any error, or if
-/// an entry's type read fails with another error.
-fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
-    let failed = |error: std::io::Error, path: &Path| {
-        let absent = [
-            libc::ENOENT,
-            libc::ENOTDIR,
-            libc::EBADF,
-            libc::ELOOP,
-            libc::EACCES,
-        ];
-        if error
-            .raw_os_error()
-            .is_some_and(|code| absent.contains(&code))
-        {
-            return None;
-        }
-        panic!("{}: {error}", path.display())
-    };
+/// `listed` panics on any error reading an entry, when `fs::read_dir` fails with another error, or when
+/// an entry's type read fails by neither.
+fn listed(directory: &Path) -> Option<Vec<(PathBuf, Kind)>> {
     let listing = match fs::read_dir(directory) {
         Ok(listing) => listing,
-        Err(error) => return failed(error, directory),
+        Err(error) if absent(&error) || refused(&error) => return None,
+        Err(error) => panic!("{}: {error}", directory.display()),
     };
     let mut entries = Vec::new();
     for entry in listing {
         let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
         let kind = match entry.file_type() {
-            Ok(kind) => kind,
-            Err(error) if error.raw_os_error() == Some(libc::EACCES) => break,
-            Err(error) => {
-                failed(error, &entry.path());
-                continue;
-            }
+            Ok(kind) if kind.is_dir() => Kind::Directory,
+            Ok(kind) if kind.is_symlink() => Kind::Link,
+            Ok(_) => Kind::Other,
+            Err(error) if absent(&error) => Kind::Absent,
+            Err(error) if refused(&error) => Kind::Refused,
+            Err(error) => panic!("{}: {error}", entry.path().display()),
         };
         entries.push((entry.path(), kind));
     }
     Some(entries)
 }
 
+/// `directories` returns, in listing order, the entries to descend into, up to the first entry whose
+/// type read was refused or whose link `linked` reads as refused (`None`). A directory counts, and a
+/// link counts when `follow` is true and `linked` returns `Some(true)`.
+fn directories(
+    entries: &[(PathBuf, Kind)],
+    follow: bool,
+    linked: impl Fn(&Path) -> Option<bool>,
+) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (path, kind) in entries {
+        match kind {
+            Kind::Directory => found.push(path.clone()),
+            Kind::Link => match linked(path) {
+                None => break,
+                Some(true) if follow => found.push(path.clone()),
+                Some(_) => {}
+            },
+            Kind::Refused => break,
+            Kind::Other | Kind::Absent => {}
+        }
+    }
+    found
+}
+
 /// `linked_dir` reads the status behind the link `path`: `Some(true)` for a directory, `Some(false)` for
-/// anything else or an absent target, and `None` where the read returns `EACCES`.
+/// anything else or an absent target, and `None` where the read fails by [`refused`].
 ///
 /// # Panics
 ///
@@ -199,7 +226,7 @@ fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
 fn linked_dir(path: &Path) -> Option<bool> {
     match ownership::status(path) {
         Ok(found) => Some(found.is_some_and(|found| found.is_dir())),
-        Err(error) if refused(&error) => None,
+        Err(error) if refused(error.error()) => None,
         Err(error) => panic!("{error}"),
     }
 }
@@ -376,31 +403,51 @@ fn diff_body(workflow: &Workflow) -> String {
     body.join("\n")
 }
 
-/// The control run appends a `git` call and a `printf` that carry the token and its header value, and
-/// its record and captured output demonstrate that the case detects the credential in a command's
-/// arguments and in the output.
+#[cfg(target_os = "linux")]
+fn bytes(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+/// # Panics
+///
+/// `holds` panics where `needle` is empty.
+#[cfg(target_os = "linux")]
+fn holds(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+#[cfg(target_os = "linux")]
+fn joined(call: &children::Call) -> Vec<u8> {
+    call.argv.join(&b' ')
+}
+
+/// The control run starts a fixed script whose `git` calls and output carry the token and its header
+/// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
+/// each of the case's assertions of an absence can fail.
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{Call, calls, fetch};
+    use children::{Call, fetch};
     let token = "workflow-regression-token";
     let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
-    let (result, recorded) = fetch(&body, token);
+    let (result, transcript) = fetch(&body, token);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
-    let calls = calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
+    let calls = transcript.complete();
     let config = std::collections::BTreeMap::from([
-        ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+        (bytes("GIT_CONFIG_COUNT"), bytes("1")),
         (
-            "GIT_CONFIG_KEY_0".to_owned(),
-            "http.https://github.com/.extraheader".to_owned(),
+            bytes("GIT_CONFIG_KEY_0"),
+            bytes("http.https://github.com/.extraheader"),
         ),
         (
-            "GIT_CONFIG_VALUE_0".to_owned(),
-            format!("AUTHORIZATION: basic {auth}"),
+            bytes("GIT_CONFIG_VALUE_0"),
+            bytes(&format!("AUTHORIZATION: basic {auth}")),
         ),
     ]);
-    let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(String::from);
+    let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(bytes);
     assert_eq!(
         calls[0],
         Call {
@@ -410,8 +457,8 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     );
     assert!(calls.len() > 1, "{calls:?}");
     for call in &calls {
-        assert!(!call.argv.join(" ").contains(token), "{call:?}");
-        assert!(!call.argv.join(" ").contains(auth), "{call:?}");
+        assert!(!holds(&joined(call), token), "{call:?}");
+        assert!(!holds(&joined(call), auth), "{call:?}");
     }
     for call in &calls[1..] {
         assert!(call.config.is_empty(), "{call:?}");
@@ -420,63 +467,150 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
 
-    let shown = format!("{body}\ngit log '{token}' '{auth}'\nprintf '%s\\n' '{token}' '{auth}'\n");
-    let (control, recorded) = fetch(&shown, token);
+    let shown = format!(
+        "git log '{token}' '{auth}'\nGIT_CONFIG_COUNT=1 git status\nprintf '%s\\n' '{token}' '{auth}'\n"
+    );
+    let (control, transcript) = fetch(&shown, token);
     assert_eq!(control.code, Some(0), "{control:?}");
-    let control_calls = children::calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
-    let last = control_calls.last().expect("the control run calls git");
-    let argv = last.argv.join(" ");
-    assert!(argv.contains(token) && argv.contains(auth), "{last:?}");
+    let shown = transcript.complete();
+    let argv = joined(&shown[0]);
+    assert!(holds(&argv, token) && holds(&argv, auth), "{shown:?}");
+    assert!(!shown[1].config.is_empty(), "{shown:?}");
     assert!(
         control.stdout.contains(token) && control.stdout.contains(auth),
         "{control:?}"
     );
 }
 
-/// A `git` stand-in that inherits `errexit` and `pipefail` through `SHELLOPTS` records a call whose
-/// environment holds no `GIT_CONFIG_*` variable.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_records_each_value_whole() {
-    use children::{Call, calls, fetch};
-    let body = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' ''\nexport SHELLOPTS\ngit rev-parse --git-path info\n";
-    let (run, recorded) = fetch(body, "token");
+    use children::{Call, fetch};
+    let body = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'k\\r' GIT_CONFIG_VALUE_0=$'v\\nw=' git one $'x\\r' $'a\\nb' '' $'\\xff'\n\
+        LC_ALL=C.UTF-8 env 'GIT_CONFIG_x-y=1' $'GIT_CONFIG_Z=\\xff' git two\n\
+        bash -C -o errexit -o pipefail -o posix \"${PATH%%:*}/git\" rev-parse --git-path info\n\
+        git || true\n";
+    let (run, transcript) = fetch(body, "token");
     assert_eq!(run.code, Some(0), "{run:?}");
     assert!(run.stdout.ends_with("/info\n"), "{run:?}");
-    let argv = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    let argv = |words: &[&[u8]]| words.iter().map(|word| word.to_vec()).collect();
+    let config = |entries: &[(&[u8], &[u8])]| {
+        entries
+            .iter()
+            .map(|(name, value)| (name.to_vec(), value.to_vec()))
+            .collect()
+    };
     assert_eq!(
-        calls(&recorded.unwrap_or_else(|error| panic!("{error}"))),
+        transcript.complete(),
         [
             Call {
-                argv: argv(&["one", "x\r", "a\nb", ""]),
-                config: std::collections::BTreeMap::from([
-                    ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
-                    ("GIT_CONFIG_KEY_0".to_owned(), "k\r".to_owned()),
-                    ("GIT_CONFIG_VALUE_0".to_owned(), "v\nw=".to_owned()),
+                argv: argv(&[b"one", b"x\r", b"a\nb", b"", b"\xff"]),
+                config: config(&[
+                    (b"GIT_CONFIG_COUNT", b"1"),
+                    (b"GIT_CONFIG_KEY_0", b"k\r"),
+                    (b"GIT_CONFIG_VALUE_0", b"v\nw="),
                 ]),
             },
             Call {
-                argv: argv(&["rev-parse", "--git-path", "info"]),
-                config: std::collections::BTreeMap::new(),
+                argv: argv(&[b"two"]),
+                config: config(&[(b"GIT_CONFIG_Z", b"\xff"), (b"GIT_CONFIG_x-y", b"1")]),
+            },
+            Call {
+                argv: argv(&[b"rev-parse", b"--git-path", b"info"]),
+                config: config(&[]),
+            },
+            Call {
+                argv: argv(&[]),
+                config: config(&[]),
             },
         ]
     );
 }
 
-/// The second call runs with a `PATH` that holds the stand-in and each tool of its record but `env`; the
-/// stand-in exits 1 ahead of its record, so the step fails and the record holds the first call alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_git_stand_in_keeps_concurrent_records_whole() {
+    let body = "big=$(head -c 70000 /dev/zero | tr '\\0' a)\n\
+        git first \"$big\" & git second \"$big\" & wait\n";
+    let (run, transcript) = children::fetch(body, "token");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let mut argv: Vec<Vec<Vec<u8>>> = transcript
+        .complete()
+        .into_iter()
+        .map(|call| call.argv)
+        .collect();
+    argv.sort();
+    let big = vec![b'a'; 70_000];
+    assert_eq!(
+        argv,
+        [
+            vec![bytes("first"), big.clone()],
+            vec![bytes("second"), big]
+        ]
+    );
+}
+
+/// When the second call's `PATH` lacks `grep` or `od`, the stand-in exits 1 before recording the call,
+/// so the record holds the first call while the starts count two; the transcript refuses the run whether
+/// the step fails or `|| true` hides the failure.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
-    let body = "mkdir tools\n\
-        for tool in od tr grep wc rm cat; do ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
-        git first\n\
-        PATH=\"${PATH%%:*}:$PWD/tools\" git second\n";
-    let (run, recorded) = children::fetch(body, "token");
-    assert_eq!(run.code, Some(1), "{run:?}");
-    let calls = children::calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
-    let argv: Vec<&[String]> = calls.iter().map(|call| call.argv.as_slice()).collect();
-    assert_eq!(argv, [["first".to_owned()].as_slice()]);
+    let rows = [
+        ("grep", "", 1),
+        ("grep", " || true", 0),
+        ("od", "", 1),
+        ("od", " || true", 0),
+    ];
+    let failed: Vec<_> = rows
+        .into_iter()
+        .filter(|&(withheld, tail, code)| {
+            let body = format!(
+                "mkdir tools\n\
+                 for tool in od tr grep rm cat flock; do [ \"$tool\" = {withheld} ] || ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
+                 git first\n\
+                 PATH=\"${{PATH%%:*}}:$PWD/tools\" git second{tail}\n"
+            );
+            let (run, transcript) = children::fetch(&body, "token");
+            let record = transcript.record.as_deref().unwrap_or_default();
+            let argv: Vec<Vec<Vec<u8>>> = children::calls(record)
+                .into_iter()
+                .map(|call| call.argv)
+                .collect();
+            let refused = std::panic::catch_unwind(|| transcript.complete()).is_err();
+            (run.code, argv, transcript.started, refused)
+                != (Some(code), vec![vec![bytes("first")]], 2, true)
+        })
+        .collect();
+    assert!(failed.is_empty(), "the rows {failed:?} failed");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_record_reader_refuses_a_malformed_record() {
+    let refused: [&[u8]; 8] = [
+        b"\n",
+        b"call\nargs \nconfig 00\nend\n",
+        b"call\nargs 61\nconfig \nend\n",
+        b"call\nargs \nconfig \n",
+        b"call\nconfig \nargs \nend\n",
+        b"call\nargs 6\nconfig \nend\n",
+        b"call\nargs \nconfig 613d00613d00\nend\n",
+        b"call\nargs \nconfig \nend",
+    ];
+    let read: Vec<&[u8]> = refused
+        .into_iter()
+        .filter(|record| std::panic::catch_unwind(|| children::calls(record)).is_ok())
+        .collect();
+    assert!(read.is_empty(), "{read:?}");
+    let empty = children::calls(b"");
+    let valid = children::calls(b"call\nargs \nconfig \nend\ncall\nargs 00\nconfig 613d00\nend\n");
+    let shapes: Vec<(usize, usize)> = valid
+        .iter()
+        .map(|call| (call.argv.len(), call.config.len()))
+        .collect();
+    assert_eq!((empty.len(), shapes), (0, vec![(0, 0), (1, 1)]));
+    assert_eq!(valid[1].config.get(b"a".as_slice()), Some(&Vec::new()));
 }
 
 /// `:` separates the entries of `PATH`, so a directory name that holds `:` would split into two entries.
@@ -514,34 +648,22 @@ fn existing_comments_are_listed_by_the_workflow_with_pagination() {
     assert!(!prompt.contains(&comments));
 }
 
-/// `manifests` returns the paths `crates/*/Cargo.toml` in sorted order: each entry of `crates/` that is
-/// a directory or a link to one, with a `Cargo.toml` that `ownership::status` finds. A `Cargo.toml` whose
-/// read returns `EACCES` adds nothing, and a link whose read returns `EACCES` ends the listing.
+/// `manifests` returns the paths `crates/*/Cargo.toml` in sorted order: each of the [`directories`] of
+/// `crates/`, links to directories among them, with a `Cargo.toml` that `ownership::status` finds.
 ///
 /// # Panics
 ///
 /// `manifests` panics where [`listed`] or [`linked_dir`] panics, or where a read of a `Cargo.toml` fails
 /// with another error.
 fn manifests(root: &Path) -> Vec<PathBuf> {
-    let crates = root.join("crates");
+    let entries = listed(&root.join("crates")).unwrap_or_default();
     let mut found = Vec::new();
-    for (path, kind) in listed(&crates).unwrap_or_default() {
-        let is_dir = if kind.is_symlink() {
-            let Some(is_dir) = linked_dir(&path) else {
-                break;
-            };
-            is_dir
-        } else {
-            kind.is_dir()
-        };
-        if !is_dir {
-            continue;
-        }
-        let manifest = path.join("Cargo.toml");
+    for directory in directories(&entries, true, linked_dir) {
+        let manifest = directory.join("Cargo.toml");
         match ownership::status(&manifest) {
             Ok(Some(_)) => found.push(manifest),
             Ok(None) => {}
-            Err(error) if refused(&error) => {}
+            Err(error) if refused(error.error()) => {}
             Err(error) => panic!("{error}"),
         }
     }
@@ -577,21 +699,26 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     assert!(!manifests.is_empty());
     let older: Vec<&Path> = manifests
         .iter()
-        .filter(|manifest| !read(manifest).contains(r#"edition = "2024""#))
+        .filter(|manifest| {
+            let read = std::panic::catch_unwind(|| read(manifest));
+            !read.is_ok_and(|text| text.contains(r#"edition = "2024""#))
+        })
         .map(PathBuf::as_path)
         .collect();
-    assert!(older.is_empty(), "{older:?}");
-    let prompt = &workflow.prompt;
-    assert!(prompt.contains(&format!("{RUNNER_TEMP}/review/rustfmt.txt")));
-    let order = workflow
-        .lines
-        .iter()
-        .position(|line| line == "      - name: Rust format check");
-    let order = order.expect("the line `      - name: Rust format check` stands");
-    let uses = format!("uses: {ACTION}");
-    let action = workflow.lines.iter().position(|line| line.contains(&uses));
-    let action = action.expect("a line uses the action");
-    assert!(order < action, "{order} < {action}");
+    let later = std::panic::catch_unwind(|| {
+        let prompt = &workflow.prompt;
+        assert!(prompt.contains(&format!("{RUNNER_TEMP}/review/rustfmt.txt")));
+        let order = workflow
+            .lines
+            .iter()
+            .position(|line| line == "      - name: Rust format check");
+        let order = order.expect("the line `      - name: Rust format check` stands");
+        let uses = format!("uses: {ACTION}");
+        let action = workflow.lines.iter().position(|line| line.contains(&uses));
+        let action = action.expect("a line uses the action");
+        assert!(order < action, "{order} < {action}");
+    });
+    assert!(older.is_empty() && later.is_ok(), "{older:?}");
 }
 
 #[test]
@@ -737,16 +864,17 @@ fn length_counts_utf16_units() {
 #[test]
 fn guidance_references_resolve() {
     let root = root();
-    let broken: Vec<(PathBuf, Vec<String>)> = guidance(&root)
+    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = guidance(&root)
         .into_iter()
         .map(|doc| {
-            let missing = unresolved(&doc, &root);
+            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
+            let missing = missing.map_err(|_| "the check panicked".to_owned());
             let shown = doc
                 .strip_prefix(&root)
                 .expect("a guide stands under the root");
             (shown.to_path_buf(), missing)
         })
-        .filter(|(_, missing)| !missing.is_empty())
+        .filter(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty))
         .collect();
     assert!(broken.is_empty(), "{broken:?}");
 }
@@ -839,39 +967,49 @@ fn names(directory: &Path) -> Vec<String> {
     names
 }
 
+/// The four rows render the guide's block on a plain claim, a link, a directory and a failing
+/// validator; a failed row's assertion names the row. [`a_failed_render_leaves_its_file`] and
+/// [`a_move_into_a_directory_fills_the_claim`] show that the rows' listings can fail.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
     use children::{Claim, render, tree};
     let block = claim_block();
     assert!(block.starts_with("(\n"), "{block}");
-    let row = |claim: Claim, fail: bool| {
+    let row = |case: &str, claim: Claim, fail: bool| {
         let scratch = tree(claim);
         let root = scratch.path();
         let entry = root.join("chaos/READINESS.md");
         let before = fs::symlink_metadata(&entry).expect("the claim's status reads");
-        assert_eq!(before.file_type().is_symlink(), claim == Claim::Link);
+        assert_eq!(
+            before.file_type().is_symlink(),
+            claim == Claim::Link,
+            "{case}"
+        );
         let done = render(&scratch, &block, fail);
         let refused = claim == Claim::Directory || fail;
-        assert_eq!(done.code, Some(i32::from(refused)), "{}", done.stderr);
+        assert_eq!(
+            done.code,
+            Some(i32::from(refused)),
+            "{case}: {}",
+            done.stderr
+        );
         assert_eq!(
             (read(&root.join("target.md")), read(&root.join("staged.md"))),
-            ("target\n".to_owned(), "staged\n".to_owned())
+            ("target\n".to_owned(), "staged\n".to_owned()),
+            "{case}"
         );
-        assert_eq!(
-            names(&root.join("chaos")),
-            ["READINESS.md", "READINESS.md.new", "tools"]
-        );
+        assert_eq!(names(&root.join("chaos")), CHAOS, "{case}");
         if claim == Claim::Directory {
-            assert_eq!(names(&entry), Vec::<String>::new());
+            assert_eq!(names(&entry), Vec::<String>::new(), "{case}");
         } else {
             let status = fs::symlink_metadata(&entry).expect("the claim's status reads");
-            assert!(!status.file_type().is_symlink());
-            assert_eq!(read(&entry), if fail { "old\n" } else { "rendered\n" });
+            assert!(!status.file_type().is_symlink(), "{case}");
+            let expected = if fail { "old\n" } else { "rendered\n" };
+            assert_eq!(read(&entry), expected, "{case}");
             if !fail {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(&entry).expect("the claim's status reads");
-                assert_eq!(mode.permissions().mode() & 0o777, 0o644);
+                assert_eq!(status.permissions().mode() & 0o777, 0o644, "{case}");
             }
         }
     };
@@ -883,47 +1021,125 @@ fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
     ];
     let failed: Vec<&str> = rows
         .into_iter()
-        .filter(|&(_, claim, fail)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row(claim, fail))).is_err()
+        .filter(|&(case, claim, fail)| {
+            let run = std::panic::AssertUnwindSafe(|| row(case, claim, fail));
+            std::panic::catch_unwind(run).is_err()
         })
         .map(|(case, _, _)| case)
         .collect();
     assert!(failed.is_empty(), "the rows {failed:?} failed");
+    a_failed_render_leaves_its_file();
+    a_move_into_a_directory_fills_the_claim();
+}
 
-    let scratch = tree(Claim::Plain);
-    render(
-        &scratch,
-        &format!("set +o posix\ntrap() {{ :; }}\n{block}"),
-        true,
-    );
-    let left = names(&scratch.path().join("chaos"));
+/// The entries of `chaos/` in a scratch tree of [`children::tree`].
+#[cfg(target_os = "linux")]
+const CHAOS: [&str; 3] = ["READINESS.md", "READINESS.md.new", "tools"];
+
+/// When validation fails, the fixed script leaves one temporary file in `chaos/` that holds
+/// `rendered`, and the claim keeps `old`.
+#[cfg(target_os = "linux")]
+fn a_failed_render_leaves_its_file() {
+    let scratch = children::tree(children::Claim::Plain);
+    let chaos = scratch.path().join("chaos");
+    let script = "new=$(mktemp chaos/.READINESS.XXXXXX) || exit 1\n\
+        python3 -I chaos/tools/validate_contract.py > \"$new\" && mv -T -- \"$new\" chaos/READINESS.md\n";
+    let done = children::render(&scratch, script, true);
+    let left = names(&chaos);
     let kept: Vec<&String> = left
         .iter()
-        .filter(|name| !["READINESS.md", "READINESS.md.new", "tools"].contains(&name.as_str()))
+        .filter(|name| !CHAOS.contains(&name.as_str()))
         .collect();
-    let held = kept
-        .first()
-        .map(|name| read(&scratch.path().join("chaos").join(name)));
+    let held = kept.first().map(|name| read(&chaos.join(name)));
     assert_eq!(
         (kept.len(), held.as_deref()),
         (1, Some("rendered\n")),
-        "{left:?}"
+        "{left:?} {done:?}"
     );
-    assert_eq!(read(&scratch.path().join("chaos/READINESS.md")), "old\n");
-    let moved = "mv() { local kept=(); for word in \"$@\"; do case $word in -*) ;; *) kept+=(\"$word\") ;; esac; done; command mv -- \"${kept[@]}\"; }\n";
-    let scratch = tree(Claim::Directory);
-    let done = render(&scratch, &format!("{moved}{block}"), false);
+    assert_eq!(read(&chaos.join("READINESS.md")), "old\n");
+}
+
+/// When `chaos/READINESS.md` is a directory, `mv -- "$new" chaos/READINESS.md` exits 0 and moves the
+/// temporary file into that directory.
+#[cfg(target_os = "linux")]
+fn a_move_into_a_directory_fills_the_claim() {
+    let scratch = children::tree(children::Claim::Directory);
+    let script = "new=$(mktemp chaos/.READINESS.XXXXXX) || exit 1\n\
+        python3 -I chaos/tools/validate_contract.py > \"$new\" && mv -- \"$new\" chaos/READINESS.md\n";
+    let done = children::render(&scratch, script, false);
     let inside = names(&scratch.path().join("chaos/READINESS.md"));
     assert!(
         done.code == Some(0) && inside.len() == 1,
         "{done:?} {inside:?}"
     );
+}
+
+/// Each row runs one shell script in a fresh tree from [`children::tree`] and checks its exit code and
+/// standard output. A stand-in of mode 0644 stops [`children::render`] before its child starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_python3_stand_in_runs_the_validator_alone() {
+    use children::{Claim, render, tree};
+    let rows: [(&str, bool, i32, &str); 12] = [
+        (
+            "python3 -I chaos/tools/validate_contract.py",
+            false,
+            0,
+            "rendered\n",
+        ),
+        (
+            "python3 -X utf8 -W error -I -- ./chaos/tools/validate_contract.py",
+            false,
+            0,
+            "rendered\n",
+        ),
+        ("python3 -V chaos/tools/validate_contract.py", false, 2, ""),
+        (
+            "python3 -c pass chaos/tools/validate_contract.py",
+            false,
+            2,
+            "",
+        ),
+        ("python3 -I chaos/tools/validate_contract.py", true, 2, ""),
+        ("python3 -I target.md", false, 1, ""),
+        ("python3 -I chaos/tools", false, 1, ""),
+        ("python3 -I missing.py", false, 2, ""),
+        ("python3 -I", false, 0, ""),
+        (
+            "VALIDATOR=staged.md; python3 -I \"$VALIDATOR\"",
+            false,
+            1,
+            "",
+        ),
+        ("unset VALIDATOR; python3 -I \"$VALIDATOR\"", false, 2, ""),
+        (
+            "cd chaos && python3 -I tools/validate_contract.py",
+            false,
+            0,
+            "rendered\n",
+        ),
+    ];
+    let failed: Vec<(&str, bool, Option<i32>, String)> = rows
+        .into_iter()
+        .filter_map(|(script, removed, code, stdout)| {
+            let scratch = tree(Claim::Plain);
+            if removed {
+                let validator = scratch.path().join("chaos/tools/validate_contract.py");
+                fs::remove_file(&validator).expect("the validator's file is removed");
+            }
+            let done = render(&scratch, script, false);
+            let held = (done.code, done.stdout.as_str()) == (Some(code), stdout);
+            (!held).then(|| (script, removed, done.code, done.stdout))
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
     let scratch = tree(Claim::Plain);
-    fs::remove_file(scratch.path().join("chaos/tools/validate_contract.py"))
-        .expect("the validator's file is removed");
-    let done = render(&scratch, &block, false);
-    let entry = scratch.path().join("chaos/READINESS.md");
-    assert_eq!((done.code, read(&entry)), (Some(2), "old\n".to_owned()));
+    use std::os::unix::fs::PermissionsExt;
+    let stand_in = scratch.path().join("bin/python3");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o644))
+        .expect("the stand-in's mode is set");
+    let started = std::panic::catch_unwind(|| render(&scratch, "exit 0", false));
+    assert!(started.is_err(), "{started:?}");
 }
 
 #[test]
@@ -995,7 +1211,7 @@ fn reference_check_resolves_a_root_reached_through_a_symlink() {
     );
     assert_eq!(
         unresolved(&link.join("guide.md"), &link),
-        Vec::<String>::new()
+        Vec::<Text>::new()
     );
 }
 
@@ -1033,8 +1249,8 @@ fn reference_check_rejects_a_target_outside_the_root() {
     assert_eq!(
         unresolved(&doc, &root),
         [
-            format!("{OUTSIDE_MARK}../../outside.md"),
-            format!("{OUTSIDE_MARK}../../outside.md#outside"),
+            Text::from(format!("{OUTSIDE_MARK}../../outside.md")),
+            Text::from(format!("{OUTSIDE_MARK}../../outside.md#outside")),
         ]
     );
 }
@@ -1120,7 +1336,7 @@ fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
     write(&root.join("real.md"), "# Real\n");
     let passing = root.join("passing.md");
     write(&passing, "[a](missing/../real.md)\n");
-    assert_eq!(unresolved(&passing, root), Vec::<String>::new());
+    assert_eq!(unresolved(&passing, root), Vec::<Text>::new());
     let refused = root.join("refused.md");
     write(&refused, "[a](x\0/../real.md)\n");
     let walked = std::panic::catch_unwind(|| unresolved(&refused, root));

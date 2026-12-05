@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use kestrike_tools::classes::{SPACE, WORD, compiled};
+use kestrike_tools::classes::{SPACE, compiled};
 use kestrike_tools::ownership::{self, Opened};
 use kestrike_tools::text::{Text, newlines, strip_str};
 use regex::Regex;
@@ -28,6 +28,9 @@ pub const OUTSIDE_MARK: &str = "outside the repository: ";
 
 /// A digit of Unicode 13.0, the version of Python 3.9's character tables.
 const DIGIT: &str = r"[\d&&\p{Age=V13_0}]";
+
+/// A letter, a number or `_` of Unicode 13.0, the version of Python 3.9's character tables.
+pub const WORD: &str = r"[[\p{L}\p{N}_]&&\p{Age=V13_0}]";
 
 static FENCE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A{SPACE}{{0,3}}(`{{3,}}|~{{3,}})(.*)")));
@@ -83,8 +86,10 @@ pub fn prose_lines(text: &str) -> Vec<String> {
             (None, None) => prose.push(line),
             (Some(open), Some(marker)) => {
                 let run = &marker[1];
-                if run.chars().next() == open.chars().next()
-                    && run.chars().count() >= open.chars().count()
+                // FENCE's first group holds ASCII backticks or tildes alone, so a byte length counts
+                // the run.
+                if run.as_bytes()[0] == open.as_bytes()[0]
+                    && run.len() >= open.len()
                     && strip_str(&marker[2]).is_empty()
                 {
                     fence = None;
@@ -104,16 +109,27 @@ pub fn local_only(relative: &[u8]) -> bool {
 
 /// `directory` holds where the path in the document ends in `/`.
 struct Found {
-    text: String,
     path: PathBuf,
     anchor: String,
     directory: bool,
+    text: String,
 }
 
+/// `unresolved` returns each link and reference definition of every prose line of `doc`, then each
+/// backticked repository path, that `root` cannot follow, duplicates included. A destination with an
+/// empty path resolves to `doc`; a nonempty path resolves from `root` if it starts with `/` and from
+/// `doc`'s directory otherwise. `unresolved` strips the position suffix of a backticked path and
+/// resolves it from `root`; it skips the path if the path ends in `/` and matches a local-only prefix.
+/// A resolved target outside `root` yields [`OUTSIDE_MARK`] and the reference's text; one under a
+/// local-only prefix yields [`LOCAL_ONLY_MARK`] and its path from `root`; one that is missing, is no
+/// directory where the reference's path ends in `/`, or lacks the named heading anchor yields the
+/// reference's text.
+///
 /// # Panics
 ///
-/// `unresolved` panics if reading `doc` as UTF-8 or resolving a path fails, or where [`status`] panics.
-pub fn unresolved(doc: &Path, root: &Path) -> Vec<String> {
+/// `unresolved` panics if reading `doc` as UTF-8 or resolving a path fails, or where [`status`] or
+/// [`heading_anchors`] panics.
+pub fn unresolved(doc: &Path, root: &Path) -> Vec<Text> {
     let root = resolved(root);
     let prose = prose_lines(&read(doc));
     let parent = doc.parent().expect("a document stands in a directory");
@@ -138,10 +154,10 @@ pub fn unresolved(doc: &Path, root: &Path) -> Vec<String> {
                 resolved(&parent.join(path))
             };
             found.push(Found {
-                text: target.to_owned(),
                 path: named,
                 anchor: anchor.to_owned(),
                 directory: path.ends_with('/'),
+                text: target.to_owned(),
             });
         }
     }
@@ -154,7 +170,7 @@ pub fn unresolved(doc: &Path, root: &Path) -> Vec<String> {
                     path: resolved(&root.join(path)),
                     anchor: anchor.to_owned(),
                     directory: path.ends_with('/'),
-                    text: text.clone(),
+                    text,
                 });
             }
         }
@@ -162,17 +178,18 @@ pub fn unresolved(doc: &Path, root: &Path) -> Vec<String> {
     let mut missing = Vec::new();
     for reference in found {
         let Ok(relative) = reference.path.strip_prefix(&root) else {
-            missing.push(format!("{OUTSIDE_MARK}{}", reference.text));
+            missing.push(Text::from(format!("{OUTSIDE_MARK}{}", reference.text)));
             continue;
         };
         if local_only(relative.as_os_str().as_bytes()) {
-            let shown = Text::from_os(relative.as_os_str());
-            missing.push(format!("{LOCAL_ONLY_MARK}{shown}"));
+            let mut shown = Text::from(LOCAL_ONLY_MARK);
+            shown.push_text(&Text::from_os(relative.as_os_str()));
+            missing.push(shown);
         } else if status(&reference.path).is_none_or(|found| reference.directory && !found.is_dir())
             || !reference.anchor.is_empty()
                 && !heading_anchors(&reference.path).contains(&reference.anchor)
         {
-            missing.push(reference.text);
+            missing.push(Text::from(reference.text));
         }
     }
     missing
