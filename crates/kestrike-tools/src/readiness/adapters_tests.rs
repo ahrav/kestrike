@@ -1402,6 +1402,8 @@ fn the_tree_listing_sees_a_mode_changed_in_place() {
 #[test]
 fn the_rows_replay_under_a_scratch_root_that_needs_quoting() {
     let outer = Scratch::new("readiness-adapters");
+    let plain = |spelled: &Text| Text::from(spelled.repr()) == text!("'", spelled, "'");
+    let outer_plain = plain(&Text::from_os(outer.0.as_os_str()));
     for (parent, quoted) in [
         ("it's", true),
         ("back\\slash", true),
@@ -1413,8 +1415,8 @@ fn the_rows_replay_under_a_scratch_root_that_needs_quoting() {
         let root = Scratch::under(&parent, "readiness-adapters");
         let spelled = Text::from_os(root.0.as_os_str());
         assert_eq!(
-            Text::from(spelled.repr()) != text!("'", spelled, "'"),
-            quoted,
+            !plain(&spelled),
+            quoted || !outer_plain,
             "{}: the root's quoting",
             parent.display()
         );
