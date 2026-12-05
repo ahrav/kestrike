@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -310,8 +311,9 @@ def subject_text(value):
 def harness_census(root, names):
     """The files of `names`, Git's bytes of tracked names, that end in `.rs` and whose text under `root` holds a line
     that fits `HARNESS_LINE`, each name decoded as UTF-8 with surrogate escapes. Each file is opened by its bytes
-    and read through the descriptor that open gives; a name the work tree lacks, a name with a file at one of its
-    directories among them, is no harness file, and an entry that is no regular file is refused by name."""
+    and read to its end through the descriptor that open gives, one read after another until a read returns no byte;
+    a name the work tree lacks, a name with a file at one of its directories among them, is no harness file, and an
+    entry that is no regular file, or whose read fails, one that would block included, is refused by name."""
     found = set()
     for name in (name for name in names if name.endswith(b".rs")):
         try:
@@ -321,9 +323,12 @@ def harness_census(root, names):
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise OSError(f"the tracked name {name!r} is no regular file")
-            with open(descriptor, "rb", closefd=False) as file:
-                if HARNESS_LINE.search(file.read().decode("utf-8", "replace")):
-                    found.add(name.decode("utf-8", "surrogateescape"))
+            try:
+                data = b"".join(iter(lambda: os.read(descriptor, 1 << 20), b""))
+            except OSError as error:
+                raise OSError(f"the tracked name {name!r} is not read whole: {error}") from error
+            if HARNESS_LINE.search(data.decode("utf-8", "replace")):
+                found.add(name.decode("utf-8", "surrogateescape"))
         finally:
             os.close(descriptor)
     return found
@@ -1369,6 +1374,12 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual(harness_census(base, tracked), {"a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "\u00e9\udcff.rs"})
         (base / "dir.rs").mkdir()
         self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
+        (base / "late.rs").write_text("fn f() {}\n#[kani::proof]\n")
+        read = os.read
+        with mock.patch.object(os, "read", lambda descriptor, size: read(descriptor, min(size, 8))):
+            self.assertEqual(harness_census(base, [b"late.rs"]), {"late.rs"})
+        with mock.patch.object(os, "read", side_effect=BlockingIOError(errno.EAGAIN, "the read would block")):
+            self.assertRaisesRegex(OSError, "a.rs'? is not read whole: .*the read would block", harness_census, base, [b"a.rs"])
 
     def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(self):
         text, harnesses, tracked = self.subject_inputs()
