@@ -148,7 +148,9 @@ configuration binds the arena to, which is node 0
 starts with hugepages, an arena above the share, fewer free pages than the share, fewer free pages on the
 arena's nodes than the arena takes, or a count it cannot read. RECORD states share, arena and free, the
 host-wide count, under hugepages, and null where the variable is unset. The share bounds the arena alone:
-the driver's own allocations draw on the same pool.
+the driver's own allocations draw on the same pool. The check holds node 0's count to this unit's arena
+alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
+than node 0's free pages.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock. It makes those bytes only
 where a reading ahead of them leaves 2 s or more of the command's limit. RECORD states under
@@ -159,8 +161,7 @@ compared_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is 
 not close, its span is 0, the reading ahead of the pattern's bytes failed or left less than 2 s of the limit,
 the pattern's bytes were not made, a reading failed, the second reading is not above
 the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
-count, or the compared bytes or the share pass it. The merge case refuses a unit whose share is at or above its
-bound.
+count, or the compared bytes or the share pass it.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
