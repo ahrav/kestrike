@@ -1658,8 +1658,18 @@ for arg in "$@"; do
   job=$arg
 done
 name=${out##*/}
+echo start >> "$dir/$name.starts"
 printf '%s\0' "$@" > "$dir/$name.args"
 cat "$job" > "$dir/$name.job"
+if [ -f "$dir/$name.stdin" ]; then
+  cat > "$dir/$name.read"
+  echo "stand-in on standard output"
+fi
+if [ -f "$dir/$name.hold" ]; then
+  : > "$dir/$name.held"
+  i=0
+  while [ ! -f "$dir/$name.go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+fi
 [ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
 [ -f "$dir/$name.grow" ] && truncate -s "$(cat "$dir/$name.grow")" "$device"
 [ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
@@ -2443,4 +2453,370 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
     assert!(run.stdout.is_empty());
     let refusal = format!("{unnamed_output:?}: global options: filename names no one device");
     assert!(stderr(&run).contains(&refusal), "{}", stderr(&run));
+}
+
+fn scratch_path(dir: &Path, name: &str) -> String {
+    dir.join(name).to_str().expect("UTF-8").to_owned()
+}
+
+fn run_args<'a>(
+    workload: &'a str,
+    device: &'a str,
+    fio: &'a str,
+    names: [&'a str; 3],
+) -> Vec<&'a str> {
+    let [job, output, receipt] = names;
+    vec![
+        "fio-run",
+        "--workload",
+        workload,
+        "--device",
+        device,
+        "--fio",
+        fio,
+        "--job",
+        job,
+        "--output",
+        output,
+        "--receipt",
+        receipt,
+    ]
+}
+
+#[test]
+fn two_collectors_of_one_output_start_one_child() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    scratch.file("shared.json.report", named_output(&device).as_bytes());
+    scratch.file("shared.json.hold", b"");
+    let workload = path("workload.json");
+    let shared = scratch_path(&dir, "shared.json");
+    let (first_job, first_receipt) = (scratch_path(&dir, "a.fio"), scratch_path(&dir, "a.receipt"));
+    let (second_job, second_receipt) =
+        (scratch_path(&dir, "b.fio"), scratch_path(&dir, "b.receipt"));
+    let first = judge_command(&run_args(
+        &workload,
+        &device,
+        &fio,
+        [&first_job, &shared, &first_receipt],
+    ))
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("the first collector starts");
+    let held = dir.join("shared.json.held");
+    let mut waited = 0;
+    while !held.exists() && waited < 3000 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited += 1;
+    }
+    assert!(
+        held.exists(),
+        "the first collector's child reaches its hold"
+    );
+    let second = judge(&run_args(
+        &workload,
+        &device,
+        &fio,
+        [&second_job, &shared, &second_receipt],
+    ));
+    scratch.file("shared.json.go", b"");
+    let first = first
+        .wait_with_output()
+        .expect("the first collector is reaped");
+    let starts = String::from_utf8(read(&dir.join("shared.json.starts"))).expect("UTF-8");
+    assert_eq!(starts, "start\n", "one child starts for one output");
+    assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
+    assert!(
+        stderr(&second).contains("exists, and fio-run takes a new name"),
+        "{}",
+        stderr(&second)
+    );
+    assert!(!dir.join("b.receipt").exists());
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert!(dir.join("a.receipt").exists());
+}
+
+#[test]
+fn a_receipt_whose_directory_takes_no_sync_is_removed() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).expect("the directory is made");
+    let workload = path("workload.json");
+    let mode = |mode: u32| {
+        let permissions = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(&locked, permissions).expect("the mode is set");
+    };
+    mode(0o300);
+    let listed = fs::read_dir(&locked).is_ok();
+    let mut runs = Vec::new();
+    if listed {
+        println!("skip: this account lists a directory of mode 0300, so its sync is not refused");
+    } else {
+        let in_locked = |name: &str| locked.join(name).to_str().expect("UTF-8").to_owned();
+        for (name, job, output, receipt, reason) in [
+            (
+                "receipt",
+                scratch_path(&dir, "r.fio"),
+                scratch_path(&dir, "receipt.json"),
+                in_locked("r.receipt"),
+                "is not synced",
+            ),
+            (
+                "output",
+                in_locked("o.fio"),
+                in_locked("output.json"),
+                scratch_path(&dir, "o.receipt"),
+                "its directory is not synced",
+            ),
+        ] {
+            scratch.file(
+                &format!("{name}.json.report"),
+                named_output(&device).as_bytes(),
+            );
+            let run = judge(&run_args(
+                &workload,
+                &device,
+                &fio,
+                [&job, &output, &receipt],
+            ));
+            let part = format!("{receipt}.part");
+            let left = Path::new(&receipt).exists() || Path::new(&part).exists();
+            runs.push((name, run, reason, left));
+        }
+    }
+    mode(0o700);
+    for entry in fs::read_dir(&locked).expect("the directory lists") {
+        fs::remove_file(entry.expect("the entry reads").path()).expect("the file is removed");
+    }
+    fs::remove_dir(&locked).expect("the directory is removed");
+    for (name, run, reason, left) in runs {
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
+        assert!(!left, "{name}: no receipt and no .part name stand");
+        if name == "receipt" {
+            assert!(
+                stderr(&run).contains("the receipt is removed"),
+                "{}",
+                stderr(&run)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let mut flushed = made.clone();
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ] {
+        assert_eq!(flushed.matches(from).count(), 1, "{from}");
+        flushed = flushed.replacen(from, to, 1);
+    }
+    let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
+    let job = tool(&["fio-job", "--workload", &workload]);
+    assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
+    let output = path("fio-flush-mixed.out");
+    let bytes = read(&golden("fio-flush-mixed.out"));
+    assert!(bytes.starts_with(b"fio: bs_unaligned may not work with raw io\n"));
+    let digests = (hexdigest(made.as_bytes()), hexdigest(flushed.as_bytes()));
+    let targets = raw_targets(&scratch);
+    let other = "the output's global file name \"device.img\" is not the receipt's device word";
+    for (word, reason) in [("device.img", None), ("/dev/b", Some(other))] {
+        let receipt = made_receipt(&job.stdout, word, &bytes).replace(&digests.0, &digests.1);
+        let name = format!("{}.receipt", word.replace('/', "-"));
+        let receipt = scratch.file(&name, receipt.as_bytes());
+        let run = judge(&[
+            "fio",
+            "--workload",
+            &workload,
+            "--output",
+            &output,
+            "--receipt",
+            &receipt,
+            "--targets",
+            &targets,
+        ]);
+        match reason {
+            None => {
+                assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+                assert_eq!(run.stdout, read(&golden("raw-measures-flush-mixed.txt")));
+            }
+            Some(reason) => {
+                assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+                assert!(run.stdout.is_empty());
+                assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_receipt_and_output_bounds_take_their_limit_and_refuse_one_byte_more() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let (workload, output) = (path("workload.json"), path("fio.json"));
+    let job = read(&golden("job.fio"));
+    let bound = made_receipt(&job, "/dev/made", &read(&golden("fio.json")));
+    let targets = raw_targets(&scratch);
+    let mebibyte: usize = 1 << 20;
+    for (length, code) in [(mebibyte, Some(0)), (mebibyte + 1, Some(1))] {
+        let padded = format!("{bound}{}", " ".repeat(length - bound.len()));
+        let receipt = scratch.file(&format!("padded-{length}.receipt"), padded.as_bytes());
+        let run = judge(&[
+            "fio",
+            "--workload",
+            &workload,
+            "--output",
+            &output,
+            "--receipt",
+            &receipt,
+            "--targets",
+            &targets,
+        ]);
+        assert_eq!(run.status.code(), code, "{length}: {}", stderr(&run));
+        if code == Some(1) {
+            let text = stderr(&run);
+            assert!(text.contains("longer than 1048576 bytes"), "{text}");
+        }
+    }
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let report = named_output(&device);
+    let limit = 16 * mebibyte;
+    for (name, length, code) in [("at", limit, Some(0)), ("past", limit + 1, Some(1))] {
+        let padded = format!("{report}{}", " ".repeat(length - report.len()));
+        scratch.file(&format!("{name}.json.report"), padded.as_bytes());
+        let run = collected(&dir, &fio, &device, name);
+        assert_eq!(run.status.code(), code, "{name}: {}", stderr(&run));
+        let stands = dir.join(format!("{name}.receipt")).exists();
+        assert_eq!(stands, code == Some(0), "{name}");
+        if code == Some(1) {
+            let text = stderr(&run);
+            assert!(text.contains("longer than 16777216 bytes"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn fio_reads_no_standard_input_and_writes_its_standard_output_to_the_tool_s_error() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    scratch.file("piped.json.report", named_output(&device).as_bytes());
+    scratch.file("piped.json.stdin", b"");
+    let workload = path("workload.json");
+    let names =
+        ["fio", "json", "receipt"].map(|suffix| scratch_path(&dir, &format!("piped.{suffix}")));
+    let args = run_args(&workload, &device, &fio, [&names[0], &names[1], &names[2]]);
+    let mut run = judge_command(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the collector starts");
+    let mut input = run.stdin.take().expect("standard input is a pipe");
+    input
+        .write_all(b"bytes the collector's caller holds\n")
+        .expect("the bytes are written");
+    drop(input);
+    let run = run.wait_with_output().expect("the collector is reaped");
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let text = stderr(&run);
+    assert!(text.contains("stand-in on standard output"), "{text}");
+    assert!(read(&dir.join("piped.json.read")).is_empty());
+}
+
+#[test]
+fn relative_names_resolve_from_the_collector_s_working_directory() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    scratch.file("rel.json.report", named_output(&device).as_bytes());
+    let workload = path("workload.json");
+    let bare = run_args(
+        &workload,
+        &device,
+        &fio,
+        ["bare.fio", "./bare.json", "bare.receipt"],
+    );
+    let refused = judge_command(&bare)
+        .current_dir(&dir)
+        .output()
+        .expect("the binary starts");
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    let text = stderr(&refused);
+    assert!(
+        text.contains("--job and --output with ./ ahead of them"),
+        "{text}"
+    );
+    assert!(!dir.join("bare.fio").exists() && !dir.join("bare.json").exists());
+    let anchored = run_args(
+        &workload,
+        &device,
+        &fio,
+        ["./rel.fio", "./rel.json", "rel.receipt"],
+    );
+    let run = judge_command(&anchored)
+        .current_dir(&dir)
+        .output()
+        .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let recorded = String::from_utf8(read(&dir.join("rel.json.args"))).expect("UTF-8");
+    assert!(
+        recorded.ends_with("\0--output=./rel.json\0./rel.fio\0"),
+        "{recorded:?}"
+    );
+    assert!(dir.join("rel.receipt").exists());
+}
+
+#[test]
+fn the_earlier_step_s_refusal_names_a_run_of_two_faults() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let absent_workload = scratch_path(&dir, "no-workload.json");
+    let same = scratch_path(&dir, "same.json");
+    let receipt = scratch_path(&dir, "same.receipt");
+    let run = judge(&run_args(
+        &absent_workload,
+        &device,
+        &fio,
+        [&same, &same, &receipt],
+    ));
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let text = stderr(&run);
+    assert!(text.contains(&format!("{absent_workload:?}: ")), "{text}");
+    assert!(!text.contains("are one file"), "{text}");
+    let workload = path("workload.json");
+    let worded = scratch_path(&dir, "absent;device.img");
+    let names = ["w.fio", "w.json", "w.receipt"].map(|name| scratch_path(&dir, name));
+    let run = judge(&run_args(
+        &workload,
+        &worded,
+        &fio,
+        [&names[0], &names[1], &names[2]],
+    ));
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let text = stderr(&run);
+    assert!(text.contains("No such file or directory"), "{text}");
+    assert!(!text.contains("gives fio no word"), "{text}");
+    assert!(!dir.join("w.fio").exists());
 }
