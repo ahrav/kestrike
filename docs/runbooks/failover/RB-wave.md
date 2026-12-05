@@ -128,7 +128,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   label. No shipped build writes a format-4 record of single reach at attempt zero with a label: such bytes come
   from a hand-planted record, a fixture or a build of an unmerged commit. This step takes the release's entry for
   the target digest as the target's declaration: no step of this runbook and no check of the gate compares that
-  entry with the artifact of that digest.
+  entry with the artifact of that digest. Where this step is entered on a return from step 2 with a wave of the
+  release installed, each end it gives on its two lists, the end on a list that cannot be read included, is taken
+  by step 2's end, which stops that wave first.
 - **Expected invariant:** no hold, every source complete, `client` `Admitted`, no shard `ReplacementHeld`,
   `RetirementRequested` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
   set for the target and one for each reported digest, and each such set and the target's read every version the
@@ -201,10 +203,16 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   under the renewed authorization. Where it declares writes of volume format 4 and volume format 4 lies outside
   the target's volume read range, or the list cannot be read: the read, then no `Start`, then the stop of the
   installed wave as below.
-  Where a list cannot be read or a stop holds, do not send: the
-  procedure ends here with that send not made, and the read and the stop it met are recorded. Where a wave of
-  this release is installed, it goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md), and
-  record each host it restarted toward the target. That read excludes no later writer. A controller's hold, taken
+  Where step 1 is entered on a return from this step with a wave of the release installed, as at `Done` ahead of
+  a later
+  color, and it ends the procedure on a list that cannot be read or on a stop, this step's end applies with its
+  stop of that wave, ahead of step 1's own end, which stops no wave. Where a list cannot be read or a stop holds,
+  do not send: the procedure ends here with that send not made, and the read and the stop it met are recorded.
+  Where a wave of this release is installed, it goes on past that end: stop it by
+  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the target. An installed
+  wave that reads `Done` holds no unreleased action to abandon: there that end records each host the wave
+  restarted toward the target, keeps the hold below to its end and moves no host of the color outside the gate
+  (step 3). That read excludes no later writer. A controller's hold, taken
   before the last read of the two lists ahead of a send and standing until the end this action states for it, is
   `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the target's set declares, and on attaches
