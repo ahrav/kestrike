@@ -35,7 +35,7 @@ mod verification {
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
     use crate::storage::Basis;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy)]
     struct Window {
         start: Option<u64>,
         end: Option<u64>,
@@ -98,7 +98,7 @@ mod verification {
         }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy)]
     enum Step {
         Refresh(u64),
         ReadFailed(u64),
@@ -108,9 +108,7 @@ mod verification {
     impl Step {
         fn any() -> Self {
             let time: u64 = kani::any();
-            let kind: u8 = kani::any();
-            kani::assume(kind < 3);
-            match kind {
+            match kani::any::<u8>() {
                 0 => Self::Refresh(time),
                 1 => Self::ReadFailed(time),
                 _ => Self::Expire(time),
@@ -151,7 +149,7 @@ mod verification {
         delta
     }
 
-    fn crossed(token: Token, delta: u64) -> Machine {
+    fn crossed(token: Token, delta: u64, state: State, closed: Option<u64>) -> Machine {
         Machine {
             bounds: Bounds::new(1, 1, delta, 1, 1, 0).unwrap(),
             shard: token.shard,
@@ -161,22 +159,41 @@ mod verification {
                 attempts: 1,
             },
             epoch: token.epoch,
-            state: if kani::any() {
-                State::Recovering
-            } else {
-                State::Serving
-            },
+            state,
             token: Some(token),
             basis: Some(Basis::Record),
             window_start: None,
             window_end: None,
-            expired_at: kani::any(),
+            expired_at: closed,
             fills: kani::any(),
             cause: None,
             superseded: false,
             successor: false,
             withhold: Withhold::default(),
         }
+    }
+
+    fn setup() -> (Token, u64, State, Window, Machine) {
+        let token = token();
+        let delta = delta();
+        let state = if kani::any() {
+            State::Recovering
+        } else {
+            State::Serving
+        };
+        let closed: Option<u64> = kani::any();
+        let reference = Window {
+            start: None,
+            end: None,
+            closed,
+        };
+        (
+            token,
+            delta,
+            state,
+            reference,
+            crossed(token, delta, state, closed),
+        )
     }
 
     fn observe(machine: &mut Machine, token: Token) -> (u64, Outcome) {
@@ -192,17 +209,9 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(17)]
     fn the_record_window_closes_and_renews_by_its_rule_over_four_events() {
-        let token = token();
-        let delta = delta();
-        let mut machine = crossed(token, delta);
-        let state = machine.state();
-        let mut reference = Window {
-            start: None,
-            end: None,
-            closed: machine.expired_at(),
-        };
-        let mut latest = machine.expired_at();
-        let mut sealed = machine.expired_at();
+        let (token, delta, state, mut reference, mut machine) = setup();
+        let mut latest = reference.closed;
+        let mut sealed = reference.closed;
         let (now, answer) = observe(&mut machine, token);
         kani::cover!(
             answer == denied(Denial::WindowExpired),
@@ -210,7 +219,7 @@ mod verification {
         );
         assert!(
             answer == reference.admission(token, now),
-            "the answer equals the reference's"
+            "the crossing's answer equals the reference's"
         );
         let mut trace = 0u8;
         for _ in 0..4 {
@@ -218,6 +227,48 @@ mod verification {
             let before = reference;
             let expected = step.reference(&mut reference, state, delta);
             let outcome = step.step(&mut machine);
+            let closes = match step {
+                Step::Expire(at) => Some(at),
+                Step::ReadFailed(at) if outcome == Outcome::Stayed(Reason::WindowClosed) => {
+                    Some(at)
+                }
+                Step::Refresh(_) | Step::ReadFailed(_) => None,
+            };
+            if let Some(at) = closes {
+                latest = Some(later(latest, at));
+                sealed = Some(sealed.map_or(at, |close| close.min(at)));
+            }
+            if let Step::Refresh(at) = step
+                && latest.is_none_or(|close| at > close)
+            {
+                sealed = None;
+            }
+            let (now, answer) = observe(&mut machine, token);
+            let admitted = matches!(answer, Outcome::Admitted(_));
+            let after_close = sealed.is_some_and(|close| now >= close);
+            kani::cover!(
+                after_close && machine.window_start().is_some(),
+                "an observation at or after the close of an opened window"
+            );
+            kani::cover!(
+                closes.is_some_and(|at| at <= now)
+                    && before.start.is_some_and(|start| start <= now)
+                    && before.end.is_some_and(|end| now < end),
+                "an observation inside the window a close cut"
+            );
+            if after_close {
+                assert!(
+                    !admitted,
+                    "an observation at or after a close admits only after a renewal sent after the latest close"
+                );
+            }
+            if admitted {
+                assert!(
+                    machine.window_start().is_some_and(|start| start <= now)
+                        && machine.window_end().is_some_and(|end| now < end),
+                    "an admission lies inside the half-open window"
+                );
+            }
             match step {
                 Step::Refresh(_) => assert!(
                     outcome == expected,
@@ -245,22 +296,10 @@ mod verification {
                 machine.expired_at() == reference.closed,
                 "the last close equals the reference's"
             );
-            let closes = match step {
-                Step::Expire(at) => Some(at),
-                Step::ReadFailed(at) if outcome == Outcome::Stayed(Reason::WindowClosed) => {
-                    Some(at)
-                }
-                Step::Refresh(_) | Step::ReadFailed(_) => None,
-            };
-            if let Some(at) = closes {
-                latest = Some(later(latest, at));
-                sealed = Some(sealed.map_or(at, |close| close.min(at)));
-            }
-            if let Step::Refresh(at) = step
-                && latest.is_none_or(|close| at > close)
-            {
-                sealed = None;
-            }
+            assert!(
+                answer == reference.admission(token, now),
+                "the answer equals the reference's"
+            );
             trace = match (trace, step, outcome) {
                 (0, Step::Refresh(_), Outcome::Moved { .. }) => 1,
                 (
@@ -301,30 +340,6 @@ mod verification {
                         },
                 "a renewal's end saturates"
             );
-            let (now, answer) = observe(&mut machine, token);
-            let admitted = matches!(answer, Outcome::Admitted(_));
-            assert!(
-                answer == reference.admission(token, now),
-                "the answer equals the reference's"
-            );
-            let after_close = sealed.is_some_and(|close| now >= close);
-            kani::cover!(
-                after_close && machine.window_start().is_some(),
-                "an observation at or after the close of an opened window"
-            );
-            if after_close {
-                assert!(
-                    !admitted,
-                    "an observation at or after a close admits only after a renewal sent after the latest close"
-                );
-            }
-            if admitted {
-                assert!(
-                    machine.window_start().is_some_and(|start| start <= now)
-                        && machine.window_end().is_some_and(|end| now < end),
-                    "an admission lies inside the half-open window"
-                );
-            }
             kani::cover!(
                 admitted && machine.window_start() == Some(now),
                 "an admission at the included start"
@@ -349,15 +364,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(17)]
     fn each_planted_window_differs_from_the_reference() {
-        let token = token();
-        let delta = delta();
-        let mut machine = crossed(token, delta);
-        let state = machine.state();
-        let mut reference = Window {
-            start: None,
-            end: None,
-            closed: machine.expired_at(),
-        };
+        let (token, delta, state, mut reference, mut machine) = setup();
         for _ in 0..2 {
             let step = Step::any();
             step.reference(&mut reference, state, delta);
@@ -365,38 +372,40 @@ mod verification {
         }
         let at: u64 = kani::any();
         let now: u64 = kani::any();
-        let planted = |mut moved: Machine, event: Event| moved.step(event);
-        let renewed_at_close = planted(
-            Machine {
-                expired_at: machine.expired_at.map(|closed| closed.wrapping_sub(1)),
-                ..machine.clone()
-            },
-            Event::Refresh { at },
-        );
-        let closed_at_start = planted(
-            Machine {
-                window_start: machine.window_start.map(|start| start.wrapping_sub(1)),
-                ..machine.clone()
-            },
-            Event::ReadFailed { sent_at: at },
-        );
-        let admitted_at_end = planted(
-            Machine {
-                window_end: machine.window_end.map(|end| end.wrapping_add(1)),
-                ..machine.clone()
-            },
-            Event::Metadata {
-                token,
-                now,
-                kind: MetadataKind::ResetRoot,
-            },
-        );
-        let refresh = { reference }.refresh(state, at, delta);
-        let failure = { reference }.read_failed(at);
-        let admission = reference.admission(token, now);
+        let metadata = Event::Metadata {
+            token,
+            now,
+            kind: MetadataKind::ResetRoot,
+        };
+        let mut renewing = Machine {
+            expired_at: machine.expired_at.map(|closed| closed.wrapping_sub(1)),
+            ..machine.clone()
+        };
+        let renewed_at_close = renewing.step(Event::Refresh { at });
+        let admitted_after_close = renewing.step(metadata);
+        let closed_at_start = Machine {
+            window_start: machine.window_start.map(|start| start.wrapping_sub(1)),
+            ..machine.clone()
+        }
+        .step(Event::ReadFailed { sent_at: at });
+        let admitted_at_end = Machine {
+            window_end: machine.window_end.map(|end| end.wrapping_add(1)),
+            ..machine.clone()
+        }
+        .step(metadata);
+        let mut renewed = reference;
+        let refresh = renewed.refresh(state, at, delta);
+        let mut failed = reference;
+        let failure = failed.read_failed(at);
         kani::cover!(
             matches!(renewed_at_close, Outcome::Moved { .. })
                 && refresh == Outcome::Stayed(Reason::BeforeExpiry)
+        );
+        kani::cover!(
+            matches!(admitted_after_close, Outcome::Admitted(_))
+                && refresh == Outcome::Stayed(Reason::BeforeExpiry)
+                && reference.closed == Some(now)
+                && renewed.admission(token, now) == denied(Denial::WindowExpired)
         );
         kani::cover!(
             closed_at_start == Outcome::Stayed(Reason::WindowClosed)
@@ -404,7 +413,7 @@ mod verification {
         );
         kani::cover!(
             matches!(admitted_at_end, Outcome::Admitted(_))
-                && admission == denied(Denial::WindowExpired)
+                && reference.admission(token, now) == denied(Denial::WindowExpired)
         );
     }
 }
