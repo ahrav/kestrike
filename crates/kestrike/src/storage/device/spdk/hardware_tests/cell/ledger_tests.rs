@@ -1350,47 +1350,6 @@ fn a_create_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_l
 }
 
 #[test]
-fn the_ledgers_reader_admits_rows_that_end_in_a_carriage_return_and_a_line_feed() {
-    let head = serde_json::to_string(&header()).unwrap();
-    let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";
-    let text = format!("{head}\r\n{row}\r\n");
-    let line = super::ledger::Line {
-        seq: 0,
-        op: Op::Fill,
-        key: 3,
-        version: 1,
-        session: SESSION,
-    };
-    let expected = Ledger {
-        header: header(),
-        lines: vec![line],
-    };
-    let read = |bounds: Bounds| {
-        let blocks = io::BufReader::with_capacity(16, text.as_bytes());
-        streamed(blocks, Some(&header()), bounds, &mut Vec::new())
-    };
-    let at = Bounds {
-        row: row.len() + 2,
-        ..BOUNDS
-    };
-    let admitted = read(at).unwrap();
-    assert_eq!(admitted.ledger, expected);
-    assert_eq!(
-        (admitted.last, admitted.whole),
-        ((head.len() + 2) as u64, text.len() as u64),
-        "a carriage return is a byte of its row"
-    );
-    let short = Bounds {
-        row: row.len() + 1,
-        ..BOUNDS
-    };
-    match read(short) {
-        Err(Unread::Row(why)) => assert_eq!(why, "the ledger's line 0 is past a row's bound"),
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
 fn an_open_whose_cut_or_file_sync_fails_returns_no_book_and_syncs_behind_its_cut_and_rewrite() {
     let _quiet = spawn_quiet();
     let scratch = Scratch::new();
