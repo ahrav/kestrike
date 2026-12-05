@@ -11,6 +11,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -330,17 +331,19 @@ fn start_of(
     )
 }
 
-/// A program file with no interpreter line starts under `/bin/sh` where the start goes through
-/// `execvp`: where the start passes the reservation, and where the program is a bare name found on
-/// the environment's `PATH`. Named by its path and started without the reservation, it fails with
-/// `ENOEXEC` and nothing runs. The same file behind an interpreter line starts in every arm.
+/// A program file with no interpreter line fails its start with `ENOEXEC` and nothing runs: with
+/// and without the reservation, named by its path and as a bare name found on the environment's
+/// `PATH`. The same file behind an interpreter line starts in every arm. Under glibc, the standard
+/// library's own start of the file behind a hook that does nothing runs its body under `/bin/sh`.
 #[test]
-fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
+fn a_program_with_no_interpreter_line_fails_its_start_with_enoexec() {
+    use std::os::unix::process::CommandExt;
     for (interpreter, reserved, bare) in [
         (true, true, false),
         (true, false, false),
         (false, true, false),
         (false, false, false),
+        (true, true, true),
         (true, false, true),
         (false, false, true),
         (false, true, true),
@@ -379,19 +382,56 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
         );
         let ran = scratch.path().join("ran");
         let arm = format!("interpreter line {interpreter}, reserved {reserved}, bare {bare}");
-        if interpreter || reserved || bare {
+        let delivered = Delivered::new();
+        if interpreter {
             let mut case = case.unwrap_or_else(|error| panic!("{arm}: {error}"));
-            let delivered = Delivered::new();
-            let code = case
-                .wait(&mut Record::new(&delivered), Duration::from_secs(20))
-                .expect("the wait reads");
-            assert_eq!(code, Some(0), "{arm}");
+            let code = case.wait(&mut Record::new(&delivered), Duration::from_secs(20));
+            if !matches!(code, Ok(Some(_))) {
+                let _ = case.kill(&mut Record::new(&delivered));
+            }
+            assert_eq!(code.expect("the wait reads"), Some(0), "{arm}");
             assert!(ran.exists(), "{arm}: the program's body ran");
-        } else {
-            let error = case.expect_err("the start fails");
-            assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
-            assert!(absent(&ran), "{arm}: nothing ran");
+            continue;
         }
+        let error = match case {
+            Err(error) => error,
+            Ok(mut case) => {
+                let _ = case.kill(&mut Record::new(&delivered));
+                panic!("{arm}: the start returned a case");
+            }
+        };
+        assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
+        assert!(absent(&ran), "{arm}: nothing ran");
+        if cfg!(not(target_env = "gnu")) {
+            continue;
+        }
+        let mut library = Command::new(&words[0]);
+        library
+            .arg(&words[1])
+            .env_clear()
+            .env("PATH", scratch.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: the hook calls nothing.
+        unsafe {
+            library.pre_exec(|| Ok(()));
+        }
+        let mut shell = library.spawn().expect("the library's start runs a shell");
+        let limit = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            match shell.try_wait().expect("the shell's status reads") {
+                Some(status) => break status,
+                None if Instant::now() < limit => thread::sleep(Duration::from_millis(5)),
+                None => {
+                    shell.kill().expect("the shell is killed");
+                    shell.wait().expect("the shell is reaped");
+                    panic!("{arm}: the shell outlived 20 seconds");
+                }
+            }
+        };
+        assert!(status.success(), "{arm}: {status}");
+        assert!(ran.exists(), "{arm}: a shell ran the program's body");
     }
 }
 
@@ -592,8 +632,8 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
 /// The case runs under the environment the start holds and nothing of the process's own: a
 /// `KESTRIKE_MAPPINGS` that differs from the test process's reaches it, a name held twice gives its
 /// first entry, the launch's variable is added and takes the place of the base's entry of the same
-/// name, and a variable of the test process alone is absent. A held name with `=` behind its first
-/// byte refuses the start, and the case's report is not written.
+/// name, and a variable of the test process alone is absent, with the reservation and without. A
+/// held name with `=` behind its first byte refuses the start, and the case's report is not written.
 #[test]
 fn the_real_case_runs_under_the_start_s_environment_alone() {
     let name = "fis_controller::lane_case::the_real_case_runs_under_the_start_s_environment_alone";
@@ -604,8 +644,13 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
         );
         return;
     }
-    for held_bad in [false, true] {
+    for (held_bad, reserved) in [(false, false), (false, true), (true, false), (true, true)] {
         let scratch = Scratch::new("lane-environment");
+        let custody = scratch.path().join("custody");
+        fs::create_dir(&custody).expect("the custody directory is made");
+        let reservation = reserve_host(&custody)
+            .expect("the reservation opens")
+            .expect("the host is free");
         let out = scratch.path().join("seen");
         let script = "printf '%s|%s|%s|%s\\n' \"$KESTRIKE_MAPPINGS\" \"$TWICE\" \"$KESTRIKE_FIS_STARTED\" \"${KESTRIKE_FIS_OWN-unset}\" > \"$1\"\n";
         assert_eq!(
@@ -637,7 +682,14 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
             OsString::from("KESTRIKE_FIS_STARTED"),
             OsString::from("mark"),
         )];
-        let case = start_under(base, &words, &added, None, &scratch, "case.log");
+        let case = start_under(
+            base,
+            &words,
+            &added,
+            reserved.then_some(&reservation),
+            &scratch,
+            "case.log",
+        );
         if held_bad {
             let error = case.expect_err("the start is refused");
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
@@ -650,10 +702,11 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
         let code = case
             .wait(&mut record, Duration::from_secs(20))
             .expect("the wait reads");
-        assert_eq!(code, Some(0));
+        assert_eq!(code, Some(0), "reserved {reserved}");
         assert_eq!(
             fs::read_to_string(&out).expect("the case reports"),
-            "/the/base/mappings|first|mark|unset\n"
+            "/the/base/mappings|first|mark|unset\n",
+            "reserved {reserved}"
         );
     }
 }

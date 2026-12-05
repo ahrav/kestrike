@@ -211,8 +211,10 @@ fn leader(marker: &Path) -> Held {
     let argv = group(marker, true);
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
-    super::lead_session(&mut command);
-    let child = Held(command.spawn().expect("the leader starts"));
+    super::lead_session(&mut command, crate::process::Environment::Inherited)
+        .expect("the hooks register");
+    crate::process::refuse_ignored_sigchld().expect("SIGCHLD leaves an ended child waitable");
+    let child = Held::new(command.spawn().expect("the leader starts"));
     wait_for(&marker.join("leader"));
     child
 }
@@ -627,7 +629,8 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
         command
             .args(["-c", r#"exec head -c 200 /dev/zero > "$1""#, "sh"])
             .arg(at.join("big"));
-        super::with_defaults(&mut command);
+        super::with_defaults(&mut command, crate::process::Environment::Inherited)
+            .expect("the hooks register");
         let status = command.status().expect("the child runs");
         eprintln!("{status:?}");
         std::process::exit(if status.signal() == Some(libc::SIGXFSZ) {
@@ -655,4 +658,64 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
         String::from_utf8_lossy(&status.stderr)
     );
     token.expect_taken();
+}
+
+#[test]
+fn a_test_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
+    for (interpreter, cleared) in [(false, true), (false, false), (true, true), (true, false)] {
+        let scratch = Scratch::new("execute-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        let text = format!(
+            "{line}echo ran > \"${{0%/*}}/ran\"\nread -r _ _ _ _ _ session _ < /proc/$$/stat\n\
+             [ \"$session\" = \"$$\" ] && echo leads\n\
+             {probe}\n"
+        );
+        crate::fixtures::tests::script(&bin.join("tool"), &text);
+        let env = [(
+            OsString::from("PATH"),
+            std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .expect("the entries hold no colon"),
+        )];
+        let program = if cleared {
+            OsString::from("tool")
+        } else {
+            bin.join("tool").into_os_string()
+        };
+        let output = scratch.0.join("output");
+        let ran = execute(
+            &Launch::new(&Interrupt::new()),
+            &[program],
+            &scratch.0,
+            cleared.then_some(&env[..]),
+            Duration::from_secs(60),
+            &output,
+        );
+        let marker = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(marker, interpreter, "{cleared}");
+        if interpreter {
+            let (code, _) = ran.unwrap_or_else(|_| panic!("the program runs: {cleared}"));
+            assert_eq!(code, Some(0), "{cleared}");
+            let found = if cleared { "absent" } else { "present" };
+            assert_eq!(
+                std::fs::read_to_string(&output).expect("the output reads"),
+                format!("leads\n{found}\n")
+            );
+        } else {
+            let Err(Halt::Failed(message)) = ran else {
+                panic!("the start fails: {cleared}");
+            };
+            let named = if cleared {
+                "tool".to_owned()
+            } else {
+                bin.join("tool").display().to_string()
+            };
+            assert_eq!(message, format!("{named}: Exec format error (os error 8)"));
+        }
+    }
 }

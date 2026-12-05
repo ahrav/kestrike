@@ -552,7 +552,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
     ];
     for (flight, transfers, candidate, transfer, caps, expected) in cases {
         assert_eq!(
-            room(pairs, (&flight, transfers), candidate, transfer, caps),
+            room(&pairs, (&flight, transfers), candidate, transfer, caps),
             expected,
             "{flight:?} {transfers} {candidate:?}"
         );
@@ -1026,8 +1026,7 @@ fn a_release_that_lists_one_digest_with_two_format_sets_is_refused() {
 
 #[test]
 fn room_refuses_a_transfer_count_at_its_limit_without_overflow() {
-    let none = std::iter::empty::<(Host, Option<Host>)>();
-    let refused = room(none, (&[], usize::MAX), host(1), true, (1, 1));
+    let refused = room(&[], (&[], usize::MAX), host(1), true, (1, 1));
     assert_eq!(refused, Err(Reason::HandoffCap));
 }
 

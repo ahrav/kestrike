@@ -322,6 +322,7 @@ impl<C: Case> Closing<'_, '_, C> {
                     other @ (Failure::Unreadable(_)
                     | Failure::Refused(_)
                     | Failure::Overflow(_)
+                    | Failure::Value(_)
                     | Failure::Interrupted(_)),
                 ) => return Err(Stopped::Failed(other)),
             }

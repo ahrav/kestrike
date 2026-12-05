@@ -16,8 +16,6 @@
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
 //!   action log before it takes commands.
 
-use std::borrow::Borrow;
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
@@ -606,41 +604,10 @@ impl<'a> Observation<'a> {
         self.records().filter(move |record| record.owner == host)
     }
 
-    /// Each shard record's `(owner, standby)`, in shard order.
-    fn pairs(&self) -> impl Iterator<Item = (Host, Option<Host>)> + '_ {
-        self.records().map(|record| (record.owner, record.standby))
-    }
-}
-
-/// A wave tick's record pairs. The tick's first candidate that reaches the pair loop of [`room`] collects them from
-/// the observation, once, and each later candidate of the tick reads that slice: a walk of the slice costs less than
-/// a walk of the records. A tick whose candidates all stop ahead of the pairs collects nothing.
-struct Collected<'a, 'o> {
-    observation: &'a Observation<'o>,
-    pairs: OnceCell<Vec<(Host, Option<Host>)>>,
-}
-
-impl<'a, 'o> Collected<'a, 'o> {
-    fn new(observation: &'a Observation<'o>) -> Self {
-        Self {
-            observation,
-            pairs: OnceCell::new(),
-        }
-    }
-}
-
-impl<'a> IntoIterator for &'a Collected<'_, '_> {
-    type Item = &'a (Host, Option<Host>);
-    type IntoIter = std::slice::Iter<'a, (Host, Option<Host>)>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        let collect = || {
-            // Each shard gives at most one record, so the pairs fit the one allocation.
-            let mut pairs = Vec::with_capacity(self.observation.shards.len());
-            pairs.extend(self.observation.pairs());
-            pairs
-        };
-        self.pairs.get_or_init(collect).iter()
+    fn pairs(&self) -> Vec<(Host, Option<Host>)> {
+        (self.records())
+            .map(|record| (record.owner, record.standby))
+            .collect()
     }
 }
 
@@ -653,16 +620,15 @@ pub struct Flight {
 }
 
 /// Whether admitting `host` leaves the flight, its hosts and its transfer count, within both caps and every pair's
-/// owner and standby hosts apart. `pairs` yields each shard record's `(owner, standby)`, by value or by reference.
-/// The check reads the flight with `host` added, so a flight already above a cap or already holding a pair together
-/// refuses every admission.
+/// owner and standby hosts apart. `pairs` holds each shard record's `(owner, standby)`. The check reads the flight
+/// with `host` added, so a flight already above a cap or already holding a pair together refuses every admission.
 ///
 /// # Errors
 ///
 /// [`Reason::HostCap`], then [`Reason::HandoffCap`], then for the first pair that fails
 /// [`Reason::StandbyInFlight`] when the pair's owner is `host` and [`Reason::OwnerInFlight`] otherwise.
 pub fn room(
-    pairs: impl IntoIterator<Item: Borrow<(Host, Option<Host>)>>,
+    pairs: &[(Host, Option<Host>)],
     (flight, transfers): (&[Host], usize),
     host: Host,
     transfer: bool,
@@ -676,15 +642,22 @@ pub fn room(
     if transfers.saturating_add(usize::from(transfer)) > handoffs as usize {
         return Err(Reason::HandoffCap);
     }
+    #[cfg(test)]
+    if super::tests::replaces(super::tests::Plant::BothInFlight, || {
+        room(
+            pairs,
+            (flight, transfers),
+            host,
+            transfer,
+            (hosts, handoffs),
+        )
+        .is_err()
+    }) {
+        return Ok(());
+    }
     let flying = |at: Host| at == host || flight.contains(&at);
-    for pair in pairs {
-        let &(owner, standby) = pair.borrow();
+    for &(owner, standby) in pairs {
         if flying(owner) && standby.is_some_and(flying) {
-            // The planted reading: a pair together in flight refuses no admission.
-            #[cfg(test)]
-            if super::tests::replaces(super::tests::Plant::BothInFlight, || true) {
-                return Ok(());
-            }
             return Err(if owner == host {
                 Reason::StandbyInFlight
             } else {
@@ -1607,7 +1580,7 @@ impl Gate {
             retry: 0,
         };
         let flight = self.flight(observation);
-        self.check(&action, observation, &flight, observation.pairs())?;
+        self.check(&action, observation, &flight, &observation.pairs())?;
         Ok(action)
     }
 
@@ -1668,7 +1641,7 @@ impl Gate {
             }
         }
         let flight = self.flight_without(observation, Some(id));
-        self.check(&action, observation, &flight, observation.pairs())
+        self.check(&action, observation, &flight, &observation.pairs())
     }
 
     /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
@@ -1780,7 +1753,7 @@ impl Gate {
         if let Some(reason) = self.unknown_build(observation, None) {
             return (State::Held, Some(reason));
         }
-        let pairs = Collected::new(observation);
+        let pairs = observation.pairs();
         let mut first = None;
         for action in self.candidates(observation) {
             match self.check(&action, observation, &flight, &pairs) {
@@ -1859,7 +1832,7 @@ impl Gate {
         let checked = match unknown {
             Some(reason) => Err(reason),
             None => {
-                self.check_in_place(&retry, Some(at), observation, &flight, observation.pairs())
+                self.check_in_place(&retry, Some(at), observation, &flight, &observation.pairs())
             }
         };
         if let Err(reason) = checked {
@@ -2172,18 +2145,16 @@ impl Gate {
         None
     }
 
-    /// The admission checks of `action` against the tick's `flight` and the observation's records, in order: the
-    /// canary, the host's unverified action or reported exit, the spacing, the caps and the owner and standby
-    /// exclusion, the exclusion of unreleased transfers' targets, the host's own report and the owner entry at the
-    /// record's tenure, then each shard the host owns and each shard it stands by for. `pairs` yields the
-    /// observation's record pairs to [`room`], which reads them only behind both caps: a caller with one check
-    /// passes [`Observation::pairs`], and a wave tick passes the [`Collected`] its candidates share.
+    /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, the
+    /// host's unverified action or reported exit, the spacing, the caps and the owner and standby exclusion, the
+    /// exclusion of unreleased transfers' targets, the host's own report and the owner entry at the record's tenure,
+    /// then each shard the host owns and each shard it stands by for.
     fn check(
         &self,
         action: &Action,
         observation: &Observation<'_>,
         flight: &Flight,
-        pairs: impl IntoIterator<Item: Borrow<(Host, Option<Host>)>>,
+        pairs: &[(Host, Option<Host>)],
     ) -> Result<(), Reason> {
         self.check_in_place(action, None, observation, flight, pairs)
     }
@@ -2196,7 +2167,7 @@ impl Gate {
         replaces: Option<usize>,
         observation: &Observation<'_>,
         flight: &Flight,
-        pairs: impl IntoIterator<Item: Borrow<(Host, Option<Host>)>>,
+        pairs: &[(Host, Option<Host>)],
     ) -> Result<(), Reason> {
         let host = action.host;
         if let Some(release) = action.release() {

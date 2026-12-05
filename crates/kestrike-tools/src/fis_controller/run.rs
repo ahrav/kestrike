@@ -721,17 +721,15 @@ fn variable(name: &str, value: OsString) -> (OsString, OsString) {
 ///
 /// # Errors
 ///
-/// [`Stopped::Bound`] with [`Error::Overflow`] for either infinity, and [`Failure::Refused`] for
+/// [`Stopped::Bound`] with [`Error::Overflow`] for either infinity, and [`Failure::Value`] for
 /// `nan`.
 fn ceiling(seconds: f64) -> Result<OsString, Stopped> {
     if seconds.is_infinite() {
         return Err(Stopped::Bound(Error::Overflow));
     }
     if seconds.is_nan() {
-        return Err(Stopped::Failed(Failure::Refused(text!(
-            "the phase bound ",
-            crate::python::repr_float(seconds),
-            " s rounds up to no whole number"
+        return Err(Stopped::Failed(Failure::Value(Text::from(
+            "cannot convert float NaN to integer",
         ))));
     }
     // Adding zero turns the `-0.0` a bound in (-1, 0] rounds up to into `0.0`, which prints `0`.
