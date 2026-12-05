@@ -409,6 +409,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/tests/host_stop_checks/run.rs",
         "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
         "crates/kestrike-tools/tests/host_stop_support/mod.rs",
+        "crates/kestrike-tools/tests/process_support/mod.rs",
+        "crates/kestrike-tools/tests/fis_support/window.rs",
         "crates/kestrike-tools/tests/restart/mod.rs",
         "crates/kestrike-tools/tests/restart/run.rs",
     ];
@@ -434,7 +436,9 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
-        } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/")
+            || path.starts_with("crates/kestrike-tools/tests/process_support/")
+        {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]
@@ -459,6 +463,10 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/json.rs",
         "crates/kestrike-tools/src/tools/host_stop_controllers.rs",
         "crates/kestrike-tools/tests/host_stop_x/mod.rs",
+        "crates/kestrike-tools/tests/process_supports/mod.rs",
+        "crates/kestrike-tools/tests/fis_controller/mod.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
         "docs/agents/ci.md",
     ] {
         assert!(
