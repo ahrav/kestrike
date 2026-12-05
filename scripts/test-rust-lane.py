@@ -446,6 +446,124 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("detect-replay: core replay, 2 traces, 45 actions", summary)
         self.assertIn("detect-progress: withheld at AQ-15; no credit", summary)
 
+    def quint_lane(self, run, *argv, evidence=None):
+        """Run `rust-lane.sh quint` with `argv` under an environment that names `run`, a host run, a GitHub run or
+        none, with a home directory that holds no Quint tools and a `curl` that records its call and fails, so a
+        lane that reaches the tool install stops at its first fetch. `evidence` names another `EVIDENCE` than this
+        case's own."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        curl = self.dir / "bin/curl"
+        curl.write_text(f'#!/usr/bin/env bash\ntouch "{self.dir / "fetched"}"\nexit 22\n')
+        curl.chmod(0o755)
+        env = {**{key: value for key, value in self.env.items() if key not in fixture.RUN_VARIABLES}, **run,
+               "HOME": str(self.dir / "home")}
+        if evidence is not None:
+            env["EVIDENCE"] = str(evidence)
+        return subprocess.run(["bash", "scripts/rust-lane.sh", "quint", *argv], cwd=ROOT, env=env, capture_output=True,
+                              text=True, timeout=900)
+
+    def test_a_quint_shard_under_no_one_run_ends_with_the_judges_line_ahead_of_the_tools(self):
+        """A shard's evidence joins under its run's name. A shard started with no run variable set, or with a run of
+        each kind, ends with the judge's line before the lane fetches a tool; one started under a host run prints
+        the directory its evidence joins as and goes on to the tools."""
+        evidence = Path(self.env["EVIDENCE"])
+        refused = "::error::python3 scripts/judge-quint.py artifact --shard 0 refused: judge-quint: "
+        shard = self.quint_lane({}, "0")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(refused + "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a "
+                      "host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints\n", shard.stdout)
+        name = "host-20261204T112307Z-9f2c61ab"
+        shard = self.quint_lane({"QUINT_HOST_RUN": name, "GITHUB_RUN_ID": "42"}, "0")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(refused + "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID\n", shard.stdout)
+        self.assertFalse((self.dir / "fetched").exists() or (evidence / "fetch.txt").exists())
+        shard = self.quint_lane({"QUINT_HOST_RUN": name}, "1")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(f"Quint shard 1's evidence joins as shards/quint-shard-1-{name}\n", shard.stdout)
+        self.assertNotIn("refused", shard.stdout)
+        self.assertTrue((self.dir / "fetched").exists())
+
+    def test_the_quint_join_step_judges_both_shards_of_a_host_run_into_the_lanes_receipt(self):
+        """`rust-lane.sh quint join` runs no case and fetches no tool: it judges the two shard directories under
+        `EVIDENCE/shards` as the run the environment names and writes the lane's receipt and exit record. A join
+        short of a shard is the lane's refusal with the judge's reason, and a directory without `shards/` is no
+        join."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        judge, run = fixture.judge_quint, fixture.HOST_RUN
+        evidence = Path(self.env["EVIDENCE"])
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        shards = {index: evidence / "shards" / fixture.shard_directory(index, run) for index in judge.SHARDS}
+        (evidence / "shards").mkdir(parents=True)
+        for index, shard in shards.items():
+            fixture.shard_artifact(self.dir / str(index), shard, index, list(judge.shard_cases(fixture.CASES, index)), run, revision)
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        self.assertEqual((receipt["host"], receipt["revision"], set(receipt["ci"].values())), (run, revision, {None}))
+        declared = json.loads((ROOT / "verification/quint/expected.json").read_text())
+        self.assertEqual(receipt["executed"], sorted(set(declared["tests"]) - set(declared.get("blocked", {}))))
+        self.assertEqual(sorted(json.loads((evidence / "quint-shards.json").read_text())), [shard.name for shard in shards.values()])
+        self.assertFalse((self.dir / "fetched").exists())
+        shutil.rmtree(shards[1])
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertIn("::error::the Quint judgment refused: Quint needs precisely this attempt's shard artifacts: "
+                      f"{[shard.name for shard in shards.values()]}\n", join.stdout)
+        self.assertEqual((evidence / "exit.txt").read_text(), "3\n")
+        self.assertEqual(json.loads((evidence / "receipt.json").read_text())["executions"], 0)
+        shutil.rmtree(evidence / "shards")
+        (evidence / "exit.txt").unlink()
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertIn(f"::error::the Quint join needs both shards' evidence under {evidence}/shards\n", join.stdout)
+        self.assertFalse((evidence / "exit.txt").exists())
+
+    def test_the_quint_join_credits_behind_a_linked_directory_and_refuses_an_evidence_directory_that_is_a_link(self):
+        """A join credits where the path of `EVIDENCE` passes through a symbolic link, as a temporary directory's
+        can: the lane keeps `EVIDENCE` as it is named, and the judge builds each case's command from the shard's
+        records, which hold the producer's physical path. An `EVIDENCE` that is itself a link is another matter:
+        the judge's writer refuses it and writes no report, so the lane ends with a line of its own ahead of the
+        judge and leaves the directory behind the link without an exit record."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        judge, run = fixture.judge_quint, fixture.HOST_RUN
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (self.dir / "real").mkdir()
+        (self.dir / "link").symlink_to("real")
+        evidence, named = self.dir / "real/join", self.dir / "link/join"
+        (evidence / "shards").mkdir(parents=True)
+        for index in judge.SHARDS:
+            fixture.shard_artifact(self.dir / "link" / str(index), named / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, revision)
+        join = self.quint_lane(run, "join", evidence=named)
+        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        self.assertEqual((receipt["host"], receipt["revision"]), (run, revision))
+        self.assertIs(json.loads((evidence / "report.json").read_text())["credited"], True)
+        behind = self.dir / "real/behind"
+        (behind / "shards").mkdir(parents=True)
+        link = self.dir / "real/a-link"
+        link.symlink_to("behind")
+        join = self.quint_lane(run, "join", evidence=link)
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertEqual((join.stdout, join.stderr),
+                         (f"::error::the Quint join reads EVIDENCE as it is named, and {link} is a symbolic link\n", ""))
+        self.assertFalse((behind / "exit.txt").exists() or (behind / "report.json").exists())
+
+    def test_the_usage_names_the_quint_shards_and_the_join(self):
+        usage = subprocess.run(["bash", "scripts/rust-lane.sh", "no-such-lane"], cwd=ROOT, env=self.env, capture_output=True, text=True)
+        self.assertEqual(usage.returncode, 2)
+        self.assertIn("|quinttools|quint [0|1|join]|", usage.stderr)
+
+    def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
+        """The join holds a host shard's start to the minutes the lane gives a shard's runner, which the judge
+        states as a constant of its own: the two are one number."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
+        judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
+        self.assertEqual(deadlines, [str(judge.SHARD_DEADLINE_MINUTES)])
+
     def test_tlc_summary_prints_each_unreached_span_or_the_one_empty_line(self):
         """A credited TLC report prints one line per unreached span with its model, section, location and text in a
         code span; three empty lists print the one line with the cases and span lines read; a refusal string prints
@@ -1056,7 +1174,8 @@ class LaneCancellation(unittest.TestCase):
             (self.dir / "bin" / name).chmod(0o755)
         env = dict(self.env, HOME=str(run / "home"), EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
                    STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4243", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB=lane,
-                   LLVM="22.1.8", STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse")
+                   LLVM="22.1.8", STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
+                   CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
         step = subprocess.run(["bash", "scripts/rust-lane.sh", lane], cwd=root, env=env,
                               capture_output=True, text=True, timeout=120, check=False)
         return step, evidence, exe
@@ -1073,6 +1192,11 @@ class LaneCancellation(unittest.TestCase):
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
         self.assertEqual(identity["sha256"], hashlib.sha256(exe.read_bytes()).hexdigest())
         self.assertIn("CARGO_PROFILE_RELEASE_LTO", identity["profile_env"])
+        # The lane builds the library test target at its own unit count, whatever the step's environment names,
+        # and the identity records the count the build ran under.
+        self.assertEqual(build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
+        self.assertEqual((identity["codegen_units"], identity["profile_env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]),
+                         ("16", "16"))
         self.assertIn("- objdump LLVM (http://llvm.org/):   LLVM version 22.1.8", (evidence / "pins.txt").read_text())
         step, evidence, _ = self.tag_compare_lane("tag-compare-x86-64", "x86_64")
         self.assertEqual(step.returncode, 1, step.stderr)
@@ -3224,6 +3348,58 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("      MODULE: ${{ matrix.module }}\n", workflow_jobs(WORKFLOW.read_text())["loom"])
         self.assertEqual(self.cancel("loom", self.commands["loom"]), [])
         self.assertIn("- loom v0.7.2", self.pins_written())
+
+    def test_the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins(self):
+        """The loom lane's release build of the library test target runs at `LIBRARY_TEST_UNITS` codegen units,
+        whatever count the step's environment names, and `pins.txt`, which the lane's receipt binds, holds the
+        count. The stub cargo fails the listing, the lane's first release build, and its environment is the one
+        dumped last."""
+        dump = self.dir / "cargo-env.txt"
+        step = subprocess.run(
+            ["bash", "scripts/rust-lane.sh", "loom", "credit_model"], cwd=ROOT,
+            env=dict(self.env, STUB_EXIT="124", STUB_ENV_DUMP=str(dump), CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1"),
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(step.returncode, 1, step.stderr)
+        evidence = self.dir / "evidence"
+        self.assertIn("list failed", (evidence / "failure.txt").read_text())
+        build_env = env_dump(dump)
+        self.assertEqual((build_env["RUSTFLAGS"], build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]), ("--cfg loom", "16"))
+        self.assertIn("- release codegen units 16 (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)\n", (evidence / "pins.txt").read_text())
+
+    def test_every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count(self):
+        """The lanes' count is `LIBRARY_TEST_UNITS` of rust-lane.sh; the tag comparison's judge and the tools that
+        rebuild a loom lane's executable each hold the same count. Every function of the lane script that hands
+        Cargo `--release` sets the count on its build: each of them builds a test target that holds the image
+        cache's module tree, the fuzz lanes' instrumented worker among them."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lanes = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", script, re.M)
+        self.assertEqual(len(lanes), 1, lanes)
+        self.assertEqual(load("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").CODEGEN_UNITS, lanes[0])
+        with self.subTest(script="reproduce-test.py"):
+            self.assertEqual(load("reproduce_test", ROOT / "scripts/reproduce-test.py").LIBRARY_TEST_UNITS, lanes[0])
+        # The orderings check is a Rust tool here, and its count is a constant of its pins module.
+        pins = (ROOT / "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs").read_text()
+        with self.subTest(tool="weaken-orderings"):
+            self.assertEqual(re.findall(r'^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$', pins, re.M), lanes)
+        releasing = {name: body for name, body in re.findall(r"^(\w+)\(\) \{\n(.*?)^\}$", script, re.M | re.S)
+                     if re.search(r"\s--release\s", body)}
+        self.assertEqual(sorted(releasing), ["campaign_fuzz", "loom", "tag_compare"])
+        for name, body in releasing.items():
+            with self.subTest(function=name):
+                self.assertRegex(body, r'CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b')
+
+    def test_every_documented_loom_command_names_the_lanes_unit_count(self):
+        """A loom command that a manifest or a model's text gives builds what the loom lane builds: it sets
+        the lane's codegen-unit count beside `--cfg loom`, since `--release` alone builds one unit."""
+        units = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)
+        self.assertEqual(len(units), 1, units)
+        found = subprocess.run(["git", "grep", "-n", "-E", r'RUSTFLAGS="--cfg loom" .*cargo test .*--release', "--", "crates"],
+                               cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertGreaterEqual(len(found), 14, found)
+        for line in found:
+            with self.subTest(line=line):
+                self.assertIn(f'RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS={units[0]} cargo test ', line)
 
     def test_a_step_whose_command_returns_124_records_the_exit(self):
         # `deadline` returns 124 when its timer wins; the stub returns it directly.
@@ -5896,6 +6072,7 @@ class LaneCancellation(unittest.TestCase):
             '  *" --test sim_worker "*)\n'
             '    if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; '
             'else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"\n'
+            '    echo "units=[${CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}]" >> "$STUB_BUILD_ENV"\n'
             f"    echo '{json.dumps(build)}'; exit {build_exit} ;;\n"
             '  *" fuzz run "*" frame "*) [ -z "${STUB_FRAME_ARGS:-}" ] || printf \'%s\\n\' "$@" > "$STUB_FRAME_ARGS"; '
             f'cat "$STUB_RUN"; exit {frame_exit} ;;\n'
@@ -5979,6 +6156,19 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("the worker wrote no campaign seeds", (self.dir / "evidence" / "failure.txt").read_text())
         self.assertTrue(recorded, "the instrumented build never ran")
         self.assertTrue(recorded.startswith("encoded unset RUSTFLAGS=[-Zsanitizer=address "), recorded)
+
+    def test_the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it(self):
+        """The worker's target holds Kestrike's module tree, so its instrumented release build runs at
+        `LIBRARY_TEST_UNITS` codegen units, whatever count the step's environment names, and `pins.txt`, which
+        the lane's receipt binds, holds the count."""
+        units = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)
+        self.assertEqual(len(units), 1, units)
+        step, recorded = self.campaign_fuzz(worker_exit=1, CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
+        self.assertEqual(step.returncode, 1, step.stderr)
+        self.assertIn("the worker wrote no campaign seeds", (self.dir / "evidence" / "failure.txt").read_text())
+        self.assertEqual(recorded.splitlines()[1:], [f"units=[{units[0]}]"], recorded)
+        self.assertIn(f"- release codegen units {units[0]} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n",
+                      (self.dir / "evidence" / "pins.txt").read_text())
 
     def test_an_interrupted_campaign_step_records_its_exit(self):
         """The frame run records exit 0 before the campaign; a campaign step that passes its deadline must
