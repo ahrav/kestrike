@@ -12,10 +12,7 @@
 ///
 /// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, a read leaves F's
 /// outstanding set once its reply stepped F or landed after F's end, and N's machine holds no bound once it
-/// acknowledged. Every step adds one to a count
-/// the state keeps (the clock, the sends, the replies, the replies handed over after a stall, the stall and its end,
-/// the detach, the release, the end, N's phase, reads and readiness, and the one ghost field a case watches), so in
-/// a case that watches one field two histories that reach one state take the same number of steps.
+/// acknowledged. `turn` counts the steps, and each state the search takes is the pair of `s` and `turn`.
 module overlap {
   const BOUND: int
   const CONFIG: str
@@ -40,11 +37,11 @@ module overlap {
   /// control once reached.
   type Ghost = {
     naming: int, commitAt: int, h1: bool, h2: bool, h3: bool, h4: bool, hit: bool, closedByFailed: bool,
-    ackReleased: bool, afterCommit: bool, renewedAfterCommit: bool, barred: bool, late: bool, landed: bool
+    afterCommit: bool, renewedAfterCommit: bool, barred: bool, late: bool, landed: bool
   }
   type S = {
     clock: int, recE: int, out: Set[Read], sent: int, lastSend: int, m: Machine, lock: str, driver: str,
-    ended: bool, stalled: bool, stalls: int, handed: int, nPhase: str, nm: Machine, nReads: int, g: Ghost
+    ended: bool, stalled: bool, stalls: int, nPhase: str, nm: Machine, nReads: int, g: Ghost
   }
   var s: S
   var turn: int
@@ -129,9 +126,9 @@ module overlap {
   action init = all {
     s' = {clock: 0, recE: FE, out: Set(), sent: 0, lastSend: 0,
       m: {state: "Serving", start: 0, end: DELTA, closed: NONE}, lock: "held", driver: "attached", ended: false,
-      stalled: false, stalls: 0, handed: 0, nPhase: "idle", nm: {...GONE, state: "PreBoundary"}, nReads: 0,
+      stalled: false, stalls: 0, nPhase: "idle", nm: {...GONE, state: "PreBoundary"}, nReads: 0,
       g: {naming: 0, commitAt: NONE, h1: false, h2: false, h3: false, h4: false, hit: false, closedByFailed: false,
-        ackReleased: false, afterCommit: false, renewedAfterCommit: false, barred: false, late: false, landed: false}},
+        afterCommit: false, renewedAfterCommit: false, barred: false, late: false, landed: false}},
     turn' = 0
   }
   action moved(st: S): bool = all {turn < BOUND, turn' = turn + 1, s' = norm(st)}
@@ -154,7 +151,7 @@ module overlap {
   }
   /// A reply that came while F stalled reaches it once it resumes, or lands once its process ended.
   action deliver(r: Read): bool = {
-    val rest = {...s, out: s.out.exclude(Set(r)), handed: s.handed + 1}
+    val rest = {...s, out: s.out.exclude(Set(r))}
     val late = {...rest, g: {...rest.g,
       late: rest.g.late or (rec("witnessLateDelivery") and s.m.state == "Serving" and s.clock >= r.sentAt + DELTA)}}
     all {s.out.contains(r), r.result != "pending", s.ended or not(s.stalled),
@@ -208,8 +205,7 @@ module overlap {
   /// N acknowledges an invalidation while its machine serves (`Owner::cover_open`, `cover_end`); the oracle records
   /// whether F could still admit.
   action nAck = all {s.nPhase == "crossed", s.nm.state == "Serving",
-    moved({...s, nPhase: "acked", nm: GONE, g: {...s.g, h3: rec("H3") and canAdmit(s),
-      ackReleased: rec("witnessAckAfterRelease") and s.lock == "released"}})}
+    moved({...s, nPhase: "acked", nm: GONE, g: {...s.g, h3: rec("H3") and canAdmit(s)}})}
 
   action step = any {
     advance, fSend, fHit, fStall, fResume, fDetach, fRelease, fEnd, nConnect, nCross, nReady, nAck,
@@ -239,7 +235,7 @@ module overlap {
   /// The controls, each a state the search must reach.
   val witnessHitInWindow = s.g.hit
   val witnessClosedByFailedRead = s.g.closedByFailed
-  val witnessAckAfterRelease = s.g.ackReleased
+  val witnessAckAfterRelease = s.nPhase == "acked" and s.lock == "released"
   val witnessAck = s.nPhase == "acked"
   val witnessAnswerAfterCommit = s.g.afterCommit
   val witnessNamingAfterCommit = s.g.renewedAfterCommit

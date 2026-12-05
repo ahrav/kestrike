@@ -8197,7 +8197,8 @@ F's stall; `clock` is the shared tick counter, which stands for both the send
 sample and the admission reading; `lastSend` is the tick of the view's last
 send, and its guard `lastSend < clock` holds where the code's `now >= view_at`
 does for the period of 1; `nPhase` and `nm` are N's restart and machine; `sent`,
-`stalls`, `handed`, `nReads` and `turn` count steps; `g` is ghost.
+`stalls` and `nReads` count F's sends, its stall and N's reads, and `turn`
+counts the steps; `g` is ghost.
 
 The model widens the code, read at the revision, where no widening can remove a
 reach: F's three reads stand at once, replies in any order, where the view
