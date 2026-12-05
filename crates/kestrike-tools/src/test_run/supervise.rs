@@ -3,13 +3,12 @@ use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use super::{REJECTED, Stop};
-use crate::environ::Environ;
-use crate::git;
-use crate::process::{self, GroupStop, GroupStopped, Interrupt, POLL};
+use crate::environ::{self, Environ};
+use crate::process::{self, Environment, GroupStop, GroupStopped, Interrupt, POLL};
 use crate::text::text;
 
 /// Each group-stop grace period starts when `stop_group` sends the corresponding signal and uses the
@@ -38,7 +37,9 @@ pub enum Supervised {
 /// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
-/// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started.
+/// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started. A program the
+/// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, is such a
+/// failed spawn: `Exec format error`.
 ///
 /// # Errors
 ///
@@ -111,8 +112,17 @@ pub(crate) fn supervised(
 
 /// `start_leader` truncates `stdout`, then `stderr`, and starts `argv` in `cwd` as the leader of a new
 /// session, with inherited stdin, output redirected to the two files and exactly `environ` as its
-/// environment. It returns the started child unwaited, or `Ok(Err(error))` where the spawn fails or an
+/// environment: one entry a name, each with its first value. It returns the started child unwaited,
+/// or `Ok(Err(error))` where the spawn fails, [`process::exec_last`] refuses the command or an
 /// environment name holds `=` after its first byte, with both files truncated and no child started.
+///
+/// `start_leader` calls [`process::exec_last`] behind its session hook, directly ahead of the spawn.
+/// The child then searches a program named without a `/` along the `PATH` of `environ`, or along the
+/// C library's default path where `environ` holds none, and reads a relative entry against `cwd`. A
+/// file the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line,
+/// ends the search and fails the spawn with `Exec format error`. [`process::exec_last`] refuses a
+/// NUL byte in a variable's name or value and a searched program of more than `NAME_MAX` bytes
+/// before the spawn.
 ///
 /// The child's PID names its process group while the caller holds the child unreaped. A caller that
 /// signals that group must be permitted to signal the child and every member of its group, and must
@@ -139,19 +149,24 @@ pub(crate) fn start_leader(
     };
     process::refuse_ignored_sigchld()
         .map_err(|reason| Stop::Fault(text!("supervise: ", reason)))?;
-    if let Err(error) = crate::environ::check(environ) {
+    if let Err(error) = environ::check(environ) {
         return Ok(Err(error));
     }
-    let mut command = git::command(environ, program);
+    let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::inherit())
         .stdout(out)
-        .stderr(err);
+        .stderr(err)
+        .env_clear();
+    environ::give(&mut command, environ);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     session(&mut command);
+    if let Err(error) = process::exec_last(&mut command, Environment::Cleared) {
+        return Ok(Err(error));
+    }
     Ok(command.spawn())
 }
 
@@ -172,7 +187,7 @@ fn truncated(path: &Path) -> Result<File, Stop> {
 /// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
 /// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
 /// its default action.
-fn session(command: &mut std::process::Command) {
+fn session(command: &mut Command) {
     let handled = process::handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
     // `file_size_signal_default`, which their contracts state are async-signal-safe; the error path

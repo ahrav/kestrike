@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use super::{Supervised, supervised};
 use crate::environ::Environ;
+use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::process_support::{Pinned, marker};
 use crate::restart::{Start, started_again};
 use crate::test_run::run::made;
-use crate::test_run::{REJECTED, Stop};
+use crate::test_run::{Host, REJECTED, Request, Run, Stop, build};
 use crate::text::Text;
 
 const TOKEN: &str = "TEST_RUN_SUPERVISE_TOKEN";
@@ -531,4 +532,193 @@ fn an_artifacts_directory_under_a_link_to_nothing_is_a_fault() {
         made(&linked, &Text::from("ci-7-1-lane")),
         Ok(linked.join("ci-7-1-lane"))
     );
+}
+
+/// The text of a program that writes its own `/proc` record to `marker` beside its file, then one
+/// line to each standard stream, with the shell's builtins alone.
+const BODY: &str = "read -r record < /proc/self/stat\necho \"$record\" > \"${0%/*}/marker\"\necho out\n\
+                    echo err >&2\n";
+
+/// `planted` writes `bin/tool` and `bin/git` under `scratch`, each [`BODY`] behind `#!/bin/sh` where
+/// `interpreter` holds and [`BODY`] alone otherwise, and returns `bin`.
+fn planted(scratch: &Scratch, interpreter: bool) -> std::path::PathBuf {
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the directory is made");
+    let line = if interpreter { "#!/bin/sh\n" } else { "" };
+    for name in ["tool", "git"] {
+        crate::fixtures::tests::script(&bin.join(name), &format!("{line}{BODY}"));
+    }
+    bin
+}
+
+fn stands(path: &Path) -> bool {
+    path.try_exists().expect("the entry's status reads")
+}
+
+/// Each arm starts `tool`, by its path and by its name along a `PATH` of its directory alone. The
+/// file with no interpreter line is the start's error with both output files truncated, no child
+/// held and no marker; the same text behind `#!/bin/sh` runs as the leader of its session and
+/// group and writes the two files.
+#[test]
+fn a_program_without_an_interpreter_line_is_the_start_s_error_and_no_shell_runs_it() {
+    for (interpreter, named) in [(false, true), (false, false), (true, true), (true, false)] {
+        let arm = format!("interpreter line {interpreter}, named by a path {named}");
+        let scratch = Scratch::new("test-run-unrunnable");
+        let bin = planted(&scratch, interpreter);
+        let program = if named {
+            bin.join("tool").into_os_string()
+        } else {
+            OsString::from("tool")
+        };
+        let (out, err) = (scratch.0.join("out"), scratch.0.join("err"));
+        for file in [&out, &err] {
+            fs::write(file, "old").expect("the old output is written");
+        }
+        let mut leader = None;
+        let outcome = supervised(
+            &Interrupt::new(),
+            &[program],
+            &out,
+            &err,
+            Some(&scratch.0),
+            &vec![("PATH".into(), bin.clone().into_os_string())],
+            &mut |child| leader = Some(child.id().to_string()),
+        );
+        let written = |file: &Path| fs::read_to_string(file).expect("the output is read");
+        assert_eq!(stands(&bin.join("marker")), interpreter, "{arm}");
+        if interpreter {
+            assert_eq!(exited(outcome), 0, "{arm}");
+            let record = written(&bin.join("marker"));
+            let pid = record.split_whitespace().next().map(str::to_owned);
+            let fields: Vec<&str> = record
+                .rsplit_once(')')
+                .expect("the record names its command")
+                .1
+                .split_whitespace()
+                .collect();
+            assert!(leader.is_some(), "{arm}: the child is held");
+            assert_eq!(
+                (pid, Some(fields[2].to_owned()), Some(fields[3].to_owned())),
+                (leader.clone(), leader.clone(), leader),
+                "{arm}: the program is the child and leads its group and session"
+            );
+            assert_eq!(
+                (written(&out), written(&err)),
+                ("out\n".into(), "err\n".into())
+            );
+        } else {
+            match outcome {
+                Ok(Supervised::Unstarted(error)) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
+                    assert_eq!(error.to_string(), "Exec format error (os error 8)");
+                }
+                other => panic!("{arm}: the start fails, not {other:?}"),
+            }
+            assert_eq!(leader, None, "{arm}: no child is held");
+            assert_eq!(
+                (written(&out), written(&err)),
+                (String::new(), String::new())
+            );
+        }
+    }
+}
+
+/// A run whose `PATH` holds `git` with no interpreter line records the probe's line for it, and a
+/// build whose Cargo is such a file, named by its path, is a fault that names the start's error;
+/// neither writes the marker. Behind `#!/bin/sh` the probe records the program's output, the
+/// build reads it and the marker stands.
+#[test]
+fn a_run_reports_a_program_without_an_interpreter_line_as_unstarted() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("test-run-unrunnable-run");
+        let bin = planted(&scratch, interpreter);
+        let cargo = bin.join("tool");
+        let request = Request {
+            test: Text::from("a::case"),
+            package: Text::from("package"),
+            cargo: cargo.clone().into_os_string(),
+            artifacts: scratch.0.join("artifacts"),
+            run_id: Some(Text::from("run")),
+            lane: "lane".to_owned(),
+        };
+        let interrupt = Interrupt::new();
+        let environ: Environ = vec![("PATH".into(), bin.clone().into_os_string())];
+        let mut run = Run::new(request, &interrupt, &environ);
+        let host = Host {
+            uname: Text::from("uname"),
+            cpu: Text::from("cpu"),
+        };
+        assert_eq!(run.open(&Text::from("local"), host), Ok(()));
+        let revision = run.record().get("revision").cloned();
+        let built = build(&mut run);
+        assert_eq!(stands(&bin.join("marker")), interpreter);
+        if interpreter {
+            assert_eq!(revision, Some(Value::String(Text::from("out"))));
+            assert_eq!(
+                built,
+                Err(Stop::Refused {
+                    code: REJECTED,
+                    reason: Text::from("the build named 0 executables for lib: []")
+                })
+            );
+        } else {
+            let unstarted = "unavailable: Exec format error (os error 8)";
+            assert_eq!(revision, Some(Value::String(Text::from(unstarted))));
+            assert_eq!(
+                built,
+                Err(Stop::Fault(Text::from(format!(
+                    "build: {} cannot start: Exec format error (os error 8)",
+                    cargo.display()
+                ))))
+            );
+        }
+    }
+}
+
+/// The given `PATH` holds the relative entry `bin`, once and as the first of two values. The
+/// program under `bin` of the child's working directory starts, with the first value as its one
+/// `PATH`; with another working directory, which holds no `bin`, the same command is not found.
+#[test]
+fn a_relative_entry_of_the_given_path_is_read_against_the_child_s_directory() {
+    let once: Environ = vec![("PATH".into(), "bin".into())];
+    let mut twice = once.clone();
+    twice.push(("PATH".into(), "/usr/bin:/bin".into()));
+    for (given, holds_bin) in [
+        (&once, true),
+        (&twice, true),
+        (&once, false),
+        (&twice, false),
+    ] {
+        let scratch = Scratch::new("test-run-relative");
+        let bin = scratch.0.join("bin");
+        fs::create_dir(&bin).expect("the directory is made");
+        let listing = "#!/bin/sh\necho \"$PATH\"\n/usr/bin/env\n";
+        crate::fixtures::tests::script(&bin.join("tool"), listing);
+        let empty = scratch.0.join("empty");
+        fs::create_dir(&empty).expect("the directory is made");
+        let out = scratch.0.join("out");
+        let outcome = supervised(
+            &Interrupt::new(),
+            &words(&["tool"]),
+            &out,
+            &scratch.0.join("err"),
+            Some(if holds_bin { &scratch.0 } else { &empty }),
+            given,
+            &mut |_| (),
+        );
+        if holds_bin {
+            assert_eq!(exited(outcome), 0);
+            let out = fs::read_to_string(out).expect("out is read");
+            let paths: Vec<&str> = out
+                .lines()
+                .filter(|line| *line == "bin" || line.starts_with("PATH="))
+                .collect();
+            assert_eq!(paths, ["bin", "PATH=bin"], "{} values of PATH", given.len());
+        } else {
+            assert!(
+                matches!(outcome, Ok(Supervised::Unstarted(ref error)) if error.raw_os_error() == Some(libc::ENOENT)),
+                "{outcome:?}"
+            );
+        }
+    }
 }
