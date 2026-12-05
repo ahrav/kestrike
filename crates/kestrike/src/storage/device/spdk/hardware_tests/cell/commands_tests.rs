@@ -3866,8 +3866,8 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
     );
 }
 
-/// On a refused open, a pending ready record for another workload makes fill and check exit 2. Fill exits before
-/// connecting; check returns empty output. LEDGER and cell-pattern remain absent after both commands.
+/// On a refused open, a pending ready record for another workload makes fill and check exit 2. Both commands leave
+/// the state directory's entries and bytes unchanged, with no ledger and with a ledger whose last row is torn.
 #[test]
 fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_refused_open() {
     let other = super::tools::sha256_of(
@@ -3875,15 +3875,29 @@ fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_re
             .replace("[64, 256]", "[128, 256]")
             .as_bytes(),
     );
-    for (digest, exits, probes) in [(other, (2, 2), 0), (loaded_digest(), (1, 0), 1)] {
+    for (digest, torn, exits, probes) in [
+        (other.clone(), false, (2, 2), 0),
+        (other, true, (2, 2), 0),
+        (loaded_digest(), false, (1, 0), 1),
+    ] {
         let cell = Cell::new(Opened::Refused);
         let base = &cell.exercise.base;
         let pending = pending_ready_record(base, 1, &digest);
         state::publish(cell.dir(), &super::units::ready_name(1), pending.as_bytes()).unwrap();
+        if torn {
+            drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+            let ledger = cell.dir().join(LEDGER);
+            let mut ledger = std::fs::OpenOptions::new().append(true).open(ledger);
+            std::io::Write::write_all(ledger.as_mut().unwrap(), br#"{"seq":0"#).unwrap();
+        }
+        let before = tree(cell.dir());
         let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
             panic!("fill connected behind a refused open")
         };
         assert_eq!(filled(&cell.exercise, refused), exits.0, "{digest}");
+        if exits.0 == 2 {
+            assert_eq!(tree(cell.dir()), before, "fill, a torn ledger: {torn}");
+        }
         let probed = std::cell::Cell::new(0);
         let listening = |_: &Path| -> Result<bool, String> {
             probed.set(probed.get() + 1);
@@ -3902,8 +3916,9 @@ fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_re
         assert_eq!((exit, probed.get()), (exits.1, probes), "{digest}: {out}");
         if exits.1 == 2 {
             assert!(out.is_empty(), "{out}");
+            assert_eq!(tree(cell.dir()), before, "check, a torn ledger: {torn}");
             for written in [LEDGER, "cell-pattern"] {
-                assert!(!cell.dir().join(written).exists(), "{written}");
+                assert_eq!(cell.dir().join(written).exists(), torn && written == LEDGER);
             }
         }
     }
