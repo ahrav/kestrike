@@ -2349,17 +2349,17 @@ fn a_readme_that_forms_sections_only_with_a_span_taken_out_is_held_to_their_exte
              {README}, which cites no such source"
         )
     };
+    // Under section B a fence holds the path and the path with emphasis marks; then the fence with
+    // the path alone, and the two lines outside a fence. Under section A a fence holds the path
+    // with emphasis marks and the path as the `id` of a leading anchor, ahead of a bare heading B;
+    // then the path's one line in the fence's place.
+    let ided = format!("~~~\nscripts/hit-*gate*.py\n<a id=\"{path}\"></a>\n~~~");
     let refusals = [
         ("a", format!("# A\n\n{led}\n\n# B\n\n{fence}\n")),
+        ("a", format!("# A\n\n{led}\n\n# B\n\n~~~\n{path}\n~~~\n")),
         ("a", format!("# A\n\n{led}\n\n# B\n\n{lines}\n")),
-        (
-            "b",
-            format!("# A\n\n{led}\n\n{fence}\n\n# B\n\nStep one.\n"),
-        ),
-        (
-            "b",
-            format!("# A\n\n{led}\n\n{lines}\n\n# B\n\nStep one.\n"),
-        ),
+        ("b", format!("# A\n\n{led}\n\n{ided}\n\n# B\n")),
+        ("b", format!("# A\n\n{led}\n\n{path}\n\n# B\n")),
     ];
     for (anchor, readme) in &refusals {
         let refusal = checked(anchor, readme).expect_err("another section alone cites the source");
