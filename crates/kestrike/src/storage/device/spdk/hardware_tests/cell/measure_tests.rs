@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
-use super::owner::{Cpus, Cut, Opened, Shape, cpus_of, startable};
+use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
@@ -83,7 +83,7 @@ fn on_cpus_below<T: Send>(bound: usize, run: impl FnOnce() -> T + Send) -> Resul
     })
 }
 
-pub(crate) fn of_this_thread(pair: &Cpus) -> bool {
+pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
     let mask = CpuSet::current().unwrap();
     let owner = pair.owner();
     mask.contains(owner as usize) && cpus_of(Ok(mask), Ok(owner)).as_ref() == Ok(pair)
