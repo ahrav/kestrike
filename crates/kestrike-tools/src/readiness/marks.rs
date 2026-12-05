@@ -193,6 +193,19 @@ fn stricter<'a>(older: String, lettered: Cow<'a, str>) -> Cow<'a, str> {
     }
 }
 
+/// Whether each line of `shown` that holds `<` has an entry of text in `rest`, the map
+/// [`unspanned`] gives for `shown`, and satisfies [`tagged`] with each span's two sides joined: the
+/// reading of a text's visible lines before a span took the letter.
+pub fn joined_tagged<'a>(
+    shown: impl IntoIterator<Item = (usize, &'a str)>,
+    rest: &BTreeMap<usize, Option<Cow<'a, str>>>,
+) -> bool {
+    shown.into_iter().all(|(at, line)| {
+        !line.contains('<')
+            || rest.get(&at).is_some_and(Option::is_some) && tagged(&outside(line).concat())
+    })
+}
+
 /// [`unspanned_beside`] over `shown` with no line led by a fence run.
 pub fn unspanned<'a>(
     shown: impl IntoIterator<Item = (usize, &'a str)>,

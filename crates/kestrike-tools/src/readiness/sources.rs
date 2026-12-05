@@ -558,6 +558,26 @@ fn sections_with(
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
     let folder = README.rsplit_once('/').map_or("", |(folder, _)| folder);
     let citations = source_citations(readme, &anchored_paths, folder, sources)?;
+    // The README's rule holds under each reading of its citations; the sections bound are those of
+    // the first reading.
+    let second = super::citations::second_reading(readme, &anchored_paths, folder, sources)?;
+    let bound = |citations| bound_sections(citations, &listed, &digests, &span_of, &whole);
+    if let Some(second) = second {
+        bound(second)?;
+    }
+    bound(citations)
+}
+
+/// The sections that one reading of the README's citations binds: each listed source is cited in its
+/// section, and each citing line stands in a section that anchors its source.
+fn bound_sections(
+    citations: super::Citations,
+    listed: &Listed<'_>,
+    digests: &BTreeMap<Text, Text>,
+    span_of: &dyn Fn(&Text) -> Option<Range<usize>>,
+    whole: &Range<usize>,
+) -> Result<Sections, Refusal> {
+    let listed = listed.clone();
     cited_in_full(&citations)?;
     let mut cited: BTreeMap<Text, BTreeSet<usize>> = BTreeMap::new();
     for (path, held) in citations.found.values() {
