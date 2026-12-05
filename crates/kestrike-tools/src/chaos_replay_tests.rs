@@ -925,10 +925,12 @@ static ARMED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0
 /// blocked system call.
 static MISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the delivery whose saved registers `context` holds ended a system call that had blocked:
-/// the register of the call's result then holds `-EINTR`. The replaying thread blocks in the pause of
-/// its capture alone; a lock wait restarts under `SA_RESTART` with its arguments in place. On an
-/// architecture with no arm here every delivery counts as one.
+/// Whether the delivery whose saved registers `context` holds ended a system call with `EINTR`: the
+/// register of the call's result then holds `-EINTR`. Of the replaying thread's waits, a handler
+/// ends the sleep of its capture's pause that way. Its waits for a child and for a lock restart
+/// under `SA_RESTART`, and for a restarted call that register holds the call's number on x86_64
+/// and its first argument on aarch64. On an architecture with no arm here the function reads no
+/// register and counts every delivery as one that ended a call.
 ///
 /// # Safety
 ///
@@ -946,10 +948,18 @@ unsafe fn ended_a_blocked_call(context: *mut libc::c_void) -> bool {
     result.is_none_or(|result| result == -i64::from(libc::EINTR))
 }
 
-extern "C" fn stall(_signal: libc::c_int, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+/// # Safety
+///
+/// The kernel calls `stall` as a handler installed with `SA_SIGINFO`, which makes `context` the
+/// saved `ucontext_t` of the delivery.
+unsafe extern "C" fn stall(
+    _signal: libc::c_int,
+    _info: *mut libc::siginfo_t,
+    context: *mut libc::c_void,
+) {
     use std::sync::atomic::Ordering;
-    // SAFETY: `gettid` takes no argument. The handler is installed with `SA_SIGINFO`, so `context`
-    // is what `ended_a_blocked_call` requires. `__errno_location` returns a pointer to the calling
+    // SAFETY: `gettid` takes no argument. `context` is what `ended_a_blocked_call` requires, by
+    // this function's own contract. `__errno_location` returns a pointer to the calling
     // thread's `errno` that remains valid for the thread's lifetime. `poll` with a null array and a
     // count of 0 reads no caller memory.
     unsafe {
@@ -993,8 +1003,7 @@ impl Stalling {
         // `pthread_sigmask` the replaced mask into `mask`; both outlive the calls.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
-            let handler: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) =
-                stall;
+            let handler: unsafe extern "C" fn(_, _, _) = stall;
             action.sa_sigaction = handler as usize;
             action.sa_flags = libc::SA_RESTART | libc::SA_SIGINFO;
             libc::sigemptyset(&mut action.sa_mask);
@@ -1065,14 +1074,29 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         let stalling = Stalling::installed();
         // SAFETY: `pthread_self` and `gettid` take no argument and identify the calling thread.
         let (replayer, thread) = unsafe { (libc::pthread_self(), libc::gettid()) };
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            // A signal this thread sends itself is delivered at that call's return, outside a
+            // blocked call, and the handler lets it pass. With `RESUMED` set a handler that held
+            // the delivery would record the hold and return.
+            RESUMED.store(true, Ordering::SeqCst);
+            MISSED.store(false, Ordering::SeqCst);
+            ARMED.store(thread, Ordering::SeqCst);
+            // SAFETY: `replayer` is the calling thread.
+            assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
+            let passed = MISSED.load(Ordering::SeqCst) && !STALLED.load(Ordering::SeqCst);
+            assert!(passed, "a delivery outside a blocked call is let pass");
+            RESUMED.store(false, Ordering::SeqCst);
+            ARMED.store(0, Ordering::SeqCst);
+        }
         let lines = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let _resumed = Resumed;
                 until("the judge starts", || started(&tree).is_some());
                 let judge = started(&tree).expect("the judge started");
                 ARMED.store(thread, Ordering::SeqCst);
-                // The handler holds the thread only where its delivery ended the pause itself, so a
-                // signal that reached a turn already begun is sent again at the next pause.
+                // On x86_64 and aarch64 the handler holds the thread only where its delivery ended
+                // the pause itself, so a signal that reached a turn already begun is sent again at
+                // the next pause. On another architecture the handler holds every delivery.
                 until(
                     "the replaying thread is held in a pause of its capture",
                     || {

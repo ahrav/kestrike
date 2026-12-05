@@ -971,10 +971,12 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
 
 const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
 
-/// The readers' and closed-streams cases share this per-window timeout. The raised arm's call has a
-/// cut of 60 s, the other calls one of 5 s, and each of a window's waits ends within 10 s, so a
-/// window that passes this limit holds a call that does not return or stood suspended for part of
-/// that time.
+/// The readers', closed-streams and descriptor-limit cases share this per-window timeout. The raised
+/// and inherited arms' calls have a cut of 60 s, the descriptor-limit window's two calls one of 20 s
+/// and the other calls one of 5 s. Each of a window's waits of its own ends within 10 s, but for
+/// the descriptor-limit window's waits for its `/bin/true` probes, which have no bound. So a window
+/// that passes this limit holds a call or a probe that does not return, or stood suspended for part
+/// of that time.
 const READERS_LIMIT: Duration = Duration::from_secs(120);
 
 /// The command of the readers' case starts a holder on both of its output streams and exits. The
@@ -1027,10 +1029,10 @@ fn read_ends(pipe: Option<&Path>) -> Vec<i32> {
 /// each count against its value before the call, and once this process holds one read end of each
 /// pipe behind the holder's two output streams, with `O_NONBLOCK` set. Waiting for that state ensures
 /// the test interrupts active readers. The inherited arm is the raised arm in a window that starts
-/// with a non-blocking read end of another pipe among its descriptors. The holder waits for a gate that the window releases behind the
-/// call's return, so the case starts each window as the leader of a process group and kills that
-/// group where the window runs past [`READERS_LIMIT`]. The cut arm's 5 s is a wall-clock margin: the
-/// command must start its holder inside it.
+/// with a non-blocking read end of another pipe among its descriptors. The holder waits for a gate
+/// that the window releases behind the call's return, so the case starts each window as the leader
+/// of a process group and kills that group where the window runs past [`READERS_LIMIT`]. The cut
+/// arm's 5 s is a wall-clock margin: the command must start its holder inside it.
 #[test]
 fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
 {
@@ -1041,11 +1043,13 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
         for window in ["cut", "raised", "inherited"] {
             let scratch = Scratch::new("launch-readers");
             let mut command = start_window(READERS_CASE, window, &scratch.0, "");
-            let (inherited, _writer) = io::pipe().expect("a pipe opens");
-            let end = std::os::fd::AsRawFd::as_raw_fd(&inherited);
-            if window == "inherited" {
+            let pipe = (window == "inherited").then(|| io::pipe().expect("a pipe opens"));
+            if let Some((inherited, _)) = &pipe {
+                let end = std::os::fd::AsRawFd::as_raw_fd(inherited);
                 // SAFETY: between fork and `execve`, the closure calls the async-signal-safe
                 // `fcntl` on a descriptor this loop's turn holds open across the window's start.
+                // `O_NONBLOCK` is a flag of the open file description, which the case's own read
+                // end shares; the close-on-exec flag it clears is the window's descriptor's alone.
                 unsafe {
                     std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
                         let set = libc::fcntl(end, libc::F_SETFL, libc::O_NONBLOCK) == 0
@@ -1060,10 +1064,10 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     };
     adopting();
     let raised = role != "cut";
-    let inherited = read_ends(None);
+    let own_ends = read_ends(None);
     assert!(
-        role != "inherited" || inherited.iter().any(|end| end & libc::O_NONBLOCK != 0),
-        "the window's own read ends of pipes have the flags {inherited:?}"
+        role != "inherited" || own_ends.iter().any(|end| end & libc::O_NONBLOCK != 0),
+        "the window's own read ends of pipes have the flags {own_ends:?}"
     );
     let marker = place.join("holder");
     let gate = Gate::at(&place.join("holder.gate"));
@@ -1100,9 +1104,9 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
                     let ends = streams.each_ref().map(|pipe| read_ends(Some(pipe)));
                     (entries("/proc/self/task"), entries("/proc/self/fd"), ends)
                 };
-                let set = |ends: &Vec<_>| matches!(ends[..], [end] if end & libc::O_NONBLOCK != 0);
+                let one = |ends: &Vec<_>| matches!(ends[..], [end] if end & libc::O_NONBLOCK != 0);
                 let due = |(tasks, descriptors, ends): (usize, usize, [Vec<i32>; 2])| {
-                    (tasks, descriptors) == (before.0 + 3, before.1 + 5) && ends.iter().all(set)
+                    (tasks, descriptors) == (before.0 + 3, before.1 + 5) && ends.iter().all(one)
                 };
                 assert!(
                     waited(|| due(sample())),
@@ -1240,7 +1244,9 @@ const SPAWN_CASE: &str =
     "host_stop::launch::a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs";
 
 /// The window lowers its soft limit of open descriptors to the lowest value at which a spawn of the
-/// command with both outputs piped succeeds, which it finds by spawning at each value from 3 up.
+/// command with both outputs piped succeeds, which it finds by spawning at each value from 3 up to
+/// the limit it started with. A spawn that fails with `EMFILE` leads to the next value; another
+/// failure of a spawn, or a probe that does not exit 0, fails the case.
 /// `output` starts the command and returns its output at that value, so the descriptors `output`
 /// opens itself are opened once the spawn has closed the child's ends. One below that value the
 /// call fails with `EMFILE`.
@@ -1252,36 +1258,47 @@ fn a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs() {
         passed("spawn", &crate::restart::bounded(command, READERS_LIMIT));
         return;
     }
-    let limited = |soft: libc::rlim_t| {
+    // `limited` sets the soft limit to `soft` where one is given and returns the limit it found.
+    let limited = |soft: Option<libc::rlim_t>| {
         // SAFETY: all-zero bytes are a valid `rlimit`, which `getrlimit` fills and `setrlimit`
         // reads; it outlives both calls.
         unsafe {
             let mut limit: libc::rlimit = std::mem::zeroed();
             assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-            limit.rlim_cur = soft;
+            let found = limit.rlim_cur;
+            limit.rlim_cur = soft.unwrap_or(found);
             assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            found
         }
     };
+    let inherited = limited(None);
     let command = || {
         let mut command = Command::new("/bin/true");
         command.stdin(Stdio::null());
         command
     };
     let spawns = |soft: libc::rlim_t| {
-        limited(soft);
+        limited(Some(soft));
         let spawned = command()
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
-        spawned.is_ok_and(|mut child| child.wait().is_ok())
+        match spawned.and_then(|mut child| child.wait()) {
+            Ok(status) => {
+                assert!(status.success(), "at the limit {soft}: {status}");
+                true
+            }
+            Err(error) if error.raw_os_error() == Some(libc::EMFILE) => false,
+            Err(error) => panic!("at the limit {soft}: {error}"),
+        }
     };
-    let lowest = (3..=256)
+    let lowest = (3..=inherited)
         .find(|&soft| spawns(soft))
-        .expect("a spawn succeeds under a limit of 256 descriptors");
+        .expect("a spawn succeeds at the limit the window started with");
     let store = Delivered::new();
     let mut record = Record::new(&store);
     let mut called = |soft: libc::rlim_t| {
-        limited(soft);
+        limited(Some(soft));
         output(&mut record, command(), &["true"], Duration::from_secs(20))
     };
     let short = failed(called(lowest - 1));

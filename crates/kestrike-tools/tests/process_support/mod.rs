@@ -319,7 +319,7 @@ impl Drop for Pinned {
 /// blocking and closes it, again and again for up to twenty seconds, until the worker answers. That
 /// open succeeds only once the FIFO has a reader, so it releases a worker inside a blocking open, and
 /// the close ends a read that waits for the FIFO's last writer. The test joins the worker once the
-/// worker has answered; a worker that has not answered at the bound stays detached.
+/// worker has answered or ended; a worker that has done neither at the bound stays detached.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
     use std::os::unix::fs::DirBuilderExt;
@@ -361,18 +361,19 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
         refusal.send(marker(&probed).map_err(|error| error.to_string()))
     });
     let blocked = refused.recv_timeout(Duration::from_secs(10));
-    let mut answered = blocked.is_ok();
+    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
+    let mut ended = blocked.as_ref().err() != Some(&timeout);
     let begun = Instant::now();
-    while !answered && begun.elapsed() < Duration::from_secs(20) {
+    while !ended && begun.elapsed() < Duration::from_secs(20) {
         let writer = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo);
         let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
         drop(writer);
-        answered = refused.recv_timeout(pause).is_ok();
+        ended = refused.recv_timeout(pause).err() != Some(timeout);
     }
-    if answered {
+    if ended {
         let _ = worker.join();
     }
     let (read, linked, oversized) = (records(&file), marker(&link), marker(&long));

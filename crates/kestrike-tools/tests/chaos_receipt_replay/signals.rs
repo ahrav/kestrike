@@ -14,11 +14,9 @@ use crate::pre_push_checks::push::signal as send;
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
     adopting();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
-        let tree = Tree::new(if signal == libc::SIGKILL {
-            ANSWER
-        } else {
-            WAIT
-        });
+        // Each arm's judge waits at the gate, so the gate's drop ends a judge that a failing arm
+        // has not pinned.
+        let tree = Tree::new(ANSWER);
         let gate = Gate::at(&tree.marked(".gate"));
         let mut command = tree.command();
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
@@ -191,7 +189,7 @@ fn a_stand_in_that_reaches_its_gate_after_the_gate_s_drop_fails_its_open_and_exi
         command
             .args([
                 "-c",
-                "read -r held; read -r line < \"$1\" && [ \"$line\" = go ] || exit 9",
+                "read -r held || :; read -r line < \"$1\" && [ \"$line\" = go ] || exit 9",
             ])
             .arg("sh")
             .arg(tree.marked(".gate"))
@@ -201,6 +199,13 @@ fn a_stand_in_that_reaches_its_gate_after_the_gate_s_drop_fails_its_open_and_exi
         let stand_in = started(&mut command);
         let held = if dropped {
             drop(gate);
+            let name = std::fs::symlink_metadata(tree.marked(".gate"));
+            let gone = name.map_err(|error| error.kind());
+            assert_eq!(
+                gone.err(),
+                Some(std::io::ErrorKind::NotFound),
+                "the gate's name"
+            );
             None
         } else {
             gate.release();

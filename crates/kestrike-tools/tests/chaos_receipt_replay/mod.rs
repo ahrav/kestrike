@@ -53,7 +53,8 @@ exec /bin/sleep 600\n";
 /// A [`Gate`] holds the case's FIFO open for reading and writing. A stand-in's read of a line from it
 /// returns once [`Gate::release`] writes the line `go`. When the FIFO is empty and its last writer
 /// closes, that read returns the end of the stream. The drop removes the FIFO's name and then closes
-/// it, so a stand-in that opens the gate after the drop fails its open.
+/// it, so a stand-in whose open looks the name up after the drop fails its open. An open that found
+/// the name ahead of the drop and reaches the FIFO after the close waits for a writer with no bound.
 pub struct Gate(fs::File, PathBuf);
 
 impl Gate {
@@ -258,9 +259,10 @@ pub fn collected(pinned: &Pinned) -> bool {
     }
 }
 
-/// A pinned process that the drop ends: it sends SIGKILL through the pin and, where `collects` is set
-/// and the send succeeds, waits until this process has collected the process or the pin reads it as
-/// reaped.
+/// A pinned process that the drop signals: it sends SIGKILL through the pin. Where `collects` is
+/// set, it then tries once to collect the process as this process's child and, where that fails and
+/// the send succeeded, polls for up to the 10 s of [`waited`] until this process has collected it
+/// or the pin reads it as reaped. A poll that reaches its bound leaves the process uncollected.
 pub struct Killed {
     pub pin: Pinned,
     collects: bool,
@@ -277,8 +279,10 @@ impl Killed {
 
 impl Drop for Killed {
     fn drop(&mut self) {
-        if self.pin.signal(libc::SIGKILL).is_ok() && self.collects {
-            waited(|| collected(&self.pin) || self.pin.signal(0).is_ok_and(|stands| !stands));
+        let sent = self.pin.signal(libc::SIGKILL).is_ok();
+        let reaped = || collected(&self.pin) || self.pin.signal(0).is_ok_and(|stands| !stands);
+        if self.collects && !reaped() && sent {
+            waited(reaped);
         }
     }
 }
