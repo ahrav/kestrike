@@ -660,18 +660,17 @@ fn keeps_entries(owner: u32, caller: u32, overflow: u32, mode: u32) -> bool {
 const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
 
 fn overflow_user() -> Result<u32, String> {
-    let text = fs::File::open(OVERFLOW)
-        .and_then(|file| {
-            regular(&file)?;
-            bounded(file, 16)
-        })
-        .map_err(|error| format!("premise: {OVERFLOW} is unread: {error}"))?;
+    overflow_user_at(Path::new(OVERFLOW))
+}
+
+fn overflow_user_at(path: &Path) -> Result<u32, String> {
+    let text = premise_file(path, 16)?;
     std::str::from_utf8(&text)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| format!("premise: {OVERFLOW} holds a user ID and one line feed"))
+        .ok_or_else(|| format!("premise: {path:?} holds a user ID and one line feed"))
 }
 
 fn kept_chain(root: &Path, caller: u32, overflow: u32) -> Result<(), String> {
@@ -726,13 +725,24 @@ const LOCAL: [&str; 8] = [
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
-fn mount_info() -> Result<Vec<u8>, String> {
-    fs::File::open(MOUNTS)
+fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(path)
         .and_then(|file| {
             regular(&file)?;
-            bounded(file, 16 << 20)
+            bounded(file, limit)
         })
-        .map_err(|error| format!("premise: {MOUNTS} is unread: {error}"))
+        .map_err(|error| format!("premise: {path:?} is unread: {error}"))
+}
+
+fn mount_info_at(path: &Path) -> Result<Vec<u8>, String> {
+    premise_file(path, 16 << 20)
+}
+
+fn mount_info() -> Result<Vec<u8>, String> {
+    mount_info_at(Path::new(MOUNTS))
 }
 
 fn mounts(info: &[u8]) -> Result<Vec<(u64, String)>, String> {
@@ -864,6 +874,43 @@ impl Drop for Scratch {
         }
         let _ = fs::remove_dir(&self.dir);
     }
+}
+
+fn fifo_at(fifo: &Path) {
+    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that lives through the
+    // call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    let refused_fifo = io::Error::last_os_error();
+    assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
+}
+
+#[test]
+fn the_premise_readers_refuse_a_fifo_without_waiting_for_a_writer() {
+    let scratch = Scratch::new("readers", &["fifo"]);
+    let fifo = scratch.dir.join("fifo");
+    fifo_at(&fifo);
+    let (told, read) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    let readers = std::thread::spawn(move || {
+        let overflow = overflow_user_at(&path).map(|_| ());
+        let mounts = mount_info_at(&path).map(|_| ());
+        let _ = told.send((overflow, mounts));
+    });
+    let answered = read.recv_timeout(Duration::from_secs(20));
+    if answered.is_err() {
+        let _writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo);
+        let _ = readers.join();
+        panic!("a premise reader waits for a writer of {fifo:?}");
+    }
+    readers.join().unwrap();
+    let refused = Err(format!(
+        "premise: {fifo:?} is unread: the entry is no regular file"
+    ));
+    assert_eq!(answered.ok(), Some((refused.clone(), refused)));
 }
 
 fn create_new(path: &Path) -> io::Result<fs::File> {
@@ -1087,12 +1134,7 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         let scratch = Scratch::new("record", &RECORD);
         let dir = scratch.dir.clone();
         let [fifo, long, full, link] = RECORD.map(|name| dir.join(name));
-        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `name` is a NUL-terminated path that lives through the
-        // call.
-        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-        let refused_fifo = io::Error::last_os_error();
-        assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
+        fifo_at(&fifo);
         created(&full, &padded(limit));
         created(&long, &padded(limit + 1));
         symlink(&full, &link).unwrap();
@@ -1347,6 +1389,21 @@ fn record_refuses_an_entry_one_byte_past_its_bound() {
 }
 
 #[test]
+fn the_held_root_is_opened_as_a_path() {
+    let root = proc();
+    let entry = format!("thread-self/fdinfo/{}", root.as_raw_fd());
+    let (info, _) = record(&root, Path::new(&entry), FDINFO_LIMIT).unwrap();
+    let info = String::from_utf8(info).unwrap();
+    let flags = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:\t"))
+        .and_then(|flags| libc::c_int::from_str_radix(flags, 8).ok())
+        .unwrap_or_else(|| panic!("premise: the record holds the open's flags: {info}"));
+    assert_eq!(flags & libc::O_PATH, libc::O_PATH, "{flags:#o}");
+    assert_eq!(flags & libc::O_DIRECTORY, libc::O_DIRECTORY, "{flags:#o}");
+}
+
+#[test]
 fn record_refuses_a_link_of_the_process_file_system() {
     let link = fs::symlink_metadata("/proc/self").expect("premise: `/proc` shows the process");
     assert!(link.is_symlink(), "premise: the entry is a link");
@@ -1438,31 +1495,111 @@ fn unspawned(_: &mut Command) -> io::Result<Child> {
     panic!("a start spawns behind a refused read of the caller's status");
 }
 
-fn unshares(unshared: &[&str]) -> bool {
-    let probe = Command::new("timeout")
-        .args(["15s", "unshare"])
+const PROBE: (Duration, Duration) = (Duration::from_secs(15), Duration::from_secs(5));
+
+fn probed(program: &Path, unshared: &[&str], bounds: (Duration, Duration)) -> Result<bool, String> {
+    let (ends, killed) = bounds;
+    let mut probe = Command::new("timeout")
+        .arg(format!("--kill-after={}s", killed.as_secs()))
+        .arg(format!("{}s", ends.as_secs()))
+        .arg(program)
         .args(unshared)
         .arg("true")
         .stdin(Stdio::null())
-        .output()
-        .expect("premise: `timeout` starts");
-    let refusal = String::from_utf8_lossy(&probe.stderr);
-    match probe.status.code() {
-        Some(0) => true,
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("premise: `timeout` starts: {error}"))?;
+    let mut pipe = probe
+        .stderr
+        .take()
+        .expect("the probe's standard error is piped");
+    let (told, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = pipe.read_to_end(&mut text);
+        let _ = told.send(text);
+    });
+    let until = Instant::now() + ends + killed + killed;
+    let status = loop {
+        let polled = probe
+            .try_wait()
+            .map_err(|error| format!("premise: the probe of {program:?} is waited for: {error}"))?;
+        if let Some(status) = polled {
+            break status;
+        }
+        if Instant::now() >= until {
+            let _ = probe.kill();
+            let _ = probe.wait();
+            return Err(format!(
+                "premise: the probe of {program:?} ends inside its bound"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let refusal = read
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .map_err(|_| {
+            format!("premise: the output of the probe of {program:?} closes inside its bound")
+        })?;
+    let refusal = String::from_utf8_lossy(&refusal);
+    match status.code() {
+        Some(0) => Ok(true),
         Some(1 | 127) => {
             eprintln!(
                 "not run: `unshare {}` makes no namespace on this host: {}",
                 unshared.join(" "),
                 refusal.trim()
             );
-            false
+            Ok(false)
         }
-        _ => panic!(
-            "premise: the probe of `unshare` exits with 0, 1 or 127: {}: {}",
-            probe.status,
+        _ => Err(format!(
+            "premise: the probe of {program:?} exits with 0, 1 or 127: {status}: {}",
             refusal.trim()
-        ),
+        )),
     }
+}
+
+fn unshares(unshared: &[&str]) -> bool {
+    probed(Path::new("unshare"), unshared, PROBE).unwrap_or_else(|premise| panic!("{premise}"))
+}
+
+#[test]
+fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() {
+    let scratch = Scratch::new("probe", &["stubborn", "refusing", "odd"]);
+    let bounds = (Duration::from_secs(1), Duration::from_secs(1));
+    let script = |name: &str, text: &str| {
+        let path = scratch.dir.join(name);
+        created(&path, text);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let stubborn = script(
+        "stubborn",
+        "#!/bin/sh\ntrap '' TERM\nsetsid sleep 30 &\nsleep 30\n",
+    );
+    let began = Instant::now();
+    let told = probed(&stubborn, &[], bounds);
+    let took = began.elapsed();
+    assert_eq!(
+        told,
+        Err(format!(
+            "premise: the output of the probe of {stubborn:?} closes inside its bound"
+        ))
+    );
+    assert!(took < Duration::from_secs(10), "{took:?}");
+
+    let refusing = script("refusing", "#!/bin/sh\necho refused >&2\nexit 1\n");
+    assert_eq!(probed(&refusing, &[], bounds), Ok(false));
+    let odd = script("odd", "#!/bin/sh\necho odd >&2\nexit 2\n");
+    assert_eq!(
+        probed(&odd, &[], bounds),
+        Err(format!(
+            "premise: the probe of {odd:?} exits with 0, 1 or 127: exit status: 2: odd"
+        ))
+    );
+    assert_eq!(probed(Path::new("true"), &[], bounds), Ok(true));
+    assert_eq!(probed(&scratch.dir.join("absent"), &[], bounds), Ok(false));
 }
 
 /// The case's child runs under `unshare` in a new PID namespace with its
