@@ -1819,7 +1819,8 @@ fn closure_end(tokens: &[&str], body: usize) -> usize {
     for at in body..tokens.len() {
         let before = tokens[at - 1];
         let returned = typed && !block;
-        let opens = || before == "::" || !(operand(before) || before == "<") || cast(tokens, at);
+        let shift = before == "<" && before.as_ptr().wrapping_add(1) == tokens[at].as_ptr();
+        let opens = || before == "::" || !(operand(before) || shift) || cast(tokens, at);
         match tokens[at] {
             "<" if returned || angles > 0 || opens() => angles += 1,
             ">" if angles > 0 && before != "-" => angles -= 1,
@@ -1949,7 +1950,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 57] = [
+    let planted: [(&str, Read); 58] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2189,6 +2190,10 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
                 (5, ".status()", true),
                 (6, ".spawn()", true),
             ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || n < <Pair<A, B>>::LEN && command.status().is_ok();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
         ),
         (
             "fn case() {\n    let g = spawn_quiet();\n    match || {0} { _ => drop(g) };\n    c.status();\n}\n",
