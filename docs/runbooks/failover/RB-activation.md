@@ -9,7 +9,7 @@
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
 | Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
-| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. |
+| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 12, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
@@ -19,7 +19,7 @@
 | Evidence | The record of steps 1 to 12, in `{evidence_store}`. |
 
 Each step is a blocking check: the code does not enforce its condition, so the gate opens only once a person has
-confirmed it. Steps 1 to 11 are READ-ONLY: they read configuration and code and change nothing.
+confirmed it. Steps 1 to 11 are READ-ONLY: they read what each step's target proof names and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` is `#[cfg(test)]`,
 `host/gate.rs`) or a reconciler write. The gated writes take a `StandbyGate` or an `OperatorRelease`, whose
@@ -401,13 +401,18 @@ and approvals.
 - **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its id, its target digest
   and its format list, one format set for each digest it lists; each host that `{directory_file}` of a zone lists
   short of `retired`, with the build digest its host report carries (`build.digest`, `BuildIdentity` in
-  `failover/report.rs`; [reading a host report](README.md#reading-a-host-report)); and for each digest the
-  format list names or a host reports, the executable whose SHA-256 is that digest, as `BuildIdentity::running`
-  computes it from `/proc/self/exe`.
+  `failover/report.rs`; [reading a host report](README.md#reading-a-host-report)), or, for a host on which no
+  build that seals a host report has run, the deployment's record of the builds it can start there; and for each
+  digest the format list names, a host reports or a host can start, the executable whose SHA-256 is that digest,
+  as `BuildIdentity::running` computes it from `/proc/self/exe`.
 - **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
   over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`), that the listed set equals
   `FormatSet::current` of the artifact with that digest, in its read range and its write range; and confirm that
-  the list holds an entry for the target and for each digest a zone host may still report. An entry is one
+  the list holds an entry for the target and for each digest a zone host may still report. A digest a host may
+  still report is the one its report carries and that of each build its deployment can start there. A report's
+  digest is the SHA-256 of the executable of the process that sealed it, so confirm too that every process of the
+  host that reads or writes a format family, each owner process its supervisor starts after a restart or after a
+  replacement of the executable on disk among them, runs one of those builds. An entry is one
   32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current` compiled into
   the build with that digest, not the set of the checkout the person reads. The read of a release's listed sets
   and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a release's listed sets
@@ -420,21 +425,31 @@ and approvals.
   digest to its set is made by the release pipeline or by the controller that builds the descriptor, and this
   repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
   than the one its digest names, while recovery on a device reads the formats that its own binary holds. The
-  record holds for the release id and the format list this step read; a release sent under another id or with
-  another format list is checked again here before it is sent, and step 12 decides again on the new record. A
-  release whose every entry matches lifts no other step's block.
+  record holds for the release id, its target digest and the whole format list this step read. A release that
+  replaces it under another id, target or format list before step 12 is signed takes this step again, and step
+  12 decides on the new record; this runbook covers no release sent after the decision. The proof that the
+  descriptor a `Start` or a `Rollback` carries is the one this step read: `TBD - BLOCKS EXECUTION` (the
+  authorization names the target digest alone, `Authorization` in `failover/rollout/gate.rs`, and a gate binds a
+  release id to its whole descriptor only while that release is installed). A release whose every entry matches
+  lifts no other step's block.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
-  still report, in one entry or in several entries with equal sets, and every listed set equals the declared
-  set of the artifact with its digest in every family.
+  still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
+  the artifact with its digest in every family, and every process of a host that reads or writes a format family
+  runs a build so listed.
 - **Timeout:** none.
-- **Deviation:** the change names no release, a listed host's build digest cannot be read, an entry is missing
-  for the target or for a reported digest, a digest is listed more than once with unequal sets, an artifact's
-  declaration cannot be read, or a listed set differs from the artifact's declared set in any family: the gate
-  stays closed.
+- **Deviation:** the change names no release; a listed host shows neither a readable build digest nor, where no
+  build that seals a host report has run on it, the deployment's record of the builds it can start; a process of
+  a host that reads or writes a format family can run a build the list does not hold, or this cannot be shown;
+  the executable of a digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an
+  entry is missing for the target or for a digest a zone host may still report; a digest is listed more than once
+  with unequal sets; an artifact's declaration cannot be read; or a listed set differs from the artifact's
+  declared set in any family, a family that only one of the two holds among them: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the release id, its target digest and its whole format list as read; each listed host with the
-  digest it reports; for each digest, the listed set and the artifact's declared set, and how each was read.
+  digest it reports or the deployment's record of the builds it can start, and how its processes were bound to
+  those builds; for each digest, where its executable was obtained and the SHA-256 computed over it, the listed
+  set and the declared set read from that executable, and how each was read.
 
 ### Step 12: Decide
 
