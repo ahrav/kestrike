@@ -3294,43 +3294,76 @@ fn admitted_bound() -> Duration {
     Duration::from_secs(held - 1)
 }
 
-/// Each row takes its bound from a fresh clock reading. After calling `signal_group`, the sender waits
-/// until a clock reading plus `bound` overflows. With `bound` as the grace period, the stop reaps the
-/// leader with `SIGTERM` status. With `bound` as the reap's limit, a leader that ignores `SIGTERM`
-/// outlives the grace period, and the stop reaps it with `SIGKILL` status. The sender forwards a signal
-/// only to the leader's own group while the leader is unreaped.
+/// Each row allows `ADMITS` for the stop to accept a fresh bound at entry. The entry accepts a bound
+/// whose clock reading is less than a second old.
+const ADMITS: Duration = Duration::from_secs(120);
+
+/// `stopped_at_a_fresh_bound` starts a leader that ignores `SIGTERM` unless `by` is `SIGTERM`, takes
+/// a bound from a fresh clock reading and runs one stop on the leader, with the bound as the grace
+/// where `by` is `SIGTERM` and as the reap's limit otherwise. It returns the stop's result, `sent`,
+/// the signals the sender recorded, and whether the leader's pin read as reaped when the stop
+/// returned. The sender records a signal, returns `EPERM` for one that names another group or arrives
+/// once the leader is reaped, and after each `signal_group` call waits until a clock reading plus the
+/// bound overflows. The guard `Held` kills and reaps a leader that still runs when the call returns.
+fn stopped_at_a_fresh_bound(by: i32) -> (std::io::Result<super::GroupStopped>, Vec<i32>, bool) {
+    let mut child = Held(if by == libc::SIGTERM {
+        group_leader("exec sleep 120")
+    } else {
+        ignoring_term()
+    });
+    let pid = pid_of(&child);
+    let pinned = Pinned::child(&child);
+    let bound = admitted_bound();
+    let mut sent = Vec::new();
+    let mut send = |group: libc::pid_t, signal: i32| {
+        sent.push(signal);
+        if group != pid || waitable(pid, false).is_none() {
+            return Err(refusal(libc::EPERM));
+        }
+        let delivered = super::signal_group(group, signal);
+        while Instant::now().checked_add(bound).is_some() {
+            std::thread::sleep(PAUSE);
+        }
+        delivered
+    };
+    let stop = if by == libc::SIGTERM {
+        super::GroupStop::new(bound, None, Some(WAIT), PAUSE)
+    } else {
+        super::GroupStop::new(Duration::from_millis(50), None, Some(bound), PAUSE)
+    };
+    let stopped = stop_sending(&mut child, &stop, &mut send);
+    let reaped = pinned.reaped();
+    pinned.released();
+    (stopped, sent, reaped)
+}
+
+/// With a bound from a fresh clock reading as the grace period, the stop reaps the leader with
+/// `SIGTERM` status. With such a bound as the reap's limit, a leader that ignores `SIGTERM` outlives
+/// the grace period, and the stop reaps it with `SIGKILL` status. In both rows, after `signal_group`
+/// returns, the sender delays its own return until a clock reading plus the bound overflows.
+///
+/// The stop's entry reads the clock after the row's bound did. A stop that returns `InvalidInput`
+/// with `sent` equal to `[SIGKILL]` rejected its bound at entry and sent its cleanup's one group
+/// signal: the row asserts that the cleanup reaped the leader and, if elapsed time is below
+/// [`ADMITS`], runs again with a new leader and a new bound; otherwise the row fails. Every other
+/// result is the row's result, so `InvalidInput` after a recorded `SIGTERM` fails the row.
 #[test]
 fn a_bound_the_clock_held_at_the_start_holds_to_the_stop_s_end() {
-    let grace = Duration::from_millis(50);
     for (name, by) in [("grace", libc::SIGTERM), ("reap", libc::SIGKILL)] {
-        let mut child = Held(if by == libc::SIGTERM {
-            group_leader("exec sleep 120")
-        } else {
-            ignoring_term()
-        });
-        let pid = pid_of(&child);
-        let pinned = Pinned::child(&child);
-        let bound = admitted_bound();
-        let mut sent = Vec::new();
-        let mut send = |group: libc::pid_t, signal: i32| {
-            sent.push(signal);
-            if group != pid || waitable(pid, false).is_none() {
-                return Err(refusal(libc::EPERM));
+        let begun = Instant::now();
+        let (stopped, sent, reaped) = loop {
+            let (stopped, sent, reaped) = stopped_at_a_fresh_bound(by);
+            let refused =
+                matches!(&stopped, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput);
+            if !(refused && sent == [libc::SIGKILL]) {
+                break (stopped, sent, reaped);
             }
-            let delivered = super::signal_group(group, signal);
-            while Instant::now().checked_add(bound).is_some() {
-                std::thread::sleep(PAUSE);
-            }
-            delivered
+            assert!(reaped, "{name}: the cleanup behind a refused bound reaps");
+            assert!(
+                begun.elapsed() < ADMITS,
+                "{name}: the stop's entry refused each fresh bound for {ADMITS:?}"
+            );
         };
-        let stop = if by == libc::SIGTERM {
-            super::GroupStop::new(bound, None, Some(WAIT), PAUSE)
-        } else {
-            super::GroupStop::new(grace, None, Some(bound), PAUSE)
-        };
-        let stopped = stop_sending(&mut child, &stop, &mut send);
-        let reaped = pinned.reaped();
-        pinned.released();
         assert!(
             matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(by)),
             "{name}: {stopped:?}"
