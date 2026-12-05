@@ -1571,6 +1571,76 @@ class RouteGuides(unittest.TestCase):
             with self.subTest("Read first", mark=mark):
                 self.assertIn(mark, cells[3])
 
+    def test_the_committed_standby_capacity_guide_routes_a_shard_past_the_target_by_its_state_ahead_of_its_blocker(
+            self):
+        # The plan returns six states before it reads the need, each with the blocker of its state or, for
+        # `Replacing`, with none, and the exposure clock of such a shard runs while it has no enrolled standby. So
+        # `no-standby-past-target` fires for a shard in each of them, and none of those blockers names a procedure
+        # of the cell: the cell routes such a row by its state, ahead of the blocker routes. `Initial` precedes the
+        # need as well and reads `unneeded`, which the row does not count.
+        text = committed(f"{rd.RUNBOOKS}RB-route-standby-capacity.md")
+        cells = decision_cells(text, "no-standby-past-target")
+        assert cells is not None
+        lone = [("RB-correlated-hold.md", "a-volume-lost-alone")]
+        routes = {"RetirementRequested": [("RB-retirement.md", "")],
+                  "ReplacementHeld": [("RB-correlated-hold.md", "")], "Replacing": lone, "LossUnconfirmed": lone,
+                  "ReplacementExhausted": [("RB-correlated-hold.md", "an-exhausted-generation")],
+                  "VolumeImpaired": [("RB-hold-device.md", "an-impaired-volume")]}
+        by_state, opener, by_blocker = cells[4].partition("In every other state the blocker names it:")
+        with self.subTest("Procedure, each state's route stands ahead of the blocker routes"):
+            self.assertEqual(named_routes(by_state), routes)
+        with self.subTest("Procedure, the blocker routes follow for every other state"):
+            self.assertTrue(opener)
+        # `LossUnconfirmed` is the blocker of `StandbyUnknown` and `NoCandidate` rows too, which end at the
+        # observation: a blocker route under that name would send them to the procedure of a lone loss.
+        with self.subTest("Procedure, no blocker route bears the name of a state routed ahead of it"):
+            self.assertEqual(sorted(named_routes(by_blocker).keys() & routes.keys()), [])
+        with self.subTest("Procedure, a row that neither its state nor its blocker routes is an observation"):
+            self.assertTrue(by_blocker.endswith("; otherwise observation."))
+        source = ROOT / "crates/kestrike/src/failover"
+        plan = (source / "zone_loop/plan.rs").read_text(encoding="utf-8")
+        with self.subTest("the states the plan returns ahead of the need are the states the cell routes"):
+            self.assertEqual(plan.count("    fn assess("), 1)
+            ahead = plan.partition("    fn assess(")[2].partition("need_of(")[0]
+            self.assertEqual(set(re.findall(r"ShardState::(\w+)", ahead)) - {"Initial"}, set(routes))
+        with self.subTest("the code that keeps an `Initial` row out of the row's count"):
+            build = (source / "report/status/build.rs").read_text(encoding="utf-8")
+            self.assertEqual(build.count("ShardState::Initial => Standby::Unneeded,"), 1)
+        for field, mark in (("Action", "Where the row names one for the shard row's `state`"),
+                            ("Action", "read the `blocker` routes only for a shard row in another state"),
+                            ("Deviation", "Under `no-standby-past-target` a shard row reads so only where neither its `state` "
+                             "nor its `blocker` names a procedure")):
+            with self.subTest("step G2 opens the state's procedure first", field=field, mark=mark):
+                self.assertIn(mark, step_field(text, "G2", field))
+        # The `need-fresh` row sends a row of the six states to its own state's procedure and reads every
+        # undecided row again through this cell, so its reference names the order the cell routes in.
+        fresh = decision_cells(text, "need-fresh")
+        assert fresh is not None
+        with self.subTest("the `need-fresh` row reads an undecided row again in the same order"):
+            self.assertIn("read again by its state and then its blocker, as the `no-standby-past-target` row "
+                          "reads it", fresh[4])
+
+    def test_a_run_of_routes_is_read_by_the_variants_each_clause_names_ahead_of_its_link(self):
+        lone, held = ("RB-correlated-hold.md", "a-volume-lost-alone"), ("RB-correlated-hold.md", "")
+        by_state = ("The shard row's `state` names it first (`assess` in `failover/zone_loop/plan.rs`): `Replacing` "
+                    "or `LossUnconfirmed` [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone); "
+                    "`ReplacementHeld` [RB-correlated-hold](RB-correlated-hold.md).")
+        self.assertEqual(named_routes(by_state),
+                         {"Replacing": [lone], "LossUnconfirmed": [lone], "ReplacementHeld": [held]})
+        # A cell that routes by the blocker alone names no state, and its last clause names no variant.
+        by_blocker = "The blocker names it: `CensusFull` [RB-census](RB-census.md); otherwise observation."
+        self.assertEqual(named_routes(by_blocker), {"CensusFull": [("RB-census.md", "")]})
+        # A variant with no link is routed nowhere, and the page shows a link inside a code span as code.
+        self.assertEqual(named_routes("`Replacing`; `VolumeImpaired` `[x](RB-hold-device.md)`"),
+                         {"Replacing": [], "VolumeImpaired": []})
+        # A variant two clauses name holds both links, so a second route for it shows.
+        self.assertEqual(named_routes(by_state + "; `Replacing` [RB-census](RB-census.md)")["Replacing"],
+                         [lone, ("RB-census.md", "")])
+        # The lead-in ends at the clause's last colon: a variant it names is not a route. A span in lower case names
+        # a field and no variant.
+        self.assertEqual(named_routes("Not `Initial`: `Closed` by its `phase` [RB-attach-slots](RB-attach-slots.md)"),
+                         {"Closed": [("RB-attach-slots.md", "")]})
+
     def test_the_committed_standby_capacity_guide_states_the_need_rule_beside_an_ended_owner_attach(self):
         # `need` returns no need at `E = 0`, and none for a named standby that the evidence does not show lost. The
         # status builder reads a host lost only on a lost verdict. So an ended owner attach fires `need-fresh` only

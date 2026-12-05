@@ -352,6 +352,7 @@ STEP_EFFECT = re.compile(r"- \*\*Effect(?::\*\*|\*\*:) (.+)")
 STEP_G1 = re.compile(r"^### Step G1: .*?(?=^#|\Z)", re.M | re.S)
 STEP_DEVIATION = re.compile(r"^- \*\*Deviation:\*\* (.*?)(?=^- \*\*|\Z)", re.M | re.S)
 NAMED_ID = re.compile(r"`([a-z0-9][a-z0-9-]*)`")
+VARIANT = re.compile(r"`([A-Z][A-Za-z]*)`")
 LINK_TARGET = re.compile(r"\]\([^)]*\)")
 CLOSING = r"""[\])*_"']"""
 CELL_END = re.compile(r"(?<!\\)\|")
@@ -688,6 +689,22 @@ def decision_cells(text, alarm):
     id, severity, meaning, first read and procedure. None where no line leads with it, or more than one."""
     lines = [line for found, line in table_lines(text) if found == alarm]
     return [cell.strip() for cell in lines[0].strip().strip("|").split("|")] if len(lines) == 1 else None
+
+
+def named_routes(part):
+    """The plain links a run of routes gives each variant it names: variant -> [(file, anchor)], as `GUIDE_LINK`
+    reads a link. `part` is a Procedure cell or a piece of one: clauses that semicolons part, each naming one variant
+    or more of an enum as code spans (`VARIANT`: letters behind a capital, so a field's name in lower case is none)
+    ahead of the link that routes them. A clause's lead-in, up to its last colon with a blank behind it, names no
+    variant. A clause with no link gives its variants an empty list, and a variant two clauses name holds the
+    links of both."""
+    found = {}
+    for clause in part.split(";"):
+        route = clause.rpartition(": ")[2]
+        links = GUIDE_LINK.findall(rd.SPAN.sub("", route))
+        for name in VARIANT.findall(route):
+            found.setdefault(name, []).extend(links)
+    return found
 
 
 def step_field(text, step, field):
