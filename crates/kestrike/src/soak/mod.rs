@@ -99,7 +99,26 @@ thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static ABORTED: std::cell::Cell<Option<(u8, bool)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
+    pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AbortSite {
+    Entry,
+    Poll,
+    FinalTake,
+}
+
+/// The test build records an `Aborted` where the soak aborts a fill: `failed` is whether a failed write terminal was applied, `outstanding` counts the fill's write commands still awaiting a terminal, and `site` is the close's entry, a poll's pause step or the close's final take.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Aborted {
+    pub(crate) key: u8,
+    pub(crate) failed: bool,
+    pub(crate) outstanding: u32,
+    pub(crate) site: AbortSite,
 }
 
 const ACTOR: u16 = 1;
@@ -709,13 +728,26 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         #[cfg(test)]
-        ABORTED.set(Some((
-            filling.key,
-            filling.fill.terminal_failed(&self.volume),
-        )));
+        self.aborts(
+            &filling,
+            match AT_ENTRY.get() {
+                true => AbortSite::Entry,
+                false => AbortSite::Poll,
+            },
+        );
         filling.fill.abort();
         self.aborted_fill = true;
         self.settled += 1;
+    }
+
+    #[cfg(test)]
+    fn aborts(&self, filling: &Filling<'s, 'a, P>, site: AbortSite) {
+        ABORTED.set(Some(Aborted {
+            key: filling.key,
+            failed: filling.fill.terminal_failed(&self.volume),
+            outstanding: filling.fill.outstanding_commands(&self.volume),
+            site,
+        }));
     }
 
     /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
@@ -1349,7 +1381,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let _ = self.release(self.leases.len());
         self.closing = true;
+        #[cfg(test)]
+        AT_ENTRY.set(true);
         self.pause();
+        #[cfg(test)]
+        AT_ENTRY.set(false);
         self.poll();
         for at in 0..self.reads.len() {
             self.cancel(at);
@@ -1367,10 +1403,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 self.fail(SoakFailure::Fill { key: filling.key });
             }
             #[cfg(test)]
-            ABORTED.set(Some((
-                filling.key,
-                filling.fill.terminal_failed(&self.volume),
-            )));
+            self.aborts(&filling, AbortSite::FinalTake);
             filling.fill.abort();
             self.aborted_fill = true;
         }

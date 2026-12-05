@@ -7,7 +7,7 @@ use super::bound::tenure;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
 use super::store::{Opened, open};
-use super::{PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
+use super::{AbortSite, Aborted, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::serving::Cause;
@@ -272,6 +272,15 @@ fn scratch(name: &str) -> (std::path::PathBuf, OwnerLock) {
 
 fn code(line: &str, reason: &str) -> bool {
     line.contains(&format!("\"reason_code\": \"{reason}\""))
+}
+
+fn aborted(key: u8, failed: bool, outstanding: u32, site: AbortSite) -> Option<Aborted> {
+    Some(Aborted {
+        key,
+        failed,
+        outstanding,
+        site,
+    })
 }
 
 fn unpublished(run: &Run, key: u8) -> bool {
@@ -3604,7 +3613,7 @@ fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
     );
     assert_eq!(
         super::ABORTED.get(),
-        Some((key, true)),
+        aborted(key, true, 0, AbortSite::Poll),
         "the close applied the failed terminal while it held the fill: {run:?}"
     );
     assert!(
@@ -3741,7 +3750,11 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
         names_failure(&run.line, Some(SoakFailure::Fill { key })),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
-    assert_eq!(super::ABORTED.get(), Some((key, true)), "{run:?}");
+    assert_eq!(
+        super::ABORTED.get(),
+        aborted(key, true, 0, AbortSite::Entry),
+        "the close's entry read the failed terminal an earlier poll applied: {run:?}"
+    );
     assert!(unpublished(&run, key), "the close published: {run:?}");
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
@@ -3788,7 +3801,7 @@ fn an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(old: bool
     );
     assert_eq!(
         super::ABORTED.get(),
-        Some((key, true)),
+        aborted(key, true, 0, AbortSite::Poll),
         "the close applied the failed terminal while it held the fill: {run:?}"
     );
     assert!(
@@ -3853,8 +3866,8 @@ fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leav
         assert!(names_failure(&run.line, fill), "marked={marked}: {run:?}");
         assert_eq!(
             super::ABORTED.get(),
-            Some((key, false)),
-            "marked={marked}: the close ended the fill at its bound, with no terminal applied"
+            aborted(key, false, 1, AbortSite::FinalTake),
+            "marked={marked}: the close's final take ended the fill with its write outstanding"
         );
         assert!(
             run.line.contains("\"lifecycle\": \"retained\"")
@@ -3998,9 +4011,10 @@ fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
         }
     });
     let key = key.expect("premise: the fill's key");
-    let (ending, pending, by_terminal) = match history {
-        Pending => ("retained", 1, false),
-        _ => ("drained", 0, true),
+    let (ending, pending, ended) = match history {
+        FailedBeforeTheClose => ("drained", 0, aborted(key, true, 0, AbortSite::Entry)),
+        FailedInTheClose => ("drained", 0, aborted(key, true, 0, AbortSite::Poll)),
+        Pending => ("retained", 1, aborted(key, false, 1, AbortSite::FinalTake)),
     };
     let line = &closed.line;
     let fill = Some(SoakFailure::Fill { key });
@@ -4008,8 +4022,8 @@ fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
     assert!(names_failure(line, fill), "{line}");
     assert_eq!(
         super::ABORTED.get(),
-        Some((key, by_terminal)),
-        "the close ended the fill by a failed terminal it had applied, or by its bound: {line}"
+        ended,
+        "where the close ended the fill, with which terminal applied and how many writes outstanding: {line}"
     );
     assert!(
         closed.closed_in < CONFIG.patience,
@@ -4120,7 +4134,11 @@ fn an_unmarked_fill_whose_writes_the_close_s_first_poll_collects(old: bool) {
     assert_eq!(run.failure, None, "{run:?}");
     assert!(names_failure(&run.line, None), "{run:?}");
     assert!(unpublished(&run, key), "the close published: {run:?}");
-    assert_eq!(super::ABORTED.get(), Some((key, false)), "{run:?}");
+    assert_eq!(
+        super::ABORTED.get(),
+        aborted(key, false, 0, AbortSite::Poll),
+        "a poll's pause step ended the fill with every write's terminal applied: {run:?}"
+    );
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     assert!(!published.is_empty(), "premise: keys the run published");
@@ -4173,7 +4191,11 @@ fn a_report_basis_close_whose_first_poll_collects_an_open_fill_s_successes(old: 
         Err(LookupError::Missing),
         "the close published key {key}: {line}"
     );
-    assert_eq!(super::ABORTED.get(), Some((key, false)), "{line}");
+    assert_eq!(
+        super::ABORTED.get(),
+        aborted(key, false, 0, AbortSite::Poll),
+        "a poll's pause step ended the fill with every write's terminal applied: {line}"
+    );
     assert!(line.contains("\"aborted_fill\": true"), "{line}");
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
     assert!(!published.is_empty(), "premise: keys the run published");
@@ -4268,7 +4290,7 @@ fn a_fill_whose_budget_ends_between_two_close_polls_is_judged_by_the_terminal_th
         assert!(names_failure(&run.line, expected), "{run:?}");
         assert_eq!(
             super::ABORTED.get(),
-            Some((key, failing)),
+            aborted(key, failing, 0, AbortSite::Poll),
             "failing={failing}: the close ended the fill by its terminal"
         );
         assert!(unpublished(&run, key), "the close published: {run:?}");
@@ -4305,7 +4327,7 @@ fn a_report_basis_close_judges_a_fill_whose_budget_ends_between_two_polls_by_the
         assert!(names_failure(line, expected), "{line}");
         assert_eq!(
             super::ABORTED.get(),
-            Some((key, failing)),
+            aborted(key, failing, 0, AbortSite::Poll),
             "failing={failing}: the close ended the fill by its terminal"
         );
         assert_eq!(closed.lookup(key), Err(LookupError::Missing), "{line}");
@@ -4359,7 +4381,11 @@ fn a_failed_terminal_applied_ahead_of_the_close_stands_ahead_of_a_failure_its_fi
         };
         assert_eq!(run.failure, Some(expected), "latched={latched}: {run:?}");
         assert!(names_failure(&run.line, Some(expected)), "{run:?}");
-        assert_eq!(super::ABORTED.get(), Some((key, latched)), "{run:?}");
+        let ended = match latched {
+            true => aborted(key, true, 0, AbortSite::Entry),
+            false => aborted(key, false, 0, AbortSite::Poll),
+        };
+        assert_eq!(super::ABORTED.get(), ended, "latched={latched}: {run:?}");
         drop(lock);
         remove(&state);
     }
@@ -4397,7 +4423,11 @@ fn a_report_basis_close_records_a_failed_terminal_applied_ahead_of_it_ahead_of_i
         };
         assert_eq!(closed.failure, Some(expected), "latched={latched}: {line}");
         assert!(names_failure(line, Some(expected)), "{line}");
-        assert_eq!(super::ABORTED.get(), Some((key, latched)), "{line}");
+        let ended = match latched {
+            true => aborted(key, true, 0, AbortSite::Entry),
+            false => aborted(key, false, 0, AbortSite::Poll),
+        };
+        assert_eq!(super::ABORTED.get(), ended, "latched={latched}: {line}");
     }
 }
 
