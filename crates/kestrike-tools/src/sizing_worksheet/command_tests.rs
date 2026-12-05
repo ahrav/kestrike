@@ -205,10 +205,19 @@ fn invoked(
     command(top, &args, sources, out, err)
 }
 
+/// `ran` runs the command with the thread's limit lifted, so a case that needs a limit calls
+/// [`ran_within`].
 fn ran(args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
+    ran_within(usize::MAX, args, sources, inputs)
+}
+
+/// `ran_within` runs the command alone with `limit` as the thread's limit and reads the streams and
+/// the output file after `limited` returns.
+fn ran_within(limit: usize, args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let top = sources.root().to_path_buf();
-    let exit = invoked(&top, args, sources, &mut out, &mut err);
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let exit = limited(limit, || command(&top, &args, sources, &mut out, &mut err));
     let written = match std::fs::read_to_string(inputs.scratch.0.join("out.json")) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -1143,7 +1152,7 @@ fn replaced(path: &Path, bytes: &[u8]) {
 
 fn evaluated(inputs: &Inputs, sources: &mut Sources, limit: usize) -> Ran {
     let args = recorded_args(row("evaluate to a file"), inputs);
-    limited(limit, || ran(&args, sources, inputs))
+    ran_within(limit, &args, sources, inputs)
 }
 
 fn unfit() -> Ran {
