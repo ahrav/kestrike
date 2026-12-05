@@ -359,6 +359,11 @@ the send, with each tick the command can wait in the loop's queue and one tick p
 the loop's freshness bound (`fresh_periods` times `report_period_us`, [RB-wave](RB-wave.md)). That showing needs
 the host's identity, the bound on the queue's wait and the gate's clock at the deciding tick: it is
 `TBD - BLOCKS EXECUTION`, and without it the first artifact is not submitted and the drill ends at step 1.
+Behind that showing the
+submission is safe to make: the gate checks the format sets before it installs the
+release, so the refused command admits nothing, no host restarts toward that artifact, and the gate's state, a
+latched halt and an installed wave included, stays as it was (`Gate::start` in `failover/rollout/gate.rs`).
+Step 2's deviation then ends the procedure for that artifact.
 Only a decision read as `Refused(Incompatible)` completes the first submission. Every other outcome ends the
 drill there, with the first artifact not sent again and the second not submitted: an `Accepted`; a refusal for
 another reason, which is no refusal of the formats (`authorization` and `rebuilding` are decided ahead of the
@@ -368,10 +373,6 @@ the game-day catalog's entry GD-13 states: the controller's dispatch for the zon
 are stopped, each command sent counts as queued until its decision is read, and each delivered request's outcome
 is read before anything is sent again; an installed wave is stopped and its abandoned actions accounted for by
 [RB-emergency-stop](RB-emergency-stop.md) (step 2's deviation). Do not go on to step 3.
-Behind that showing the
-submission is safe to make: the gate checks the format sets before it installs the
-release, so the refused command admits nothing, no host restarts toward that artifact, and the gate's state, a
-latched halt and an installed wave included, stays as it was (`Gate::start` in `failover/rollout/gate.rs`).
-Step 2's deviation then ends the procedure for that artifact. The second, compatible artifact runs steps 1 to 3 as
+The second, compatible artifact runs steps 1 to 3 as
 written. Outside this drill an operator never
 submits an artifact that step 1 shows incompatible.
