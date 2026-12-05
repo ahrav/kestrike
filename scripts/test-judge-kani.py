@@ -235,9 +235,12 @@ def subject_faults(text, harness_files, tracked):
     module tree that `crates/kestrike/src/lib.rs` includes does at this list's writing. Such rows stand, and the
     list makes no claim that no other file's change affects a harness. The rule reads no `#[path]` attribute: a
     module it declares is read at its default place.
-    The list's program applies the rule and writes no list where it cannot place a construct, and an editor who
-    meets such a refusal, or a `#[path]` on a harness file's module or on a module its read text declares in code,
-    brings it to the maintainers. The refusals: a path that a read of the code with blanks around
+    The list's program, which the maintainers hold outside this repository, applies the rule and writes no list
+    where it cannot place a construct. Where the program is out of reach, an editor applies the rule by hand and
+    brings each construct of the refusals below, and each `#[path]` on a harness file's module or on a module its
+    read text declares in code, to the maintainers. One `#[path]` is settled: `crates/kestrike-tools/src/rust_text.rs`
+    declares its test module at `rust_text_tests.rs`, that harness file is read as text at its own path, and its row
+    stands. The refusals: a path that a read of the code with blanks around
     `::` finds and the text's read lacks, a `mod` item whose name it does not take or with no file at its place, an
     include it does not place, one whose first argument is a raw string or holds a backslash among them, a path that begins with `crate`, `super`, `self` or a declared module, or a
     `mod x;`, in a harness file with no `src/` directory, a path that begins with a name that a `Cargo.toml`
