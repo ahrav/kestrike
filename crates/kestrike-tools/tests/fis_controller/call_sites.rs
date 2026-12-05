@@ -785,7 +785,7 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 32] = [
+const ITEMS: [(&str, &str); 33] = [
     ("fixtures", "close"),
     ("git", "command"),
     ("host_stop", "DELIVERED"),
@@ -818,15 +818,18 @@ const ITEMS: [(&str, &str); 32] = [
     ("ownership", "self"),
     ("ownership", "status"),
     ("plants", "files"),
+    ("stream", "Unbuffered"),
 ];
 
-const PROCESS: [&str; 6] = [
+const PROCESS: [&str; 8] = [
     "refuse_ignored_sigchld",
     "ignore_file_size_signal",
     "FIRST_PAUSE",
     "POLL",
     "drain",
     "joined",
+    "Environment",
+    "exec_last",
 ];
 
 fn modules() -> Vec<String> {
