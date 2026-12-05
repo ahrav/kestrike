@@ -1589,13 +1589,15 @@ impl Host {
     /// directory that is a malformed escape covers nothing: every name
     /// inside a process's directory is printed without an escape.
     fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
+        let Some((_, proc)) = self.placed(mounts, &self.proc) else {
+            return true;
+        };
         let table = &mounts.table;
         (0..table.len()).any(|index| {
             let directory = unescaped(table[index].at);
             let inside = directory.is_some_and(|at| {
-                let at = self.under_root(&at);
-                let process = at
-                    .strip_prefix(&self.proc)
+                let process = (at.strip_prefix("/").unwrap_or(&at))
+                    .strip_prefix(&proc)
                     .ok()
                     .and_then(|inside| inside.components().next());
                 process.is_some_and(|pid| {
@@ -1624,10 +1626,11 @@ impl Host {
         configfs: &[(usize, &str, bool)],
     ) -> Option<Vec<PathBuf>> {
         let conventional = self.sys.join("kernel/config");
+        let (_, placed) = self.placed(mounts, &conventional)?;
         let mut listed = false;
         for (index, mount) in mounts.table.iter().enumerate() {
-            listed |=
-                self.under_root(&unescaped(mount.at)?) == conventional && mounts.reachable(index);
+            let at = unescaped(mount.at)?;
+            listed |= at.strip_prefix("/").unwrap_or(&at) == placed && mounts.reachable(index);
         }
         let mut dirs = Vec::new();
         if !listed && !self.sysfs_covered(mounts, &conventional) {
@@ -1693,9 +1696,9 @@ impl Host {
             .configfs_dirs(mounts, &listed)
             .ok_or(IdentityError::Unverifiable("configfs"))?;
         let conventional = self.sys.join("kernel/config");
-        let inside = conventional.strip_prefix(&self.root);
+        let inside = self.placed(mounts, &conventional);
         let hidden = (dirs.contains(&conventional)
-            && inside.is_ok_and(|at| mounted_inside(None, at)))
+            && inside.is_some_and(|(_, at)| mounted_inside(None, &at)))
             || listed
                 .iter()
                 .filter(|&&(_, _, covered)| !covered)
@@ -1840,9 +1843,18 @@ impl Host {
                 Err(_) => Some(None),
             }
         });
-        let (Some(Some(resolved)), Ok(real)) = (resolved, fs::canonicalize(base)) else {
+        let Some(Some(resolved)) = resolved else {
             return true;
         };
+        // The lookup and the mount-point comparison need `base` to
+        // canonicalize to `root.join(&named)`, so both use one base directory.
+        let Some((root, named)) = self.placed(mounts, base) else {
+            return true;
+        };
+        let real = root.join(&named);
+        if fs::canonicalize(base).ok().as_ref() != Some(&real) {
+            return true;
+        }
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
@@ -1852,10 +1864,6 @@ impl Host {
             .and_then(|below| lookups(&real, below))
         else {
             return true;
-        };
-        // The mount table names `base` by this path, relative to the root.
-        let Ok(named) = base.strip_prefix(&self.root) else {
-            return false;
         };
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
         // `Some(at_base)` marks a candidate at or below `base`.
@@ -1876,7 +1884,7 @@ impl Host {
                 continue;
             };
             let at = at.strip_prefix("/").unwrap_or(&at);
-            if let Ok(below) = at.strip_prefix(named) {
+            if let Ok(below) = at.strip_prefix(&named) {
                 if inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below))
                 {
@@ -1905,7 +1913,7 @@ impl Host {
     /// the whole file system, so an entry that no mount
     /// [covers](Self::shown) is absent at the corresponding path in `own`.
     fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> bool {
-        let Ok(named) = base.strip_prefix(&self.root) else {
+        let Some((_, named)) = self.placed(mounts, base) else {
             return false;
         };
         let relative =
@@ -1917,11 +1925,34 @@ impl Host {
         let hidden = mounts.hidden(&on_path);
         let at: Vec<usize> = (on_path.iter().zip(&hidden))
             .filter(|&(&index, &hidden)| {
-                !hidden && relative(table[index].at).as_deref() == Some(named)
+                !hidden && relative(table[index].at).as_deref() == Some(named.as_path())
             })
             .map(|(&index, _)| index)
             .collect();
         (mounts.on_top(&at)).is_some_and(|top| table[top].whole(own))
+    }
+
+    /// `placed` returns the resolved [`root`](Self::root) and the path of
+    /// `base`, which is [`sys`](Self::sys), [`proc`](Self::proc) or a path
+    /// below one of them, relative to that root, where the mount table names
+    /// mount points. `placed` resolves links in the root and both bases once
+    /// for `mounts`. `None` when the root or a base cannot be resolved, a
+    /// base resolves outside the root, or `base` lies under neither base.
+    fn placed<'m>(&self, mounts: &'m Mounts<'_>, base: &Path) -> Option<(&'m Path, PathBuf)> {
+        let bases = mounts.bases.get_or_init(|| {
+            let root = fs::canonicalize(&self.root).ok()?;
+            let inside = |base: &Path| {
+                let real = fs::canonicalize(base).ok()?;
+                Some(real.strip_prefix(&root).ok()?.to_path_buf())
+            };
+            Some([inside(&self.sys)?, inside(&self.proc)?, root])
+        });
+        let [sys, proc, root] = bases.as_ref()?;
+        let named = match base.strip_prefix(&self.proc) {
+            Ok(below) => proc.join(below),
+            Err(_) => sys.join(base.strip_prefix(&self.sys).ok()?),
+        };
+        Some((root, named))
     }
 
     /// The character devices that carry commands to `namespace`: its
@@ -2610,6 +2641,10 @@ pub(super) struct Mounts<'a> {
     /// record at a mount point other than `/`, an omitted parent ID
     /// identifies a mount that holds the thread's root directory.
     root_holders: Vec<u64>,
+    /// The host's `sys` and `proc` bases relative to its resolved root, and
+    /// that root, in that order. `None` caches a failed resolution or
+    /// containment check.
+    bases: OnceCell<Option<[PathBuf; 3]>>,
 }
 
 impl<'a> Mounts<'a> {
@@ -2636,6 +2671,7 @@ impl<'a> Mounts<'a> {
             table,
             links,
             root_holders: Vec::new(),
+            bases: OnceCell::new(),
         };
         let count = mounts.table.len();
         let (mut walked, mut done) = (vec![false; count], vec![false; count]);

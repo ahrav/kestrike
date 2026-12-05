@@ -8334,3 +8334,92 @@ fn the_conventional_configfs_directory_is_scanned_only_where_the_table_lists_no_
         "the same tmpfs on the sysfs, which path lookup reaches"
     );
 }
+
+fn aliased(fixture: &mut Fixture, base: &str, alias: &str) {
+    symlink(base, fixture.root.join(alias)).unwrap();
+    let place = fixture.root.join(alias);
+    match base {
+        "sys" => fixture.host.sys = place,
+        _ => fixture.host.proc = place,
+    }
+}
+
+#[test]
+fn a_sys_base_named_by_a_link_chooses_the_conventional_configfs_directory_as_its_own_path_does() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    const WHOLE: &str = "configfs /config configfs rw,relatime 0 0\n";
+    const FOREIGN: &str = "tmpfs /sys/kernel/config tmpfs rw 0 0\n";
+    let check = |linked: bool, under: &str| {
+        let mut fixture = Fixture::new(4096);
+        if linked {
+            aliased(&mut fixture, "sys", "sysalias");
+        }
+        let namespace = format!("{under}/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1");
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+        fixture.mounts(&format!("{ROOT}{FOREIGN}{WHOLE}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let in_use = Err(IdentityError::InUse("nvme1n1".into()));
+    for linked in [false, true] {
+        assert_eq!(
+            check(linked, "sys/kernel/config"),
+            Ok(()),
+            "entries under the foreign mount at the conventional path, sys linked: {linked}"
+        );
+        assert_eq!(
+            check(linked, "config"),
+            in_use,
+            "an export under the whole configfs, sys linked: {linked}"
+        );
+    }
+}
+
+#[test]
+fn a_cover_recorded_at_the_resolved_path_of_a_linked_proc_base_is_seen() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let check = |linked: bool, cover: &str| {
+        let mut fixture = Fixture::new(4096);
+        if linked {
+            aliased(&mut fixture, "proc", "procalias");
+        }
+        fixture.mounts(&format!("{ROOT}{cover}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    for linked in [false, true] {
+        assert_eq!(
+            check(linked, ""),
+            Ok(()),
+            "premise: no cover, proc linked: {linked}"
+        );
+        assert_eq!(
+            check(linked, "tmpfs /proc/swaps tmpfs rw 0 0\n"),
+            Err(IdentityError::Unverifiable("swaps")),
+            "a mount over the swap table, proc linked: {linked}"
+        );
+        assert_eq!(
+            check(linked, "tmpfs /proc/4242/fd tmpfs rw 0 0\n"),
+            Err(IdentityError::Unverifiable("processes")),
+            "a mount inside a process's directory, proc linked: {linked}"
+        );
+    }
+}
+
+#[test]
+fn a_sys_base_whose_link_leaves_the_root_is_refused() {
+    let mut fixture = Fixture::new(4096);
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the same tree with sys inside the root"
+    );
+    let outside = Fixture::new(4096);
+    let link = fixture.root.join("sysout");
+    symlink(outside.host.sys.clone(), &link).unwrap();
+    fixture.host.sys = link;
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("dev")),
+        "sys links to a tree outside the root"
+    );
+}
