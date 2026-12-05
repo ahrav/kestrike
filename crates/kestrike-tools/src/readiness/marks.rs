@@ -1,6 +1,6 @@
 //! The marks that the scans of a runbook, a guide and the README share: link destinations and the
 //! markup a page hides, code spans, a leading explicit anchor, a comment, and fence runs inside a line.
-//! Each `LazyLock` compiles its pattern on first access, and every function accepts any `&str`.
+//! Each `LazyLock` compiles its pattern on first access.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
