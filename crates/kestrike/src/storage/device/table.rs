@@ -1132,6 +1132,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         match result {
             Ok(()) => {
                 reservation.accept();
+                self.admission = custody::relayed(self.admission, self.disk.lost());
                 Ok(token)
             }
             Err(refusal) => {
@@ -1218,6 +1219,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
+    /// Returns `true` when admission is `Lost` or when admission is `Open` and the driver reports device loss.
+    pub fn lost(&self) -> bool {
+        let latched = custody::admits_submit(self.admission) && self.disk.lost();
+        custody::relayed(self.admission, latched) == Admission::Lost
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
@@ -1248,6 +1255,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+        self.admission = custody::relayed(self.admission, self.disk.lost());
         if self.scratch.is_empty() {
             return PollReport {
                 delivered: 0,

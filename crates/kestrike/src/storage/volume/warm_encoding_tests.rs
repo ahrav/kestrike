@@ -25,6 +25,7 @@ use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
 use super::bootstrap_tests::{run, submitted, writes};
 use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use super::helpers::PARK;
+use super::sealed_sim_tests::{CANDIDATES, beside_valid, wide_root};
 
 const COUNT: u8 = 4;
 const REMOVED: u8 = 2;
@@ -45,6 +46,9 @@ enum Tail {
 enum Failed {
     Unit,
     Block,
+    Candidate,
+    ShortCandidate,
+    SilentCandidate,
 }
 
 impl Failed {
@@ -53,6 +57,9 @@ impl Failed {
         match self {
             Failed::Unit => start >= ROOT_BYTES && unit < u64::from(block_unit(0)),
             Failed::Block => unit == u64::from(block_unit(1)),
+            Failed::Candidate | Failed::ShortCandidate | Failed::SilentCandidate => {
+                start == CANDIDATES[0]
+            }
         }
     }
 }
@@ -68,6 +75,7 @@ struct Case {
     objects: u8,
     insert: bool,
     failed: Option<Failed>,
+    wide: Option<(u64, bool)>,
     hole: Option<u64>,
 }
 
@@ -81,6 +89,7 @@ impl Case {
             objects: COUNT,
             insert: false,
             failed: None,
+            wide: None,
             hole: None,
         }
     }
@@ -94,11 +103,14 @@ struct Seen {
     removed: Option<Result<(), LookupError>>,
     found: usize,
     root_reads: Vec<(u64, u32)>,
+    slot_reads: usize,
+    root_order: Vec<bool>,
     wrote: Vec<u64>,
     record_kept: bool,
     faulted: Option<u64>,
     forced_cold: MetadataOutcome,
     written: Written,
+    cold_root: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,6 +216,10 @@ fn recovered_by(case: Case) -> Seen {
         }
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes);
     }
+    if let Some((at, other_version)) = case.wide {
+        let whole = wide_root(u32::try_from(at).unwrap(), other_version, Slot::B);
+        a.media.borrow_mut()[at as usize..2 * at as usize].copy_from_slice(&whole);
+    }
     let block_key = appended.blocks[0].1[16..24].try_into().unwrap();
     let written = Written {
         roots,
@@ -220,7 +236,15 @@ fn recovered_by(case: Case) -> Seen {
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
     let before = shard_record(&records);
     let media = a.media.borrow().clone();
-    let ((warm, reason), readiness, removed, found, reads, wrote, faulted) = {
+    let (
+        (warm, reason, cold_root),
+        readiness,
+        removed,
+        found,
+        (reads, slot_reads, root_order),
+        wrote,
+        faulted,
+    ) = {
         let storage = storage(1);
         let buffers = arena_with(4, 9);
         let (mut volume, control, _) =
@@ -236,15 +260,26 @@ fn recovered_by(case: Case) -> Seen {
                 && let Some(&(token, start)) = (submitted(&control, Operation::Read).iter())
                     .find(|(_, start)| failed.reads(*start))
             {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                let fault = match failed {
+                    Failed::ShortCandidate => Fault::Short { units: 0 },
+                    Failed::SilentCandidate => Fault::DropCompletion,
+                    _ => Fault::Status(DeviceStatus::Kernel(-5)),
+                };
+                control.fault(token, fault);
                 faulted = Some(start);
             }
             tick(&mut volume, &control);
         }
         let warm = volume.metadata_outcome();
         let reason = volume.open_reason().to_string();
+        let cold_root = volume.recovery_report().warm.cold_root;
         let readiness = volume.readiness();
         let reads = root_reads(&control);
+        let order: Vec<bool> = submitted(&control, Operation::Read)
+            .iter()
+            .map(|(_, start)| *start < ROOT_BYTES)
+            .collect();
+        let beyond = order.iter().filter(|root| !**root).count();
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
@@ -264,11 +299,11 @@ fn recovered_by(case: Case) -> Seen {
         };
         PARK.with(|park| park.set(false));
         (
-            (warm, reason),
+            (warm, reason, cold_root),
             readiness,
             removed,
             found,
-            reads,
+            (reads, beyond, order),
             wrote,
             faulted,
         )
@@ -287,12 +322,33 @@ fn recovered_by(case: Case) -> Seen {
         removed,
         found,
         root_reads: reads,
+        slot_reads,
+        root_order,
         wrote,
         record_kept,
         faulted,
         forced_cold,
         written,
+        cold_root,
     }
+}
+
+fn root_reads_of(_: BlockWrite) -> Vec<(u64, u32)> {
+    [0, IO_UNIT as u64]
+        .map(|start| (start, IO_UNIT as u32))
+        .into()
+}
+
+fn root_reads_behind_a_refusal(area: BlockWrite) -> Vec<(u64, u32)> {
+    let pair = [0, IO_UNIT as u64];
+    let cold = [&pair[..], &CANDIDATES[..]].concat();
+    let starts = match area {
+        BlockWrite::Atomic => pair.to_vec(),
+        BlockWrite::Sealed => [&pair[..], &cold[..], &pair[..1]].concat(),
+    };
+    (starts.into_iter())
+        .map(|start| (start, IO_UNIT as u32))
+        .collect()
 }
 
 fn held_with_nothing_written(seen: &Seen, refusal: LoadRefusal, case: &str) {
@@ -344,6 +400,11 @@ fn a_failed_read_beside_a_suffix_block_of_the_other_encoding_refuses_the_load_as
                 "{case}: the read was failed: {seen:?}"
             );
             held_with_nothing_written(&seen, LoadRefusal::Unreadable, &case);
+            assert_eq!(
+                (seen.root_reads, seen.cold_root),
+                (root_reads_of(area), area == BlockWrite::Atomic),
+                "{case}: a load with an unread unit or block reads no cold root, and an atomic area keeps its gate pair's answer"
+            );
         }
     }
 }
@@ -366,11 +427,7 @@ fn a_warm_load_over_a_suffix_block_of_its_own_encoding_opens_and_applies_the_rem
         };
         assert_eq!(seen.written, written, "{area:?}: the writers' encodings");
         assert_eq!(seen.warm, MetadataOutcome::Open, "{area:?}: {seen:?}");
-        assert_eq!(
-            seen.root_reads,
-            [(0, IO_UNIT as u32), (IO_UNIT as u64, IO_UNIT as u32)],
-            "{area:?}: one read of each root slot"
-        );
+        assert_eq!(seen.root_reads, root_reads_of(area), "{area:?}");
         assert_eq!(
             seen.wrote, [0u64; 0],
             "{area:?}: the warm attach writes no metadata"
@@ -475,6 +532,148 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
             "{case}: the shard record and the media are unchanged"
         );
     }
+}
+
+#[test]
+fn a_sealed_refused_load_holds_behind_a_failed_or_a_short_completion_of_a_cold_candidate_read() {
+    let through = root_reads_behind_a_refusal(BlockWrite::Sealed);
+    let ended = through
+        .iter()
+        .position(|(start, _)| *start == CANDIDATES[0]);
+    let ended = ended.expect("the first candidate is a root read");
+    for failed in [Failed::Candidate, Failed::ShortCandidate] {
+        let case = format!("{failed:?}");
+        let seen = recovered_by(Case {
+            failed: Some(failed),
+            ..Case::of(BlockWrite::Sealed, Tail::Other)
+        });
+        assert_eq!(seen.faulted, Some(CANDIDATES[0]), "{case}: {seen:?}");
+        held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &case);
+        assert!(!seen.cold_root, "{case}: {seen:?}");
+        assert_eq!(
+            seen.root_reads,
+            through[..=ended],
+            "{case}: the faulted candidate ends the root reads"
+        );
+        let opened = recovered_by(Case {
+            failed: Some(failed),
+            ..Case::of(BlockWrite::Sealed, Tail::Own)
+        });
+        assert_eq!(opened.warm, MetadataOutcome::Open, "{case}: {opened:?}");
+        assert_eq!(
+            opened.faulted, None,
+            "{case}: a load that opens reads no candidate"
+        );
+        assert_eq!(
+            opened.root_reads,
+            root_reads_of(BlockWrite::Sealed),
+            "{case}"
+        );
+        assert_eq!(opened.found, usize::from(COUNT) - 1, "{case}: {opened:?}");
+    }
+}
+
+#[test]
+fn a_candidate_read_whose_completion_never_arrives_is_not_issued_by_a_load_that_opens() {
+    let seen = recovered_by(Case {
+        failed: Some(Failed::SilentCandidate),
+        ..Case::of(BlockWrite::Sealed, Tail::Own)
+    });
+    assert_eq!(
+        seen.faulted, None,
+        "the read at byte {} is not issued: {seen:?}",
+        CANDIDATES[0]
+    );
+    assert_eq!(seen.root_reads, root_reads_of(BlockWrite::Sealed));
+    assert!(
+        seen.slot_reads > 0,
+        "the checkpoint's reads start: {seen:?}"
+    );
+    assert_eq!(seen.warm, MetadataOutcome::Open, "{seen:?}");
+    assert_eq!(
+        seen.removed,
+        Some(Err(LookupError::Missing)),
+        "the same saved state reaches Live: {seen:?}"
+    );
+}
+
+#[test]
+fn a_sealed_warm_load_stores_the_cold_root_answer_over_every_read_of_the_cold_bootstrap() {
+    let refused = Case::of(BlockWrite::Sealed, Tail::Other);
+    let seen = recovered_by(refused);
+    held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, "no longer root");
+    assert_eq!(
+        seen.root_reads,
+        root_reads_behind_a_refusal(BlockWrite::Sealed),
+        "the gate's two root reads, then the cold decision's five and the confirming read behind the refusal"
+    );
+    let loaded = seen.root_order.len() - 8;
+    assert!(loaded > 0, "premise: the load reads its units: {seen:?}");
+    let order = [vec![true; 2], vec![false; loaded], vec![true; 6]].concat();
+    assert_eq!(
+        seen.root_order, order,
+        "two root reads before the load's reads and six behind them"
+    );
+    assert_eq!(
+        (seen.cold_root, seen.forced_cold),
+        (true, MetadataOutcome::Open),
+        "{seen:?}"
+    );
+    for at in CANDIDATES {
+        for other_version in [false, true] {
+            let case = format!("a whole root at byte {at}, another version {other_version}");
+            let seen = recovered_by(Case {
+                wide: Some((at, other_version)),
+                ..refused
+            });
+            held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &case);
+            assert_eq!(
+                seen.reason, "LoadRefusal::OtherEncoding cause=Limit",
+                "{case}"
+            );
+            assert_eq!(
+                (seen.cold_root, seen.forced_cold),
+                (false, beside_valid(other_version)),
+                "{case}: {seen:?}"
+            );
+        }
+    }
+    let seen = recovered_by(Case {
+        failed: Some(Failed::Candidate),
+        ..refused
+    });
+    assert_eq!(seen.faulted, Some(CANDIDATES[0]), "{seen:?}");
+    held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, "a failed candidate read");
+    assert!(!seen.cold_root, "a failed candidate read: {seen:?}");
+    let opened = recovered_by(Case {
+        wide: Some((CANDIDATES[0], false)),
+        ..Case::of(BlockWrite::Sealed, Tail::Own)
+    });
+    assert_eq!(opened.warm, MetadataOutcome::Open, "{opened:?}");
+    assert!(!opened.cold_root, "{opened:?}");
+    assert_eq!(
+        opened.root_reads,
+        root_reads_of(BlockWrite::Sealed),
+        "a load that opens makes the gate's two root reads"
+    );
+    assert_eq!(
+        opened.root_order[..2],
+        [true; 2],
+        "both ahead of the load's reads"
+    );
+    assert!(
+        opened.root_order[2..].iter().all(|root| !root) && opened.root_order.len() > 2,
+        "no root read behind the load's reads: {opened:?}"
+    );
+    let atomic = recovered_by(Case {
+        wide: Some((CANDIDATES[0], false)),
+        ..Case::of(BlockWrite::Atomic, Tail::Other)
+    });
+    assert_eq!(
+        atomic.root_reads,
+        root_reads_behind_a_refusal(BlockWrite::Atomic)
+    );
+    assert!(atomic.cold_root, "{atomic:?}");
 }
 
 #[test]

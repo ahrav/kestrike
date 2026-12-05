@@ -8,7 +8,7 @@
   "files": [
     "crates/kestrike/src/storage/volume/warm.rs"
   ],
-  "restores": "The deadline check of `convert` omits an entry only when its deadline has expired, without the clause `|| job.coverage.excludes(&named.key, CacheVersion(named.version))`, so a warm load restores an entry its coverage covers; the patch restores no fixed defect and removes that condition for the score.",
+  "restores": "The deadline check of `convert` omits an entry only when its deadline has expired, without the clause `|| job.coverage.excludes(&named.key, CacheVersion(named.version))`, so a warm load restores an entry its coverage covers where the checks the patch keeps pass: the entry's deadline has not expired, and the conversion's bounds, extent, session and length checks admit it; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::volume::warm::tests::a_covered_or_expired_entry_is_omitted_and_its_units_stay_free",
   "expected": [
     "wl1-closed-pass-lost",

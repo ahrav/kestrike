@@ -2810,6 +2810,9 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
     });
 }
 
+#[path = "duties_capture_fallback_tests.rs"]
+mod fallback_tests;
+
 /// `unit_write_of` returns the pass step and abandonment count from `duties.unit`, plus the accepted device writes
 /// observed through the stop round. When `foreign` is true, the staged checkpoint uses session `owner.tenure().get() + 2`.
 fn unit_write_of(foreign: bool) -> ((u8, Option<Unit>), u64, usize) {

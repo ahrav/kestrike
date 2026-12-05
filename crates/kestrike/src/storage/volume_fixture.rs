@@ -671,6 +671,30 @@ pub(crate) fn decoded_roots(
     })
 }
 
+/// Slots A and B then hold the same root in separate 4096-byte blocks, with complementary format IDs.
+pub(crate) fn place_second_format(store: &Media) {
+    use super::recovery::{FormatId, Layout, Slot, encode};
+    let recorded = store.borrow()[IO_UNIT + 16..IO_UNIT + 24].try_into();
+    let layout = Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: u64::from_le_bytes(recorded.expect("eight bytes")),
+    };
+    let [_, Some((format, root))] = decoded_roots(store, layout) else {
+        panic!("premise: slot B holds a root of a 4096-byte unit");
+    };
+    let other = FormatId(format.0.map(|byte| !byte));
+    let mut block = vec![0; IO_UNIT];
+    encode(Crc32c::detect(), layout, other, &root, Slot::A, &mut block);
+    store.borrow_mut()[..IO_UNIT].copy_from_slice(&block);
+}
+
+/// Slot A declares an 8192-byte unit, but its crc32c covers only the first block.
+pub(crate) fn record_longer_unit(store: &Media) {
+    let mut bytes = store.borrow_mut();
+    bytes[12..16].copy_from_slice(&8192u32.to_le_bytes());
+    super::recovery::sealed_tests::reseal(&mut bytes[..IO_UNIT]);
+}
+
 /// The generation each root slot of `store` decodes to, for blocks of `unit` bytes over a
 /// [`PREFIX_UNITS`](super::owner_fixture::PREFIX_UNITS)-unit prefix, or `None` as [`decoded_roots`] gives it.
 pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {

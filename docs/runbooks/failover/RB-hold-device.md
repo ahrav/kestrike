@@ -135,7 +135,7 @@ the device acceptance record refused ends by none of these events: step D1 route
   standby named: no takeover ends the hold; it ends at a rerun, the fresh-host attach or a replacement on
   control-plane evidence of volume loss. The shard record names another owner of the alarm's volume at the same
   generation: a takeover ended the hold before this read; its write names the new owner, consumes one `E` and keeps
-  `g` (`failover/takeover.rs`). The shard record holds a later generation: a flip to the spare ended the hold, the
+  `g` (`failover/takeover.rs`). A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next incarnation's record names none. The shard record holds a later generation: a flip to the spare ended the hold, the
   flip of a replacement's activation or of a served retirement request, and the alarm's volume is no longer the
   shard's active volume. In both cases record the successor's `(g, owner, E)`, confirm on a later report that the new
   owner's entry reads `serving`, and stop; the page is stale.
