@@ -1420,8 +1420,15 @@ impl From<Unfit> for Unwritten {
 ///
 /// `write_items` calls `write` for each array element and `write_member` for each object member,
 /// and `write_member` calls `write` for the member's value. The key, separator, closing-bracket
-/// and primitive writers return before the next nested call, so their temporaries live in their
-/// own frames.
+/// and primitive writers finish before the next nested call, so nothing they hold stays live
+/// across it. A build at optimization level 0 keeps each of them as a call, so their temporaries
+/// stay out of the frames a nested value holds: `write` handles [`MAX_DEPTH`] nested objects on a
+/// 2 MiB thread stack in the default dev profile.
+///
+/// At optimization level 0, the explicit `match` on `in_key_order(object)` limits the recursive
+/// frame size, and `write_key` and `write_separator` borrow `inner` to reuse the caller's
+/// `Layout`. `write_primitive` and `write_close` take values, the smaller form where a build at
+/// optimization level 1 inlines them.
 fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
         Value::Object(object) if layout.sort_keys => match in_key_order(object) {
@@ -1448,13 +1455,11 @@ fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
     Ok(members)
 }
 
-/// Appends the text of a string, a number, a boolean or null. `write_primitive` expects `value` to
-/// be one of these.
+/// Appends the text of a string, a number, a boolean or null. `write` passes it these four kinds,
+/// and an array or an object goes back to `write`.
 fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
-        Value::Object(_) | Value::Array(_) => {
-            unreachable!("`write` writes each object and each array itself")
-        }
+        Value::Object(_) | Value::Array(_) => return write(value, out, layout),
         Value::String(text) => write_string(text, out, layout.ascii)?,
         Value::Integer(integer) => {
             if integer.negative {
@@ -1485,7 +1490,6 @@ fn write_member(
     write(member, out, inner)
 }
 
-/// Appends the quoted `key` and the colon ahead of its member's value.
 fn write_key(key: &Text, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
     write_string(key, out, inner.ascii)?;
     push(
