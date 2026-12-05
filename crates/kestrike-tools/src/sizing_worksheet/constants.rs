@@ -32,7 +32,9 @@ use super::expression::KEYWORDS;
 use crate::classes::compiled;
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
-use crate::measurement_frame::{Sources, resolve, rust_declarations};
+#[cfg(doc)]
+use crate::measurement_frame::resolve;
+use crate::measurement_frame::{Anchor, Sources, classed, rust_declarations, spelled_path};
 use crate::ownership::is_file;
 use crate::python::{WORD, continues_identifier, is_word, starts_identifier};
 use crate::text::{Text, is_space, text};
@@ -92,8 +94,8 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// name under the text of the crate's directory, so two spellings of one directory hold two tables.
 /// Each table retains its first successful answer per key for the
 /// `Constants` instance's lifetime: `files` holds the first `Items` successfully produced for each
-/// path, and `anchors` holds each `(path, symbol)` pair's first successful `resolve` result: the
-/// producer anchor's problem, or `None` for a production declaration. `crates` holds the first table
+/// path, and `anchors` holds each `(path, symbol)` pair's first successful `classed` result: the
+/// producer anchor's [`Anchor`], which holds its problem. `crates` holds the first table
 /// read under each text of a crate's directory. A lookup of a file's constants or of a crate's files
 /// propagates
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
@@ -107,7 +109,7 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 #[derive(Debug, Default)]
 pub struct Constants {
     bound: Option<(PathBuf, u64)>,
-    anchors: HashMap<(Text, Text), Option<Text>>,
+    anchors: HashMap<(Text, Text), Anchor>,
     files: HashMap<Text, Arc<Items>>,
     crates: HashMap<Text, Arc<Holders>>,
 }
@@ -143,10 +145,12 @@ impl Constants {
 
 /// `anchored` returns the problem [`resolve`] gives for the producer anchor of `path` and `symbol`,
 /// or `None` for a production declaration. A read of the file that [`resolve`] refuses is such a
-/// problem, and `constants` keeps it like any other.
+/// problem, and `constants` keeps it like any other. A `path` whose resolved name ends in
+/// anything other than `.rs` has the problem `source <path> resolves to <target>, which is no
+/// Rust file`. `anchored` returns the resolution problem if `path` fails to resolve.
 ///
-/// A call can start Git, Cargo to build the lister, the lister, and the Python command where `path`
-/// resolves to a file whose name ends in `.py`, under the conditions of [`resolve`]: the call is each
+/// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
+/// [`resolve`]: the call is each
 /// child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
@@ -161,17 +165,40 @@ pub(super) fn anchored(
     path: &Text,
     symbol: &Text,
 ) -> Result<Option<Text>, Refusal> {
+    kept(sources, constants, path, symbol).map(Anchor::problem)
+}
+
+/// `kept` classifies (`path`, `symbol`) as a producer anchor and caches the resulting [`Anchor`]
+/// in `constants`.
+fn kept(
+    sources: &mut Sources,
+    constants: &mut Constants,
+    path: &Text,
+    symbol: &Text,
+) -> Result<Anchor, Refusal> {
     constants.bound(sources)?;
     let key = (path.clone(), symbol.clone());
-    if let Some(problem) = constants.anchors.get(&key) {
-        return Ok(problem.clone());
+    if let Some(class) = constants.anchors.get(&key) {
+        return Ok(class.clone());
     }
-    let mut anchor = Object::new();
-    anchor.insert("path", Value::String(path.clone()));
-    anchor.insert("symbol", Value::String(symbol.clone()));
-    let problem = resolve(sources, &Value::Object(anchor), true, None, None)?;
-    constants.anchors.insert(key, problem.clone());
-    Ok(problem)
+    let class = match spelled_path(sources.root(), path) {
+        Err(problem) => Anchor::Refused(problem),
+        Ok((_, target)) if !target.as_bytes().ends_with(b".rs") => Anchor::Refused(text!(
+            "source ",
+            path,
+            " resolves to ",
+            target,
+            ", which is no Rust file"
+        )),
+        Ok((_, target)) => {
+            let mut anchor = Object::new();
+            anchor.insert("path", Value::String(path.clone()));
+            anchor.insert("symbol", Value::String(symbol.clone()));
+            classed(sources, &Value::Object(anchor), true, None, Some(&target))?
+        }
+    };
+    constants.anchors.insert(key, class.clone());
+    Ok(class)
 }
 
 /// # Errors
@@ -179,7 +206,9 @@ pub(super) fn anchored(
 /// `rust_constants` returns a fault for a root or a blob limit other than the one `constants` holds.
 /// A refusal of the read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as
 /// given. A production `value` row without ` = ` returns a fault, and the faults of the read and
-/// the lister pass through.
+/// the lister pass through. `rust_constants` refuses a file whose bytes are not UTF-8 with
+/// `Rust source <path>: the bytes are not UTF-8 from byte <offset>`, where the offset is the length
+/// of the file's longest UTF-8 prefix.
 fn rust_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -212,7 +241,9 @@ fn rust_constants(
             ))));
         }
     };
-    let rows = rust_declarations(sources, &String::from_utf8_lossy(&data)).map_err(wrapped)?;
+    let content =
+        std::str::from_utf8(&data).map_err(|error| wrapped(Refusal::refused(undecoded(&error))))?;
+    let rows = rust_declarations(sources, content).map_err(wrapped)?;
     let listed = |kind: &'static str| {
         rows.iter()
             .filter(move |row| *row.build() == "production" && *row.kind() == kind)
@@ -249,7 +280,11 @@ fn rust_constants(
 }
 
 /// `production` pairs `path` with the value text of each `const` item of the file at `path` under
-/// `name` whose anchor [`anchored`] accepts, in the lister's row order. An item's value text is the
+/// `name` whose anchor is [`Anchor::Production`], in the lister's row order. It skips an item
+/// whose anchor is [`Anchor::Excluded`] or [`Anchor::Unplaced`], and refuses an item whose anchor
+/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`.
+/// An item's
+/// value text is the
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
 /// row text, or `None` without such a row. When a matching row exists, items with the same row text
 /// share the same `Arc<Text>`.
@@ -260,10 +295,13 @@ fn production(
     name: &Text,
 ) -> Result<Found, Refusal> {
     let items = rust_constants(sources, constants, path)?;
+    let refused = |problem: Text| Refusal::refused(text!("Rust source ", path, ": ", problem));
     let mut found = Vec::new();
     for item in items.get(name).into_iter().flatten() {
-        if anchored(sources, constants, path, &item.symbol)?.is_none() {
-            found.push((path.clone(), item.value.clone()));
+        match kept(sources, constants, path, &item.symbol)? {
+            Anchor::Production => found.push((path.clone(), item.value.clone())),
+            Anchor::Excluded(_) | Anchor::Unplaced(_) => {}
+            Anchor::Refused(problem) => return Err(refused(problem)),
         }
     }
     Ok(found)
@@ -284,8 +322,8 @@ fn production(
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
 /// read of the file stands under the blob limit of `sources`.
 ///
-/// A call can start Git, Cargo to build the lister, the lister, and the Python command where `path`
-/// resolves to a file whose name ends in `.py`, under the conditions of [`resolve`]: the call is each
+/// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
+/// [`resolve`]: the call is each
 /// child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
@@ -293,13 +331,17 @@ fn production(
 /// # Errors
 ///
 /// `declared` returns a fault for a root or a blob limit other than the one `constants` holds and
-/// for a production `value` row without ` = `. A refusal of the
+/// for a production `value` row without ` = `. A refusal of bytes that are not UTF-8, of the
 /// read or of the lister while `declared` collects the file's constants becomes
 /// `Rust source <path>: <sentence>`, with `path` as given. A refusal that [`resolve`] meets while
 /// it checks a declaration's anchor, of the file's read, of the lister or of the walk of the
-/// file's parent modules, becomes that anchor's problem, and [`resolve`] returns a problem for
-/// that declaration. The faults
+/// file's parent modules, becomes `Rust source <path>: <problem>` with that anchor's problem.
+/// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
+/// `declared` skips the declaration. The faults
 /// of the read, the lister and [`resolve`] pass through.
+/// `declared` refuses a declaration of a file whose path resolves to a name that does not end in
+/// `.rs` with `Rust source <path>: source <path> resolves to <target>, which is no Rust file`.
+/// `declared` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn declared(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -329,7 +371,11 @@ pub fn declared(
 /// # Errors
 ///
 /// `crate_constants` returns a fault for a root or a blob limit other than the one `constants`
-/// holds, and propagates file-read refusals and walk faults unchanged.
+/// holds, and propagates file-read refusals and walk faults unchanged. `crate_constants` refuses a
+/// file of the crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8
+/// from byte <offset>`, where `<file>` is the crate path `shown` followed by `/` and each
+/// successive component of the file's relative path, and the offset is the length of the file's
+/// longest UTF-8 prefix.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -351,8 +397,10 @@ fn crate_constants(
             held.push_str("/");
             held.push_text(name);
         }
-        let content = String::from_utf8_lossy(&data);
-        for name in constant_names(&content) {
+        let content = std::str::from_utf8(&data).map_err(|error| {
+            Refusal::refused(text!("Rust source ", &held, ": ", undecoded(&error)))
+        })?;
+        for name in constant_names(content) {
             holders
                 .entry(Text::from(name))
                 .or_default()
@@ -362,6 +410,10 @@ fn crate_constants(
     let holders = Arc::new(holders);
     constants.crates.insert(shown, Arc::clone(&holders));
     Ok(holders)
+}
+
+fn undecoded(error: &std::str::Utf8Error) -> Text {
+    text!("the bytes are not UTF-8 from byte ", error.valid_up_to())
 }
 
 /// `parts` splits `path` into its root (`/`, `//`, or the empty string) and its names, skipping
@@ -818,8 +870,8 @@ fn value(
 /// keywords of Python 3.9, except `True`, `False` or `None` as a first name, which has
 /// no value. `constant` looks up and evaluates a constant again at each reference to it.
 ///
-/// A call can start Git, Cargo to build the lister, the lister, and the Python command where a
-/// path resolves to a file whose name ends in `.py`, under the conditions of [`resolve`]: the call
+/// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
+/// [`resolve`]: the call
 /// is each child's only waiter
 /// until the call reaps the child, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
@@ -832,11 +884,17 @@ fn value(
 /// fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`. A refusal of a Rust
 /// file's read or listing while `constant` collects that file's constants becomes
 /// `Rust source <path>: <sentence>`, with `path` as given, and the
-/// refusal of a read of a crate's file passes through unchanged. A refusal that [`resolve`] meets
+/// refusal of a read of a crate's file passes through unchanged. `constant` refuses a file of the
+/// crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8 from byte
+/// <offset>`, and likewise a file whose constants it collects. A refusal that [`resolve`] meets
 /// while it checks a declaration's anchor, of the file's read, of the lister or of the walk of the
-/// file's parent modules, becomes that anchor's problem, and [`resolve`] returns a problem for
-/// that declaration. The faults of the reads, the walk
+/// file's parent modules, becomes `Rust source <path>: <problem>` with that anchor's problem.
+/// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
+/// `constant` skips the declaration. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
+/// `constant` refuses a declaration of a file whose path resolves to a name that does not end in
+/// `.rs` with `Rust source <path>: source <path> resolves to <target>, which is no Rust file`.
+/// `constant` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn constant(
     sources: &mut Sources,
     constants: &mut Constants,
