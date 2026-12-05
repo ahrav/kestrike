@@ -427,7 +427,7 @@ pub(crate) fn spawn_contained(
 ) -> io::Result<Child> {
     command.current_dir(directory);
     let armed_by = std::process::id();
-    start_contained(command, armed_by, armed_by, Some(0o077), Command::spawn)?
+    start_contained(command, armed_by, armed_by, Some(0o077), Start::Spawn)
 }
 
 /// Sets up `command` to start as the leader of a new process group, with
@@ -481,8 +481,10 @@ pub(crate) fn exec_gated(command: Command) -> io::Error {
     // SAFETY: getppid takes no pointers and returns this process's parent identity.
     let parent = unsafe { libc::getppid() }.cast_unsigned();
     let armed_by = std::process::id();
-    start_contained(command, armed_by, parent, Some(0o077), Command::exec)
-        .unwrap_or_else(|error| error)
+    match start_contained(command, armed_by, parent, Some(0o077), Start::InPlace) {
+        Err(error) => error,
+        Ok(_) => unreachable!("an exec in place returns only its error"),
+    }
 }
 
 /// Starts `command` as [`spawn_contained`] does, with the umask of the
@@ -497,23 +499,27 @@ pub(crate) fn spawn_hardware(
 ) -> io::Result<Child> {
     command.current_dir(directory);
     let armed_by = std::process::id();
-    start_contained(command, armed_by, armed_by, None, Command::spawn)?
+    start_contained(command, armed_by, armed_by, None, Start::Spawn)
 }
 
-/// The process that arms `command` also invokes `start`, a spawn or an
-/// `exec` in place.
+enum Start {
+    Spawn,
+    InPlace,
+}
+
+/// The process that arms `command` also starts it.
 ///
 /// # Errors
 ///
 /// `start_contained` returns the `sigemptyset` error before it changes
 /// `command`.
-fn start_contained<T>(
+fn start_contained(
     mut command: Command,
     armed_by: u32,
     parent: u32,
     umask: Option<libc::mode_t>,
-    start: fn(&mut Command) -> T,
-) -> io::Result<T> {
+    start: Start,
+) -> io::Result<Child> {
     let mut unblocked = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: the writable set outlives the call and is initialized by it.
     let unblocked = unsafe {
@@ -540,7 +546,10 @@ fn start_contained<T>(
             })
         });
     }
-    Ok(start(&mut command))
+    match start {
+        Start::Spawn => command.spawn(),
+        Start::InPlace => Err(command.exec()),
+    }
 }
 
 /// Whether child `pid` has exited, without reaping it, so its process ID
@@ -1090,7 +1099,6 @@ mod tests {
     }
 
     use std::io;
-    use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
@@ -1184,9 +1192,8 @@ mod tests {
             ABOVE_EVERY_PID,
             ABOVE_EVERY_PID,
             Some(0o077),
-            Command::spawn,
-        )
-        .unwrap();
+            super::Start::Spawn,
+        );
         assert_eq!(code(spawned), Some(127));
     }
 
@@ -1217,9 +1224,9 @@ mod tests {
             std::process::id(),
             ABOVE_EVERY_PID,
             Some(0o077),
-            Command::exec,
+            super::Start::InPlace,
         )
-        .unwrap();
+        .unwrap_err();
         assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
     }
 
