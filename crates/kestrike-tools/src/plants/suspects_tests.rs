@@ -520,21 +520,22 @@ impl<'a> Source<'a> {
             }
         };
         let line = entries[*arrow].line();
-        if result
+        let led = result
             .first()
-            .is_some_and(|&first| self.word(first) == "return")
-        {
-            if !self.exits(body, *arrow) {
-                return Err(format!(
-                    "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands behind a \
-                     return whose path to the body of fn {function} passes a |, an async or an fn \
-                     of a statement, as a closure, an async block or a nested fn does, or the \
-                     input of a macro, whose expansion can make one, another form than the one in \
-                     which {SUSPECTS} reads its class word; {ROW}"
-                ));
-            }
+            .is_some_and(|&first| self.word(first) == "return");
+        if !self.exits(body, *arrow) {
+            let stands = if led { "behind a return" } else { "in a match" };
+            return Err(format!(
+                "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands {stands} whose \
+                 path to the body of fn {function} passes a |, an async or an fn of a statement, \
+                 as a closure, an async block or a nested fn does, or the input of a macro, whose \
+                 expansion can make one, another form than the one in which {SUSPECTS} reads its \
+                 class word; {ROW}"
+            ));
+        }
+        if led {
             result.remove(0);
-        } else if !(self.exits(body, *arrow) && self.closes(body, *arrow)) {
+        } else if !self.closes(body, *arrow) {
             return Err(format!(
                 "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands in a match whose \
                  value is not the function's, another form than the one in which {SUSPECTS} reads \
@@ -1444,7 +1445,8 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     const PASSED: &str = "Ending::Suspect(terminal.to_string()),\n        }\n    } {\n        \
                           Ending::Pass\n    }";
     const TAIL: &str = "the arm Some(replayed) of fn compared stands in a match";
-    const OTHERS: &str = "whose value is not the function's";
+    const WALKED: &str =
+        "whose path to the body of fn compared passes a |, an async or an fn of a statement";
     const INNER_END: &str = "..Block::default()\n            }),\n        )),\n    }\n    }";
     const AROUND: &str =
         "the first brace group behind the name of fn compared, or a group around that fn";
@@ -1701,7 +1703,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
                 (COMPARED_END, INNER_END),
             ],
             TAIL,
-            OTHERS,
+            WALKED,
         ),
         (
             "a nested fn whose generic list holds lifetimes holds no tail of its outer fn",
@@ -1715,7 +1717,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
                 (COMPARED_END, INNER_END),
             ],
             TAIL,
-            OTHERS,
+            WALKED,
         ),
         (
             "a nested fn whose where clause ends in a comma holds no tail of its outer fn",
@@ -1729,7 +1731,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
                 (COMPARED_END, INNER_END),
             ],
             TAIL,
-            OTHERS,
+            WALKED,
         ),
     ];
     for (clause, plants, reason, form) in refused {
