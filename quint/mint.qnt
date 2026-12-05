@@ -129,10 +129,11 @@ module mint {
   /// the model orders no two crossings, so a slot that minted an older session may cross behind a newer one.
   val NoEpochReuse = st.crossings.forall(a => st.crossings.forall(b => a._1 == b._1 or a._2 != b._2))
   /// Each fencing value is minted behind the same incarnation's acknowledged bound bump: the store committed the
-  /// bump of that pre-bump value for that slot, and that slot accepted its acknowledgment.
+  /// bump of that pre-bump value `n` for that slot, and that slot accepted its acknowledgment. The epoch `2n + 2`
+  /// stands here apart from `epoch`, so an error in that helper fails this property.
   val MintAfterBump = st.mints.forall(m =>
-    st.commits.exists(c => c._1 == m._1 and epoch(c._2) == m._2) and
-    st.acks.exists(a => a._1 == m._1 and epoch(a._2) == m._2))
+    st.commits.exists(c => c._1 == m._1 and 2 * c._2 + 2 == m._2) and
+    st.acks.exists(a => a._1 == m._1 and 2 * a._2 + 2 == m._2))
   /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an
   /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.
   val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))
