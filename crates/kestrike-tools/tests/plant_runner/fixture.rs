@@ -33,6 +33,7 @@ use kestrike_tools::json::{self, Object, Value};
 
 use super::repository::{executable, write};
 use super::standins::wrapper;
+pub(crate) use crate::host_stop_controller::listing_top as names_in;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -550,7 +551,7 @@ impl Fixture {
         executable(&stand_in, &wrapper("campaign", &standins));
         let store = repo.join("verification").join("plants");
         let mut fixture = Self {
-            score: store.join("score.json"),
+            score: repo.join("target/plants/score.json"),
             work: scratch.join("work"),
             log: scratch.join("calls.jsonl"),
             proofs: scratch.join("proofs.jsonl"),
@@ -583,6 +584,11 @@ impl Fixture {
         }
         fixture.commit("fixture");
         fixture
+    }
+
+    /// `score_dir` returns the repository's `target/plants` directory.
+    pub fn score_dir(&self) -> &Path {
+        self.score.parent().expect("the score lies in a directory")
     }
 
     /// `git` runs Git in the repository with the fixture's environment and returns its output.
