@@ -4,12 +4,14 @@
 //! The order: the command line; a set Git repository or index variable ([`REPOSITORY_VARIABLES`]); the
 //! invoking directory, which must be readable; SIGCHLD's disposition in this process, where an ignored
 //! SIGCHLD is a failure outside a plant; the invoking directory again, which must lie in a Git checkout;
-//! the head commit; the plant store; the
+//! the head commit; the plant store; the score's directories, `target` and then `target/plants` of the
+//! checkout, each of which is absent or a directory; the
 //! checkout's `Cargo.lock`; the `campaign` binary; and last the work directory, which is made, so a
 //! refusal leaves no work directory; only the missing ancestors of `--work`, made just before it, can
 //! stay. Every Git call runs in the given environment with `GIT_NO_REPLACE_OBJECTS=1`.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -19,14 +21,19 @@ use super::lock::lock;
 use super::options::{Options, parse};
 use super::record::Plant;
 use super::stop::Stop;
-use super::store::{SCORE, STORE, load_plants};
+use super::store::load_plants;
 use super::work::work_directory;
 use crate::args::Parsed;
 use crate::environ::{Environ, first_of_each, get, set};
 use crate::git::REPOSITORY_VARIABLES;
+use crate::ownership::{PathError, ignored};
 use crate::paths;
 use crate::process::refuse_ignored_sigchld;
-use crate::text::{Text, strip_str};
+use crate::text::{Text, strip_str, text};
+
+/// The score's path under the checkout's top: a file of the build directory, which the repository's
+/// `.gitignore` names.
+const SCORE: &str = "target/plants/score.json";
 
 /// The checked inputs of a run, each read once.
 #[derive(Debug)]
@@ -83,9 +90,8 @@ impl Inputs {
         &self.campaign_sha256
     }
 
-    /// The score's path, `score.json` in the store.
     pub fn score(&self) -> PathBuf {
-        self.top.join(STORE).join(SCORE)
+        self.top.join(SCORE)
     }
 
     /// The work directory the checks made.
@@ -142,6 +148,46 @@ fn rev_parse(env: &Environ, dir: &Path, args: &[&str], refusal: &str) -> Result<
     Ok(strip_str(&done.stdout).to_owned())
 }
 
+/// `score_directories` refuses the run where `target` or `target/plants` under `top` is a link or any
+/// entry other than a directory, and judges `target` first. A path with no entry passes, since the
+/// score writer creates the missing directories. As it reaches each path, `score_directories` calls
+/// `lstat` once on its entry, and `lstat` reports a link's own file type. The run writes the score and
+/// its staging file into `target/plants`. A link at either path could redirect both writes outside the
+/// checkout; `score_directories` rejects the link regardless of its destination.
+///
+/// # Errors
+///
+/// `Stop::Rejected` identifies the offending path. An `lstat` that fails for another cause than an
+/// absent path is a failure outside a plant.
+fn score_directories(top: &Path) -> Result<(), Stop> {
+    let score = top.join(SCORE);
+    let plants = score.parent().expect("the score lies in a directory");
+    let target = plants
+        .parent()
+        .expect("the score's directory lies in a directory");
+    for place in [target, plants] {
+        let kind = match fs::symlink_metadata(place) {
+            Ok(entry) if entry.file_type().is_symlink() => "a link",
+            Ok(entry) if entry.is_dir() => continue,
+            Ok(_) => "no directory",
+            Err(error) if ignored(&error) => continue,
+            Err(error) => {
+                return Err(Stop::failed(format!(
+                    "the score's directory cannot be tested: {}",
+                    PathError::new(place, error)
+                )));
+            }
+        };
+        return Err(Stop::rejected(text!(
+            place,
+            " is ",
+            kind,
+            "; the score's directory must be a directory of the checkout"
+        )));
+    }
+    Ok(())
+}
+
 fn checked(options: Options, env: Environ, here: io::Result<PathBuf>) -> Result<Inputs, Stop> {
     let mut env = first_of_each(env);
     set(&mut env, "GIT_NO_REPLACE_OBJECTS", OsString::from("1"));
@@ -173,6 +219,7 @@ fn checked(options: Options, env: Environ, here: io::Result<PathBuf>) -> Result<
         "the checkout names no HEAD commit",
     )?;
     let plants = load_plants(&env, &top, &head, options.plants())?;
+    score_directories(&top)?;
     let lock = lock(&top)?;
     let path = get(&env, "PATH").map(OsString::as_os_str);
     let (campaign, campaign_sha256) = campaign(options.campaign(), path, &here)?;

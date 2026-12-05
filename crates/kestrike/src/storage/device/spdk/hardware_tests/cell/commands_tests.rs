@@ -28,7 +28,7 @@ use super::exercise::{
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
-use super::measure_tests::on_low_cpus;
+use super::measure_tests::{of_this_thread, on_low_cpus, on_two_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
@@ -1480,6 +1480,18 @@ fn a_parent_swap_on_low_cpus() {
 #[test]
 fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     use crate::storage::CpuSet;
+    let source = include_str!("commands.rs");
+    let from = source.find("pub(crate) fn owner_by(").unwrap();
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let read_at = body.find("let pair = cpus()?;").unwrap();
+    let held: Vec<&str> = body[read_at..].lines().take(3).map(str::trim).collect();
+    let set = [
+        "let pair = cpus()?;",
+        "startable(&pair)?;",
+        "shape.cpus = Some(pair);",
+    ];
+    assert_eq!((&held[..], body.matches("cpus()").count()), (&set[..], 1));
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -1498,7 +1510,7 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let owner = || {
         let mut pairs = Vec::new();
         let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, shape| {
-            pairs.push(shape.cpus);
+            pairs.push(shape.cpus.map(|pair| (pair, of_this_thread(&pair))));
             0
         });
         (exit, pairs)
@@ -1514,11 +1526,21 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let alone = "recovery-cpus: the thread may use the owner's CPU ";
     assert!(why.starts_with(alone), "{why}");
     assert_eq!(refused, (2, Vec::new()), "one CPU serves nothing");
-    let (exit, pairs) = on_low_cpus(owner);
+    let (exit, pairs) = match on_two_low_cpus(owner) {
+        Ok(ran) => ran,
+        Err(premise) => {
+            eprintln!("skipped: the control arm: {premise}");
+            return;
+        }
+    };
     assert_eq!(exit, 0, "the same inputs on the low CPUs");
-    let [Some(pair)] = pairs[..] else {
+    let [Some((pair, of_its_thread))] = pairs[..] else {
         panic!("the served shape holds the pair the read returned: {pairs:?}");
     };
+    assert!(
+        of_its_thread,
+        "the served pair's owner is a CPU of the serving thread's mask and its recovery the mask's other CPUs: {pair:?}"
+    );
     assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
@@ -4007,6 +4029,7 @@ struct Cell {
     _scratch: Scratch,
     exercise: Exercise,
     _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    connects: std::cell::Cell<u32>,
 }
 
 impl Cell {
@@ -4048,6 +4071,7 @@ impl Cell {
             _scratch: scratch,
             exercise,
             _quiet: None,
+            connects: std::cell::Cell::new(0),
         }
     }
 
@@ -4071,6 +4095,7 @@ impl Cell {
 
     fn fill(&self, mem: &mut Mem) -> i32 {
         filled(&self.exercise, |_: &Exercise, _: &Pattern, _: &Opening| {
+            self.connects.set(self.connects.get() + 1);
             Ok::<_, String>(mem)
         })
     }
@@ -4083,6 +4108,7 @@ impl Cell {
             Ok(answers)
         };
         let connect = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            self.connects.set(self.connects.get() + 1);
             mem.ok_or_else(|| "no owner answers".to_owned())
         };
         let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
@@ -4528,7 +4554,7 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
     let mut cell = Cell::new(Opened::Warm);
     succeeding(
         &mut cell,
-        &Header::new("peer-run", 9, SEED, KEYS),
+        &Header::new("made-run-1", 4, SEED, KEYS),
         &[(0, 1)],
     );
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
@@ -5281,14 +5307,14 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
 #[test]
 fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     let mut cell = Cell::new(Opened::Warm);
-    succeeding(&mut cell, &Header::new("other-run", 9, SEED, KEYS), &[]);
+    succeeding(&mut cell, &Header::new("other-run", 4, SEED, KEYS), &[]);
     let (_, ledger) = cell.exercise.peer.clone().unwrap();
     let mut bytes = std::fs::read(&ledger).unwrap();
     bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
     std::fs::write(&ledger, &bytes).unwrap();
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(refused.contains("its header must name"), "{refused}");
-    let own = Header::new("peer-run", 9, SEED, KEYS);
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
     let header = format!("{}\n", serde_json::json!(own));
     let mut bytes = header.into_bytes();
     bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
@@ -5309,7 +5335,7 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     };
     let foreign = format!(
         "{}\n",
-        serde_json::json!(Header::new("other-run", 9, SEED, KEYS))
+        serde_json::json!(Header::new("other-run", 4, SEED, KEYS))
     );
     let mut long = foreign.clone().into_bytes();
     long.resize(long.len() + (1 << 20), b'x');
@@ -5344,15 +5370,7 @@ fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {
     let (open_dir, ledger_dir) = (root.join("peer-open"), root.join("peer-ledger"));
     std::fs::create_dir(&open_dir).unwrap();
     std::fs::create_dir(&ledger_dir).unwrap();
-    let mut peer_base = cell.exercise.base.clone();
-    (peer_base.run, peer_base.cycle) = ("peer-run".to_owned(), 9);
-    let record = OpenRecord {
-        generation: Some(PEER >> 32),
-        session: Some(PEER),
-        ..opened(Opened::Warm)
-    };
-    let line = open_record(&peer_base, 1, &record);
-    state::publish(&open_dir, "open", line.as_bytes()).unwrap();
+    peer_open(&open_dir, &cell.exercise.base, PEER);
     let mut book = Book::create(&ledger_dir, header).unwrap();
     for &(key, version) in fills {
         book.append(Op::Fill, key, version, PEER).unwrap();
@@ -5361,11 +5379,52 @@ fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {
     cell.exercise.peer = Some((open_dir.join("open"), ledger_dir.join(LEDGER)));
 }
 
+fn peer_open(dir: &Path, base: &super::inputs::Base, session: u64) {
+    let record = OpenRecord {
+        generation: Some(session >> 32),
+        session: Some(session),
+        ..opened(Opened::Warm)
+    };
+    let line = open_record(base, 1, &record);
+    state::publish(dir, "open", line.as_bytes()).unwrap();
+}
+
+#[test]
+fn fill_and_check_refuse_a_consistent_peer_of_another_run_or_cycle_than_the_cell_s() {
+    for (run, cycle) in [("other-run", 4), ("made-run-1", 9)] {
+        let header = Header::new(run, cycle, SEED, KEYS);
+        let mut cell = Cell::new(Opened::Warm);
+        succeeding(&mut cell, &header, &[(0, 1)]);
+        let (open, _) = cell.exercise.peer.clone().unwrap();
+        let mut theirs = cell.exercise.base.clone();
+        (theirs.run, theirs.cycle) = (run.to_owned(), cycle);
+        peer_open(open.parent().unwrap(), &theirs, PEER);
+        assert!(peer(&cell.exercise).is_ok(), "{header:?}");
+        let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{header:?}");
+        for written in [LEDGER, "cell-pattern"] {
+            assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
+        }
+        let workload = cell.exercise.snapshot().unwrap();
+        let (record, _) = patterned(&cell.exercise, &workload).unwrap();
+        state::publish(cell.dir(), "cell-pattern", record.as_bytes()).unwrap();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
+        assert_eq!(cell.connects.get(), 0, "{header:?}: no connect");
+        assert!(!cell.dir().join(LEDGER).exists(), "{header:?}");
+        let standing = state::read(cell.dir(), "cell-pattern").unwrap();
+        assert_eq!(standing, Some(record), "{header:?}: the pattern record");
+    }
+    let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
+    let stated = "fill and check refuse a peer whose open record names another run or cycle than this cell's open record;";
+    assert!(usage.join(" ").contains(stated), "the usage's peer lines");
+}
+
 /// `check` validates the peer pair before creating the local ledger. A run mismatch or an out-of-pattern fill yields exit 2 and empty output. After a successful local fill with a matching pair, `check` reports `reason_code` `check:6`.
 #[test]
 fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_check_6() {
-    let matched = Header::new("peer-run", 9, SEED, KEYS);
-    let foreign = Header::new("other-run", 9, SEED, KEYS);
+    let matched = Header::new("made-run-1", 4, SEED, KEYS);
+    let foreign = Header::new("other-run", 4, SEED, KEYS);
     for (header, fills) in [(&foreign, &[][..]), (&matched, &[(5, 1)][..])] {
         let mut cell = Cell::new(Opened::Warm);
         succeeding(&mut cell, header, fills);
@@ -5422,13 +5481,17 @@ fn check_over_a_local_ledger_line_off_the_pattern_exits_1_with_no_request_and_no
 #[test]
 fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledger() {
     let mut cell = Cell::new(Opened::Warm);
-    succeeding(&mut cell, &Header::new("peer-run", 4, SEED, KEYS), &[]);
+    succeeding(&mut cell, &Header::new("made-run-1", 4, SEED, KEYS), &[]);
+    let (open, _) = cell.exercise.peer.clone().unwrap();
+    let mut other = cell.exercise.base.clone();
+    other.cycle = 9;
+    peer_open(open.parent().unwrap(), &other, PEER);
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(
         refused.starts_with("KESTRIKE_CELL_PEER_LEDGER: "),
         "{refused}"
     );
-    let header = Header::new("peer-run", 9, SEED, KEYS);
+    let header = Header::new("made-run-1", 9, SEED, KEYS);
     let mut text = format!("{}\n", serde_json::json!(header)).into_bytes();
     let rows = 16_000;
     for seq in 0..rows {
@@ -5512,18 +5575,10 @@ const FORMER: u64 = (2 << 32) + 2;
 
 /// `preceded` sets up the peer as a former owner with session `FORMER`.
 fn preceded(cell: &mut Cell) -> u64 {
-    let header = Header::new("peer-run", 9, SEED, KEYS);
+    let header = Header::new("made-run-1", 4, SEED, KEYS);
     succeeding(cell, &header, &[]);
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
-    let mut former = cell.exercise.base.clone();
-    (former.run, former.cycle) = ("peer-run".to_owned(), 9);
-    let record = OpenRecord {
-        generation: Some(FORMER >> 32),
-        session: Some(FORMER),
-        ..opened(Opened::Warm)
-    };
-    let line = open_record(&former, 1, &record);
-    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
+    peer_open(open.parent().unwrap(), &cell.exercise.base, FORMER);
     let (_, mut book) = Book::open(ledger.parent().unwrap(), &header)
         .unwrap()
         .unwrap();
@@ -6921,28 +6976,9 @@ impl super::commands::Owner for Told<'_> {
 /// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
 #[test]
 fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
-    use crate::storage::CpuSet;
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let permitted = CpuSet::current().unwrap();
-    let low: Vec<usize> = (permitted.cpus().filter(|cpu| *cpu < bound))
-        .take(3)
-        .collect();
-    if low.len() < 2 {
-        eprintln!(
-            "skipped: the owner's rows need two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
-        );
-        return;
+    if let Err(premise) = on_two_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus) {
+        eprintln!("skipped: the owner's rows: {premise}");
     }
-    let masked = move || {
-        let mask = CpuSet::from_cpus(&low).unwrap();
-        mask.apply_current().unwrap();
-        the_owner_s_read_through_its_kind_on_low_cpus()
-    };
-    std::thread::scope(|scope| {
-        if let Err(panic) = scope.spawn(masked).join() {
-            std::panic::resume_unwind(panic)
-        }
-    })
 }
 
 fn the_owner_s_read_through_its_kind_on_low_cpus() {

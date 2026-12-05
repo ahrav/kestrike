@@ -171,7 +171,7 @@ const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::comm
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
 
-/// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails, and the owner's cleanup signals the child's number, which another process can hold by then.
+/// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails with `ECHILD`, and the owner panics.
 fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));

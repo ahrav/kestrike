@@ -1342,18 +1342,13 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 77));
     assert_eq!((waited, units.handed), (Ok(None), vec![77, 77]));
 
-    let units = Systemd::new(60);
-    let begun = Instant::now();
-    let words = ["5".to_owned()];
-    let late = units
-        .ran("sleep", &words, (false, within(300)))
-        .unwrap_err();
+    let (live, ended) = (dir.join("live"), dir.join("ended"));
+    std::fs::write(&live, "").unwrap();
+    let units = Systemd::new(600);
+    let words = ["-c".to_owned(), marked(&live, &ended)];
+    let late = units.ran("sh", &words, (false, within(300))).unwrap_err();
     assert!(late.contains("unfinished at the limit"), "{late}");
-    assert!(
-        begun.elapsed() < Duration::from_secs(4),
-        "the child ran past the enclosing deadline: {:?}",
-        begun.elapsed()
-    );
+    unended(&live, &ended);
 }
 
 #[test]
@@ -1557,6 +1552,43 @@ fn within(millis: u64) -> u64 {
     clock_us().unwrap() + millis * 1_000
 }
 
+fn outlasting(live: &Path) -> String {
+    let live = live.display();
+    format!("n=0; while [ -e '{live}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done")
+}
+
+fn marked(live: &Path, ended: &Path) -> String {
+    format!("{}; : > '{}'", outlasting(live), ended.display())
+}
+
+fn unended(live: &Path, ended: &Path) {
+    let absent = matches!(ended.try_exists(), Ok(false));
+    assert!(
+        absent,
+        "the call returned behind the end of the child's own run"
+    );
+    std::fs::remove_file(live).unwrap();
+    let script = marked(live, ended);
+    let whole = ran("sh", shell(&script), false, (&mut || Some(0), 1));
+    assert!(
+        matches!(&whole, Ok((status, _)) if status.success()),
+        "{whole:?}"
+    );
+    let left = matches!(ended.try_exists(), Ok(true));
+    assert!(left, "the script's own end leaves no `ended`");
+}
+
+fn running(file: &Path) -> Option<(u32, u64)> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let pid: u32 = text.strip_suffix('\n')?.parse().ok()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(") ")?;
+    let mut fields = fields.split(' ');
+    let state = fields.next()?;
+    let started = fields.nth(18)?.parse().ok()?;
+    (state != "Z" && state != "X").then_some((pid, started))
+}
+
 #[test]
 fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
     let error = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
@@ -1592,27 +1624,27 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
 
 #[test]
 fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes_the_budget() {
-    let (mut readings, mut begun) = (0, None);
+    let scratch = Scratch::new();
+    let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
+    std::fs::write(&live, "").unwrap();
+    let script = format!("yes & {}", marked(&live, &ended));
+    let (mut readings, mut begun, mut last) = (0, None::<Instant>, 0);
     let mut clock = || {
         readings += 1;
         if readings == 2 {
             begun = Some(Instant::now());
         }
-        clock_us()
+        last = begun.map_or(0, |begun| begun.elapsed().as_micros() as u64);
+        Some(last)
     };
-    let ran = ran(
-        "sh",
-        shell("yes & exec sleep 4"),
-        true,
-        (&mut clock, within(10_000)),
-    );
-    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
-    let spawned = begun.expect("a clock reading behind the spawn");
+    let limit = 10_000_000;
+    let ran = ran("sh", shell(&script), true, (&mut clock, limit));
     assert!(
-        spawned.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        spawned.elapsed()
+        matches!(&ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")),
+        "{ran:?}"
     );
+    assert!(last < limit, "the call ran to its limit: {last}");
+    unended(&live, &ended);
 }
 
 #[test]
@@ -1652,19 +1684,18 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     );
     assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
 
-    let begun = Instant::now();
-    let unfinished = ran(
-        "sh",
-        shell("exec sleep 4"),
-        false,
-        (&mut clock_us, within(200)),
-    );
+    let scratch = Scratch::new();
+    let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
+    std::fs::write(&live, "").unwrap();
+    let started = scratch.path().join("started");
+    let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
+    let mut begun = || Some(u64::from(started.exists()));
+    let unfinished = ran("sh", shell(&script), false, (&mut begun, 1));
     assert!(
         matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit"))
     );
-    assert!(begun.elapsed() < Duration::from_secs(3));
+    unended(&live, &ended);
 
-    let scratch = Scratch::new();
     let touched = scratch.path().join("touched");
     let script = format!("touch '{}'", touched.display());
     let passed = clock_us().unwrap();
@@ -1823,18 +1854,29 @@ fn a_refused_kill_in_ran_is_named_with_one_more_reading_of_the_child_and_no_wait
 
 #[test]
 fn a_listing_whose_child_runs_past_the_limit_while_a_grandchild_holds_its_pipe_ends_at_the_limit() {
-    let begun = Instant::now();
-    let ran = ran(
-        "sh",
-        shell("sleep 4 & sleep 4"),
-        true,
-        (&mut clock_us, within(300)),
+    let scratch = Scratch::new();
+    let (live, holder) = (scratch.path().join("live"), scratch.path().join("holder"));
+    std::fs::write(&live, "").unwrap();
+    let script = format!(
+        "({}) & echo $! > '{}'; wait",
+        outlasting(&live),
+        holder.display()
     );
-    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    let mut held = None;
+    let mut clock = || {
+        held = held.or_else(|| running(&holder));
+        Some(u64::from(held.is_some()))
+    };
+    let ran = ran("sh", shell(&script), true, (&mut clock, 1));
     assert!(
-        begun.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        begun.elapsed()
+        matches!(&ran, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit")),
+        "{ran:?}"
+    );
+    assert!(held.is_some(), "the limit came with no grandchild seen");
+    assert_eq!(
+        running(&holder),
+        held,
+        "the grandchild that holds the pipe ended ahead of the return"
     );
 }
 

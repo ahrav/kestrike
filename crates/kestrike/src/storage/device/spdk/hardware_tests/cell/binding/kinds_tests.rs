@@ -8,8 +8,10 @@ use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
-use super::super::super::measure_tests::{clock, inputs, on_low_cpus, provenance, variables};
-use super::super::super::owner::{Refused, cpus, cpus_of, startable};
+use super::super::super::measure_tests::{
+    clock, inputs, of_this_thread, on_two_low_cpus, provenance, variables,
+};
+use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
@@ -1137,6 +1139,9 @@ impl Cycle {
             owned(&var, self.binder(), word)
         };
         let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
+            let pair = turn.2.cpus;
+            let placed = pair.is_some_and(|pair| of_this_thread(&pair));
+            assert!(placed, "{}: the served shape's pair: {pair:?}", self.word);
             seen.push((turn.1.0.to_owned(), owner.case()));
             0
         });
@@ -1167,15 +1172,14 @@ fn reinstanced(state: &Path, instance: &str) {
 
 #[test]
 fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
-    on_low_cpus(the_owner_s_rows_on_low_cpus)
+    if let Err(premise) = on_two_low_cpus(|| the_owner_s_rows(true)) {
+        eprintln!("skipped: the owner's serve rows: {premise}");
+        the_owner_s_rows(false);
+    }
 }
 
-fn the_owner_s_rows_on_low_cpus() {
-    let placed = cpus().and_then(|pair| startable(&pair));
-    if let Err(why) = &placed {
-        eprintln!("skipped: the owner's rows need a thread the owner admits: {why}");
-    }
-    let serves = |cycle: &Cycle| cycle.guarded && placed.is_ok();
+fn the_owner_s_rows(served: bool) {
+    let serves = |cycle: &Cycle| cycle.guarded && served;
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let hdd_pairs = [(VOLUME, VOLUME_ID)];
     type Row<'r> = (&'r str, &'r [(&'r str, &'r str)], &'r str, Record, Record);

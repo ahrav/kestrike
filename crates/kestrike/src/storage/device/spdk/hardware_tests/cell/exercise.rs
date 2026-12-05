@@ -57,6 +57,8 @@ Optional:
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
+                             fill and check refuse a peer whose open record names another run or
+                             cycle than this cell's open record;
                              a successor reads check:6 until a runner supplies the takeover boundary
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
@@ -213,7 +215,7 @@ impl Exercise {
     pub(crate) fn kinded(&self, bytes: &[u8]) -> Result<(String, Pattern, Shape), String> {
         let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
-        let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
+        let classes = workload.classes();
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
             .map_err(|error| format!("{}: {error}", Reader::name("KEYS")))?;
         let shape = Shape {

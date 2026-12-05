@@ -740,7 +740,9 @@ impl Scenario {
                 verdict,
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
-            Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
+            Self::ImpairedBrief | Self::StandbySilent | Self::Foreign | Self::ForeignAttach => {
+                verdict != "untouched shards"
+            }
             Self::Cycles => verdict != "untouched shards",
             Self::Wave { .. } | Self::WaveCase(_) | Self::EarlierFormat { .. } => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
