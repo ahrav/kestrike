@@ -147,7 +147,15 @@ ends the read before the path or the return type behind it (`as &$lt Word<u8, u1
 `as extern $abi fn(u8) -> Result<u8, u16>`,
 `as fn $p -> Result<u8, u16>`, `as $f(u8) -> Result<u8, u16>`), and a
 repetition `$(..)` ends it before the path behind it
-(`as $($m::)* Word<u8, u16>`).
+(`as $($m::)* Word<u8, u16>`). Where the read ends at such a fragment
+and the entry behind the fragment's name can go on with a type (a `<`
+other than that of `<=` and `<<=`, a parenthesis or square group, `->`,
+`!`, `$`, `*`, `&`, a lifetime or an identifier other than `as`), the
+reader cannot tell where the type ends: an ordering of a `load`,
+`store`, `swap` or `fetch_*` call that holds the cast directly in its
+brackets is no site and a defect. A fragment that is plainly the whole
+type reads as a type that ended (`v as $t, o`, `as $t + 1`,
+`as $t as u8`).
 A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
@@ -167,8 +175,10 @@ is an operator; where `->` follows the
 list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
 or to the closing `|` where a list ends unclosed; no comma among
 them splits an argument. Where an outer attribute stands between a cast's
-type and a `|`, the `|` opens a closure's list, behind a `>` that closed
-a list and behind the never type alike (`as Word<u8> #[a] |a, b| c`).
+type and a `|` that a later `|` closes by the rule above, the pair is
+read as a closure's list, behind a `>` that closed a list and behind the
+never type alike (`as Word<u8> #[a] |a, b| c`); with no closing `|` that
+`|` is an operator.
 Every other `|` is an operator, and `||` behind
 an operand is one. A method's turbofish is passed over where its `<`,
 behind `::`, closes at the entry directly before the call's group. The
