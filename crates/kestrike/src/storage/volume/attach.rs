@@ -1543,15 +1543,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.release_driver().map(|(proof, _driver)| proof)
     }
 
-    /// [`release`](Self::release), handing back the driver. Under
-    /// `Quiesced::AllReturned` the driver still runs; the integrator quiesces
-    /// it to a proven stop and detaches it once the registration it reached
-    /// the arena through was undone.
+    /// [`release`](Self::release), handing back the driver. `Quiesced::AllReturned`
+    /// proves that every command of the table returned, and the driver may still
+    /// run; the integrator quiesces it to a proven stop and detaches it once the
+    /// registration it reached the arena through was undone.
     ///
     /// [`SpdkDisk::detach`](crate::storage::SpdkDisk::detach) takes the driver
     /// by value, and `release_driver` hands the driver back only after
     /// [`close`](Self::close) permanently ends admission.
-    /// [`disk_mut`](Self::disk_mut) lends the driver after admission leaves `Open` and both the pending and abandoned command counts reach zero. The volume retains the ownership that `detach` requires:
+    /// [`disk_mut`](Self::disk_mut) lends the driver after admission permanently leaves `Open` and the pending and abandoned command counts both reach zero. If the caller replaces the driver through the loan, the volume still rejects every read:
     ///
     /// ```
     /// use kestrike::native::DeviceStopped;
@@ -1599,6 +1599,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// ```
     ///
     /// On success, `release_driver` returns an owned driver the caller can detach. On failure, it returns the volume so the caller can quiesce it further.
+    /// On refusal, the caller keeps the returned volume, quiesces it further, and retries `release_driver`. The caller detaches the released driver only after proving the driver has stopped and undoing the registration through which the driver reached the arena.
     ///
     /// ```
     /// use kestrike::native::Unregistered;

@@ -1375,32 +1375,32 @@ fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     assert!(attached().contains(address));
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert!(!attached().contains(address));
-    let detaches = calls().iter().filter(|&&call| call == Call::Detach).count();
-    assert_eq!(detaches, 2);
+    assert_eq!(count(Call::Detach), 2);
 }
 
 /// Given a matching proof, `detach` returns a running, gone, or stopping driver and preserves both its address reservation and the native detach count.
 /// Once its quiesce returns `Stopped`, the same driver detaches.
 #[test]
 fn detach_refuses_a_driver_short_of_its_proven_stop_with_no_native_call() {
-    let detaches = || calls().iter().filter(|&&call| call == Call::Detach).count();
     let address = "scripted:early-detach";
     let disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
-    let before = detaches();
+    let before = calls();
     let mut disk = disk
         .detach(&Unregistered::scripted())
         .expect_err("a running driver comes back");
-    assert_eq!((detaches(), attached().contains(address)), (before, true));
+    assert_eq!((calls(), attached().contains(address)), (before, true));
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let before = calls();
     let mut disk = disk
         .detach(&Unregistered::scripted())
         .expect_err("a stopping driver comes back");
-    assert_eq!((detaches(), attached().contains(address)), (before, true));
+    assert_eq!((calls(), attached().contains(address)), (before, true));
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let detached = count(Call::Detach);
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert_eq!(
-        (detaches(), attached().contains(address)),
-        (before + 1, false)
+        (count(Call::Detach), attached().contains(address)),
+        (detached + 1, false)
     );
 
     let address = "scripted:gone-detach";
@@ -1415,17 +1415,18 @@ fn detach_refuses_a_driver_short_of_its_proven_stop_with_no_native_call() {
         Some(Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)))),
         "premise: the failed admin poll turned the driver gone"
     );
-    let before = detaches();
+    let before = calls();
     let mut disk = disk
         .detach(&Unregistered::scripted())
         .expect_err("a gone driver comes back");
-    assert_eq!((detaches(), attached().contains(address)), (before, true));
+    assert_eq!((calls(), attached().contains(address)), (before, true));
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let detached = count(Call::Detach);
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert_eq!(
-        (detaches(), attached().contains(address)),
-        (before + 1, false)
+        (count(Call::Detach), attached().contains(address)),
+        (detached + 1, false)
     );
 }
 
@@ -1502,16 +1503,11 @@ fn detach_requires_the_proof_of_the_leasing_registration() {
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     a.device_stopped(disk.stop_proof().unwrap()).unwrap();
     let other = registration_tests::undone(b);
-    let detaches = || calls().iter().filter(|&&call| call == Call::Detach).count();
-    let before = detaches();
+    let before = calls();
     let disk = disk
         .detach(&other)
         .expect_err("another registration's proof does not detach");
-    assert_eq!(
-        detaches(),
-        before,
-        "a foreign proof reaches no native detach"
-    );
+    assert_eq!(calls(), before, "a foreign proof reaches no native call");
     assert!(attached().contains("scripted:proof"));
     assert!(disk.detach(&registration_tests::undone(a)).is_ok());
     assert!(!attached().contains("scripted:proof"));

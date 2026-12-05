@@ -2515,11 +2515,21 @@ fn relock(release: bool, bdf: &str) {
     .expect("attach");
     polls(&mut volume, 32);
     crate::host::renewal::read_naming(&mut volume);
-    if volume.metadata_outcome() == crate::storage::MetadataOutcome::Unformatted {
-        volume
-            .format_from(crate::storage::volume_fixture::fixture_format)
-            .expect("premise: the blank volume formats");
+    let mut bootstrap = 0;
+    while volume.metadata_outcome() == crate::storage::MetadataOutcome::Bootstrapping
+        && bootstrap < 1 << 12
+    {
+        polls(&mut volume, 1);
+        bootstrap += 1;
     }
+    assert_eq!(
+        volume.metadata_outcome(),
+        crate::storage::MetadataOutcome::Unformatted,
+        "premise: the blank volume reads unformatted after {bootstrap} polls"
+    );
+    volume
+        .format_from(crate::storage::volume_fixture::fixture_format)
+        .expect("premise: the blank volume formats from the fixture's format ID");
     crate::storage::volume_fixture::open_polled(&mut volume, 1 << 12);
     assert_eq!(
         volume.serving_window(),
@@ -2606,6 +2616,11 @@ fn relock(release: bool, bdf: &str) {
         "step b: a closed table with a pending command lends no driver"
     );
     crate::host::renewal::read_naming(&mut volume);
+    assert_eq!(
+        volume.serving_window(),
+        (Some(30), Some(30 + RELOCK_WINDOW), None),
+        "step b premise: the further naming read at 30 renews the window"
+    );
     assert_eq!(
         volume.read_raw(&raw, u64::MAX).map(drop),
         Err(ReadRefusal::Closed),
