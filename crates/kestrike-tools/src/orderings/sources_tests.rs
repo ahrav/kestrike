@@ -2263,6 +2263,21 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "assert_eq!(match p as *const <Pair<u8, u16> as Tr>::Out { _ => \"left\" }, \"operand\", \"wanted\");\n",
             "wanted",
         ),
+        (
+            "assert!(p as a::B<u8>::C<u8, u16> == q, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
+            "assert!(f as fn(u8) -> Result<u8, u16> == g, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
+            "assert!(p as &dyn for<'a> Tr<'a, u8> == q, \"m\", k > 0);\n",
+            "m",
+        ),
+        ("assert!(p as $m::Word<u8, u16> == q, \"m\", k > 0);\n", "m"),
+        ("assert!(f as fn(u8) < n, \"m\", k > 0);\n", "m"),
+        ("assert!(p as a::$t < n, \"m\", k > 0);\n", "m"),
     ] {
         assert_eq!(
             diagnostic_sites(source),

@@ -110,19 +110,32 @@ each comma outside an angle list. An operand may start at the group's
 first entry, behind a keyword other than `true` and `false` (a name
 behind `.` or `$` is no keyword), and behind any sign other than `::`,
 `?`, `#`, `$` and a `>` that closed a list. A `<` behind `::`, or behind
-a segment of the path of an `as` cast's type (a path that may be rooted,
-follow `$crate` or a qualified `<..>::`, behind any of `*`, `&`, `const`,
-`mut`, `dyn` and a lifetime), opens a list; a `<` behind `for` opens a
+a segment of a path in the type of an `as` cast, opens a list. The
+cast's type is read forward from `as`: any of `*`, `&`, `const`, `mut`,
+`dyn`, a lifetime and a closed `for<..>` binder; then `fn`, which
+`unsafe` and `extern` with or without a literal may precede, or a path
+that may start with `::` or with a closed `<..>` that has `::` behind it
+and whose segments `::` joins, each with its list directly behind its
+name or behind `::` (`as a::B<u8>::C<u8, u16>`,
+`as &dyn for<'a> Tr<'a, u8>`). A `$` and a name are a segment where the
+name is `crate` or has `::` behind it (`as ::$m::Word<u8, u16>`). Where
+a parenthesis group stands behind `fn`, or behind a segment's name in
+its list's place, and `->` follows the group, the return type is read
+the same way (`as fn(u8) -> Result<u8, u16>`,
+`as &dyn Fn(u8) -> Result<u8, u16>`). The type ends before the first
+entry that is none of these and behind a segment's list that no `>`
+closes. Two shapes of a cast's type stay unread, so a comma of their
+list splits. A `<` directly behind `$` and a name other than `crate`
+opens no list (`as $t<u8, u16>`, `as a::$t<u8, u16>`): the fragment may
+stand for a whole type or for a parenthesis group, behind which the
+compiler reads `<` as an operator. A path behind a repetition `$(..)`
+is no part of the type (`as $($m::)* Word<u8, u16>`).
+A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
 (`as &'a <Pair<u8, u16> as Tr>::Out`); a `<` inside an open list opens a nested one; and
 every other `<` is an operator, as are the `<` of `<=` and of `<<=`, both
-of `<<` behind an operand, and a `<` behind `_`. These cast types are read
-as no one type, so a comma of their last list splits: a segment behind an
-earlier segment's list (`as a::B<u8>::C<u8, u16>`), a return type behind
-`->` (`as fn(u8) -> Result<u8, u16>`), a path behind a binder
-(`as &dyn for<'a> Tr<'a, u8>`), and a path behind `$` and a name other
-than `crate` (`as ::$m::Word<u8, u16>`). A list closes at the `>` entry
+of `<<` behind an operand, and a `<` behind `_`. A list closes at the `>` entry
 that pairs its `<`, and the arrows `->` and `=>`, one entry each, close
 none; it ends unclosed at `=>`, at `;`, at a comma directly behind its
 `<`, at a comma directly inside it where it opened behind anything other

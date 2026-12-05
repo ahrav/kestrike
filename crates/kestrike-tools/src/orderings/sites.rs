@@ -534,53 +534,84 @@ impl<'t> Members<'t> {
         })
     }
 
-    fn behind_as(&self, at: usize) -> bool {
-        let mut start = at.checked_sub(1).filter(|&before| self.name(before));
-        while let Some(segment) = start {
-            match segment.checked_sub(2) {
-                Some(name) if self.sign(name + 1) == Some("::") && self.name(name) => {
-                    start = Some(name);
-                }
-                _ => break,
-            }
-        }
-        let Some(first) = start else {
-            return false;
+    /// `cast_lists` returns the positions of path segments' generic argument openers (`<`) in a cast's
+    /// target type. The scan starts at `at`, immediately after `as`, and skips these prefixes: `*`, `&`,
+    /// `const`, `mut`, `dyn`, a lifetime and a closed `for<..>` binder. It then takes `fn`, which may
+    /// follow `unsafe` and `extern` with or without a literal, or a path that may start with `::` or with
+    /// a closed `<..>` followed by `::`. The scan recognizes `::`-separated segments. A segment is a
+    /// name, or `$` followed by a name that is `crate` or precedes `::`. A segment's argument list
+    /// follows its name or its `::`. If a parenthesis group follows `fn` or occupies a segment's
+    /// argument-list position and `->` follows the group, the scan applies the same rules to the return
+    /// type. If a segment's argument list stays open, the scan records its `<` and stops.
+    fn cast_lists(&self, mut at: usize) -> Vec<usize> {
+        let mut lists = Vec::new();
+        let list = |open: usize| self.sign(open) == Some("<") && !self.relational(open);
+        let closed = |open: usize| match list(open).then(|| self.reach(open)) {
+            Some(Reach::Closed(close)) => Some(close),
+            _ => None,
         };
-        let Some(mut before) = first.checked_sub(1) else {
-            return false;
-        };
-        if self.sign(before) == Some("$") && self.ident(first) != Some("crate") {
-            return false;
-        }
-        if matches!(self.sign(before), Some("::" | "$")) {
-            let Some(prior) = before.checked_sub(1) else {
-                return false;
-            };
-            before = prior;
-            if self.sign(before) == Some(">") {
-                let Some(prior) = self.paired(before).and_then(|opened| opened.checked_sub(1))
-                else {
-                    return false;
-                };
-                before = prior;
-            }
-        }
-        loop {
-            if self.word(before, "as") {
-                return true;
-            }
-            let prefix = matches!(self.sign(before), Some("*" | "&"))
+        let kind = |at: usize| self.entry(at).map(Entry::kind);
+        let prefix = |at: usize| {
+            matches!(self.sign(at), Some("*" | "&"))
                 || ["const", "mut", "dyn"]
                     .iter()
-                    .any(|word| self.word(before, word))
-                || self
-                    .entry(before)
-                    .is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
-            match before.checked_sub(1) {
-                Some(prior) if prefix => before = prior,
-                _ => return false,
+                    .any(|word| self.word(at, word))
+                || matches!(kind(at), Some(Token::Lifetime))
+        };
+        loop {
+            loop {
+                let binder = self.word(at, "for").then(|| closed(at + 1)).flatten();
+                match binder {
+                    Some(close) => at = close + 1,
+                    None if prefix(at) => at += 1,
+                    None => break,
+                }
             }
+            let mut pointer = at + usize::from(self.word(at, "unsafe"));
+            if self.word(pointer, "extern") {
+                pointer += 1;
+                pointer += usize::from(matches!(kind(pointer), Some(Token::Literal { .. })));
+            }
+            if self.word(pointer, "fn") {
+                at = pointer;
+            } else {
+                match closed(at) {
+                    Some(close) if self.sign(close + 1) == Some("::") => at = close + 2,
+                    None if self.sign(at) == Some("::") => at += 1,
+                    _ => {}
+                }
+                loop {
+                    let name = at + usize::from(self.sign(at) == Some("$"));
+                    let joined = self.sign(name + 1) == Some("::");
+                    let whole = name > at && !joined && self.ident(name) != Some("crate");
+                    if !self.name(name) || whole {
+                        return lists;
+                    }
+                    let arguments = name + 1 + usize::from(joined);
+                    if self.bracket(arguments) == Some(Bracket::Parenthesis) {
+                        at = arguments - 1;
+                        break;
+                    }
+                    at = name + 1;
+                    if list(arguments) {
+                        lists.push(arguments);
+                        let Some(close) = closed(arguments) else {
+                            return lists;
+                        };
+                        at = close + 1;
+                    }
+                    if self.sign(at) != Some("::") {
+                        return lists;
+                    }
+                    at += 1;
+                }
+            }
+            let returns = self.bracket(at + 1) == Some(Bracket::Parenthesis)
+                && self.sign(at + 2) == Some("->");
+            if !returns {
+                return lists;
+            }
+            at += 3;
         }
     }
 
@@ -613,17 +644,19 @@ impl<'t> Members<'t> {
         (walk.arguments, walk.open)
     }
 
-    fn angle(&self, at: usize, closed: bool) -> Angle {
+    /// `angle` classifies the `<` at `at`. The caller sets `cast` when the vector from
+    /// [`Members::cast_lists`] contains `at`.
+    fn angle(&self, at: usize, closed: bool, cast: bool) -> Angle {
         if self.relational(at) {
             return Angle::Sign;
         }
         let binder = at
             .checked_sub(1)
             .is_some_and(|before| self.word(before, "for"));
-        let bound = at
-            .checked_sub(1)
-            .is_some_and(|before| self.sign(before) == Some("::"))
-            || self.behind_as(at);
+        let bound = cast
+            || at
+                .checked_sub(1)
+                .is_some_and(|before| self.sign(before) == Some("::"));
         let lifetime = at.checked_sub(1).and_then(|before| self.entry(before));
         let lifetime = lifetime.is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
         if bound || lifetime || self.operand_start(at, closed) {
@@ -644,6 +677,7 @@ impl<'t> Members<'t> {
     fn walk(&self) -> Walk {
         let (mut arguments, mut open, mut start) = (Vec::new(), None, 0);
         let (mut at, mut closed, mut closes, mut pattern) = (0, false, BTreeMap::new(), false);
+        let mut cast = Vec::new();
         while at < self.entries.len() {
             let eq = self.sign(at) == Some("=") && (at == 0 || self.sign(at - 1) != Some("."));
             if self.word(at, "let") || (self.word(at, "for") && self.sign(at + 1) != Some("<")) {
@@ -651,8 +685,11 @@ impl<'t> Members<'t> {
             } else if eq || self.sign(at) == Some(",") {
                 pattern = false;
             }
+            if self.word(at, "as") {
+                cast = self.cast_lists(at + 1);
+            }
             match self.sign(at) {
-                Some("<") => match self.angle(at, closed) {
+                Some("<") => match self.angle(at, closed, cast.contains(&at)) {
                     Angle::List { close, binder } => {
                         closes.insert(close, at);
                         at = close + 1;
