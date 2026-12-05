@@ -448,13 +448,9 @@ impl<'a> Source<'a> {
 
     /// `digest` returns the SHA-256 of `function`'s item as 64 lowercase hexadecimal digits.
     ///
-    /// The item is a run of siblings of the brace group `body` returns. The run starts at the
-    /// first sibling after the nearest preceding brace group or `;`, or at the first sibling
-    /// overall. The run includes the brace group `body` returns. Where the next sibling is a
-    /// `Kind::Punct` entry other than `#`, as `>` is behind a const argument, the run extends
-    /// to the next brace group sibling, and `digest` refuses the item when a `;` sibling comes
-    /// first. The run holds the doc comments and attributes ahead of the `fn`, the signature
-    /// and the body.
+    /// The item is the run of siblings from the first sibling after the nearest preceding
+    /// brace group or `;`, or from the first sibling, through the brace group `body`
+    /// returns.
     ///
     /// The digest hashes each word that `words` gives for the run, in order: the word's byte
     /// length as eight little-endian bytes, then its bytes.
@@ -467,36 +463,31 @@ impl<'a> Source<'a> {
         let entries = self.tokens.entries();
         let body = self.body(function)?;
         let siblings = self.inside(entries[body].group());
-        let mut place = entries[body].place();
+        let place = entries[body].place();
         let cut = |&at: &usize| self.braced(at) || self.word(at) == ";";
         let start = siblings[..place]
             .iter()
             .rposition(cut)
             .map_or(0, |cut| cut + 1);
-        let sign = |at: usize| matches!(entries[at].kind(), Kind::Punct);
-        while let Some(&next) = siblings.get(place + 1)
-            && sign(next)
-            && self.word(next) != "#"
+        if let Some(&next) = siblings.get(place + 1)
+            && matches!(self.word(next), ">" | ",")
         {
-            let behind = &siblings[place + 1..];
-            match behind.iter().position(cut) {
-                Some(by) if self.braced(behind[by]) => place += 1 + by,
-                _ => {
-                    return Err(format!(
-                        "line {} of {SEEDS}: a sign follows the first brace group behind the \
-                         name of fn {function}, as one follows a const argument, and no brace \
-                         group ends the item behind it; {ROW}",
-                        entries[next].line()
-                    ));
-                }
-            }
+            return Err(format!(
+                "line {} of {SEEDS}: a {} follows the first brace group behind the name of fn \
+                 {function}, as one follows a braced const argument, so the group is no body and \
+                 the item has no digest, another form than the one in which {SUSPECTS} reads its \
+                 class words; {ROW}",
+                entries[next].line(),
+                self.word(next)
+            ));
         }
         let mut hash = Sha256::new();
         for word in self.words(&siblings[start..=place]) {
             hash.update((word.len() as u64).to_le_bytes());
             hash.update(word);
         }
-        let (first, end) = (siblings[start], entries[siblings[place]].range().end);
+        let (first, end) = (siblings[start], entries[body].range().end);
+        let sign = |at: usize| matches!(entries[at].kind(), Kind::Punct);
         for at in (first..entries.len()).take_while(|&at| entries[at].range().start < end) {
             let next = entries.get(at + 1).filter(|_| sign(at) && sign(at + 1));
             if next.is_some_and(|next| next.range().start == entries[at].range().end) {
@@ -1919,7 +1910,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
         (
             "an arm spelled in the tokens of a cfg_attr attribute is refused by that attribute",
             &[(
-                "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),",
+                PANIC_ARM,
                 "#[cfg_attr(any(), ignored(match run {\n                \
                  Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),\n            \
                  }))]\n            \
@@ -2045,7 +2036,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
         let held = (read(&text), pinned(&text, DIGESTS));
         assert_eq!(held, (Ok(()), Ok(())), "{clause}");
     }
-    let changed: [(&str, &[Plant], &str); 10] = [
+    let changed: [(&str, &[Plant], &str); 9] = [
         (
             "a literal's text in fn ending",
             &[(
@@ -2117,26 +2108,6 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
             &[("match summary.terminal {", "!match { summary.terminal } {")],
             "ending",
         ),
-        (
-            "a const argument's brace group in the return type, read as the body",
-            &[
-                (
-                    "Suspect(\"panic\".into())",
-                    "Suspect(\"other class\".into())",
-                ),
-                (
-                    "Suspect(\"violation\".into())",
-                    "Suspect(\"another class\".into())",
-                ),
-                (
-                    "fn ending(&self, profile: &Text) -> Ending {",
-                    "fn ending(&self, profile: &Text) -> Ending<{ match run { \
-                     Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()), \
-                     Outcome::Violation => Ending::Suspect(\"violation\".into()), } }> {",
-                ),
-            ],
-            "ending",
-        ),
     ];
     for (clause, plants, function) in changed {
         let text = plant(&live, plants);
@@ -2167,19 +2138,58 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
         .collect();
     let twice = [DIGESTS, &compared].concat();
     let unread = [DIGESTS, &[("ended", "")]].concat();
-    let digest = |text: &str| source(text).and_then(|source| source.digest("ending"));
-    let signed = [(
-        "fn ending(&self, profile: &Text) -> Ending {",
-        "fn ending(&self, profile: &Text) -> Ending<{ 0 }> {",
-    )];
-    let signed = plant(&live, &signed);
-    let edited = [(
-        "Suspect(\"no terminal\".into())",
-        "Suspect(\"no end\".into())",
-    )];
-    let edited = plant(&signed, &edited);
-    assert!(digest(&signed).is_ok() && digest(&edited).is_ok());
-    assert_ne!(digest(&signed), digest(&edited));
+    const ENDING: &str = "fn ending(&self, profile: &Text) -> Ending {";
+    let unbodied: [(&str, &[Plant]); 4] = [
+        (
+            "a const argument's brace group in the return type, read as the body",
+            &[
+                (
+                    "Suspect(\"panic\".into())",
+                    "Suspect(\"other class\".into())",
+                ),
+                (
+                    "Suspect(\"violation\".into())",
+                    "Suspect(\"another class\".into())",
+                ),
+                (
+                    ENDING,
+                    "fn ending(&self, profile: &Text) -> Ending<{ match run { \
+                     Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()), \
+                     Outcome::Violation => Ending::Suspect(\"violation\".into()), } }> {",
+                ),
+            ],
+        ),
+        (
+            "a braced const argument ahead of a type",
+            &[(
+                ENDING,
+                "fn ending(&self, profile: &Text) -> Ending<{ 0 }, u8> {",
+            )],
+        ),
+        (
+            "a braced const argument ahead of a braced type macro",
+            &[(
+                ENDING,
+                "fn ending<T: Marker<{ 0 }>>(&self, profile: &Text) -> ending_type! {} {",
+            )],
+        ),
+        (
+            "a braced const argument in the signature of fn compared",
+            &[(
+                ") -> Option<(&'static str, Option<Block>)> {",
+                ") -> Marked<{ 0 }, Option<(&'static str, Option<Block>)>> {",
+            )],
+        ),
+    ];
+    for (clause, plants) in unbodied {
+        let refusal = pinned(&plant(&live, plants), DIGESTS).expect_err(clause);
+        assert!(
+            refusal.contains("as one follows a braced const argument")
+                && !refusal.contains("have the digest")
+                && refusal.ends_with(ROW),
+            "{clause}: {refusal}"
+        );
+    }
     let faults: [(&[Plant], &str, &str); 3] = [
         (
             &compared,
