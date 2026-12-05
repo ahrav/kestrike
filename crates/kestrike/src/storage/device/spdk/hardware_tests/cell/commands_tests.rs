@@ -609,7 +609,8 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let rows = rows
         .into_iter()
         .flat_map(|row| [true, false].map(|early| (row, early)));
-    for ((code, plant), early) in rows {
+    let rows = rows.flat_map(|row| [true, false].map(|fails| (row, fails)));
+    for (((code, plant), early), fails) in rows {
         let bound = Bound::on("nvme");
         let (state, (_, boot)) = (bound.state.as_path(), bound.mappings.pair());
         started(state, 1);
@@ -661,7 +662,7 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
                 "ahead of the teardown"
             );
             teardowns.set(teardowns.get() + 1);
-            match early {
+            match fails {
                 true => Err(format!("{code}: the teardown fails")),
                 false => Ok(()),
             }
@@ -3076,7 +3077,7 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
     let whole = "letwhole=caller.or(read.as_ref());";
     assert_eq!(settle.matches(whole).count(), 1, "{settle}");
     let stop = body("\npub(crate) fn stop_by(");
-    let release = "released(&*binder,serial,None,(&mutclock_us,limit))";
+    let release = "released(&*binder,serial,None,(&mutread,limit))";
     assert_eq!(stop.matches(release).count(), 1, "{stop}");
     let owner = body("pub(crate) trait Owner: Steps {");
     assert!(owner.ends_with("->Result<Recorded,String>;"), "{owner}");
@@ -5609,7 +5610,7 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         (euid(), (1000, &host)),
         &kind,
         &mut units,
-        &mut counting(),
+        &mut stepping(100_000),
     );
     assert_eq!((exit, made.get(), units.0), (2, 0, 0));
     let refusing = |_: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
@@ -5627,7 +5628,7 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         (euid(), (0, &host)),
         &refusing,
         &mut units,
-        &mut counting(),
+        &mut stepping(100_000),
     );
     assert_eq!((exit, made.get(), units.0), (2, 1, 0));
     assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
@@ -5672,7 +5673,7 @@ fn stop_settles_its_release_through_the_value_its_kind_s_factory_returns() {
         (euid(), (0, &host)),
         &kind,
         &mut units,
-        &mut counting(),
+        &mut stepping(100_000),
     );
     assert_eq!(*words.borrow(), [None], "one binder, with no kind word");
     assert!(units.0 > 0, "an accepted kind reaches the units");
@@ -5736,7 +5737,7 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
         (euid(), (0, &system)),
         &kind,
         &mut units,
-        &mut counting(),
+        &mut stepping(100_000),
     );
     let steps = steps.borrow();
     assert!(steps.starts_with(&["state_dir", "held"]), "{steps:?}");
@@ -5749,6 +5750,63 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
         exit, 1,
         "no node of the fixture's serial returns inside the settle's window"
     );
+}
+
+#[test]
+fn stop_s_release_polls_the_node_on_the_clock_stop_is_handed() {
+    use super::binding::{Binder, Host, held, mappings_path};
+    use super::commands::{Owner, stop_by};
+    use super::measure_steps_tests::made_host;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = private_scratch();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let mut base = base(&state);
+    base.limit_s = 1;
+    let system = Host::system();
+    if let Err(why) = ruled(&base, euid(), (0, &system)) {
+        eprintln!("skipped: an accepted factory needs a caller the guard admits: {why}");
+        return;
+    }
+    let sample = Record::sample();
+    let pair = sample.pair();
+    let rooted = made_host(scratch.path(), pair.0, pair.1);
+    sample.approved_on(&rooted).write(&state);
+    let (record, _) = held(&locked(&state), pair).unwrap().unwrap();
+    planted(&rooted, "nvme1", record.bdf(), SERIAL, EBS);
+    on_driver(&rooted, record.bdf(), "nvme");
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let steps = Steps::default();
+    let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        let binder = Binder::new(rooted.clone(), state.clone());
+        let seams = Seams {
+            passed: &PAIRED,
+            case: Some(PAIRED_CASE),
+            ..Seams::default()
+        };
+        Ok(Box::new(Told(binder, Ok(None), steps.clone(), seams)))
+    };
+    let mut now = stepping(100_000);
+    let mut clock = || {
+        steps.borrow_mut().push("tick");
+        now()
+    };
+    let exit = stop_by(
+        &base,
+        (euid(), (0, &system)),
+        &kind,
+        &mut Counted(0),
+        &mut clock,
+    );
+    assert_eq!(exit, 1, "no node of the fixture's serial returns");
+    assert!(!mappings_path(&state).exists(), "the record is released");
+    let steps = steps.borrow();
+    let at = steps.iter().position(|step| *step == "release whole");
+    let behind = &steps[at.unwrap_or_else(|| panic!("{steps:?}"))..];
+    let polled = behind.iter().filter(|step| **step == "tick").count();
+    assert!(polled >= 2, "the release polls the handed clock: {steps:?}");
 }
 
 #[test]
@@ -5818,7 +5876,8 @@ impl Units for Recording<'_> {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, limit: u64) -> Result<Stopped, String> {
+        self.journal.borrow_mut().push(format!("stop {limit}"));
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
@@ -5888,10 +5947,21 @@ fn options(units: &Recording<'_>) -> Vec<String> {
     };
     let at = words.iter().position(|word| word == EXECUTABLE);
     let (ahead, lane) = words.split_at(at.unwrap_or_else(|| panic!("{words:?}")));
-    let cased = ["--exact".to_owned(), PAIRED_CASE.to_owned()];
-    assert_eq!(lane.get(1..3), Some(&cased[..]), "{words:?}");
-    let optioned = |word: &&String| word.starts_with("--unit=") || word.starts_with("--setenv=");
-    assert_eq!(lane.iter().filter(optioned).count(), 0, "{words:?}");
+    let lane_words = [
+        EXECUTABLE,
+        "--exact",
+        PAIRED_CASE,
+        "--test-threads=1",
+        "--ignored",
+        "--nocapture",
+    ];
+    assert_eq!(lane, lane_words.map(str::to_owned), "{words:?}");
+    let flags = ["--collect", "--quiet"];
+    let options = ["--unit=", "--property=", "--setenv="];
+    let known = |word: &String| {
+        flags.contains(&word.as_str()) || options.iter().any(|option| word.starts_with(option))
+    };
+    assert!(ahead.iter().all(known), "{words:?}");
     ahead.to_vec()
 }
 
@@ -5907,9 +5977,15 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
     assert_eq!(exit, 1, "the wait ends with an absent open record");
     let journal = units.journal.borrow().clone();
-    let asked = ["run", "deadline", "active 9000000"].map(str::to_owned);
-    assert_eq!(journal.get(..3), Some(&asked[..]), "{journal:?}");
-    assert_eq!(journal.iter().filter(|call| *call == "deadline").count(), 1);
+    let asked = [
+        "run",
+        "deadline",
+        "active 9000000",
+        "stop 4000000",
+        "active 4000000",
+    ];
+    let asked = asked.map(str::to_owned);
+    assert_eq!(journal, asked, "{journal:?}");
     let ahead = options(&units);
     let count = |word: &str| ahead.iter().filter(|given| *given == word).count();
     let named = |name: &str| ahead.iter().filter(|word| word.starts_with(name)).count();
@@ -5924,9 +6000,8 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     }
     let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
     assert_eq!(count(&stated), 1, "{ahead:?}");
-    let timeout = super::units::stop_timeout_ms(2);
-    let timeout = format!("--property=TimeoutStopSec={timeout}ms");
-    assert_eq!(count(&timeout), 1, "{ahead:?}");
+    assert_eq!(named("--property=TimeoutStopSec="), 1, "{ahead:?}");
+    assert_eq!(count("--property=TimeoutStopSec=1000ms"), 1, "{ahead:?}");
     let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(
@@ -6032,7 +6107,7 @@ fn replacement_stands(bound: &Bound, (replacement, moved): (Vec<u8>, std::path::
 }
 
 #[test]
-fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device() {
+fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device() {
     const FULL: &str = "KESTRIKE_CELL_CASE_FULL_LAUNCH";
     let _quiet = super::binding::spawn_quiet();
     if let Some(dir) = std::env::var_os(FULL) {
@@ -6054,11 +6129,16 @@ fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device(
         std::io::Write::write_all(&mut file, ended.as_bytes()).unwrap();
         return;
     }
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let meta = full.as_ref().unwrap().metadata().unwrap();
+    assert!(meta.file_type().is_char_device(), "{meta:?}");
+    assert_eq!(meta.rdev(), libc::makedev(1, 7), "the full device");
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device",
+        "an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device",
     );
     let ended = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", case, "--nocapture", "--test-threads=1"])
@@ -6096,6 +6176,11 @@ fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device(
             0
         );
     }
+    let printed = source.matches("eprint!(").count() + source.matches("eprintln!(").count();
+    assert_eq!(
+        printed, 0,
+        "every diagnostic of the commands goes through told"
+    );
 }
 
 #[test]

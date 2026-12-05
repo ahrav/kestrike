@@ -1359,7 +1359,8 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             assert_eq!(made.state_dir(), cycle.state);
             stopping(&var, cycle.binder())
         };
-        let exit = stop_by(&base, caller, &kind, &mut units, &mut clock());
+        let mut stepped = (1..).map(|reading: u64| Some(reading * 100_000));
+        let exit = stop_by(&base, caller, &kind, &mut units, &mut || stepped.next()?);
         match refusal {
             Some(_) => {
                 assert_eq!((exit, units.stopped.len()), (2, 0), "row {at}");

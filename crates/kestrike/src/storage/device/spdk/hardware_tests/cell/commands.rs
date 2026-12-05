@@ -57,7 +57,7 @@ fn usage(why: &str) -> i32 {
 }
 
 fn failed(why: &str) -> i32 {
-    eprintln!("cell: {why}");
+    told(format_args!("{why}"));
     1
 }
 
@@ -625,9 +625,12 @@ pub(crate) fn yielded(
         return false;
     }
     if let Err(refused) = still_last(dir, ordinal, &lock) {
-        eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code);
+        told(format_args!(
+            "start {ordinal} hands nothing back: {}",
+            refused.code
+        ));
         if let Stopped::Unfinished(why) = stopped {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
         }
         return false;
     }
@@ -635,11 +638,11 @@ pub(crate) fn yielded(
         true => mark_cleared(dir, ordinal, boot),
         false => took_cleared(dir, ordinal),
     };
-    let freed = release(lock).map_err(|error| eprintln!("cell: {error}"));
+    let freed = release(lock).map_err(|error| told(format_args!("{error}")));
     match stopped {
         Stopped::Clean => cleared && freed.is_ok(),
         Stopped::Unfinished(why) | Stopped::Unproven(why) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             false
         }
     }
@@ -659,7 +662,9 @@ pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) ->
         read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()))
     });
     if !own {
-        eprintln!("cell: the custody mark stays: no {name} of this boot stands");
+        told(format_args!(
+            "the custody mark stays: no {name} of this boot stands"
+        ));
         return false;
     }
     mark_cleared(dir, ordinal, boot)
@@ -674,7 +679,7 @@ pub(crate) fn untaken(dir: &Path, ordinal: u64, early: Option<Option<String>>) -
 
 pub(crate) fn mark_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
     let Some(boot) = boot else {
-        eprintln!("cell: the host's boot id");
+        told(format_args!("the host's boot id"));
         return false;
     };
     if !took_cleared(dir, ordinal) {
@@ -683,11 +688,11 @@ pub(crate) fn mark_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bo
     match custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))) {
         Ok((_, Stopped::Clean)) => true,
         Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             false
         }
         Err(refused) => {
-            eprintln!("cell: {}", refused.why());
+            told(format_args!("{}", refused.why()));
             false
         }
     }
@@ -698,7 +703,7 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
     match state::remove(dir, &name) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: {name}: {:?}", error.kind());
+            told(format_args!("{name}: {:?}", error.kind()));
             false
         }
     }
@@ -727,7 +732,10 @@ pub(crate) fn returned(
             held();
             release(lock);
         }
-        Err(refused) => eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code),
+        Err(refused) => told(format_args!(
+            "start {ordinal} hands nothing back: {}",
+            refused.code
+        )),
     }
     last.is_ok()
 }
@@ -762,7 +770,7 @@ impl Hand<'_> {
                 || std::thread::sleep(NODE_POLL),
             );
             if let Err(error) = released {
-                eprintln!("cell: {error}");
+                told(format_args!("{error}"));
             }
         });
     }
@@ -781,7 +789,7 @@ impl Hand<'_> {
             Err(untenured) => untenured,
         };
         if untenured.is_marked() {
-            eprintln!("cell: {}", untenured.why());
+            told(format_args!("{}", untenured.why()));
             noted("custody");
             return None;
         }
@@ -888,7 +896,7 @@ pub(crate) fn relinquished(
     unbound: Result<(), String>,
 ) -> bool {
     if let Err(unfinished) = unbound {
-        eprintln!("cell: {unfinished}");
+        told(format_args!("{unfinished}"));
     }
     match refused {
         Untaken::Custody(refused) => !refused.is_marked(),
@@ -901,17 +909,17 @@ fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
     let read = state::read(dir, &name);
     let own = read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()));
     if own && let Err(error) = state::remove(dir, &name) {
-        eprintln!("cell: {name}: {:?}", error.kind());
+        told(format_args!("{name}: {:?}", error.kind()));
         return false;
     }
     match custody_ended(dir, boot, early, Ok(((), Stopped::Clean))) {
         Ok((_, Stopped::Clean)) => true,
         Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             false
         }
         Err(refused) => {
-            eprintln!("cell: {}", refused.why());
+            told(format_args!("{}", refused.why()));
             false
         }
     }
@@ -1507,7 +1515,7 @@ fn launched(
         return usage("the host's boot id is unreadable");
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
-        return failed("the test executable's path is unreadable");
+        return failed("the test executable's path is unreadable or not UTF-8");
     };
     let held = match state_held(dir, 0) {
         Ok(held) => held,
@@ -1630,8 +1638,11 @@ pub(crate) fn stop_by(
     };
     let boot = boot_id();
     let custody = (boot.as_deref(), no_iommu_allowed());
-    let release = |serial: &str, limit| released(&*binder, serial, None, (&mut clock_us, limit));
-    stop_run(base, units, clock, release, custody)
+    let clock = std::cell::RefCell::new(clock);
+    let mut read = || (*clock.borrow_mut())();
+    let mut waited = || (*clock.borrow_mut())();
+    let release = |serial: &str, limit| released(&*binder, serial, None, (&mut read, limit));
+    stop_run(base, units, &mut waited, release, custody)
 }
 
 pub(crate) fn stop_run(
