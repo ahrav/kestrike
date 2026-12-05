@@ -559,7 +559,12 @@ pub enum Enrollment {
 /// Units `0..8` ([`ROOT_UNITS`]) hold root slots A and B, unit 8 ([`ACTIVATION_UNIT`]) the activation record, units
 /// `9 + k·S` to `8 + (k + 1)·S` slot `k`, the rest of the `M` units the delta region, and the payload follows the
 /// `M` units. [`Layout::check_floor`] admits a layout whose prefix holds every slot at its entry cap.
+///
+/// The layout is four-byte aligned: its twenty bytes of fields end with no padding, so a [`VolumeRecord`] holds its
+/// shard in the four bytes that follow them. `units` may lie at an address that is no multiple of eight; code reads
+/// each field by value and takes no reference to one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(Rust, packed(4))]
 pub struct Layout {
     pub units: u64,
     pub slots: u32,
@@ -691,6 +696,10 @@ pub struct VolumeRecord {
     /// record that names one encodes format 4.
     pub shard: Option<Shard>,
 }
+
+// The record fills 111 bytes with its shard and takes 112. A zone observation holds three records a shard and the
+// store client moves one for each read, so eight bytes more a record are paid on every tick and every recovery.
+const _: () = assert!(size_of::<VolumeRecord>() <= 112);
 
 /// One coverage page `(fence, entries, sat)`; the store's version is its `ver`. The entry bytes belong to the
 /// coverage codec and are opaque here. The default is the empty page a shard starts with.

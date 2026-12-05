@@ -437,7 +437,7 @@ impl Run {
         let expected = |member: &str| call.get(member).map(word);
         match (&result, expected("sha256")) {
             (Ok(out), Some(sha256)) => {
-                let written = placed.tokened(&render(out));
+                let written = placed.tokened(&render(out).expect("the text fits"));
                 if let Some(whole) = expected("text") {
                     assert_eq!(
                         written, whole,
