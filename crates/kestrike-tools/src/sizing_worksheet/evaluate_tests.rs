@@ -1512,13 +1512,13 @@ mod new {
         .into_iter()
         .enumerate()
         {
-            let (found, opened) = run.watched(worksheet, &held, &COUNTS);
+            let (found, opened) = run.named(worksheet, &held, &COUNTS);
             let found = found.expect_err("a check refuses");
             assert!(sentence(&found).starts_with(refusal), "arm {arm}: {found}");
             let receipt = file_name(at(run.inputs(arm), &["receipt", "path"]));
             assert!(!opened.contains(&receipt), "arm {arm} reads no receipt");
         }
-        let (out, opened) = run.watched(&sheet, &held, &COUNTS);
+        let (out, opened) = run.named(&sheet, &held, &COUNTS);
         let out = out.expect("a receipt off its digest leaves the values admitted to their checks");
         assert_eq!(items(at(&out, &["receipt_reasons"])).len(), 1);
         let receipt = file_name(at(run.inputs(5), &["receipt", "path"]));

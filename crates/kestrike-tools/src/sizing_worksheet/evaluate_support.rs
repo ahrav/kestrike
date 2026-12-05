@@ -394,7 +394,7 @@ impl Run {
         held: &Records,
         counts: &[&str],
     ) -> Result<Value, Refusal> {
-        self.recorded(worksheet, held, counts, false).0
+        self.recorded(worksheet, held, counts, None).0
     }
 
     /// `watched` evaluates as [`Run::evaluate`] does and also returns, in order, the names of the
@@ -405,15 +405,28 @@ impl Run {
         held: &Records,
         counts: &[&str],
     ) -> (Result<Value, Refusal>, Vec<String>) {
-        self.recorded(worksheet, held, counts, true)
+        self.recorded(worksheet, held, counts, Some(Opens::opened))
     }
 
+    /// `named` evaluates as [`Run::evaluate`] does and also returns, sorted and each once, the
+    /// names of the evaluation's files that the call opened at least once.
+    pub(crate) fn named(
+        &mut self,
+        worksheet: &Value,
+        held: &Records,
+        counts: &[&str],
+    ) -> (Result<Value, Refusal>, Vec<String>) {
+        self.recorded(worksheet, held, counts, Some(Opens::present))
+    }
+
+    /// `recorded` evaluates under a watch of the evaluation's directory where `read` is given,
+    /// and returns `read`'s output from the watch after `self.call` returns.
     fn recorded(
         &mut self,
         worksheet: &Value,
         held: &Records,
         counts: &[&str],
-        watch: bool,
+        read: Option<fn(&mut Opens) -> Vec<String>>,
     ) -> (Result<Value, Refusal>, Vec<String>) {
         let (case, at) = (self.case, self.made);
         let call = members(
@@ -423,7 +436,7 @@ impl Run {
         );
         self.made += 1;
         let placed = Placed::of(self.document, self.arrangement(at));
-        let mut opens = watch.then(|| Opens::own(&placed.scratch.0));
+        let mut opens = read.map(|read| (Opens::own(&placed.scratch.0), read));
         let (frame, judge) = (
             self.digest("measurement_frame_sha256"),
             self.digest("sizing_worksheet_sha256"),
@@ -433,7 +446,10 @@ impl Run {
             worksheet: &judge,
         };
         let result = self.call(worksheet, held, &placed, judges, counts);
-        let opened = opens.as_mut().map(Opens::opened).unwrap_or_default();
+        let opened = opens
+            .as_mut()
+            .map(|(opens, read)| read(opens))
+            .unwrap_or_default();
         let expected = |member: &str| call.get(member).map(word);
         match (&result, expected("sha256")) {
             (Ok(out), Some(sha256)) => {
