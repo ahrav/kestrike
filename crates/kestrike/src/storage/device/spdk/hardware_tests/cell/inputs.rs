@@ -279,9 +279,8 @@ impl Reader<'_> {
 
     pub(crate) fn device(&self) -> Result<PathBuf, String> {
         let node = self.text("DEVICE")?;
-        let plain =
-            |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
-        Self::held("DEVICE", node.strip_prefix("/dev/").is_some_and(plain))?;
+        let named = node.strip_prefix("/dev/").is_some_and(node_name);
+        Self::held("DEVICE", named)?;
         Ok(PathBuf::from(node))
     }
 
@@ -367,6 +366,10 @@ impl Inputs {
             hugepages,
         })
     }
+}
+
+pub(crate) fn node_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn pages(count: &str) -> Option<u64> {

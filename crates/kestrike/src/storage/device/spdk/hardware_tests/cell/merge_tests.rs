@@ -368,6 +368,9 @@ fn each_refusal_of_the_merge_names_its_unit_and_leaves_no_samples_file() {
         ("cell-record reads exit 1", |pair| {
             set(pair, 1, "exit", 1.into())
         }),
+        ("cell-record reads exit 2", |pair| {
+            set(pair, 1, "exit", 2.into())
+        }),
         ("cell-record is of another form", |pair| {
             set(pair, 0, "form", 2.into())
         }),
@@ -388,6 +391,13 @@ fn each_refusal_of_the_merge_names_its_unit_and_leaves_no_samples_file() {
         ("cell-identity is of another run or cycle", |pair| {
             let mut inputs = inputs(pair.units[1].path()).base();
             inputs.cycle = 1;
+            let line = identity(&inputs, "vol0b", "nvme2n1");
+            state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+        }),
+        ("cell-identity is of another run or cycle", |pair| {
+            let mut inputs = inputs(pair.units[1].path()).base();
+            assert_eq!((inputs.run.as_str(), inputs.cycle), ("made-run-1", 0));
+            inputs.run = "made-run-2".to_owned();
             let line = identity(&inputs, "vol0b", "nvme2n1");
             state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
         }),
@@ -442,7 +452,7 @@ fn each_refusal_of_the_merge_names_its_unit_and_leaves_no_samples_file() {
             set(pair, 1, "shape", shape("a", 0))
         }),
         ("differs from unit 1 in tools_sha256", |pair| {
-            set(pair, 1, "tools_sha256", Value::Null)
+            set(pair, 1, "tools_sha256", "1".repeat(64).into())
         }),
         ("units 1 and 2 hold one device", |pair| {
             let inputs = inputs(pair.units[1].path()).base();
@@ -497,7 +507,12 @@ fn each_refusal_of_the_merge_names_its_unit_and_leaves_no_samples_file() {
             },
         ),
         ("holds hugepages of another form", |pair| {
-            set(pair, 0, "hugepages", json!({"share": 4}))
+            set(
+                pair,
+                0,
+                "hugepages",
+                json!({"share": 4, "arena": 5, "free": 100}),
+            )
         }),
         ("the units were not in step", |pair| {
             let (dir, record) = pair.unit(1);
@@ -1371,7 +1386,8 @@ fn a_record_of_exit_0_beside_a_failure_mark_is_refused() {
         rewritten(dir, record);
     }
     let refusal = refused(&pair, None);
-    assert!(refusal.ends_with(marked), "{refusal}");
+    let other = "cell-record is not of the form the measure command writes";
+    assert!(refusal.ends_with(other), "{refusal}");
 }
 
 #[test]
@@ -1396,7 +1412,8 @@ fn a_generator_whose_share_its_members_or_its_samples_do_not_state_is_refused() 
     let mut short = share(1000);
     short.as_object_mut().unwrap().remove("compared_bytes");
     let refusal = form_refused("generator", short);
-    assert!(refusal.ends_with(unstated), "{refusal}");
+    let formed = "cell-record is not of the form the measure command writes";
+    assert!(refusal.ends_with(formed), "{refusal}");
     let mut idle = share(1000);
     (idle["pattern_us"], idle["share_ppm"]) = (0.into(), 0.into());
     let refusal = form_refused("generator", idle);
@@ -1461,20 +1478,26 @@ fn an_owner_cpu_at_the_driver_s_bound_or_a_recovery_count_outside_the_set_is_ref
     for cpus in [
         json!({"owner": bound, "recovery": 1}),
         json!({"owner": 0, "recovery": 0}),
-        json!({"owner": 0, "recovery": most + 1}),
+        json!({"owner": 0, "recovery": most}),
+    ] {
+        let refusal = form_refused("cpus", cpus.clone());
+        assert!(refusal.ends_with(unnamed), "{cpus}: {refusal}");
+    }
+    let formed = "cell-record is not of the form the measure command writes";
+    for cpus in [
         json!({"owner": 0}),
         json!({"owner": 0, "recovery": 1, "other": 1}),
         json!({"owner": "0", "recovery": 1}),
     ] {
         let refusal = form_refused("cpus", cpus.clone());
-        assert!(refusal.ends_with(unnamed), "{cpus}: {refusal}");
+        assert!(refusal.ends_with(formed), "{cpus}: {refusal}");
     }
     let mut pair = Pair::golden();
     set(
         &mut pair,
         0,
         "cpus",
-        json!({"owner": bound - 1, "recovery": most}),
+        json!({"owner": bound - 1, "recovery": most - 1}),
     );
     let (exit, record) = pair.merged(None);
     assert_eq!(exit, 0, "{record}");
@@ -1487,13 +1510,26 @@ fn a_unit_s_hugepages_outside_its_own_arena_share_and_free_count_are_refused() {
         json!({"share": 4, "arena": 5, "free": 100}),
         json!({"share": 4, "arena": 3, "free": 3}),
         json!({"share": 0, "arena": 0, "free": 9}),
-        json!({"share": 4, "arena": 3, "free": 100, "other": 1}),
-        json!({"share": 4, "arena": 3, "free": "100"}),
+        json!({"share": 4, "arena": 0, "free": 8}),
     ] {
         let refusal = form_refused("hugepages", pages.clone());
         assert!(refusal.ends_with(other), "{pages}: {refusal}");
     }
+    let formed = "cell-record is not of the form the measure command writes";
+    for pages in [
+        json!({"share": 4, "arena": 3, "free": 100, "other": 1}),
+        json!({"share": 4, "arena": 3, "free": "100"}),
+        json!({"share": 4}),
+    ] {
+        let refusal = form_refused("hugepages", pages.clone());
+        assert!(refusal.ends_with(formed), "{pages}: {refusal}");
+    }
     let mut pair = Pair::golden();
+    let pages = json!({"share": 4, "arena": 1, "free": 8});
+    set(&mut pair, 0, "hugepages", pages.clone());
+    set(&mut pair, 1, "hugepages", pages);
+    let (exit, record) = pair.merged(None);
+    assert_eq!(exit, 0, "{record}");
     let pages = json!({"share": 4, "arena": 4, "free": 8});
     set(&mut pair, 0, "hugepages", pages.clone());
     set(&mut pair, 1, "hugepages", pages);
@@ -1865,4 +1901,404 @@ fn the_merge_takes_64_units_and_refuses_65() {
     assert_eq!(listed(1), Ok(1));
     assert_eq!(listed(64), Ok(64));
     assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
+}
+
+const RECORD_KEYS: [&str; 35] = [
+    "form",
+    "run",
+    "cycle",
+    "kind",
+    "seed",
+    "class",
+    "commit",
+    "executable_sha256",
+    "tools_sha256",
+    "rustc",
+    "load_source",
+    "load_start",
+    "load_end",
+    "workload_sha256",
+    "wc_manifest_sha256",
+    "samples_sha256",
+    "io",
+    "shape",
+    "cpus",
+    "generator",
+    "hugepages",
+    "opens",
+    "gets_reported_from_draining",
+    "cut",
+    "teardown",
+    "unstopped",
+    "release",
+    "kernel_read",
+    "judge",
+    "measures",
+    "verdict",
+    "limit",
+    "authority",
+    "coverage",
+    "exit",
+];
+const IDENTITY_KEYS: [&str; 6] = ["form", "run", "cycle", "bytes", "serial", "namespace"];
+
+fn keys_of(object: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = (object.as_object().unwrap().keys())
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn sorted<const N: usize>(mut keys: [&str; N]) -> Vec<&str> {
+    keys.sort_unstable();
+    keys.to_vec()
+}
+
+fn unit_refused(pair: &Pair, at: usize, named: &str) {
+    let refusal = refused(pair, None);
+    let unit = format!("unit {} ", at + 1);
+    assert!(
+        refusal.starts_with(&unit) && refusal.ends_with(named),
+        "{named}: {refusal}"
+    );
+}
+
+fn recorded(at: usize, change: impl FnOnce(&mut Value)) -> Pair {
+    let mut pair = Pair::golden();
+    let (dir, record) = pair.unit(at);
+    change(record);
+    rewritten(dir, record);
+    pair
+}
+
+fn identified(at: usize, change: impl FnOnce(&mut Value)) -> Pair {
+    let pair = Pair::golden();
+    let dir = pair.units[at].path();
+    let mut identity: Value = serde_json::from_str(&read(dir, IDENTITY).unwrap()).unwrap();
+    change(&mut identity);
+    state::publish(dir, IDENTITY, format!("{identity}\n").as_bytes()).unwrap();
+    pair
+}
+
+#[test]
+fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json_type_and_no_other()
+{
+    let other = "cell-record is not of the form the measure command writes";
+    let golden = Pair::golden();
+    assert_eq!(keys_of(&golden.records[0]), sorted(RECORD_KEYS));
+    let line = read(golden.units[0].path(), IDENTITY).unwrap();
+    let written: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(keys_of(&written), sorted(IDENTITY_KEYS));
+    drop(golden);
+    for key in RECORD_KEYS {
+        let pair = recorded(1, |record| {
+            drop(record.as_object_mut().unwrap().remove(key))
+        });
+        let named = match key {
+            "form" => "cell-record is of another form",
+            _ => other,
+        };
+        unit_refused(&pair, 1, named);
+    }
+    let counts = "gets_reported_from_draining";
+    let unwritten: [fn(&mut Value); 4] = [
+        |record| record["other"] = 1.into(),
+        |record| record["unsynced"] = Value::Null,
+        |record| record["gets_reported_from_draining"]["open"] = json!({"hit": 0, "other": 0}),
+        |record| record["gets_reported_from_draining"]["load"]["late"] = 0.into(),
+    ];
+    for change in unwritten {
+        unit_refused(&recorded(1, change), 1, other);
+    }
+    let typed: [(&str, Value); 21] = [
+        ("rustc", 1.into()),
+        ("load_source", Value::Null),
+        ("load_start", 1.into()),
+        ("load_end", json!([])),
+        ("io", "io".into()),
+        ("io", json!([])),
+        ("opens", json!({})),
+        ("opens", Value::Null),
+        ("measures", "0".into()),
+        ("measures", Value::Null),
+        ("verdict", 1.into()),
+        ("authority", Value::Null),
+        ("coverage", 1.into()),
+        ("wc_manifest_sha256", 7.into()),
+        ("kernel_read", 1.into()),
+        ("exit", "0".into()),
+        (counts, json!([])),
+        (counts, json!({})),
+        (counts, json!({"load": {"hit": 0}})),
+        ("cut", 1.into()),
+        ("limit", json!({})),
+    ];
+    for (key, value) in typed {
+        let pair = recorded(1, |record| record[key] = value.clone());
+        let refusal = refused(&pair, None);
+        let named = refusal.starts_with("unit 2 ") && refusal.ends_with(other);
+        assert!(named, "{key} {value}: {refusal}");
+    }
+    for count in [
+        json!({"hit": "0", "other": 0}),
+        json!({"hit": 0, "other": -1}),
+    ] {
+        let pair = recorded(1, |record| record[counts]["steady"] = count);
+        unit_refused(&pair, 1, other);
+    }
+    let mut pair = recorded(0, |record| {
+        record["rustc"] = "another compiler".into();
+        record["load_source"] = "elsewhere".into();
+        (record["load_start"], record["load_end"]) = (Value::Null, Value::Null);
+        record["io"] = json!({"depth": 8});
+        record["opens"] = json!([{"session": 1}, 2]);
+        record["measures"] = 7.into();
+        record["verdict"] = "none".into();
+        (record["authority"], record["coverage"]) = ("a".into(), "c".into());
+        record["wc_manifest_sha256"] = Value::Null;
+        record["kernel_read"] = "another reading".into();
+    });
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let (dir, record) = pair.unit(0);
+    assert_eq!(read(dir, RECORD), Some(format!("{record}\n")));
+    drop(pair);
+
+    let other = "cell-identity is not of the form the measure command writes";
+    for key in IDENTITY_KEYS {
+        let pair = identified(1, |identity| {
+            drop(identity.as_object_mut().unwrap().remove(key))
+        });
+        let named = match key {
+            "form" => "cell-identity is of another form",
+            _ => other,
+        };
+        unit_refused(&pair, 1, named);
+    }
+    let changes: [fn(&mut Value); 5] = [
+        |identity| identity["other"] = 1.into(),
+        |identity| identity["serial"] = 1.into(),
+        |identity| identity["namespace"] = Value::Null,
+        |identity| identity["run"] = 1.into(),
+        |identity| identity["cycle"] = "0".into(),
+    ];
+    for change in changes {
+        unit_refused(&identified(1, change), 1, other);
+    }
+}
+
+#[test]
+fn a_record_of_exit_0_that_counts_a_hit_reported_from_the_draining_state_is_refused() {
+    let marked = "cell-record reads exit 0 beside a failure";
+    let counts = "gets_reported_from_draining";
+    for phase in WORDS {
+        let none = json!({"hit": 0, "other": 0});
+        let mut pair = recorded(1, |record| {
+            assert_eq!(record[counts][phase], none);
+            record[counts][phase]["hit"] = 1.into();
+        });
+        unit_refused(&pair, 1, marked);
+        let (dir, record) = pair.unit(1);
+        record[counts][phase] = json!({"hit": 0, "other": 3});
+        rewritten(dir, record);
+        let (exit, record) = pair.merged(None);
+        assert_eq!(
+            (exit, &record["refusal"]),
+            (0, &Value::Null),
+            "{phase}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_digest_or_null() {
+    let other = "cell-record is not of the form the measure command writes";
+    let digests = [
+        Value::Null,
+        "E".repeat(64).into(),
+        "e".repeat(63).into(),
+        "e".repeat(65).into(),
+    ];
+    for key in ["executable_sha256", "tools_sha256"] {
+        for value in &digests {
+            let refusal = form_refused(key, value.clone());
+            assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+        }
+    }
+    for value in ["C".repeat(64), "c".repeat(63), String::new()] {
+        let refusal = form_refused("wc_manifest_sha256", value.clone().into());
+        assert!(refusal.ends_with(other), "{value}: {refusal}");
+    }
+    let pair = recorded(0, |record| record["wc_manifest_sha256"] = Value::Null);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+}
+
+#[test]
+fn a_generator_of_hit_bytes_or_compared_bytes_the_measure_command_never_states_is_refused() {
+    let never = "cell-record holds a generator of hit_bytes or compared_bytes the measure command \
+                 never states";
+    let stated = |hit_bytes: u64, compared_bytes: u64, span_us: u64| {
+        json!({
+            "pattern_bytes": PATTERN_BYTES,
+            "pattern_us": 1,
+            "hit_bytes": hit_bytes,
+            "compared_bytes": compared_bytes,
+            "span_us": span_us,
+            "share_ppm": share_ppm(compared_bytes, 1, span_us).unwrap(),
+        })
+    };
+    let (hit_bytes, span_us) = saturation();
+    for (hit, compared) in [(u64::MAX, u64::MAX), (0, hit_bytes), (0, 1), (hit_bytes, 0)] {
+        let refusal = form_refused("generator", stated(hit, compared, span_us));
+        assert!(refusal.ends_with(never), "{hit} {compared}: {refusal}");
+    }
+    let hit = |line: &&str| line.contains("\"get\",") && line.ends_with("\"hit\"]");
+    let lines = SAMPLES.lines().filter(|line| !hit(line));
+    let hitless: String = lines.map(|line| format!("{line}\n")).collect();
+    let (hit_bytes, span_us) = saturation_of(&hitless);
+    assert_eq!(hit_bytes, 0);
+    let mut pair = Pair::golden();
+    for at in 0..2 {
+        let (dir, record) = pair.unit(at);
+        record["generator"] = stated(0, 0, span_us);
+        resampled(dir, record, &hitless);
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["units"][1]["generator"]["share_ppm"], 0);
+}
+
+#[test]
+fn a_shape_with_a_zero_in_a_member_the_measure_command_admits_above_zero_alone_is_refused() {
+    let other = "cell-record is not of the form the measure command writes";
+    let members = [
+        "read_ops",
+        "read_commands",
+        "buffer_bytes",
+        "table_depth",
+        "metadata_commands",
+    ];
+    let mut least = shape("a", 0);
+    for member in members {
+        let mut zeroed = shape("a", 0);
+        zeroed[member] = 0.into();
+        let refusal = form_refused("shape", zeroed.clone());
+        assert!(refusal.ends_with(other), "{member}: {refusal}");
+        least[member] = 1.into();
+    }
+    assert_eq!(least["read_ahead"], 0);
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", least.clone());
+    set(&mut pair, 1, "shape", least.clone());
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["shape"]), (0, &least), "{record}");
+}
+
+#[test]
+fn an_identity_with_no_serial_or_a_namespace_the_measure_command_admits_for_no_device_is_refused() {
+    let unnamed = "cell-identity or cell-record names no device or owner CPU";
+    let rewritten = |serial: &str, namespace: &str| {
+        let pair = Pair::golden();
+        let base = inputs(pair.units[1].path()).base();
+        let line = identity(&base, serial, namespace);
+        state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+        pair
+    };
+    for (serial, namespace) in [
+        ("", "nvme2n1"),
+        ("vol0b", ""),
+        ("vol0b", "nvme2n1/x"),
+        ("vol0b", "nvme-2n1"),
+        ("vol0b", "nvme2 n1"),
+        ("vol0b", "nvm\u{e9}2n1"),
+    ] {
+        let pair = rewritten(serial, namespace);
+        let refusal = refused(&pair, None);
+        let named = refusal.starts_with("unit 2 ") && refusal.ends_with(unnamed);
+        assert!(named, "{serial:?} {namespace:?}: {refusal}");
+    }
+    for (serial, namespace) in [("vol-0b", "sdb"), ("vol0b", "N1")] {
+        let pair = rewritten(serial, namespace);
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        let unit = &record["units"][1];
+        assert_eq!(
+            (&unit["serial"], &unit["namespace"]),
+            (&json!(serial), &json!(namespace))
+        );
+    }
+}
+
+#[test]
+fn one_unit_given_twice_under_two_spellings_is_a_usage_refusal_that_names_both_and_keeps_the_earlier_files()
+ {
+    let (pair, side) = (Pair::golden(), Scratch::new());
+    let run = pair.run.path();
+    state::publish(run, RECORD, b"earlier\n").unwrap();
+    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    let second = pair.units[1].path();
+    let link = side.path().join("parent");
+    std::os::unix::fs::symlink(second.parent().unwrap(), &link).unwrap();
+    let spelled = link.join(second.file_name().unwrap());
+    assert_ne!(spelled, second);
+    let units = [pair.units[0].path(), second, &spelled];
+    let (exit, printed) = merging(run, &units, None);
+    assert_eq!((exit, printed), (2, Value::Null));
+    let kept = (read(run, RECORD), read(run, CELL_SAMPLES));
+    let earlier = (
+        Some("earlier\n".to_owned()),
+        Some("earlier samples\n".to_owned()),
+    );
+    assert_eq!(kept, earlier);
+    let (mut given, user) = golden_given(&pair);
+    given.units.push(spelled.clone());
+    let named = format!(
+        "KESTRIKE_CELL_UNITS: unit 2 {}: and unit 3 {}: one directory by device and inode",
+        second.display(),
+        spelled.display()
+    );
+    assert_eq!(prepared(&given, user, &super::merge::identity), Err(named));
+}
+
+#[test]
+fn a_samples_file_whose_removal_fails_behind_a_record_written_again_is_named_in_the_stored_record()
+{
+    use std::io::{Error, ErrorKind};
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let mut records = 0;
+    let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let published = state::publish(dir, name, bytes);
+        if name != RECORD {
+            return published;
+        }
+        records += 1;
+        match records {
+            1 => published.and_then(|()| Err(Error::other("behind the rename"))),
+            _ => published,
+        }
+    };
+    let mut kept =
+        |dir: &Path, name: &str| match name == CELL_SAMPLES && read(dir, RECORD).is_some() {
+            true => Err(Error::from(ErrorKind::PermissionDenied)),
+            false => state::remove(dir, name),
+        };
+    let effects = Effects {
+        placed: &super::merge::identity,
+        lock: &mut OwnerLock::acquire,
+        publish: &mut failing,
+        remove: &mut kept,
+    };
+    let (exit, printed) = merging_with(run, &units, None, effects);
+    assert_eq!((exit, records), (1, 3), "{printed}");
+    let named = "cell-record: Other; cell-samples: its removal failed: PermissionDenied";
+    assert_eq!(printed["refusal"], named);
+    let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    assert_eq!(stored, Some(printed));
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
 }

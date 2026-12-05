@@ -1,6 +1,6 @@
 //! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. Only a successful merge produces `cell-samples`, which contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -8,10 +8,11 @@ use std::ops::Range;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use super::binding::OwnerLock;
-use super::inputs::{CLASSES, Reader};
+use super::inputs::{CLASSES, Reader, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
 use super::owner::FORM;
 use super::phases::WORDS;
@@ -34,7 +35,8 @@ Required variables:
                                outside /run, none of the units' directories by device and inode, and holding
                                no cell-identity, which every unit's directory holds; each missing level is
                                made with mode 0700
-  KESTRIKE_CELL_UNITS          the units' state directories, 1 to 64 absolute paths joined by ':', each once
+  KESTRIKE_CELL_UNITS          the units' state directories, 1 to 64 absolute paths joined by ':', each once,
+                               no two of them one directory by device and inode
 Optional:
   KESTRIKE_CELL_GENERATOR_PPM  the bound on each unit's generator share in parts per million, 1 to 1000000;
                                250000 where unset
@@ -48,13 +50,20 @@ once each, through one descriptor. A unit's samples file holds the header its re
 order, and the units' files and the merged file stand in memory together: at most about 16 GiB.
 It refuses, naming the unit: a unit's directory that is no directory of mode 0700 owned by the command's user
 or whose owner lock is held; a record, identity or samples file
-that is missing, of another form or not the form the measure command writes; a record whose exit is not 0, or
-is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark or with no kernel_read; a
+that is missing, of another form or not the form the measure command writes: a record and an identity hold each
+key the measure command writes, of the JSON type it writes, and no other key; a record whose exit is not 0, or
+is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
+hit counted under gets_reported_from_draining; an executable_sha256, tools_sha256 or samples_sha256 that is not
+64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a shape with a 0 in a
+member other than read_ahead; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes or a get under load or refill; a generator of null, one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
-the unit's samples file, or a share_ppm at or above the bound; an owner CPU at or past the driver's lcore bound
-or a recovery count of 0; hugepages with an arena above the unit's share or a share above its free count;
+the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
+or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0
+or above the unit's share or a share above its free count; an identity whose serial is empty or whose namespace
+is not letters and digits alone;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape; two
 units of one
@@ -76,9 +85,11 @@ judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record are written and RECORD is printed. Exit 1: a refusal,
 with the record's refusal and no samples file, or a write that failed. Behind a record's write that failed the
 merge writes the record again with exit 1, or removes it, before it removes the samples file; a removal that
-fails is named in the printed refusal and on standard error, and its file may stand. Exit 2: this text, for a
+fails is named in the printed refusal and on standard error, and its file may stand. Where the record was
+written again and the samples file's removal then fails, the merge writes the record once more with that
+refusal. Exit 2: this text, for a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
-missing directory, the run's owner lock or the removal of an earlier file.";
+missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
@@ -326,152 +337,297 @@ struct Head {
     len: u64,
 }
 
-const MARKS: [&str; 6] = ["cut", "teardown", "unstopped", "release", "judge", "limit"];
-const SHAPE: [(&str, u64); 6] = [
-    ("read_ops", u32::MAX as u64),
-    ("read_commands", u32::MAX as u64),
-    ("read_ahead", u8::MAX as u64),
-    ("buffer_bytes", u32::MAX as u64),
-    ("table_depth", u16::MAX as u64),
-    ("metadata_commands", u32::MAX as u64),
-];
-const GENERATOR: [&str; 6] = [
-    "pattern_bytes",
-    "pattern_us",
-    "hit_bytes",
-    "compared_bytes",
-    "span_us",
-    "share_ppm",
-];
+/// With `deserialize_with = "stated"` alone, the derive rejects a missing key; `stated` maps an explicit `null` to `None`.
+fn stated<'de, D, T>(source: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(source)
+}
 
-fn hex(value: &Value, digits: usize) -> bool {
+/// With `default` and `deserialize_with = "marked"`, the derive decodes a missing key to `None`; `marked` rejects an explicit `null`.
+fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(source).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Count {
+    hit: u64,
+    other: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Drained {
+    load: Count,
+    steady: Count,
+    saturation: Count,
+    restart: Count,
+    refill: Count,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Shaped {
+    read_ops: u32,
+    read_commands: u32,
+    read_ahead: u8,
+    buffer_bytes: u32,
+    table_depth: u16,
+    metadata_commands: u32,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Owned {
+    owner: u64,
+    recovery: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generated {
+    pattern_bytes: u64,
+    pattern_us: u64,
+    hit_bytes: u64,
+    compared_bytes: u64,
+    span_us: u64,
+    share_ppm: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pages {
+    share: u64,
+    arena: u64,
+    free: u64,
+}
+
+fn hex(text: &str, digits: usize) -> bool {
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    (value.as_str()).is_some_and(|text| text.len() == digits && text.bytes().all(hex))
+    text.len() == digits && text.bytes().all(hex)
 }
 
-fn whole<const N: usize>(value: &Value, names: [&str; N]) -> Option<[u64; N]> {
-    let object = value.as_object().filter(|object| object.len() == N)?;
-    let mut read = [0; N];
-    for (slot, name) in read.iter_mut().zip(names) {
-        *slot = object.get(name)?.as_u64()?;
+/// `Record` describes the `cell-record` schema. `Record::failed` treats `Some(unsynced)` as a failure mark.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct Record {
+    form: u64,
+    run: String,
+    cycle: u64,
+    kind: String,
+    seed: u64,
+    class: String,
+    commit: String,
+    #[serde(deserialize_with = "stated")]
+    executable_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    tools_sha256: Option<String>,
+    rustc: String,
+    load_source: String,
+    #[serde(deserialize_with = "stated")]
+    load_start: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    load_end: Option<String>,
+    workload_sha256: String,
+    #[serde(deserialize_with = "stated")]
+    wc_manifest_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    samples_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    io: Option<Map<String, Value>>,
+    #[serde(deserialize_with = "stated")]
+    shape: Option<Shaped>,
+    cpus: Owned,
+    #[serde(deserialize_with = "stated")]
+    generator: Option<Generated>,
+    #[serde(deserialize_with = "stated")]
+    hugepages: Option<Pages>,
+    opens: Vec<Value>,
+    gets_reported_from_draining: Drained,
+    #[serde(deserialize_with = "stated")]
+    cut: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    teardown: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    unstopped: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    release: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    kernel_read: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    judge: Option<String>,
+    measures: u64,
+    #[serde(deserialize_with = "stated")]
+    verdict: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    limit: Option<String>,
+    authority: String,
+    coverage: String,
+    exit: u64,
+    #[serde(default, deserialize_with = "marked")]
+    unsynced: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Identity {
+    form: u64,
+    run: String,
+    cycle: u64,
+    bytes: u64,
+    serial: String,
+    namespace: String,
+}
+
+impl Record {
+    fn failed(&self) -> bool {
+        let marks = [
+            &self.cut,
+            &self.teardown,
+            &self.unstopped,
+            &self.release,
+            &self.judge,
+            &self.limit,
+            &self.unsynced,
+        ];
+        let drained = &self.gets_reported_from_draining;
+        let phases = [
+            &drained.load,
+            &drained.steady,
+            &drained.saturation,
+            &drained.restart,
+            &drained.refill,
+        ];
+        marks.iter().any(|mark| mark.is_some())
+            || self.kernel_read.is_none()
+            || phases.iter().any(|count| count.hit > 0)
     }
-    Some(read)
-}
 
-fn formed(record: &Value) -> Option<String> {
-    let text = |key: &str| record[key].as_str();
-    let run = text("run")?;
-    let ruled = Reader(&|_| Some(OsString::from(run))).run().is_ok();
-    let digest = |key: &str| hex(&record[key], 64);
-    let absent = |key: &str| record.get(key).is_some_and(Value::is_null);
-    let shape = record.get("shape")?;
-    let membered = (shape.as_object()).is_some_and(|members| members.len() == SHAPE.len() + 1)
-        && hex(&shape["sha256"], 64)
-        && (SHAPE.iter())
-            .all(|(name, high)| shape[*name].as_u64().is_some_and(|value| value <= *high));
-    let header = Header {
-        kind: text("kind")?.to_owned(),
-        seed: record["seed"].as_u64()?,
-        workload_sha256: text("workload_sha256")?.to_owned(),
-    };
-    let held = ruled
-        && header.formed()
-        && record["cycle"].is_u64()
-        && CLASSES.contains(&text("class")?)
-        && hex(&record["commit"], 40)
-        && digest("samples_sha256")
-        && ["executable_sha256", "tools_sha256"]
-            .iter()
-            .all(|key| absent(key) || digest(key))
-        && (shape.is_null() || membered)
-        && ["cpus", "hugepages"]
-            .iter()
-            .all(|key| record.get(key).is_some());
-    held.then(|| header_line(&header, run))
+    fn header(&self) -> Option<String> {
+        let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
+        let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
+        let shaped = |shape: &Shaped| {
+            let above_zero = [
+                shape.read_ops,
+                shape.read_commands,
+                shape.buffer_bytes,
+                u32::from(shape.table_depth),
+                shape.metadata_commands,
+            ];
+            hex(&shape.sha256, 64) && above_zero.iter().all(|&member| member > 0)
+        };
+        let header = Header {
+            kind: self.kind.clone(),
+            seed: self.seed,
+            workload_sha256: self.workload_sha256.clone(),
+        };
+        let held = ruled
+            && header.formed()
+            && CLASSES.contains(&self.class.as_str())
+            && hex(&self.commit, 40)
+            && [
+                &self.samples_sha256,
+                &self.executable_sha256,
+                &self.tools_sha256,
+            ]
+            .into_iter()
+            .all(digest)
+            && (self.wc_manifest_sha256.as_deref()).is_none_or(|text| hex(text, 64))
+            && self.shape.as_ref().is_none_or(shaped);
+        held.then(|| header_line(&header, &self.run))
+    }
 }
 
 fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
+    let other = |name: &str| format!("{name} is not of the form the measure command writes");
     let record = read_json(dir, RECORD)?;
-    if record["exit"].as_u64() != Some(0) {
-        return Err(format!("{RECORD} reads exit {}", record["exit"]));
+    let read = Record::deserialize(&record).map_err(|_| other(RECORD))?;
+    if read.exit != 0 {
+        return Err(format!("{RECORD} reads exit {}", read.exit));
     }
-    let unmarked = (MARKS.iter()).all(|key| record.get(*key).is_some_and(Value::is_null));
-    if !(unmarked && record.get("unsynced").is_none() && record["kernel_read"].is_string()) {
+    if read.failed() {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
-    let other = |name: &str| format!("{name} is not of the form the measure command writes");
-    let header = formed(&record).ok_or_else(|| other(RECORD))?;
-    let generator = &record["generator"];
-    if generator.is_null() {
+    let header = read.header().ok_or_else(|| other(RECORD))?;
+    let Some(generator) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
-    }
-    let stated = |&[
-        pattern_bytes,
-        pattern_us,
-        hit_bytes,
-        compared_bytes,
-        span_us,
-        share,
-    ]: &[u64; 6]| {
-        pattern_bytes == PATTERN_BYTES as u64
-            && pattern_us > 0
-            && compared_bytes >= hit_bytes
-            && share_ppm(compared_bytes, pattern_us, span_us) == Some(share)
     };
-    let Some([_, _, hit_bytes, _, span_us, share]) = whole(generator, GENERATOR).filter(stated)
-    else {
+    let (hit_bytes, compared_bytes) = (generator.hit_bytes, generator.compared_bytes);
+    if hit_bytes == u64::MAX || (hit_bytes == 0) != (compared_bytes == 0) {
+        return Err(format!(
+            "{RECORD} holds a generator of hit_bytes or compared_bytes the measure command never states"
+        ));
+    }
+    let share = generator.share_ppm;
+    let stated = generator.pattern_bytes == PATTERN_BYTES as u64
+        && generator.pattern_us > 0
+        && compared_bytes >= hit_bytes
+        && share_ppm(compared_bytes, generator.pattern_us, generator.span_us) == Some(share);
+    if !stated {
         return Err(format!(
             "{RECORD} holds a generator whose share_ppm its members do not state"
         ));
-    };
+    }
     if share >= bound_ppm {
         return Err(format!(
             "the generator's share of {share} ppm is at or above the bound of {bound_ppm}"
         ));
     }
-    let pages = &record["hugepages"];
-    let hugepages = match whole(pages, ["share", "arena", "free"]) {
-        _ if pages.is_null() => None,
-        Some([share, arena, free]) if 1 <= share && arena <= share && share <= free => {
-            Some((share, free))
+    let hugepages = match &read.hugepages {
+        None => None,
+        Some(pages)
+            if 1 <= pages.arena && pages.arena <= pages.share && pages.share <= pages.free =>
+        {
+            Some((pages.share, pages.free))
         }
-        _ => return Err(format!("{RECORD} holds hugepages of another form")),
+        Some(_) => return Err(format!("{RECORD} holds hugepages of another form")),
     };
     let identity = read_json(dir, IDENTITY)?;
-    let device = |key: &str| identity[key].as_str().filter(|text| !text.is_empty());
-    let sized = |bytes: u64| bytes > 0 && bytes.is_multiple_of(4096);
-    let keyed = ["run", "cycle"]
-        .iter()
-        .all(|key| identity.get(key).is_some());
-    if !(keyed && identity["bytes"].as_u64().is_some_and(sized)) {
+    let identity = Identity::deserialize(&identity).map_err(|_| other(IDENTITY))?;
+    if !(identity.bytes > 0 && identity.bytes.is_multiple_of(4096)) {
         return Err(other(IDENTITY));
     }
-    if ["run", "cycle"]
-        .iter()
-        .any(|key| identity[key] != record[key])
-    {
+    if (&identity.run, identity.cycle) != (&read.run, read.cycle) {
         return Err(format!(
             "{IDENTITY} is of another run or cycle than {RECORD}"
         ));
     }
-    let owned = |&[owner, recovery]: &[u64; 2]| {
-        owner < u64::from(spdk_sys::RTE_MAX_LCORE) && (1..=MAX_CPUS as u64).contains(&recovery)
-    };
-    let cpus = whole(&record["cpus"], ["owner", "recovery"]).filter(owned);
-    let (Some(serial), Some(namespace), Some([owner, _])) =
-        (device("serial"), device("namespace"), cpus)
-    else {
+    let Owned { owner, recovery } = read.cpus;
+    let device = !identity.serial.is_empty() && node_name(&identity.namespace);
+    let owned =
+        owner < u64::from(spdk_sys::RTE_MAX_LCORE) && (1..MAX_CPUS as u64).contains(&recovery);
+    if !(device && owned) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
-    };
+    }
     let figures = Figures {
         header,
-        serial: serial.to_owned(),
-        namespace: namespace.to_owned(),
+        serial: identity.serial,
+        namespace: identity.namespace,
         owner,
         hugepages,
-        span_us,
+        span_us: generator.span_us,
         hit_bytes,
     };
     let (file, len) = opened(dir)?;
@@ -795,7 +951,7 @@ fn unmarked(state: &Path) -> Result<(), String> {
     }
 }
 
-/// `prepared` can rule out an alias only when `placed` returns `NotFound` for the unit or returns a device/inode pair distinct from the run directory's.
+/// `prepared` rejects a unit whose device/inode pair from `placed` matches the run directory's or an earlier unit's. If `placed` returns `NotFound` for a unit, `prepared` continues to the next unit.
 pub(crate) fn prepared(
     given: &Given,
     user: u32,
@@ -807,10 +963,17 @@ pub(crate) fn prepared(
     let entry: PathBuf = given.state.components().collect();
     state_rule(&entry, user).map_err(stated)?;
     let run = placed(&given.state).map_err(|error| stated(format!("{:?}", error.kind())))?;
+    let mut seen = HashMap::new();
     for (k, dir) in given.units.iter().enumerate() {
         match placed(dir) {
             Ok(unit) if unit == run => return Err(stated("the directory of a unit".to_owned())),
-            Ok(_) => {}
+            Ok(unit) => {
+                if let Some(j) = seen.insert(unit, k) {
+                    let first = named(j, &given.units[j])("and".to_owned());
+                    let both = named(k, dir)("one directory by device and inode".to_owned());
+                    return Err(format!("KESTRIKE_CELL_UNITS: {first} {both}"));
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 let unread = format!("its device and inode: {:?}", error.kind());
@@ -922,12 +1085,17 @@ pub(crate) fn command(
         written["refusal"] = noted(&why, &left).into();
         written["exit"] = 1.into();
         let line = format!("{written}\n");
-        let retracted =
-            publish(&given.state, RECORD, line.as_bytes()).is_ok() || discard(RECORD, &mut left);
-        if retracted {
-            discard(SAMPLES, &mut left);
-        }
+        let rewritten = publish(&given.state, RECORD, line.as_bytes()).is_ok();
+        let retracted = rewritten || discard(RECORD, &mut left);
+        let kept = retracted && !discard(SAMPLES, &mut left);
         written["refusal"] = noted(&why, &left).into();
+        if rewritten && kept {
+            let line = format!("{written}\n");
+            if let Err(error) = publish(&given.state, RECORD, line.as_bytes()) {
+                left.push(format!("{RECORD}: its rewrite failed: {:?}", error.kind()));
+                written["refusal"] = noted(&why, &left).into();
+            }
+        }
     }
     left.iter().for_each(|note| told(note));
     drop(lock);
