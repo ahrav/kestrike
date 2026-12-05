@@ -15,9 +15,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    ExactChild, FDINFO_LIMIT, Outcome, bounded, credited, entered, enters, in_own_namespace,
-    in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller, record, report, run,
-    send, signals_sent,
+    ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, bounded, credited, entered, enters,
+    in_own_namespace, in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller,
+    record, report, run, send, signals_sent,
 };
 use crate::detaches::detaches;
 
@@ -971,7 +971,7 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 #[test]
 fn record_refuses_an_entry_one_byte_past_its_bound() {
     let comm = Path::new("/proc/thread-self/comm");
-    let name = fs::read(comm).expect("premise: `/proc` shows the calling thread's name");
+    let (name, _) = record(comm, 16).expect("premise: `/proc` shows the calling thread's name");
     let length = u64::try_from(name.len()).unwrap();
     assert!(length > 0, "premise: the name's entry holds a byte");
     let (read, _) = record(comm, length).unwrap();
@@ -999,8 +999,20 @@ fn record_refuses_a_link_of_the_process_file_system() {
 fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
     std::thread::scope(|scope| {
         let renamed = scope.spawn(|| {
-            fs::write("/proc/thread-self/comm", b"\xff").expect("premise: a thread renames itself");
-            let status = fs::read("/proc/thread-self/status").unwrap();
+            let name = b"\xff\0";
+            let unused: libc::c_ulong = 0;
+            // SAFETY: `name` is NUL-terminated and lives through the call,
+            // which copies at most 16 bytes of it.
+            let named =
+                unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr(), unused, unused, unused) };
+            assert_eq!(
+                named,
+                0,
+                "premise: a thread renames itself: {}",
+                io::Error::last_os_error()
+            );
+            let (status, _) = record(Path::new("/proc/thread-self/status"), STATUS_LIMIT)
+                .expect("premise: `/proc` shows the thread's status");
             assert!(
                 String::from_utf8(status).is_err(),
                 "premise: the thread's status holds its name's byte"
