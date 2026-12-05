@@ -76,7 +76,10 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    that changes a `Cargo.lock` the head tracks, or a helper
    that cannot start or prints no UTF-8 text. The lockfile is checked after a
    rerun whose output is UTF-8 text; a rerun that prints no UTF-8 text gets
-   that no verdict before the check, so the next proof still reruns. A build failure on the head
+   that no verdict before the check, so the next rerun on the head still
+   starts. A plant whose patch is then applied to a tree that such a rerun
+   left without the run's `Cargo.lock` gets the no verdict of a patch that
+   changes it, and its own rerun is skipped. A build failure on the head
    gives every proof not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant

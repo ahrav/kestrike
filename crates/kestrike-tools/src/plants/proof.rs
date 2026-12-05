@@ -12,9 +12,11 @@
 //! the file as it stands. A setup that fails, an apply or a reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
-//! rerun that prints no UTF-8 text gets that no verdict first, and the next proof still reruns.
-//! When an applied patch leaves the tree without the run's lockfile, the run gives that plant no
-//! verdict, skips its rerun, resets the tree and judges the next plant.
+//! rerun that prints no UTF-8 text gets that no verdict first, and the next head rerun still starts.
+//! When the tree lacks the run's lockfile once a plant's patch is applied, the run gives that plant
+//! the patch's no verdict, skips the plant's own rerun and resets the tree; the next plant is judged
+//! once the reset succeeds. A patch that changes a tracked lockfile causes that mismatch, as does an
+//! earlier rerun that changed an untracked lockfile and printed no UTF-8 text.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, OpenOptions};
@@ -350,12 +352,14 @@ impl Run<'_> {
     }
 
     /// `live` returns the proof's exits on the head and on the plant. It applies the staged
-    /// `plant.patch`, as read at apply time, to the proof's worktree, reruns the proof when the
-    /// tree still holds the run's `Cargo.lock`, and resets the tree. When the patched tree no longer
-    /// holds the run's `Cargo.lock`, `live` skips the rerun and gives that plant alone no verdict.
-    /// `live` records a proof failure for every later plant when an apply or a reset returns an error
-    /// other than `CallError::Interrupted`, or when a rerun leaves the tree without the run's lockfile.
-    /// A failed reset outranks the rerun's ending and the patch's no verdict.
+    /// `plant.patch`, as read at apply time, to the proof's worktree and reruns the proof when the
+    /// tree still holds the root `Cargo.lock` of the run. When the patched tree no longer holds it,
+    /// `live` skips the plant's rerun and gives that plant alone the patch's no verdict. Once the
+    /// rerun or the lockfile check has given the plant its ending, `live` resets the tree. `live`
+    /// records a proof failure for every later plant when an apply or a reset returns an error other
+    /// than `CallError::Interrupted`, or when the lockfile check behind a rerun with UTF-8 output
+    /// finds the tree without the run's lockfile. A failed reset outranks the rerun's ending and the
+    /// patch's no verdict.
     pub(super) fn live(&mut self, plant: &Plant) -> Result<(u8, u8), Step> {
         if let Some(failure) = &self.proof_failure {
             return Err(failure.clone().into());
