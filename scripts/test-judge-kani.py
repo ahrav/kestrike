@@ -1311,10 +1311,13 @@ class JudgeKani(unittest.TestCase):
         root, git = self.tree_repo()
         (root / SUBJECTS).parent.mkdir(parents=True)
         (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\r\n')
-        (root / "gone.rs").write_text("#[kani::proof]\n")
+        for name in ("gone.rs", "here.rs"):
+            (root / name).write_text("#[kani::proof]\n")
         git("add", ".")
         (root / "gone.rs").unlink()
-        self.assertEqual(self.subject_inputs(root), ('{\r\n "harnesses": {}\r\n}\r\n', set(), {"a.txt", "e.txt", "d/x.txt", "gone.rs", SUBJECTS}))
+        (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\n')
+        self.assertEqual(self.subject_inputs(root),
+                         ('{\r\n "harnesses": {}\r\n}\n', {"here.rs"}, {"a.txt", "e.txt", "d/x.txt", "gone.rs", "here.rs", SUBJECTS}))
         git("commit", "-qm", "list")
         git("checkout", "-q", "-b", "other")
         (root / SUBJECTS).write_text(subject_text({"harnesses": {}}))
