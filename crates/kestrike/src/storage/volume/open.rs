@@ -12,13 +12,15 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
-use crate::storage::recovery::{LoadRefusal, MetadataOutcome};
+use crate::storage::recovery::{AreaRefusal, LoadRefusal, MetadataOutcome, TileRefusal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenReason {
     Identity(IdentityError),
     Driver(SpdkAttachError),
     Attach(AttachError),
+    Area(AreaRefusal),
+    Tile(TileRefusal),
     Profile(ProfileRefusal),
     Atomics(AtomicsRefusal),
     Derive(DeriveRefusal),
@@ -114,15 +116,51 @@ coded!(SpdkAttachError:
 coded!(AttachError:
     AuthorityBounds, AuthoritySession, TornDown, Closed, MissingKind(kind), ZeroTickField,
     BurstAboveDepth { burst, depth }, ReadCommandsOutOfRange { read_commands, depth },
-    ReadAheadOutOfRange { read_ahead }, NoAttachFacts, Metadata(refusal), ZeroMetadataField,
+    ReadAheadOutOfRange { read_ahead }, NoAttachFacts, ZeroMetadataField,
     MaintenanceShort { buffers, buffer_len },
     MetadataCommandsOutOfRange { read_commands, metadata_commands, reservation_commands, depth },
     ClockScale { provider, contract }, ChunkLenNotDividingBuffer { chunk_len, buffer_len },
     ReadCommandFit { needed, limit }, ReceiveBuffersBelowFills { buffers, needed }, Table(error),
     VolumeExceedsDevice { raw_bytes, capacity }, Envelope(error), AlreadyAttached, RecoveryLimits { unit },
     NamedSlot { units, metadata_units };
-    wraps Profile
+    wraps Profile, Metadata
 );
+coded!(TileRefusal: UnitBelowIoUnit, PrefixOverflow, NotUnitMultiple, TooFewBlocks);
+
+impl Coded for AreaRefusal {
+    const ENUM: &'static str = "AreaRefusal";
+    fn write_code(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Layout { refusal, unit } => {
+                refusal.write_code(f)?;
+                field!(f, unit)
+            }
+            Self::Unqualified { block } => {
+                write!(f, "{}::Unqualified", Self::ENUM)?;
+                field!(f, block)
+            }
+            Self::RootArea { unit } => {
+                write!(f, "{}::RootArea", Self::ENUM)?;
+                field!(f, unit)
+            }
+            Self::Prefix { units } => {
+                write!(f, "{}::Prefix", Self::ENUM)?;
+                field!(f, units)
+            }
+            Self::SealedUnit { unit } => {
+                write!(f, "{}::SealedUnit", Self::ENUM)?;
+                field!(f, unit)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Listed for AreaRefusal {
+    const VARIANTS: &'static [&'static str] = &["Unqualified", "RootArea", "Prefix", "SealedUnit"];
+    const WRAPS: &'static [&'static str] = &["Layout"];
+    const CARRIES: &'static [bool] = &[true; 4];
+}
 coded!(ProfileRefusal: Incomplete, Malformed(malformed), Mismatch, VolatileWriteCache);
 coded!(AtomicsRefusal:
     UnitsDisagree { standard, vendor }, BoundaryOffset { offset, period }, SectorSize { sector_size },
@@ -130,7 +168,7 @@ coded!(AtomicsRefusal:
     StripeNotPowerOfTwo { stripe }, NoQualifyingRange
 );
 coded!(DeriveRefusal: ; wraps Ineligible, Atomics);
-coded!(SupplyRefusal: NoMechanism; wraps Derive);
+coded!(SupplyRefusal: NoMechanism, SharedNamespace; wraps Derive);
 coded!(GateRefusal:
     Unsupported, CommandFailed(step), AuthorityLost, ReportUnreadable, ReservationType, ForeignHolder,
     ForeignRegistrant, DuplicateOwnRecord, NotHolder
@@ -159,6 +197,8 @@ impl fmt::Display for OpenReason {
             Self::Identity(error) => error.write_code(f),
             Self::Driver(error) => error.write_code(f),
             Self::Attach(error) => error.write_code(f),
+            Self::Area(refusal) => refusal.write_code(f),
+            Self::Tile(refusal) => refusal.write_code(f),
             Self::Profile(refusal) => refusal.write_code(f),
             Self::Atomics(refusal) => refusal.write_code(f),
             Self::Derive(refusal) => refusal.write_code(f),

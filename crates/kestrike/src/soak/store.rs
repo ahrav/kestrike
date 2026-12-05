@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::identity_reach;
 use crate::bind::{Mappings, NvmeBinding, OwnerLock};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -273,13 +274,36 @@ fn store_dir(lock: &OwnerLock) -> Result<(PathBuf, u32), String> {
     Ok((dir, owner))
 }
 
-/// `session` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check runs
-/// before the store directory is created and before any store file is opened.
 pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Session, String> {
-    if !attaches_kind(nvme.kind) {
+    if !attaches_kind(nvme.kind, nvme.pci) {
         return Err(format!(
             "the mappings record kind {}, which the driver does not attach",
             nvme.kind
+        ));
+    }
+    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+    if crate::storage::device::recorded_identity(nvme).is_err() {
+        return Err(format!(
+            "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
+            nvme.kind, nvme.serial, nvme.volume
+        ));
+    }
+    if identity_reach(nvme.kind, nvme.pci) != Reach::Shared {
+        return Err(format!(
+            "the mappings record kind {} on single reach, whose label the soak store does not hold",
+            nvme.kind
+        ));
+    }
+    if crate::storage::device::recorded_namespace(nvme).is_err() {
+        return Err(format!(
+            "the mappings record namespace ID {:#x}, which names no single namespace",
+            nvme.nsid
+        ));
+    }
+    if !crate::storage::device::recorded_geometry(nvme) {
+        return Err(format!(
+            "the mappings record sector size {} and capacity {}, which no attach accepts",
+            nvme.sector_size, nvme.capacity
         ));
     }
     volume_session(lock, &nvme.volume)

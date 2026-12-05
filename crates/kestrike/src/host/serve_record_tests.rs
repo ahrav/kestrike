@@ -1708,14 +1708,14 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::ActivationRecord)),
+            (State::Withdrawn, Some(Cause::HolderVolume)),
             "a read that names the tenure shows no successor"
         );
         assert!(!owner.has_successor());
         assert_eq!(
             owner.authority_flip(),
             None,
-            "a mismatch of the host's own binding requests no flip"
+            "the mismatch requests no flip"
         );
         assert!(
             !owner.record_window_open(world.now()),
@@ -1723,14 +1723,12 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         );
         assert_eq!(
             super::ended(&owner),
-            Some(Exit::Rerun(crate::host::Rerun::Withdrawn)),
-            "the serving loop's exit rule reruns the tenure with the volume retained"
+            Some(Exit::Fault(crate::host::duties::MISBOUND.to_owned())),
+            "the serving loop's exit rule ends the tenure as a fault"
         );
     });
 }
 
-/// When both reads are unanswered and the holder names a volume different from the bump's, the owner withdraws the
-/// record-basis tenure with `Cause::ActivationRecord`, a cause that names no successor and requests no flip.
 #[test]
 fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_names_no_successor()
 {
@@ -1745,7 +1743,7 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
         owner.observe_shard_view(other, None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
-            (State::Withdrawn, Some(Cause::ActivationRecord)),
+            (State::Withdrawn, Some(Cause::HolderVolume)),
         );
         assert!(!owner.has_successor(), "no read showed a successor");
         assert_eq!(owner.authority_flip(), None, "no read, no flip request");
@@ -1778,7 +1776,116 @@ fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip
             None,
             "the mismatch raises no flip request on a withdrawn tenure"
         );
+        owner.authority_event(Event::Withdraw(Cause::Attachment), world.now());
+        assert_eq!(
+            owner.authority_flip(),
+            Some(owner.tenure().target()),
+            "control: a retirement trigger on the same machine requests the flip"
+        );
     });
+}
+
+#[test]
+fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    let world = World::new();
+    started!(world, owner, _control, _gate);
+    inline(|| {
+        assert_eq!(
+            owner.authority_state(),
+            State::PreBoundary,
+            "premise: before the crossing"
+        );
+        owner.authority_event(Event::Expire { now: u64::MAX }, world.now());
+        let (_, _, expired) = owner.serving_window();
+        assert!(
+            expired.is_some_and(|at| at <= world.serving()),
+            "the expiry is held to the authority's sample: {expired:?}"
+        );
+    });
+}
+
+type Stepped = (
+    bool,
+    (Option<u64>, Option<u64>),
+    u64,
+    (Option<u64>, Option<u64>, Option<u64>),
+    (Option<u64>, Option<u64>, Option<u64>),
+    u64,
+);
+
+fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> Stepped {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        world.clock.set(world.now() + 7);
+        let before = owner.serving_window();
+        let ahead = world.now() + (1 << 40);
+        owner.authority_event(event(ahead), world.now());
+        let open = owner.record_window_open(world.now());
+        let after = owner.serving_window();
+        let withhold = owner.withhold();
+        let marks = (withhold.refreshed_at(), withhold.failed_at());
+        (open, marks, ahead, before, after, world.serving())
+    })
+}
+
+#[test]
+fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, (_, failed), ahead, (start, _, _), after, sample) =
+        stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
+    assert!(!open, "the failed read closes the window now");
+    assert_eq!(
+        failed,
+        Some(sample),
+        "the withhold records the failure at the authority's sample, {ahead} being the read's own"
+    );
+    assert_eq!(
+        after,
+        (start, Some(sample), Some(sample)),
+        "the window closes at the authority's sample"
+    );
+}
+
+#[test]
+fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, _, _, (start, _, _), after, sample) = stepped_ahead(|now| Event::Expire { now });
+    assert!(!open, "the expiry closes the window now");
+    assert_eq!(
+        after,
+        (start, Some(sample), Some(sample)),
+        "the window closes at the authority's sample"
+    );
+}
+
+#[test]
+fn a_bare_refresh_sampled_past_the_authority_s_own_refreshes_the_withhold_at_that_sample() {
+    use crate::failover::serving::Event;
+    let (open, (refreshed, _), ahead, before, after, sample) =
+        stepped_ahead(|at| Event::Refresh { at });
+    assert_eq!(
+        refreshed,
+        Some(sample),
+        "the withhold refreshes at the authority's sample"
+    );
+    assert_eq!(after, before, "a bare refresh moves no window bound");
+    assert!(
+        open,
+        "a bare refresh leaves the window as the naming read set it"
+    );
+    assert!(
+        refreshed.is_some_and(|at| at < ahead),
+        "the withhold refreshes no later than the authority's sample: {refreshed:?}"
+    );
 }
 
 /// A pre-crossing observation latches volume B. The first observation after the crossing, a holder of the bump's

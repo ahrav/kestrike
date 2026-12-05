@@ -2,6 +2,7 @@
 //! native calls so each rule is checked on its own.
 
 use super::super::acceptance::AcceptedIdentity;
+use super::super::config::IO_UNIT;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
 use crate::bind::{NvmeBinding, SerialRule, format_pci, identity_row, is_serial, serial_of};
@@ -48,6 +49,43 @@ impl std::fmt::Display for IdentityPart {
             Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
         }
     }
+}
+
+pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
+    crate::storage::device::attaches_kind(binding.kind, binding.pci)
+        && recorded_identity(binding).is_ok()
+        && recorded_namespace(binding).is_ok()
+        && recorded_geometry(binding)
+}
+
+/// The NVMe broadcast namespace ID addresses all namespaces.
+const BROADCAST_NSID: u32 = 0xFFFF_FFFF;
+
+const SMALLEST_SECTOR: u32 = 512;
+
+/// An individual NVMe namespace has an `nsid` from 1 through `0xFFFFFFFE`.
+pub(crate) fn recorded_namespace(binding: &NvmeBinding) -> Result<(), IdentityPart> {
+    if !individual(binding.nsid) {
+        return Err(IdentityPart::Namespace);
+    }
+    Ok(())
+}
+
+fn individual(nsid: u32) -> bool {
+    nsid != 0 && nsid != BROADCAST_NSID
+}
+
+/// `recorded_geometry` enforces the NVMe format's 512-byte minimum sector size.
+/// `limits` requires the live sector size to divide `IO_UNIT` and the live capacity to span at least `IO_UNIT`
+/// bytes.
+pub(crate) fn recorded_geometry(binding: &NvmeBinding) -> bool {
+    let unit = IO_UNIT as u32;
+    binding.sector_size >= SMALLEST_SECTOR
+        && unit.is_multiple_of(binding.sector_size)
+        && binding.capacity >= u64::from(unit)
+        && binding
+            .capacity
+            .is_multiple_of(u64::from(binding.sector_size))
 }
 
 /// Validates `binding` against the identity table's row for its kind and PCI
@@ -115,6 +153,9 @@ pub(crate) fn identity_matches(
 /// SPDK enumerates active namespace IDs in ascending order, ending at `0`. A
 /// step that fails to ascend ends the walk as unlisted, which bounds it.
 pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) -> u32) -> bool {
+    if !individual(nsid) {
+        return false;
+    }
     let mut id = first;
     while id != 0 && id < nsid {
         let following = next(id);
@@ -123,7 +164,7 @@ pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) 
         }
         id = following;
     }
-    nsid != 0 && id == nsid
+    id == nsid
 }
 
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it

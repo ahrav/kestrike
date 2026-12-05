@@ -35,6 +35,7 @@ pub enum AdmissionError {
     Assignment(super::assignment::AssignmentError),
     RecordCodec(RecordError),
     DurableWrite,
+    Unattached,
 }
 
 /// A fresh-path failure: `Admission` for a refusal or a failed record write before the compare-and-swap ran, `Cas` for the compare-and-swap's own error after the record was written.

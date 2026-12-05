@@ -471,6 +471,7 @@ fn a_successor_observation_at_any_step_ends_flip_requests() {
         Cause::RecordedHolder,
         Cause::Unheld,
         Cause::Unverified,
+        Cause::HolderVolume,
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Status(Deposing::Conflict),
         Cause::Status(Deposing::PreemptAborted),
@@ -623,6 +624,7 @@ fn withdraw_on_each_trigger() {
         Cause::RecordedHolder,
         Cause::Unheld,
         Cause::Unverified,
+        Cause::HolderVolume,
         Cause::Report(ReportTrigger::new(NotSole::ReservationType).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignRegistrant).unwrap()),
@@ -747,7 +749,7 @@ fn withdraw_on_each_trigger() {
     }
     assert_eq!(
         escalations,
-        7 * 4,
+        8 * 4,
         "premise: the trigger after each quiet withdrawal but a planned one escalated in every row"
     );
 
@@ -1515,6 +1517,7 @@ fn a_page_fence_names_a_successor_only_as_an_activated_session() {
         Cause::RecordedHolder,
         Cause::Unheld,
         Cause::Unverified,
+        Cause::HolderVolume,
         Cause::ForceDetach,
     ];
     let session = crate::storage::next_session();

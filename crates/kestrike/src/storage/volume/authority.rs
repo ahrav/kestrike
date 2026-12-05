@@ -1251,7 +1251,39 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// A machine that renews its window on shard-record reads takes its renewals through
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
-        self.authority_deadlines();
+        let faulted = self.authority_deadlines();
+        let own = self.authority.now;
+        let event = match event {
+            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
+                Event::Metadata {
+                    token,
+                    now: now.max(own),
+                    kind,
+                }
+            }
+            Event::Metadata { token, now, kind } => {
+                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
+                let live = self.authority.machine.metadata(&token, own, kind);
+                if !matches!(live, Outcome::Admitted(_)) {
+                    return live;
+                }
+                Event::Metadata {
+                    token,
+                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
+                    // stamp from before that close.
+                    now: closed.map_or(now, |at| now.max(at)),
+                    kind,
+                }
+            }
+            _ if !self.record_basis() => event,
+            Event::Refresh { at } => Event::Refresh { at: at.min(own) },
+            Event::Expire { now } => Event::Expire { now: now.min(own) },
+            Event::ReadFailed { sent_at } if sent_at > own => {
+                self.authority_apply(Event::ReadFailed { sent_at: own });
+                Event::Expire { now: own }
+            }
+            event => event,
+        };
         match event {
             Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
                 self.authority.machine.refresh_withhold(at)
@@ -1264,7 +1296,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority_deadlines();
         let a = &self.authority;
         let renews = a.machine.renews_on_reads();
-        let ahead = renews && naming.sent_at() > a.now;
+        let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
         if ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
@@ -1278,6 +1310,17 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     #[cfg(test)]
     pub(crate) fn withhold(&self) -> crate::failover::withhold::Withhold {
         *self.authority.machine.withhold()
+    }
+
+    /// A pending `Basis::Record` fence activates the `authority.now` timestamp checks before the machine crosses.
+    fn record_basis(&self) -> bool {
+        let a = &self.authority;
+        let pending = (a.pending_fence.as_ref()).map(super::fence::Fenced::basis);
+        match (a.machine.basis(), pending) {
+            (Some(basis), _) => basis == super::Basis::Record,
+            (None, Some(basis)) => basis == super::Basis::Record,
+            (None, None) => self.table.single_reach().is_some(),
+        }
     }
 
     /// A stored Report expires one serving window after submission, or at the first clock fault after it.

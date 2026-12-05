@@ -82,6 +82,8 @@ mod ended_read_sweep_tests;
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
+mod first_attach_tests;
+#[cfg(test)]
 mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
