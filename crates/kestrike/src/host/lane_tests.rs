@@ -11,8 +11,8 @@ use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits};
 use crate::storage::page_coverage::PageRequest;
 use crate::storage::store::sim::{Arm, Shared, SimStore};
 use crate::storage::store::{
-    Client, Item, Key, Outcome, Read, Store, StoreError, Tallied, Unavailable, Watermark,
-    WatermarkLog, Write, volume_decodes,
+    Client, Item, Key, Outcome, Read, SharedVolume, Store, StoreError, Tallied, Unavailable,
+    Watermark, WatermarkLog, Write, volume_decodes,
 };
 use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
@@ -421,7 +421,7 @@ fn a_view_returns_each_read_whatever_the_other_returned() {
                 volume: Ok(volume),
                 shard: Err(StoreError::Absent),
                 ..
-            }) => assert_eq!(volume.value(), created.value()),
+            }) => assert_eq!(&**volume.value(), created.value()),
             other => panic!("{other:?}"),
         }
     });
@@ -437,10 +437,11 @@ fn a_view_returns_each_read_whatever_the_other_returned() {
     );
 }
 
-/// The volume read and the shard read of one View that `lane`, an inline lane, runs at its submit.
-fn viewed(
+/// The volume read, as the View shares it with the client's memo, and the shard read of one View that `lane`, an
+/// inline lane, runs at its submit.
+fn shared_view(
     lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
-) -> (Read<VolumeRecord>, Read<ShardRecord>) {
+) -> (Read<SharedVolume>, Read<ShardRecord>) {
     lane.submit(view()).unwrap();
     match lane.poll() {
         Some(Done::View {
@@ -450,6 +451,15 @@ fn viewed(
         }) => (volume, shard),
         other => panic!("{other:?}"),
     }
+}
+
+/// [`shared_view`] with the volume read's record copied out of the shared allocation, the form a plain read and a
+/// [`Job::Drop`] hold.
+fn viewed(
+    lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
+) -> (Read<VolumeRecord>, Read<ShardRecord>) {
+    let (volume, shard) = shared_view(lane);
+    (volume.unshared(), shard)
 }
 
 /// VOLUME-MEMO: a serving owner's Views of a volume record that no write changed between them decode its stored
@@ -531,6 +541,49 @@ fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_dec
         2,
         "the Views decode the first record and the written one"
     );
+    drop(lane.end());
+}
+
+/// VOLUME-MEMO: the Views of an unchanged volume record return one allocation, the one the client's memo keeps. A
+/// View behind another client's write returns the written record in another allocation, and the read an adopter
+/// still holds from before the write keeps the record it returned.
+#[test]
+fn views_share_the_kept_volume_record_and_a_held_read_keeps_its_record_past_a_write() {
+    let shared = crate::storage::store_tests::seeded();
+    let created = client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut lane = Lane::inline(locked_client(&store), &storage);
+    let (first, second) = (shared_view(&mut lane).0, shared_view(&mut lane).0);
+    assert!(
+        SharedVolume::ptr_eq(first.value(), second.value()),
+        "two Views of an unchanged volume record return one allocation"
+    );
+    let named = VolumeRecord {
+        shard: Some(shard()),
+        ..volume_record()
+    };
+    let mut writer = locked_client(&store);
+    let read = writer.read::<VolumeRecord>(Key::Volume(volume_id()));
+    let written = writer.replace(&read.unwrap(), named).unwrap();
+    let third = shared_view(&mut lane).0;
+    assert_eq!(
+        (&**third.value(), third.version()),
+        (written.value(), written.version()),
+        "a View behind the write returns the written record"
+    );
+    assert_eq!(
+        (&**first.value(), first.version()),
+        (created.value(), created.version()),
+        "the read held from before the write keeps its record"
+    );
+    assert!(SharedVolume::ptr_eq(first.value(), second.value()));
+    assert!(SharedVolume::ptr_eq(
+        third.value(),
+        shared_view(&mut lane).0.value()
+    ));
     drop(lane.end());
 }
 

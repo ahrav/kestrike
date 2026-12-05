@@ -51,7 +51,8 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
+    Alarm, Client, Key, Outgoing, Read, SharedVolume, Store, StoreError, Tally, Transferred,
+    WatermarkLog,
 };
 use crate::storage::{CpuSet, Platform, Storage, contain};
 
@@ -156,10 +157,12 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Done {
     /// The two reads' results and the job's `sent_at`. The lane issues the shard read whatever the volume read
-    /// returned; both use one client, so a client withdrawn before the View refuses both with no request.
+    /// returned; both use one client, so a client withdrawn before the View refuses both with no request. The
+    /// volume record is the one the client's memo keeps, shared with it, and reads the same until the adopter drops
+    /// it ([`Client::read_volume`]).
     View {
         sent_at: u64,
-        volume: Result<Read<VolumeRecord>, StoreError>,
+        volume: Result<Read<SharedVolume>, StoreError>,
         shard: Result<Read<ShardRecord>, StoreError>,
     },
     /// The set and [`checkpoint::confirm`]'s result.

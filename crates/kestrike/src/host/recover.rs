@@ -66,7 +66,7 @@ use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Key, SharedVolume, Store, StoreError, WatermarkLog};
 use crate::storage::{
     BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,
 };
@@ -169,7 +169,7 @@ pub fn role<S: Store, L: WatermarkLog>(
 /// [`role`] with the two records its reads returned: the volume record, which a waiting host judges its attach and
 /// peers by, and the shard record, which with the volume record decides whether an unnamed host calls its
 /// enrollment. The volume read goes through the client's volume memo ([`Client::read_volume`]), so a wait's reads of
-/// an unchanged record decode it once.
+/// an unchanged record decode it once and return the one record the memo keeps, shared with it.
 ///
 /// # Errors
 ///
@@ -178,7 +178,7 @@ pub fn survey<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     shard: Shard,
     holder: &Holder,
-) -> Result<(Role, VolumeRecord, ShardRecord), StoreError> {
+) -> Result<(Role, SharedVolume, ShardRecord), StoreError> {
     let volume = client.read_volume(holder.volume)?;
     let record = client.read::<ShardRecord>(Key::Shard(shard))?;
     let role = classify(holder, record.value(), volume.value());

@@ -207,6 +207,13 @@
         "storage::device::spdk::statistics::statistics_model::requests_and_the_stop_strand_no_flag_and_answer_every_request"
       ]
     },
+    "volume_memo_model": {
+      "target": "kestrike",
+      "tests": [
+        "storage::store::client::volume_memo::volume_memo_model::a_held_record_keeps_its_value_while_the_memo_reads_a_change_on_another_thread",
+        "storage::store::client::volume_memo::volume_memo_model::negative_control_a_memo_that_writes_over_a_held_record_changes_it_under_its_holder"
+      ]
+    },
     "walk_model": {
       "target": "kestrike",
       "tests": [

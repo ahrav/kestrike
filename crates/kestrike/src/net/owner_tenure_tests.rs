@@ -226,7 +226,7 @@ fn observe_bound(
     scene.owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
-        volume_read.as_ref(),
+        volume_read.as_ref().map(Read::value),
         binding,
         scene.turn * 100,
     );
@@ -261,7 +261,7 @@ fn observe_view(
         owner.volume.tenure(),
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
-        volume_read.as_ref(),
+        volume_read.as_ref().map(Read::value),
         binding,
         now_us,
     )
@@ -860,7 +860,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(later)),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -874,7 +874,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             None,
-            Some(&volume(VolumeState::Retired)),
+            Some(volume(VolumeState::Retired).value()),
             None,
             0
         ),
@@ -892,7 +892,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(elsewhere)),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -906,7 +906,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(own)),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -917,7 +917,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(at(target.generation.get(), 0))),
-            Some(&volume(VolumeState::Retired)),
+            Some(volume(VolumeState::Retired).value()),
             None,
             0,
         ),
@@ -936,7 +936,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(own)),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -952,7 +952,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(successor)),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -970,7 +970,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(at(target.generation.get(), 0))),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -989,7 +989,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             Some(&shard(elsewhere)),
-            Some(&active),
+            Some(active.value()),
             None,
             0
         ),
@@ -1005,7 +1005,7 @@ fn shard_view_judges_reads_against_the_session() {
         )
         .unwrap();
     assert_eq!(
-        view.observe(&session, own.active, None, Some(&foreign), None, 0),
+        view.observe(&session, own.active, None, Some(foreign.value()), None, 0),
         None,
         "another volume's record counts as unread"
     );
@@ -1014,7 +1014,7 @@ fn shard_view_judges_reads_against_the_session() {
             &session,
             own.active,
             None,
-            Some(&volume(VolumeState::Retired)),
+            Some(volume(VolumeState::Retired).value()),
             None,
             0
         ),

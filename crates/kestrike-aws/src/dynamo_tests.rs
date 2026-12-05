@@ -1878,7 +1878,7 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
     let mut reads = |count: usize, stored: &VolumeRecord, version: Version| {
         for _ in 0..count {
             let read = reader.read_volume(record().active).unwrap();
-            assert_eq!((read.value(), read.version()), (stored, version));
+            assert_eq!((&**read.value(), read.version()), (stored, version));
             assert_eq!(
                 VolumeRecord::decode(&seen.borrow().last).as_ref(),
                 Ok(stored)

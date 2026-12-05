@@ -2008,7 +2008,7 @@ fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_
         rewrite(&world.store, |record| record.active = other);
         let shard = (seed.read::<ShardRecord>(key())).expect("the record naming B");
         assert_eq!(owner.window_basis(), None, "premise: before the crossing");
-        owner.observe_shard_view(other, Some(&shard), Some(&volume), None, world.now());
+        owner.observe_shard_view(other, Some(&shard), Some(volume.value()), None, world.now());
         assert_eq!(owner.authority_withdrawal(), None, "premise: no withdrawal");
         rewrite(&world.store, |record| record.active = bumped.active);
         rise(&mut owner, &control, &gate, &mut renewal, &world);
