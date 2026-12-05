@@ -76,6 +76,33 @@ const NAMED_ASKED: &str = "p/src/lib.rs";
 const NAMED_INNER: &str =
     "Rust source <root>/p/src/inner.rs: source <root>/p/src/inner.rs: its parent module p/src.rs: ";
 
+/// Two packages: `p/src/lib.rs` declares `layout`, which holds the first declaration of `B`, and
+/// `extra`. `q/src/a.rs` holds the second declaration, and `q/src/lib.rs` declares `a`. `LINKS`
+/// makes `p/src/extra.rs` a link to `q/src/a.rs`.
+const LINKED: [Edit; 6] = [
+    ("p/Cargo.toml", b"", None),
+    (
+        "p/src/lib.rs",
+        b"mod layout;\nmod extra;\npub const MIDDLE: usize = crate::extra::B;\n",
+        Some(
+            "production\tmodule\tmod layout\nproduction\tmodule\tmod extra\n\
+             production\titem\tpub const MIDDLE\n\
+             production\tvalue\tpub const MIDDLE = crate::extra::B\n",
+        ),
+    ),
+    ("p/src/layout.rs", b"pub const B: usize = 7;\n", Some(SEVEN)),
+    ("q/Cargo.toml", b"", None),
+    (
+        "q/src/lib.rs",
+        b"mod a;\n// x\n",
+        Some("production\tmodule\tmod a\n"),
+    ),
+    ("q/src/a.rs", b"pub const B: usize = 9;\n", Some(NINE)),
+];
+const LINKS: [(&str, &str); 1] = [("p/src/extra.rs", "q/src/a.rs")];
+const LINKED_ASKED: &str = "p/src/lib.rs";
+const LINKED_EXTRA: &str = "Rust source <root>/p/src/extra.rs: ";
+
 fn with(files: &[Edit], added: &[Edit]) -> Vec<Edit> {
     [files, added].concat()
 }
@@ -115,31 +142,44 @@ fn a_parent_outside_the_crate_s_scan_that_is_not_utf_8_refuses_the_lookup() {
 /// `layout.rs`'s `B` counted alone would give 7.
 #[test]
 fn a_parent_of_a_linked_file_s_target_that_is_not_utf_8_refuses_the_lookup() {
-    let listed = Some("production\tmodule\tmod a\n");
-    let files: [Edit; 6] = [
-        ("p/Cargo.toml", b"", None),
-        (
-            "p/src/lib.rs",
-            b"mod layout;\nmod extra;\npub const MIDDLE: usize = crate::extra::B;\n",
-            Some(
-                "production\tmodule\tmod layout\nproduction\tmodule\tmod extra\n\
-                 production\titem\tpub const MIDDLE\n\
-                 production\tvalue\tpub const MIDDLE = crate::extra::B\n",
-            ),
-        ),
-        ("p/src/layout.rs", b"pub const B: usize = 7;\n", Some(SEVEN)),
-        ("q/Cargo.toml", b"", None),
-        ("q/src/lib.rs", b"mod a;\n// x\n", listed),
-        ("q/src/a.rs", b"pub const B: usize = 9;\n", Some(NINE)),
-    ];
-    let links = [("p/src/extra.rs", "q/src/a.rs")];
-    assert_eq!(middle(&checkout(&files, &links), "p/src/lib.rs"), Ok(None));
-    let marred: Edit = ("q/src/lib.rs", b"mod a;\n// \xff\n", listed);
-    let planted = checkout(&with(&files, &[marred]), &links);
+    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+    let marred: Edit = ("q/src/lib.rs", b"mod a;\n// \xff\n", LINKED[4].2);
+    let planted = checkout(&with(&LINKED, &[marred]), &LINKS);
     assert_eq!(
-        refused_source(&planted, middle(&planted, "p/src/lib.rs")),
-        "Rust source <root>/p/src/extra.rs: source <root>/p/src/extra.rs: its parent module \
-         q/src/lib.rs: the bytes are not UTF-8 from byte 10"
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        format!(
+            "{LINKED_EXTRA}source <root>/p/src/extra.rs: its parent module q/src/lib.rs: the bytes \
+             are not UTF-8 from byte 10"
+        )
+    );
+}
+
+/// The anchor's check resolves the link `p/src/extra.rs` before it reads the source. The lookup
+/// refuses a target outside the checkout and a target whose name ends in `.txt`; `layout.rs`'s `B`
+/// counted alone would give 7. With the link of `LINKS`, both declarations of `B` count and
+/// `MIDDLE` has no value.
+#[test]
+fn a_linked_file_whose_target_the_anchor_s_check_does_not_take_refuses_the_lookup() {
+    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+    let planted = checkout(&LINKED, &[]);
+    let outside = planted.cargo.with_file_name("outside.rs");
+    fs::write(&outside, LINKED[5].1).expect("the file outside is written");
+    symlink(&outside, planted.root.join("p/src/extra.rs")).expect("the link is made");
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository")
+    );
+    let text: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let planted = checkout(
+        &with(&LINKED, &[text]),
+        &[("p/src/extra.rs", "q/src/a.txt")],
+    );
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        format!(
+            "{LINKED_EXTRA}source <root>/p/src/extra.rs is neither Rust nor Python, the sources \
+             this check reads"
+        )
     );
 }
 
