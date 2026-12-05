@@ -2,12 +2,13 @@
 //! every child it starts. The cases run `a_control_child` of this
 //! executable in a child, with the scenario its environment names.
 
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -402,7 +403,156 @@ fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
     );
 }
 
+fn keeps_entries(owner: u32, caller: u32, mode: u32) -> bool {
+    (owner == caller || owner == 0) && (mode & 0o1000 != 0 || mode & 0o022 == 0)
+}
+
+fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
+    let mut chain: Vec<&Path> = root.ancestors().collect();
+    chain.reverse();
+    for dir in chain {
+        let read = fs::symlink_metadata(dir)
+            .map_err(|error| format!("premise: {} is unread: {error}", dir.display()))?;
+        if !read.is_dir() || !keeps_entries(read.uid(), caller, read.mode()) {
+            return Err(format!(
+                "premise: {} stands on the way to the scratch root with mode {:o}, owned by \
+                 user {}, and the case runs as user {caller}",
+                dir.display(),
+                read.mode(),
+                read.uid()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn caller() -> u32 {
+    fs::metadata("/proc/thread-self")
+        .expect("premise: `/proc` shows the calling thread")
+        .uid()
+}
+
+/// A case's private directory in the scratch root, created with mode 0700
+/// less the umask.
+struct Scratch {
+    dir: PathBuf,
+    names: &'static [&'static str],
+}
+
+impl Scratch {
+    fn new(case: &str, names: &'static [&'static str]) -> Self {
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap_or_else(|error| panic!("premise: the scratch root resolves: {error}"));
+        if let Err(premise) = kept_chain(&root, caller()) {
+            panic!("{premise}");
+        }
+        let fresh = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = root.join(format!(
+            "kept-threads-{case}-{}-{fresh}",
+            std::process::id()
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("premise: the scratch directory is new");
+        Self { dir, names }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for name in self.names {
+            let entry = self.dir.join(name);
+            let _ = fs::remove_file(&entry).or_else(|_| fs::remove_dir(&entry));
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+fn created(path: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|error| panic!("premise: {} is new: {error}", path.display()));
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+fn a_directory_keeps_its_entries_only_from_users_who_cannot_replace_them() {
+    let (caller, other) = (1000, 1001);
+    assert!(keeps_entries(0, caller, 0o1777));
+    assert!(keeps_entries(caller, caller, 0o700));
+    assert!(keeps_entries(0, caller, 0o755));
+    assert!(keeps_entries(caller, caller, 0o1777));
+    assert!(!keeps_entries(other, caller, 0o777));
+    assert!(!keeps_entries(other, caller, 0o755));
+    assert!(!keeps_entries(caller, caller, 0o777));
+    assert!(!keeps_entries(0, caller, 0o775));
+    assert!(!keeps_entries(other, caller, 0o1777));
+}
+
+#[test]
+fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
+    let scratch = Scratch::new("premise", &["open"]);
+    let open = scratch.dir.join("open");
+    fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let caller = caller();
+    assert_eq!(kept_chain(&scratch.dir, caller), Ok(()));
+    assert_eq!(
+        kept_chain(&open.join("below"), caller),
+        Err(format!(
+            "premise: {} stands on the way to the scratch root with mode 40777, owned by \
+             user {caller}, and the case runs as user {caller}",
+            open.display()
+        ))
+    );
+}
+
 const SCRATCH: &str = "EXACT_CHILD_SCRATCH";
+
+thread_local! {
+    static HANDED: RefCell<(&'static str, PathBuf)> = RefCell::default();
+}
+
+fn handed(command: &mut Command) -> io::Result<Child> {
+    HANDED.with_borrow(|(key, path)| command.env(key, path).spawn())
+}
+
+#[test]
+fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
+    let id = "child::tests::a_case_creates_nothing_under_a_scratch_root_others_can_write";
+    if is_child(id) {
+        report(&entered(id));
+        let _scratch = Scratch::new("refused", &[]);
+        return;
+    }
+    let scratch = Scratch::new("root", &["open"]);
+    let open = scratch.dir.join("open");
+    fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    HANDED.set(("TMPDIR", open.clone()));
+    let outcome = ExactChild::spawn_through(handed, id, &[])
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+    let Outcome::Failed { stderr, .. } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let premise = format!(
+        "premise: {} stands on the way to the scratch root with mode 40777, owned by user ",
+        open.display()
+    );
+    assert!(
+        stderr.iter().any(|line| line.starts_with(&premise)),
+        "{outcome:?}"
+    );
+    assert_eq!(fs::read_dir(&open).unwrap().count(), 0);
+}
 
 /// A blocking read-open of `fifo` would wait for a writer past the
 /// 20-second deadline.
@@ -410,26 +560,16 @@ const SCRATCH: &str = "EXACT_CHILD_SCRATCH";
 fn a_record_is_a_regular_files_text_within_the_bound() {
     let id = "child::tests::a_record_is_a_regular_files_text_within_the_bound";
     if !is_child(id) {
-        let fresh = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "kept-threads-record-{}-{fresh}",
-            std::process::id()
-        ));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .expect("premise: the scratch directory is new");
-        let outcome = ExactChild::spawn(id, &[(SCRATCH, dir.to_str().unwrap())])
+        let scratch = Scratch::new("record", &["fifo", "long", "full", "link"]);
+        let dir = scratch.dir.clone();
+        HANDED.set((SCRATCH, dir.clone()));
+        let outcome = ExactChild::spawn_through(handed, id, &[])
             .unwrap()
             .finish(Instant::now() + Duration::from_secs(20));
-        for name in ["fifo", "long", "full", "link"] {
-            let _ = fs::remove_file(dir.join(name));
-        }
-        fs::remove_dir(&dir).unwrap();
+        drop(scratch);
         assert!(credited(id, &outcome), "{outcome:?}");
+        let left = fs::symlink_metadata(&dir).map_err(|error| error.kind());
+        assert_eq!(left.err(), Some(io::ErrorKind::NotFound), "{dir:?}");
         return;
     }
     report(&entered(id));
@@ -444,14 +584,14 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         let matching = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t123\n";
         let limit = usize::try_from(FDINFO_LIMIT).unwrap();
         let padded = |length: usize| format!("{matching}{}", "x".repeat(length - matching.len()));
-        fs::write(&full, padded(limit)).unwrap();
-        fs::write(&long, padded(limit + 1)).unwrap();
+        created(&full, &padded(limit));
+        created(&long, &padded(limit + 1));
         symlink(&full, &link).unwrap();
-        let refused = [&fifo, &long].map(|path| {
-            record(path, FDINFO_LIMIT).map_err(|error| (error.kind(), error.to_string()))
-        });
-        let followed = record(&link, FDINFO_LIMIT).map_err(|error| error.raw_os_error());
-        let read = record(&full, FDINFO_LIMIT);
+        let read = |path: &Path| record(path, FDINFO_LIMIT);
+        let refused = [&fifo, &long]
+            .map(|path| read(path).map_err(|error| (error.kind(), error.to_string())));
+        let followed = read(&link).map_err(|error| error.raw_os_error());
+        let read = read(&full);
         assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
         assert_eq!(
             refused,
