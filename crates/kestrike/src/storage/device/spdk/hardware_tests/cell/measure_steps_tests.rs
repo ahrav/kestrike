@@ -49,7 +49,7 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
-    let quiet = super::binding::spawn_quiet();
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -158,10 +158,8 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let linked = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(linked.starts_with("the mappings file: "), "{linked}");
     std::fs::remove_file(&path).unwrap();
-    // `output_quiet` acquires the same guard to spawn `mkfifo`, so the case releases `quiet` first.
-    drop(quiet);
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = super::binding::output_quiet(mkfifo.arg(&path)).unwrap();
+    let made = mkfifo.arg(&path).output().unwrap();
     assert!(made.status.success());
     let piped = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");

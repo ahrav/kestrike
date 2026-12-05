@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use super::binding::{
     BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded,
     Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
-    handoff_cleared_with, held, mappings_path, moved, output_quiet, requests_a_volume_alone,
-    reusable, spawn_quiet, without_eni,
+    handoff_cleared_with, held, mappings_path, moved, requests_a_volume_alone, reusable,
+    spawn_quiet, without_eni,
 };
 use super::inputs::Inputs;
 use super::measure::{
@@ -783,7 +783,7 @@ fn a_kind_this_form_does_not_attach_is_refused_by_name() {
 
 #[test]
 fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
-    let quiet = spawn_quiet();
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -815,11 +815,8 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
     assert_eq!(std::fs::read(&aside).unwrap(), kept);
 
     std::fs::remove_file(&path).unwrap();
-    // `output_quiet` acquires the same guard to spawn `mkfifo`, so the case releases `quiet` first.
-    drop(quiet);
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(output_quiet(mkfifo.arg(&path)).unwrap().status.success());
-    let _quiet = spawn_quiet();
+    assert!(mkfifo.arg(&path).output().unwrap().status.success());
     refused_under(&state);
     assert_eq!(
         freed(|| release(SERIAL, None, &binder, || u64::MAX)),

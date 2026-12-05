@@ -1702,47 +1702,73 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
     );
 }
 
+/// `token` must be a subslice of `text`. Of the tokens `oracle::guard_tests::tokens` returns, identifiers and one-character tokens are subslices, and `::` is a constant.
 fn line_of(text: &str, token: &str) -> usize {
     let at = token.as_ptr() as usize - text.as_ptr() as usize;
     text[..at].matches('\n').count() + 1
 }
 
+const CALLS: [&str; 16] = [
+    "fork",
+    "vfork",
+    "forkpty",
+    "posix_spawn",
+    "posix_spawnp",
+    "unshare",
+    "close_range",
+    "popen",
+    "syscall",
+    "SYS_clone",
+    "SYS_clone3",
+    "SYS_fork",
+    "SYS_vfork",
+    "SYS_unshare",
+    "SYS_close_range",
+    "kept_threads",
+];
+
 fn start_at(tokens: &[&str], at: usize) -> Option<String> {
-    const CALLS: [&str; 11] = [
-        "fork",
-        "vfork",
-        "posix_spawn",
-        "posix_spawnp",
-        "unshare",
-        "popen",
-        "SYS_clone",
-        "SYS_clone3",
-        "SYS_fork",
-        "SYS_vfork",
-        "SYS_unshare",
-    ];
     let word = tokens[at];
     let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
+    let after = |ahead: usize| tokens.get(at + ahead).copied();
     let ends = matches!(word, "spawn" | "output" | "status");
-    let called = tokens.get(at + 1) == Some(&"(") && tokens.get(at + 2) == Some(&")");
-    let qualified = |owner: &str| before(1) == Some("::") && before(2) == Some(owner);
+    let called = after(1) == Some("(") && after(2) == Some(")");
+    let path = before(1) == Some("::");
     if ends && before(1) == Some(".") && called {
         Some(format!(".{word}()"))
-    } else if (ends && qualified("Command")) || CALLS.contains(&word) {
+    } else if (ends && path && matches!(before(2), Some("Command" | ">"))) || CALLS.contains(&word)
+    {
         Some(word.to_owned())
-    } else if matches!(word, "clone" | "system" | "daemon") && qualified("libc") {
+    } else if matches!(word, "clone" | "system" | "daemon") && path && before(2) == Some("libc") {
         Some(format!("libc::{word}"))
+    } else if word == "libc" && after(1) == Some("::") && matches!(after(2), Some("{" | "*")) {
+        Some(format!("libc::{}", tokens[at + 2]))
+    } else if word == "Command" && after(1) == Some("as") {
+        Some("Command as".to_owned())
     } else {
         None
     }
+}
+
+fn bound<'t>(tokens: &[&'t str], at: usize) -> Option<&'t str> {
+    if tokens.get(at + 1) != Some(&"(") {
+        return None;
+    }
+    let ends = |token: &&str| matches!(*token, ";" | "{" | "}");
+    let statement = tokens[..at].iter().rposition(ends).map_or(0, |end| end + 1);
+    let name = match &tokens[statement..at] {
+        ["let", "mut", name, "=", ..] | ["let", name, "=", ..] => *name,
+        _ => return None,
+    };
+    (name != "_").then_some(name)
 }
 
 fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
     let mut found = Vec::new();
     for (path, text) in tree {
         let tokens = crate::oracle::guard_tests::tokens(text);
-        let (mut open, mut depth) = (Vec::<(usize, bool)>::new(), 0_usize);
-        let mut signature = None::<usize>;
+        let mut open = Vec::<(usize, Option<(&str, usize)>)>::new();
+        let (mut depth, mut signature) = (0_usize, None::<usize>);
         for at in 0..tokens.len() {
             match (tokens[at], signature) {
                 ("fn", _) if tokens.get(at + 1) != Some(&"(") => signature = Some(0),
@@ -1751,25 +1777,38 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
                 (";", Some(0)) => signature = None,
                 ("{", _) => {
                     depth += 1;
-                    if signature.take().is_some() {
-                        open.push((depth, false));
+                    if signature == Some(0) {
+                        signature = None;
+                        open.push((depth, None));
                     }
                 }
                 ("}", _) => {
-                    if open.last().is_some_and(|(body, _)| *body == depth) {
-                        open.pop();
-                    }
                     depth = depth.saturating_sub(1);
+                    if open.last().is_some_and(|(body, _)| *body > depth) {
+                        open.pop();
+                    } else if let Some((_, guard)) = open.last_mut()
+                        && guard.is_some_and(|(_, block)| block > depth)
+                    {
+                        *guard = None;
+                    }
                 }
                 ("spawn_quiet", _) => {
-                    if let Some((_, guarded)) = open.last_mut() {
-                        *guarded = true;
+                    if let (Some(name), Some((_, guard))) = (bound(&tokens, at), open.last_mut()) {
+                        *guard = Some((name, depth));
+                    }
+                }
+                ("drop", _) => {
+                    if let Some((_, guard)) = open.last_mut()
+                        && let Some((name, _)) = *guard
+                        && tokens[at + 1..].starts_with(&["(", name, ")"])
+                    {
+                        *guard = None;
                     }
                 }
                 _ => {}
             }
             if let Some(start) = start_at(&tokens, at) {
-                let guarded = open.last().is_some_and(|(_, guarded)| *guarded);
+                let guarded = open.last().is_some_and(|(_, guard)| guard.is_some());
                 found.push((path.clone(), line_of(text, tokens[at]), start, guarded));
             }
         }
@@ -1777,10 +1816,10 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
     found
 }
 
-fn unguarded(tree: &[(String, String)]) -> Vec<(String, usize, String)> {
-    let outside = starts(tree).into_iter().filter(|start| !start.3);
+fn unguarded(read: &[(String, usize, String, bool)]) -> Vec<(&str, usize, &str)> {
+    let outside = read.iter().filter(|start| !start.3);
     outside
-        .map(|(path, line, start, _)| (path, line, start))
+        .map(|(path, line, start, _)| (path.as_str(), *line, start.as_str()))
         .collect()
 }
 
@@ -1790,8 +1829,8 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
-    assert_eq!(unguarded(&tree), Vec::new());
     let read = starts(&tree);
+    assert_eq!(unguarded(&read), Vec::new());
     for (path, start) in [
         ("tools.rs", ".spawn()"),
         ("units.rs", ".spawn()"),
@@ -1803,40 +1842,146 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
         let seen = |(file, _, token, guarded): &(String, usize, String, bool)| {
             file == path && token == start && *guarded
         };
-        assert!(read.iter().any(seen), "{path}: {start}");
+        let moved = "the scan reads no such start under a guard; where the start went under a helper, its row goes";
+        assert!(read.iter().any(seen), "{path}: {start}: {moved}");
     }
+}
 
-    let source = |text: &str| [("planted.rs".to_owned(), text.to_owned())];
-    let found = |text: &str| {
-        let outside = unguarded(&source(text)).into_iter();
-        outside
+#[test]
+fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
+    let none: &[(usize, &str)] = &[];
+    let planted: [(&str, &[(usize, &str)]); 31] = [
+        (
+            "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
+            &[(2, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n}\n",
+            none,
+        ),
+        (
+            "fn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n",
+            &[(5, ".output()")],
+        ),
+        (
+            "fn case() {\n    command.status();\n    let _quiet = spawn_quiet();\n}\n",
+            &[(2, ".status()")],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    drop(quiet);\n    command.spawn();\n}\n",
+            &[(4, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    {\n        let _quiet = spawn_quiet();\n    }\n    command.spawn();\n}\n",
+            &[(5, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    let _ = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    use super::binding::spawn_quiet;\n    command.spawn();\n}\n",
+            &[(3, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    drop(quiet);\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            none,
+        ),
+        (
+            "fn case() {\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n",
+            &[(2, "unshare")],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n",
+            none,
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner() {\n        command.spawn();\n    }\n}\n",
+            &[(4, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    fn inner() {\n        let _quiet = spawn_quiet();\n    }\n    command.spawn();\n}\n",
+            &[(5, ".spawn()")],
+        ),
+        (
+            "fn case(run: fn() -> bool, bytes: [u8; 4]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            none,
+        ),
+        (
+            "fn case(bytes: [u8; { 4 }]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            none,
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(bytes: [u8; { 4 }]) {\n        command.spawn();\n    }\n}\n",
+            &[(4, ".spawn()")],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run: fn() = || {\n        command.spawn();\n    };\n}\n",
+            none,
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    trait Runs {\n        fn run(&self);\n    }\n    unsafe {\n        libc::fork();\n    }\n}\n",
+            none,
+        ),
+        (
+            "fn case() -> [u8; 4] {\n    let _quiet = spawn_quiet();\n    command.spawn();\n    [0; 4]\n}\n",
+            none,
+        ),
+        (
+            "trait Runs {\n    fn run(&self);\n}\nimpl Runs for Case {\n    fn run(&self) {\n        Command::status(&mut command);\n    }\n}\n",
+            &[(6, "status")],
+        ),
+        (
+            "fn case() {\n    <Command>::status(&mut command);\n}\n",
+            &[(2, "status")],
+        ),
+        ("use std::process::Command as Run;\n", &[(1, "Command as")]),
+        ("use libc::fork;\n", &[(1, "fork")]),
+        ("use libc::{c_int, system};\n", &[(1, "libc::{")]),
+        ("use libc::*;\n", &[(1, "libc::*")]),
+        (
+            "fn case() {\n    unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };\n    unsafe { libc::system(line) };\n}\n",
+            &[(2, "syscall"), (2, "SYS_clone3"), (3, "libc::system")],
+        ),
+        (
+            "fn case() {\n    unsafe { libc::forkpty(a, b, c, d) };\n    unsafe { libc::close_range(3, 9, libc::CLOSE_RANGE_UNSHARE as _) };\n}\n",
+            &[(2, "forkpty"), (3, "close_range")],
+        ),
+        (
+            "use kept_threads::child::ExactChild;\nfn case() {\n    kept_threads::child::run(ID, LIMIT, body);\n}\n",
+            &[(1, "kept_threads"), (3, "kept_threads")],
+        ),
+        (
+            "fn case() {\n    vfork();\n    posix_spawn();\n    posix_spawnp();\n    popen();\n    libc::clone();\n    libc::daemon();\n    SYS_clone;\n    SYS_fork;\n    SYS_vfork;\n    SYS_unshare;\n    SYS_close_range;\n}\n",
+            &[
+                (2, "vfork"),
+                (3, "posix_spawn"),
+                (4, "posix_spawnp"),
+                (5, "popen"),
+                (6, "libc::clone"),
+                (7, "libc::daemon"),
+                (8, "SYS_clone"),
+                (9, "SYS_fork"),
+                (10, "SYS_vfork"),
+                (11, "SYS_unshare"),
+                (12, "SYS_close_range"),
+            ],
+        ),
+        (
+            "fn case() {\n    std::thread::spawn(|| ());\n    scope.spawn(move || ());\n    let copy = name.clone();\n}\n",
+            none,
+        ),
+        (
+            "// command.spawn()\nconst TEXT: &str = \"libc::fork()\";\n",
+            none,
+        ),
+    ];
+    for (text, expected) in planted {
+        let read = starts(&[("planted.rs".to_owned(), text.to_owned())]);
+        let found: Vec<_> = unguarded(&read)
+            .into_iter()
             .map(|(_, line, start)| (line, start))
-            .collect::<Vec<_>>()
-    };
-    let at = |line: usize, start: &str| vec![(line, start.to_owned())];
-    let bare = "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n";
-    assert_eq!(found(bare), at(2, ".spawn()"));
-    let held = "fn case() {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n}\n";
-    assert_eq!(found(held), Vec::new());
-    let elsewhere = "fn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n";
-    assert_eq!(found(elsewhere), at(5, ".output()"));
-    let late = "fn case() {\n    command.status();\n    let _quiet = spawn_quiet();\n}\n";
-    assert_eq!(found(late), at(2, ".status()"));
-    let copied =
-        "fn case() {\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n";
-    assert_eq!(found(copied), at(2, "unshare"));
-    let inner = "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner() {\n        command.spawn();\n    }\n}\n";
-    assert_eq!(found(inner), at(4, ".spawn()"));
-    let typed = "fn case(run: fn() -> bool, bytes: [u8; 4]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n";
-    assert_eq!(found(typed), Vec::new());
-    let declared = "trait Runs {\n    fn run(&self);\n}\nimpl Runs for Case {\n    fn run(&self) {\n        Command::status(&mut command);\n    }\n}\n";
-    assert_eq!(found(declared), at(6, "status"));
-    assert_eq!(found("use libc::fork;\n"), at(1, "fork"));
-    let raw = "fn case() {\n    unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };\n    unsafe { libc::system(line) };\n}\n";
-    let both = [(2, "SYS_clone3".to_owned()), (3, "libc::system".to_owned())];
-    assert_eq!(found(raw), both);
-    let threads = "fn case() {\n    std::thread::spawn(|| ());\n    scope.spawn(move || ());\n    let copy = name.clone();\n}\n";
-    assert_eq!(found(threads), Vec::new());
-    let quoted = "// command.spawn()\nconst TEXT: &str = \"libc::fork()\";\n";
-    assert_eq!(found(quoted), Vec::new());
+            .collect();
+        assert_eq!(found, expected, "{text}");
+    }
 }

@@ -1239,7 +1239,6 @@ impl Units for Gone {
 /// It returns 1 where it ended a unit or the unit outlived its window, and 2 where it ended none.
 #[test]
 fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_nothing() {
-    let _quiet = super::binding::spawn_quiet();
     let custodies = [(Some(BOOT), false), (None, true), (None, false)];
     for (fault, custody) in ["absent", "truncated", "foreign"]
         .into_iter()
@@ -1275,6 +1274,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             assert!(!released, "{row}");
         }
     }
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let mut gone = Gone(0);
