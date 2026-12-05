@@ -3001,6 +3001,12 @@ fn a_configfs_subtree_at_a_directory_does_not_show_configfs() {
             "a configfs subtree {subtree} over a whole configfs"
         );
     }
+    let unused = Fixture::new(4096);
+    for (subtree, expected) in [("/", Ok(())), ("/usb_gadget", unverifiable)] {
+        unused.rooted_mounts(&[root, (configfs, subtree)]);
+        let checked = unused.host.check_unused("nvme1n1").map(drop);
+        assert_eq!(checked, expected, "an unused namespace under {subtree}");
+    }
 }
 
 /// A moved mount can precede configfs in mountinfo even when its parent link places it over configfs or inside it.
@@ -3023,6 +3029,8 @@ fn a_mount_over_or_inside_configfs_is_placed_by_its_parent_link() {
             unverifiable,
             "{moved}"
         );
+        let after = checked(&format!("{configfs}{tmpfs}"));
+        assert_eq!(after, unverifiable, "{moved} listed after configfs");
     }
     let lower = "29 20 0:59 / /config rw - tmpfs tmpfs rw\n";
     let stacked = "31 29 0:61 / /config rw - configfs configfs rw\n";
@@ -3031,6 +3039,13 @@ fn a_mount_over_or_inside_configfs_is_placed_by_its_parent_link() {
         checked(&format!("{lower}{stacked}{inside}")),
         Ok(()),
         "a mount on the lower mount"
+    );
+    let sysfs = "22 21 0:25 / /sys rw - sysfs sysfs rw\n";
+    let conventional = "23 21 0:60 / /sys/kernel/config/nvmet rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        checked(&format!("{sysfs}{conventional}")),
+        Ok(()),
+        "a mount inside the conventional directory on the lower sysfs"
     );
 }
 
@@ -7440,6 +7455,9 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
     for record in [
         "2x 20 0:25 / /sys rw - sysfs sysfs rw\n",
         "21 2x 0:25 / /sys rw - sysfs sysfs rw\n",
+        "21 20 0:25 / /sys  - sysfs sysfs rw\n",
+        "21 20 0:25 / /sys shared:2 - sysfs sysfs rw\n",
+        "21 20 0:25 / /sys rw - sysfs sysfs shared:2\n",
     ] {
         table(record);
         assert_eq!(
@@ -7636,6 +7654,43 @@ fn a_listing_s_path_names_the_opened_directory_until_it_moves() {
     assert!(!Host::names_opened(&listing, &at_open), "another directory");
 }
 
+/// The FIFO lets the writer rename the listing after the scan opens the final serial but before it reads the
+/// mismatching value.
+#[test]
+fn a_listing_moved_away_during_its_scan_is_unverifiable() {
+    for moved in [false, true] {
+        let fixture = Fixture::new(4096);
+        let listing = fixture.host.sys.join("class/nvme");
+        fs::remove_dir_all(listing.join("nvme0")).unwrap();
+        let serial = listing.join("nvme1/serial");
+        make_fifo(&serial);
+        let away = fixture.host.sys.join("class/nvme-away");
+        let writer = thread::spawn(move || {
+            for _ in 0..500 {
+                let mut open = OpenOptions::new();
+                open.write(true).custom_flags(libc::O_NONBLOCK);
+                if let Ok(mut sink) = open.open(&serial) {
+                    if moved {
+                        fs::rename(&listing, &away).unwrap();
+                    }
+                    return io::Write::write_all(&mut sink, b"vol0cccccccccccccccc\n").is_ok();
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        });
+        let found = fixture
+            .host
+            .resolve(&DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb"));
+        assert!(writer.join().unwrap(), "the scan opened the serial");
+        let expected = match moved {
+            true => IdentityError::Unverifiable("controllers"),
+            false => IdentityError::NotFound,
+        };
+        assert_eq!(found, Err(expected), "moved: {moved}");
+    }
+}
+
 /// When mode `0o400` permits listing `class/nvme` but denies entry lookup, `Host::resolve` returns
 /// `IdentityError::NotFound` for an empty listing and `IdentityError::Attribute("serial")` for a listed controller.
 #[test]
@@ -7653,6 +7708,16 @@ fn a_listing_that_reads_and_denies_a_search_inside_it_answers_by_its_entries() {
     let path = std::ffi::CString::new(listing.as_os_str().as_bytes()).unwrap();
     let opened = Directory::open(libc::AT_FDCWD, &path);
     assert!(opened.is_ok(), "premise: the listing opens");
+    let mut names = 0;
+    let read = opened.unwrap().rest(&mut vec![0; 4096], |_| names += 1);
+    assert!(
+        read.is_ok() && names > 0,
+        "premise: the listing lists its entries"
+    );
+    assert!(
+        fs::metadata(&listing).is_ok(),
+        "premise: the listing's path reads"
+    );
     assert_eq!(
         fs::metadata(listing.join("."))
             .map_err(|error| error.kind())

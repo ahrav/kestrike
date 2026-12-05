@@ -1669,18 +1669,18 @@ impl Host {
                     let later = later.strip_prefix("/").unwrap_or(&later);
                     later.starts_with(inside) && later != inside
                 });
+                let reached = || {
+                    let on_path = (0..table.len())
+                        .filter(|&other| Path::new(table[index].at).starts_with(table[other].at))
+                        .collect::<Vec<_>>();
+                    let hidden = hidden(&table, &links, &on_path);
+                    (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+                };
                 strictly
+                    && reached()
                     && over.is_none_or(|over| {
-                        let on_path = (0..table.len())
-                            .filter(|&other| {
-                                Path::new(table[index].at).starts_with(table[other].at)
-                            })
-                            .collect::<Vec<_>>();
-                        let hidden = hidden(&table, &links, &on_path);
-                        let reached = (on_path.iter().zip(&hidden))
-                            .any(|(&other, &hidden)| other == index && !hidden);
                         let pair = [over.min(index), over.max(index)];
-                        reached && on_top(&table, &links, &pair) == Some(index)
+                        on_top(&table, &links, &pair) == Some(index)
                     })
             })
         };
@@ -1859,8 +1859,7 @@ impl Host {
             return false;
         };
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
-        // `on_path` stores indices of mount records whose mount points prefix a
-        // looked-up path, with `Some(at_base)` for a candidate at or below `base`.
+        // `Some(at_base)` marks a candidate at or below `base`.
         let mut on_path = Vec::new();
         for (index, mount) in table.iter().enumerate() {
             let at = mount.at;
@@ -1894,7 +1893,6 @@ impl Host {
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
             .collect();
         if candidates.is_empty() {
-            // With every candidate hidden, path lookup reaches a mount above `base`.
             return on_path.iter().any(|&(_, at_base)| at_base.is_some());
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
@@ -1911,21 +1909,19 @@ impl Host {
         let Ok(named) = base.strip_prefix(&self.root) else {
             return false;
         };
-        let at_base =
-            |at: &str| unescaped(at).is_some_and(|at| at.strip_prefix("/").unwrap_or(&at) == named);
+        let relative =
+            |at: &str| unescaped(at).map(|at| at.strip_prefix("/").unwrap_or(&at).to_owned());
         let Some((table, links)) = linked_records(mounts) else {
             return false;
         };
-        let on_path: Vec<usize> = (table.iter().enumerate())
-            .filter(|(_, mount)| {
-                unescaped(mount.at)
-                    .is_some_and(|at| named.starts_with(at.strip_prefix("/").unwrap_or(&at)))
-            })
-            .map(|(index, _)| index)
+        let on_path: Vec<usize> = (0..table.len())
+            .filter(|&index| relative(table[index].at).is_some_and(|at| named.starts_with(at)))
             .collect();
         let hidden = hidden(&table, &links, &on_path);
         let at: Vec<usize> = (on_path.iter().zip(&hidden))
-            .filter(|&(&index, &hidden)| !hidden && at_base(table[index].at))
+            .filter(|&(&index, &hidden)| {
+                !hidden && relative(table[index].at).as_deref() == Some(named)
+            })
             .map(|(&index, _)| index)
             .collect();
         on_top(&table, &links, &at).is_some_and(|top| table[top].whole(own))
@@ -2649,14 +2645,7 @@ impl Links {
 /// the links leave unordered.
 fn on_top(table: &[Mount<'_>], links: &Links, candidates: &[usize]) -> Option<usize> {
     let mut under = vec![false; candidates.len()];
-    let mut position: Vec<(usize, usize)> = candidates.iter().copied().zip(0..).collect();
-    position.sort_unstable();
-    let find = |index: usize| {
-        let found = position
-            .binary_search_by_key(&index, |&(index, _)| index)
-            .ok()?;
-        Some(position[found].1)
-    };
+    let find = position(candidates);
     for &candidate in candidates {
         let mut at = links.parent(table, candidate);
         while let Some(index) = at {
@@ -2679,30 +2668,54 @@ fn on_top(table: &[Mount<'_>], links: &Links, candidates: &[usize]) -> Option<us
 /// that mount and every mount attached below it. `on_path` holds every
 /// mount whose mount point is a prefix of the lookup path.
 fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
-    let shadowed: Vec<bool> = (on_path.iter())
-        .map(|&mount| {
-            let parent = links.parent(table, mount);
-            let at = Path::new(table[mount].at);
-            parent.is_some()
-                && on_path.iter().any(|&other| {
-                    let above = Path::new(table[other].at);
-                    links.parent(table, other) == parent && at.starts_with(above) && at != above
-                })
-        })
+    let find = position(on_path);
+    let mut siblings: Vec<(Option<usize>, usize)> = (on_path.iter())
+        .map(|&mount| (links.parent(table, mount), mount))
         .collect();
-    (on_path.iter())
-        .map(|&mount| {
-            let mut at = Some(mount);
-            while let Some(index) = at {
-                let member = on_path.iter().position(|&other| other == index);
-                if member.is_some_and(|member| shadowed[member]) {
-                    return true;
+    siblings.sort_unstable();
+    let mut state: Vec<Option<bool>> = vec![None; on_path.len()];
+    for group in siblings.chunk_by(|left, right| left.0 == right.0) {
+        for &(parent, mount) in group {
+            let at = Path::new(table[mount].at);
+            let shadowed = parent.is_some()
+                && group.iter().any(|&(_, other)| {
+                    let above = Path::new(table[other].at);
+                    at.starts_with(above) && at != above
+                });
+            state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
+        }
+    }
+    let mut walked = Vec::new();
+    for &start in on_path {
+        let mut at = Some(start);
+        let mut found = false;
+        while let Some(index) = at {
+            if let Some(position) = find(index) {
+                if let Some(known) = state[position] {
+                    found = known;
+                    break;
                 }
-                at = links.parent(table, index);
+                walked.push(position);
             }
-            false
-        })
-        .collect()
+            at = links.parent(table, index);
+        }
+        walked
+            .drain(..)
+            .for_each(|position| state[position] = Some(found));
+    }
+    state.into_iter().map(|state| state == Some(true)).collect()
+}
+
+/// `position` maps a table index to its place in `of`.
+fn position(of: &[usize]) -> impl Fn(usize) -> Option<usize> {
+    let mut sorted: Vec<(usize, usize)> = of.iter().copied().zip(0..).collect();
+    sorted.sort_unstable();
+    move |index| {
+        let found = sorted
+            .binary_search_by_key(&index, |&(index, _)| index)
+            .ok()?;
+        Some(sorted[found].1)
+    }
 }
 
 /// `records` yields one item per line of `mounts`, a `mountinfo` table, in
@@ -2717,11 +2730,11 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
         let (head, tail) = record.split_once(" - ")?;
         let mut head = head.split(' ');
         let (id, parent) = (head.next()?.parse().ok()?, head.next()?.parse().ok()?);
-        let (_device, root, at, _options) =
-            (head.next()?, head.next()?, head.next()?, head.next()?);
+        let (_device, root, at, options) = (head.next()?, head.next()?, head.next()?, head.next()?);
         let mut tail = tail.split(' ');
-        let (kind, source, _options) = (tail.next()?, tail.next()?, tail.next()?);
-        Some(Mount {
+        let (kind, source, superblock) = (tail.next()?, tail.next()?, tail.next()?);
+        let flagged = |options: &str| matches!(options.split(',').next(), Some("rw" | "ro"));
+        (flagged(options) && flagged(superblock)).then_some(Mount {
             id,
             parent,
             source,
