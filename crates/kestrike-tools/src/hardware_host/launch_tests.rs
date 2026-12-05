@@ -209,7 +209,6 @@ impl Held {
         if !self.ends_by(end) {
             return Ok(false);
         }
-        let begun = Instant::now();
         loop {
             // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills and
             // nothing reads.
