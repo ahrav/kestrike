@@ -4071,11 +4071,21 @@ fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leave
 }
 
 fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
+    remapped_as(setup, (DeviceKind::Nvme, (0x1d0f, 0xcd01)), None, serial);
+}
+
+fn remapped_as(
+    setup: &crate::bind::authority_tests::Setup,
+    (kind, pci): (DeviceKind, (u16, u16)),
+    volume: Option<&str>,
+    serial: &str,
+) {
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
     mappings.nvme = Some(NvmeBinding {
-        kind: DeviceKind::Nvme,
-        pci: (0x1d0f, 0xcd01),
+        kind,
+        pci,
+        volume: volume.map_or(recorded.volume.clone(), str::to_owned),
         serial: serial.into(),
         ..recorded
     });
@@ -4116,6 +4126,56 @@ fn a_deferred_draw_of_a_serial_the_identity_row_refuses_ends_at_its_take_ahead_o
     remapped(&kept, SERIAL);
     let first = super::draw(&mut kept.lock, own()).take(&kept.lock);
     assert_eq!(first.map(|_| shard_now(&kept.lock).attempts), Ok(1));
+    let before = store_files(&kept.state);
+    assert!(before.is_some(), "premise: a store of one take");
+    refused(&mut kept);
+    assert_eq!(store_files(&kept.state), before, "the store's bytes");
+}
+
+#[test]
+fn a_deferred_draw_of_an_hdd_whose_serial_names_another_volume_ends_at_its_take_ahead_of_the_store()
+{
+    use super::bound_tests::store_files;
+    use crate::bind::authority_tests::Setup;
+    const HDD: (DeviceKind, (u16, u16)) = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    const VOLUME: &str = "vol-0a";
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Hdd);
+    let refused = |setup: &mut Setup| {
+        remapped_as(setup, HDD, Some(VOLUME), "vol0b");
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert!(
+            crate::storage::device::attaches_kind(nvme.kind, nvme.pci),
+            "premise: the driver attaches the kind under its assumed supplies"
+        );
+        assert!(
+            crate::storage::device::recorded_identity(&nvme).is_err(),
+            "premise: the identity row refuses the serial of another volume"
+        );
+        let draw = super::draw(&mut setup.lock, own());
+        assert!(matches!(draw, super::Draw::Deferred { .. }));
+        let taken = draw.take(&setup.lock).map(drop);
+        assert_eq!(
+            setup.lock.mappings().unwrap().nvme,
+            Some(nvme),
+            "premise: the mappings stand across the draw and the take"
+        );
+        let expected = "the mappings record kind hdd with serial \"vol0b\", whose identity row the driver refuses for volume vol-0a";
+        assert_eq!(taken, Err(expected.to_owned()));
+    };
+    let mut absent = Setup::new();
+    refused(&mut absent);
+    assert_eq!(store_files(&absent.state), None, "no soak store");
+
+    let mut kept = Setup::new();
+    let matching = crate::bind::serial_of(VOLUME).unwrap();
+    remapped_as(&kept, HDD, Some(VOLUME), &matching);
+    let first = super::draw(&mut kept.lock, own()).take(&kept.lock);
+    let record = first.map(|_| shard_now(&kept.lock));
+    assert_eq!(
+        record.map(|record| (record.attempts, record.reach)),
+        Ok((1, Reach::Attached)),
+        "control: the serial of the mapped volume admits the take"
+    );
     let before = store_files(&kept.state);
     assert!(before.is_some(), "premise: a store of one take");
     refused(&mut kept);
