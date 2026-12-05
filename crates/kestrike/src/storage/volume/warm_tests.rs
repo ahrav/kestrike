@@ -1669,31 +1669,22 @@ fn a_block_of_the_other_encoding_refuses_behind_the_guard_s_refusal_and_an_unrea
     let rows: [(&str, Edit, LoadRefusal); 5] = [
         (
             "a block of the other encoding alone",
-            |load| load.suffix.other.push(5),
+            |_| {},
             LoadRefusal::OtherEncoding,
         ),
         (
             "the guard refuses Entries beside the block",
-            |load| {
-                load.verdict = Err(LoadRefusal::Entries);
-                load.suffix.other.push(5);
-            },
+            |load| load.verdict = Err(LoadRefusal::Entries),
             LoadRefusal::Entries,
         ),
         (
             "the guard refuses StaleWrite beside the block",
-            |load| {
-                load.verdict = Err(LoadRefusal::StaleWrite);
-                load.suffix.other.push(5);
-            },
+            |load| load.verdict = Err(LoadRefusal::StaleWrite),
             LoadRefusal::StaleWrite,
         ),
         (
             "a suffix block went unread beside the block",
-            |load| {
-                load.suffix.unread.push(6);
-                load.suffix.other.push(5);
-            },
+            |load| load.suffix.unread.push(6),
             LoadRefusal::Unreadable,
         ),
         (
@@ -1701,19 +1692,19 @@ fn a_block_of_the_other_encoding_refuses_behind_the_guard_s_refusal_and_an_unrea
             |load| {
                 load.verdict = Err(LoadRefusal::Entries);
                 load.suffix.unread.push(6);
-                load.suffix.other.push(5);
             },
             LoadRefusal::Entries,
         ),
     ];
-    for (row, edit, refusal) in rows {
+    for (row, beside, refusal) in rows {
         relaunch_in(
             wide,
             &store,
             &[],
             |storage, reader| {
                 let mut load = decoded(storage, &entries, reader, false);
-                edit(&mut load);
+                load.suffix.other.push(5);
+                beside(&mut load);
                 load
             },
             |storage, volume, control| {
