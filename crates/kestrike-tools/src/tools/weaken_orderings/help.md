@@ -155,6 +155,11 @@ the call, a comma between them can be hidden and an ordering of an
 earlier argument credited as the call's site
 (`o == Ordering::Release && p as $t<u8> < a && n < m, if n >> ::K == 0 {..}`).
 Write a call of that form with the cast in parentheses.
+An `as` between the group of a repetition `$(..)` and the repetition's
+operator `*`, `+` or `?` is the repetition's separator: the read of a
+type starts at every other `as`, and the entries behind the operator
+fall under the rules for every other entry
+(`$($p)as* !<Flag<u8, u16>>::SET`).
 A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime

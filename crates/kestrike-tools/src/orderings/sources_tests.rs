@@ -2293,6 +2293,10 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "wanted",
         ),
         (
+            "assert!($($prefix)as* !<Tag<u8, u16>>::FLAG, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
             "assert_eq!(s as &$m::Word<u8, u16>, \"operand\", \"wanted\");\n",
             "wanted",
         ),
