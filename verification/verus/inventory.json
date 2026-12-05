@@ -8,7 +8,7 @@
     "crates/kestrike/src/bind/authority.rs": "b9cb2b1224212a2230aacf7a6112b972db4795915af40f097c3d6d7031806e15",
 
     "crates/kestrike/src/storage/device/reservation.rs": "6c1d4b85cd5716887f27865a2aac91e07d1ff0a1fcc52ae1c9c5889f77824f11",
-    "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "5a87d65732847332e90685640baefd050900122f39a562fb810beadbba5bf8f6",
+    "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "63c5731bcc549dc69201bd5ee065b4f5d6ad2625c26a94558b3d682474d9d302",
 
     "crates/kestrike/src/failover/route_merge.rs": "158868d36bdac932352541765f5f60ae02118f53cc68ec85ec2e581f5ba4084c",
     "crates/kestrike/src/storage/block_order.rs": "2fbaaea1fd488b1a67b42b37004a1915c7d608588bcbb4d7af0c10642eca4e2b",
@@ -54,7 +54,7 @@
     "crates/kestrike/src/storage/volume/write.rs": "1ccaa07b1040bdc29510cac2a0752eecc1980bc90f2c7225522a4b7457d794f3",
     "crates/kestrike/src/storage/volume/attach.rs": "7fbe9c55e5653fcf3546e7299a5a0cfbb949d4b2696a9c3184aaf28c1bb6c7a2",
     "crates/kestrike/src/storage/recovery/layout.rs": "67a59fea5141024ea9b2edf25c15a0996127871bef98b5d9eedbb5e1dd31a614",
-    "crates/kestrike/src/storage/volume/metadata.rs": "5410a00e1f81198082bdeb4cc1fb264eead2c83c26a4a346afe291b3dd2a3796",
+    "crates/kestrike/src/storage/volume/metadata.rs": "d92eba904f9976e9c7028f93c8dbfc6b7e4a3954eab3b446fe62a425055e9640",
     "crates/kestrike/src/storage/recovery/root.rs": "78b4d835c9079e8e6e5aa09803667037d458db32af530779016bc6847bede870",
     "crates/kestrike/src/storage/recovery/persisted.rs": "a37ede09bdb8e0d84982ec0b326175dc6d81c8f2e555c4a1f9ca0605742e76f3",
     "crates/kestrike/src/storage/recovery/durable.rs": "5486d2e43a56949e47c1e588fd756af56122baab247148e38f24540d1ac979b9",
@@ -110,7 +110,7 @@
     {"item": "storage custody shells Buffer::into_storage, Held::into_buffer, Held::detach, Held::free: the set transitions the table's effects run", "class": "trusted", "source": "crates/kestrike/src/storage/device/pool.rs", "text": "/// Moves the buffer into storage custody: `{APPLICATION}` becomes `{STORAGE}` and the handle's drop no longer runs."},
     {"item": "Disk safety contract I2, I6 and I10: one completion per accepted token, Stopped ends device access, an unwound submit is possibly accepted until Stopped", "class": "trusted", "source": "crates/kestrike/src/storage/device/disk.rs", "text": "/// - **I10.** A submit that unwinds leaves its command possibly accepted"},
     {"item": "Disk::attach_facts reads only driver-owned attach-time data and remains callable after stop or detach", "class": "trusted", "source": "crates/kestrike/src/storage/device/disk.rs", "text": "/// An implementation reads only data it owns and stays callable after a stop or detach: the table exposes the method in every admission state, including after a proven stop."},
-    {"item": "Disk::lost: a driver answers true from the call that latched its device's loss until its stop, and false otherwise", "class": "trusted", "source": "crates/kestrike/src/storage/device/disk.rs", "text": "/// `lost()` returns `true` from the call that latches device loss until the driver stops."},
+    {"item": "Disk::lost: a driver answers true while it runs with a latched device loss; behind a stop request the answer carries no promise (the SPDK driver answers false once a stop was requested, the simulated device true once stopped); the default answers false", "class": "trusted", "source": "crates/kestrike/src/storage/device/disk.rs", "text": "/// `lost()` returns `true` from the call that latches device loss until the driver stops."},
     {"item": "effect site SpdkDisk::lost: answers whether the state is Gone, which failed and each direct loss site set", "class": "excluded", "source": "crates/kestrike/src/storage/device/spdk/disk.rs"},
     {"item": "effect sites SpdkDisk::issue and submit_reservation: a refused native call behind which the driver is no longer running answers DeviceGone with the native code", "class": "excluded", "source": "crates/kestrike/src/storage/device/spdk/disk.rs"},
     {"item": "table_tests: refusals, stale and duplicate tokens, reuse, unwind, cancel, output capacity, the stopped guard over poll, quiesce, service_disk and admit_medium, and the device-held submit precondition", "class": "tested", "source": "crates/kestrike/src/storage/device/table_tests.rs"},
