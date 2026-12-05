@@ -259,20 +259,30 @@ pub fn collected(pinned: &Pinned) -> bool {
     }
 }
 
-/// A pinned process that the drop signals: it sends SIGKILL through the pin. Where `collects` is
-/// set, it then tries once to collect the process as this process's child and, where that fails and
-/// the send succeeded, polls for up to the 10 s of [`waited`] until this process has collected it
-/// or the pin reads it as reaped. A poll that reaches its bound leaves the process uncollected.
+/// A pinned process that the drop signals: it sends SIGKILL through the pin. Behind that send it
+/// polls, as `collects` says, for up to the 10 s of [`waited`] until this process has collected the
+/// process or the pin reads it as reaped. A poll that reaches its bound leaves the process
+/// uncollected.
 pub struct Killed {
     pub pin: Pinned,
-    collects: bool,
+    collects: Collects,
+}
+
+/// When the drop of a [`Killed`] polls behind its signal.
+enum Collects {
+    /// Whatever the send returned: this process is the one that collects the process.
+    Always,
+    /// Behind a send that returned no error.
+    Sent,
+    /// Never: another process waits for the pinned one, and the drop makes no wait call on it.
+    Never,
 }
 
 impl Killed {
     pub fn collecting(pin: Pinned) -> Self {
         Self {
             pin,
-            collects: true,
+            collects: Collects::Always,
         }
     }
 }
@@ -280,9 +290,13 @@ impl Killed {
 impl Drop for Killed {
     fn drop(&mut self) {
         let sent = self.pin.signal(libc::SIGKILL).is_ok();
-        let reaped = || collected(&self.pin) || self.pin.signal(0).is_ok_and(|stands| !stands);
-        if self.collects && !reaped() && sent {
-            waited(reaped);
+        let polls = match self.collects {
+            Collects::Always => true,
+            Collects::Sent => sent,
+            Collects::Never => false,
+        };
+        if polls {
+            waited(|| collected(&self.pin) || self.pin.signal(0).is_ok_and(|stands| !stands));
         }
     }
 }
@@ -322,7 +336,11 @@ impl Judge {
             record: *stat,
             held: Killed {
                 pin: held,
-                collects: reaps,
+                collects: if reaps {
+                    Collects::Sent
+                } else {
+                    Collects::Never
+                },
             },
         }
     }

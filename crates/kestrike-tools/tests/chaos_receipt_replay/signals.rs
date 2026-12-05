@@ -14,8 +14,8 @@ use crate::pre_push_checks::push::signal as send;
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
     adopting();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
-        // Each arm's judge waits at the gate, so the gate's drop ends a judge that a failing arm
-        // has not pinned.
+        // Each arm's judge waits at the gate. The drop of the gate ends a judge that a failing arm
+        // has not pinned, where that judge holds the gate open or opens it after the drop.
         let tree = Tree::new(ANSWER);
         let gate = Gate::at(&tree.marked(".gate"));
         let mut command = tree.command();
