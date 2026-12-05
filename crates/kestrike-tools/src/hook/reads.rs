@@ -1,6 +1,7 @@
 //! The Git reads of one ref line, each in the push's environment, and the two pure functions they feed:
 //! the remote-tracking refs a destination selects, and the ignore spans of Rust source.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::process::Output;
 
@@ -204,22 +205,30 @@ fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
 }
 
 /// `oversized` refuses the line of `local` for a push that sends `count` commits, more than [`SENT_LIMIT`].
-pub(super) fn oversized(local: &Text, count: usize) -> Failure {
+/// The sentence names the fetch that gives the range a bound in this clone: of `origin`'s main branch
+/// where `project` holds, and of the destination otherwise.
+fn oversized(local: &Text, count: usize, project: bool) -> Failure {
+    let fetch = if project {
+        "fetch main from origin so that it bounds the range"
+    } else {
+        "fetch the destination with pruning so that its remote-tracking refs bound the range"
+    };
     Failure::Refused(format!(
         "{local}: the push sends {count} commits that the destination is not known to hold, above \
-         the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the destination so \
-         that its remote-tracking refs bound the range"
+         the bound of {SENT_LIMIT} commits; push the range in parts, or {fetch}"
     ))
 }
 
-/// `sent_commits` returns the commits the push of `local` sends, in the order `git rev-list` lists them:
-/// those `local` reaches and no bound reaches. The bounds are `held`, the line's remote commit where this
-/// clone holds it, the words of `tracked`, the destination's remote-tracking refs, and, where
-/// [`project_origin`] holds, the object id of `refs/remotes/origin/main`: the project's main branch holds
-/// what that ref reaches. `git for-each-ref` matches by prefix, so the listing gives each ref's name, and
-/// only the line of the full name gives a bound. Where the bounds name
-/// a commit, `git rev-list --count` counts the range before it is listed. With no bound, or with bounds
-/// that `git rev-list --max-count=1` answers with no commit, the result is `local` alone where
+/// `sent_commits` returns the commits the push of `local` sends that are not in `earlier`, the commits
+/// the push's earlier lines send, in the order `git rev-list` lists them: those `local` reaches and no
+/// bound reaches. `held`, the line's remote commit where this clone holds it, is a bound in every clone.
+/// Where [`project_origin`] holds, the one other bound is the object id of `refs/remotes/origin/main`,
+/// since the project's main branch holds what that ref reaches; `git for-each-ref` matches by prefix, so
+/// the listing gives each ref's name, and only the line of the full name gives a bound. In every other
+/// clone the other bounds are the words of `tracked`, the destination's remote-tracking refs, which
+/// record this clone's last fetch or push of each branch. Where the bounds name a commit,
+/// `git rev-list --count` counts the range before it is listed. With no bound, or with bounds that
+/// `git rev-list --max-count=1` answers with no commit, the result is `local` alone where
 /// `git rev-list --max-count=1 --parents` gives it no parent: a root commit, a tag at one, or an object
 /// that is no commit.
 ///
@@ -227,20 +236,23 @@ pub(super) fn oversized(local: &Text, count: usize) -> Failure {
 ///
 /// A failed Git read and a probe that reports `Err` are the plan's failures. [`Failure::Refused`] names
 /// `local` where no bound names a commit and `local` has a parent, since its history is then unscanned,
-/// and where the range alone holds more than [`SENT_LIMIT`] commits. The first sentence says to fetch the
-/// destination where `remote` holds, which is a destination that this clone lists as a remote and whose
-/// name selects refs, and otherwise to push by such a remote's name. A reply of `git rev-list --count`
-/// that is no number is [`Failure::Form`].
+/// where the range alone holds more than [`SENT_LIMIT`] commits, and where `earlier` and the line's new
+/// commits together do. The first sentence says what gives a bound in this clone: a fetch of `origin`'s
+/// main branch where [`project_origin`] holds; otherwise a fetch of the destination with pruning where
+/// `remote` holds, which is a destination that this clone lists as a remote and whose name selects
+/// refs, and else a push by such a remote's name. A reply of `git rev-list --count` that is no number
+/// is [`Failure::Form`].
 pub(super) fn sent_commits(
     reads: Reads<'_>,
     local: &Text,
     held: Option<&Text>,
     tracked: &[OsString],
     remote: bool,
+    earlier: &HashSet<Text>,
 ) -> Result<Vec<Text>, Failure> {
+    let project = project_origin(reads)?;
     let mut bounds: Vec<OsString> = held.map(argument).into_iter().collect();
-    bounds.extend(tracked.iter().cloned());
-    if project_origin(reads)? {
+    if project {
         let listed = git(
             reads,
             &[
@@ -253,10 +265,12 @@ pub(super) fn sent_commits(
             .lines()
             .filter_map(|line| line.strip_prefix("refs/remotes/origin/main "));
         bounds.extend(main.map(OsString::from));
+    } else {
+        bounds.extend(tracked.iter().cloned());
     }
     let mut named = vec![OsString::from("rev-list"), "--max-count=1".into()];
     named.extend(bounds.iter().cloned());
-    if bounds.is_empty() || strip_str(&git(reads, &named)?).is_empty() {
+    let mut sent = if bounds.is_empty() || strip_str(&git(reads, &named)?).is_empty() {
         let tip = [
             OsString::from("rev-list"),
             "--max-count=1".into(),
@@ -265,8 +279,10 @@ pub(super) fn sent_commits(
             "--".into(),
         ];
         if words(&git(reads, &tip)?).count() > 1 {
-            let remedy = if remote {
-                "fetch the destination and push again"
+            let remedy = if project {
+                "fetch main from origin and push again"
+            } else if remote {
+                "fetch the destination with pruning and push again"
             } else {
                 "the destination's name selects no remote-tracking ref of this clone, so push to \
                  it by the name of a remote whose refs this clone has fetched"
@@ -276,24 +292,30 @@ pub(super) fn sent_commits(
                  destination holds; {remedy}"
             )));
         }
-        return Ok(vec![local.clone()]);
+        vec![local.clone()]
+    } else {
+        let mut range = vec![argument(local), OsString::from("--not")];
+        range.extend(bounds);
+        let mut counted = vec![OsString::from("rev-list"), "--count".into()];
+        counted.extend(range.iter().cloned());
+        let reply = git(reads, &counted)?;
+        let count: usize = strip_str(&reply).parse().map_err(|_| {
+            Failure::Form(format!(
+                "git rev-list --count answered {reply:?}, which is no count of commits"
+            ))
+        })?;
+        if count > SENT_LIMIT {
+            return Err(oversized(local, count, project));
+        }
+        let mut listed = vec![OsString::from("rev-list")];
+        listed.extend(range);
+        words(&git(reads, &listed)?).map(Text::from).collect()
+    };
+    sent.retain(|commit| !earlier.contains(commit));
+    if earlier.len() + sent.len() > SENT_LIMIT {
+        return Err(oversized(local, earlier.len() + sent.len(), project));
     }
-    let mut range = vec![argument(local), OsString::from("--not")];
-    range.extend(bounds);
-    let mut counted = vec![OsString::from("rev-list"), "--count".into()];
-    counted.extend(range.iter().cloned());
-    let reply = git(reads, &counted)?;
-    let count: usize = strip_str(&reply).parse().map_err(|_| {
-        Failure::Form(format!(
-            "git rev-list --count answered {reply:?}, which is no count of commits"
-        ))
-    })?;
-    if count > SENT_LIMIT {
-        return Err(oversized(local, count));
-    }
-    let mut listed = vec![OsString::from("rev-list")];
-    listed.extend(range);
-    Ok(words(&git(reads, &listed)?).map(Text::from).collect())
+    Ok(sent)
 }
 
 /// The admission's script, whose text at a tip decides whether its `admit` takes a base.

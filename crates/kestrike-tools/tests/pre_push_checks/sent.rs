@@ -32,9 +32,10 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The project's repository, as the crate's manifest declares it.
 pub(crate) const PROJECT: &str = env!("CARGO_PKG_REPOSITORY");
 
-/// The second half of the refusal of a tip whose history no bound reaches, for a destination that the
-/// clone lists as a remote and for every other destination.
-const FETCH: &str = "fetch the destination and push again";
+/// The second half of the refusal of a tip whose history no bound reaches: in a clone of the project, in
+/// another clone for a destination that it lists as a remote, and there for every other destination.
+const FETCH_MAIN: &str = "fetch main from origin and push again";
+const FETCH: &str = "fetch the destination with pruning and push again";
 const BY_NAME: &str = "the destination's name selects no remote-tracking ref of this clone, so push to it \
                        by the name of a remote whose refs this clone has fetched";
 
@@ -506,10 +507,11 @@ fn a_merged_side_branch_with_a_research_artifact_fails_the_push() {
 
 /// The clone holds no ref of `origin`, so no bound names a commit, and the pushed tip has a parent: the
 /// push ends with exit 2 behind the note of the skipped weakened-test scan, and no scan and no check
-/// starts. The sentence says to fetch where the clone lists `origin` as a remote and to push by a
-/// remote's name where it lists none. The control arm differs in one remote-tracking ref of `origin` at
-/// an unrelated root: the tip's whole history is then scanned, and the commit that holds `perf.data`
-/// fails the push.
+/// starts. The sentence says what gives a bound in the clone: a push by a remote's name where the clone
+/// lists no remote `origin`, a fetch of `origin`'s main branch where `origin` has the project's URL, and
+/// a fetch of the destination with pruning where it has another. The control arm differs from the last
+/// in one remote-tracking ref of `origin` at an unrelated root: the tip's whole history is then scanned,
+/// and the commit that holds `perf.data` fails the push.
 #[test]
 fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
     let fx = Fixture::new();
@@ -521,18 +523,22 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
         "pre-push: {}: no comparison base; weakened-test scan skipped\n",
         &head[..12]
     );
-    for (listed, remedy) in [(false, BY_NAME), (true, FETCH)] {
-        if listed {
-            fx.git(&["config", "remote.origin.url", "elsewhere"]);
+    for (url, remedy) in [
+        (None, BY_NAME),
+        (Some(PROJECT), FETCH_MAIN),
+        (Some("elsewhere"), FETCH),
+    ] {
+        if let Some(url) = url {
+            fx.git(&["config", "remote.origin.url", url]);
         }
         let run = fx.push(&[(&head, ZERO)]);
-        assert_eq!(run.code, Some(2), "{listed}: {}", run.stderr);
+        assert_eq!(run.code, Some(2), "{url:?}: {}", run.stderr);
         assert_eq!(
             run.stderr,
             format!("{skipped}{}", unscanned(&head, remedy)),
-            "{listed}"
+            "{url:?}"
         );
-        assert!(fx.ran().is_empty(), "{listed}: {:?}", fx.ran());
+        assert!(fx.ran().is_empty(), "{url:?}: {:?}", fx.ran());
     }
     tracks_an_unrelated_root(|args| fx.git(args));
     let control = fx.push(&[(&head, ZERO)]);
@@ -551,7 +557,43 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
     assert_eq!(fx.ran(), EVERY);
 }
 
-/// A root commit that no bound reaches is scanned alone, by the id the line gives. The first arm's
+/// The fork's remote-tracking ref reaches a commit that holds `perf.data` and that `origin/main` does
+/// not reach. In a clone whose `origin` has the project's URL, that ref is no bound: the push of a new
+/// ref above it scans the commit and fails. The control arm differs in the URL of `origin` alone: with
+/// another repository's, the fork's ref bounds the range and the tip alone is scanned.
+#[test]
+fn a_tracking_ref_of_the_destination_is_no_bound_in_a_clone_of_the_project() {
+    let fx = Fixture::new();
+    let planted = fx.commit(&[("perf.data", "\n")]);
+    fx.git(&["rm", "-q", "--", "perf.data"]);
+    let stale = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["config", "remote.fork.url", "elsewhere"]);
+    fx.git(&["update-ref", "refs/remotes/fork/topic", &stale]);
+    let head = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
+    let (project, other) = spellings();
+    fx.git(&["config", "remote.origin.url", &project[0]]);
+    let run = pushed_to(&fx, "fork", &[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        swept(&run),
+        [&head, &stale, &planted].map(|commit| commit[..12].to_owned()),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(&failed(&planted)), "{}", run.stderr);
+    fx.git(&["config", "remote.origin.url", &other[1]]);
+    let control = pushed_to(&fx, "fork", &[(&head, ZERO)]);
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    assert_eq!(
+        swept(&control),
+        [head[..12].to_owned()],
+        "{}",
+        control.stderr
+    );
+}
+
+/// A root commit that no bound reaches is scanned alone, by the id the line gives, and once where two
+/// lines push it. The first arm's
 /// stand-in for Git refuses the read of the tip's parents, and the push ends with exit 2 and Git's words
 /// in place of a scan.
 #[test]
@@ -578,7 +620,7 @@ fn a_root_tip_that_no_bound_reaches_is_scanned_alone() {
     assert!(swept(&refused).is_empty(), "{}", refused.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     fs::remove_file(fx.logged(".refuse")).expect("the stand-in is told to go on");
-    let run = fx.push(&[(&root, ZERO)]);
+    let run = fx.push(&[(&root, ZERO), (&root, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(swept(&run), [root[..12].to_owned()], "{}", run.stderr);
     assert!(run.stderr.contains(&failed(&root)), "{}", run.stderr);
@@ -628,17 +670,24 @@ fn chain(fx: &Fixture, from: &str, name: &str, count: usize) -> Vec<String> {
     commits
 }
 
-/// `oversized` is the line that refuses `tip` for a push that sends `count` commits.
-fn oversized(tip: &str, count: usize) -> String {
+/// `oversized` is the line that refuses `tip` for a push that sends `count` commits, in a clone of the
+/// project where `project` holds.
+fn oversized(tip: &str, count: usize, project: bool) -> String {
+    let fetch = if project {
+        "fetch main from origin so that it bounds the range"
+    } else {
+        "fetch the destination with pruning so that its remote-tracking refs bound the range"
+    };
     format!(
         "pre-push: {tip}: the push sends {count} commits that the destination is not known to hold, \
-         above the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the destination so \
-         that its remote-tracking refs bound the range\n"
+         above the bound of {SENT_LIMIT} commits; push the range in parts, or {fetch}\n"
     )
 }
 
 /// A line whose range holds [`SENT_LIMIT`] commits has each of them scanned, and a line with one commit
-/// more is refused before any scan with the count it found and the bound.
+/// more is refused before any scan with the count it found and the bound. The sentence names the fetch
+/// that bounds the range in the clone: of the destination, and of `origin`'s main branch once `origin`
+/// has the project's URL.
 #[test]
 fn a_range_of_the_bound_s_count_is_scanned_and_one_commit_more_is_refused_before_any_scan() {
     let fx = Fixture::new();
@@ -655,7 +704,12 @@ fn a_range_of_the_bound_s_count_is_scanned_and_one_commit_more_is_refused_before
     fx.clear();
     let refused = fx.push(&[(over, &fx.base)]);
     assert_eq!(refused.code, Some(2), "{}", refused.stderr);
-    assert_eq!(refused.stderr, oversized(over, SENT_LIMIT + 1));
+    assert_eq!(refused.stderr, oversized(over, SENT_LIMIT + 1, false));
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    fx.git(&["config", "remote.origin.url", PROJECT]);
+    let refused = fx.push(&[(over, &fx.base)]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert_eq!(refused.stderr, oversized(over, SENT_LIMIT + 1, true));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
@@ -686,7 +740,7 @@ fn a_push_whose_lines_together_send_more_than_the_bound_is_refused_before_any_sc
     let (first, second) = (&left[most - 1], &right[most - 1]);
     let refused = fx.push(&[(first, &fx.base), (second, &fx.base)]);
     assert_eq!(refused.code, Some(2), "{}", refused.stderr);
-    assert_eq!(refused.stderr, oversized(second, most * 2));
+    assert_eq!(refused.stderr, oversized(second, most * 2, false));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 

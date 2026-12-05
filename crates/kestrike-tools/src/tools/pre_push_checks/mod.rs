@@ -16,11 +16,13 @@
 //! at the end.
 //! Where the plan names a base for a tip's admission, `--base` and that commit follow the admission's words.
 //!
-//! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The bounds
-//! are the line's remote commit where it is the comparison base, the destination's remote-tracking refs,
-//! and, in a clone where `git remote get-url origin` prints a URL of this repository's host and path,
+//! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The line's
+//! remote commit is a bound in every clone where it is the comparison base. In a clone where
+//! `git remote get-url origin` prints a URL of this repository's host and path, the one other bound is
 //! the object of `refs/remotes/origin/main`, which the tool takes from the line of that full name in
-//! the listing of `git for-each-ref`. The tool compares the URL
+//! the listing of `git for-each-ref`. In every other clone the other bounds are the destination's
+//! remote-tracking refs, which record the clone's last fetch or push of each branch and can be stale.
+//! The tool compares the URL
 //! with the `repository` value of the crate's manifest, the scheme, a user part, one trailing slash and
 //! a trailing `.git` set aside. A URL names a place under the schemes `https`, `http`, `ssh`, `git`,
 //! `git+ssh` and `ssh+git`, where its host ends at the first `/` with no `?` or `#` ahead of it, or
@@ -31,12 +33,13 @@
 //! `git rev-list --max-count=1` answers with a commit, a tip with a parent is refused with exit 2 and
 //! `pre-push: <tip>: its history was not scanned: this clone knows no commit that the destination holds;
 //! <remedy>`, and a tip without one is scanned alone, by the id the line gives. The remedy is to fetch
-//! the destination where the clone lists it as a remote whose name selects refs, and otherwise to push
-//! by such a remote's name. A push that sends more than [`crate::hook::SENT_LIMIT`] commits over its
+//! `main` from `origin` in a clone of this repository; in another clone to fetch the destination with
+//! pruning where the clone lists it as a remote whose name selects refs, and otherwise to push by such
+//! a remote's name. A push that sends more than [`crate::hook::SENT_LIMIT`] commits over its
 //! ref lines, each commit counted once, is refused at the line that passes the count, with exit 2 and
 //! `pre-push: <tip>: the push sends <count> commits that the destination is not known to hold, above
-//! the bound of 200 commits; push the range in parts, or fetch the destination so that its
-//! remote-tracking refs bound the range`. Either refusal ends the push before any scan or check, and
+//! the bound of 200 commits; push the range in parts, or <fetch>`, where the fetch is of `main` from
+//! `origin` in a clone of this repository and of the destination with pruning in another. Either refusal ends the push before any scan or check, and
 //! the later ref lines are not planned. Each id gets one scan, in first-seen order across ref lines.
 //! Before each scan, the tool prints `pre-push: <id, 12>: tool.sh scan-research-artifacts`, and any
 //! nonzero scan exit code is the failure `scripts/tool.sh scan-research-artifacts --head <id>`.
