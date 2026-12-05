@@ -185,7 +185,6 @@ mod verification {
         let id = landing.id;
         let expected = tagged(&bytes, id);
         let plant: u8 = kani::any();
-        kani::assume(plant < 4);
         match plant {
             0 => {
                 write_word(&mut bytes, 1..2, 0, id.session);
