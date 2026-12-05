@@ -2,10 +2,22 @@
 //! every child it starts. The cases run `a_control_child` of this
 //! executable in a child, with the scenario its environment names.
 
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::cell::RefCell;
+use std::ffi::CString;
+use std::fs;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::{ExactChild, Outcome, credited, entered, enters, is_child, report, run};
+use super::{
+    ExactChild, FDINFO_LIMIT, Outcome, bounded, credited, entered, enters, in_own_namespace,
+    is_child, names_pid, names_process, opened, proc_numbers_caller, record, report, run, send,
+    signals_sent,
+};
 use crate::detaches::detaches;
 
 const CONTROL: &str = "child::tests::a_control_child";
@@ -84,9 +96,7 @@ fn a_child_still_running_at_its_deadline_is_killed_and_reaped() {
         panic!("{outcome:?}");
     };
     assert_eq!(*reports, [entered(CONTROL), "stalling".to_owned()]);
-    if Path::new("/proc/self").exists() {
-        assert!(!Path::new(&format!("/proc/{id}")).exists());
-    }
+    assert!(!Path::new(&format!("/proc/{id}")).exists());
 }
 
 /// A child that outlives its bound is killed and reaped at the bound: the
@@ -111,9 +121,7 @@ fn a_child_that_outlives_its_bound_is_killed_at_the_bound() {
         format!("{outcome:?}").starts_with("stalled\n"),
         "{outcome:?}"
     );
-    if Path::new("/proc/self").exists() {
-        assert!(!Path::new(&format!("/proc/{process}")).exists());
-    }
+    assert!(!Path::new(&format!("/proc/{process}")).exists());
 }
 
 /// The threads that read a child's pipes are kept: the calling thread
@@ -162,4 +170,641 @@ fn a_finished_childs_readers_are_joined_at_its_end() {
         assert!(credited(CONTROL, &outcome), "{outcome:?}");
         assert_eq!(super::READERS.held(), 0);
     });
+}
+
+/// `answered` installs a seccomp filter on the calling thread. The filter
+/// returns `verdict` for each system call in `calls` and allows every other
+/// system call. If `prctl` or `seccomp` fails, `answered` panics with the
+/// failing call's OS error.
+fn answered(calls: &[libc::c_long], verdict: u32) {
+    // `seccomp_data` holds the system call's number at offset 0. Each
+    // comparison jumps to the last statement, which returns `verdict`, when
+    // the number equals the comparison's `k` field.
+    let mut filter = vec![statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0)];
+    for (to_verdict, call) in (1..=calls.len()).rev().zip(calls) {
+        filter.push(libc::sock_filter {
+            jt: u8::try_from(to_verdict).unwrap(),
+            k: u32::try_from(*call).unwrap(),
+            ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0)
+        });
+    }
+    filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
+    filter.push(statement(libc::BPF_RET, verdict));
+    install(&mut filter);
+}
+
+fn statement(code: u32, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn install(filter: &mut [libc::sock_filter]) {
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).unwrap(),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: `program.filter` points to the statements in `filter`'s
+    // buffer. Both `program` and the buffer live through the `seccomp`
+    // call, during which the kernel copies the statements.
+    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs a seccomp filter: {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// The filter answers `pidfd_send_signal` with `EPERM` where the low word
+/// of the signal argument is 0 and allows every other system call.
+fn refuses_signal_zero() {
+    let equal = |k: u32, jf: u8| libc::sock_filter {
+        jf,
+        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+    };
+    // `seccomp_data` holds the second argument, the signal, as 8 bytes at
+    // offset 24. A big-endian target stores its low word 4 bytes further.
+    let signal = if cfg!(target_endian = "big") { 28 } else { 24 };
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        equal(u32::try_from(libc::SYS_pidfd_send_signal).unwrap(), 3),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, signal),
+        equal(0, 1),
+        statement(
+            libc::BPF_RET,
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        ),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+    ];
+    install(&mut filter);
+}
+
+fn open_descriptors() -> usize {
+    fs::read_dir("/proc/thread-self/fd")
+        .expect("premise: `/proc` lists the thread's descriptors")
+        .count()
+}
+
+fn descriptor_zero() -> (PathBuf, String) {
+    (
+        fs::read_link("/proc/thread-self/fd/0").expect("descriptor 0 is open"),
+        fs::read_to_string("/proc/thread-self/fdinfo/0").expect("descriptor 0 is open"),
+    )
+}
+
+/// `refused_start` starts a control child and returns the text of the
+/// start's error. It asserts that the start returns an `InvalidData` error
+/// of the open step, that descriptor 0 names the same file after the start
+/// as before it, and that the signal-attempt count stays unchanged. The
+/// caller first installs a filter that answers `pidfd_open` with 0.
+fn refused_start() -> String {
+    let before = (descriptor_zero(), signals_sent());
+    let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+    let after = (descriptor_zero(), signals_sent());
+    let Err(error) = started else {
+        panic!("a start owns descriptor 0, the value a filter answered for `pidfd_open`");
+    };
+    assert_eq!(
+        after, before,
+        "a refused start changes descriptor 0 or attempts a signal"
+    );
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+    let text = error.to_string();
+    assert!(
+        text.starts_with("open a process descriptor for child ")
+            && text
+                .contains(": `pidfd_open` returned 0, which is no process descriptor of process "),
+        "{text}"
+    );
+    text
+}
+
+/// A supervisor owns the value `pidfd_open` returns only once `/proc` shows
+/// it as a process descriptor of its own child. Behind a filter that
+/// answers `pidfd_open` with 0, a start fails while descriptor 0 is a file
+/// of another kind, and fails again while descriptor 0 duplicates a
+/// process descriptor of the case's own process. Each failed start leaves
+/// descriptor 0 open on the same file and the signal-attempt count
+/// unchanged. A second filter kills the process at any signal call that
+/// takes a process or thread ID, so the case's one signal, the `SIGKILL`
+/// that ends the child started before filter installation, goes through
+/// that child's process descriptor. The case runs alone in a child
+/// process: its filters bind the case's thread and the children that
+/// thread spawns after filter installation.
+#[test]
+fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
+    let id = "child::tests::a_start_owns_only_a_process_descriptor_of_its_own_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let stalled_id = stalled.id();
+
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        // SAFETY: `pidfd_open` takes both arguments by value.
+        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
+        let opened = libc::c_int::try_from(opened).unwrap();
+        assert!(
+            opened > 0,
+            "premise: this process opens a process descriptor for itself: {}",
+            io::Error::last_os_error()
+        );
+
+        answered(&[libc::SYS_pidfd_open], libc::SECCOMP_RET_ERRNO);
+        // SAFETY: `pidfd_open` takes both arguments by value.
+        let answer = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
+        assert_eq!(answer, 0, "premise: the filter answers `pidfd_open` with 0");
+        answered(
+            &[
+                libc::SYS_kill,
+                libc::SYS_tkill,
+                libc::SYS_tgkill,
+                libc::SYS_rt_sigqueueinfo,
+                libc::SYS_rt_tgsigqueueinfo,
+            ],
+            libc::SECCOMP_RET_KILL_PROCESS,
+        );
+
+        let other_kind = refused_start();
+        assert!(
+            other_kind.ends_with(": its fdinfo holds the `Pid:` lines []"),
+            "{other_kind}"
+        );
+
+        // SAFETY: `dup2` takes both descriptors by value. It makes
+        // descriptor 0 a duplicate of `opened`, this process's own process
+        // descriptor, which stays open across the call.
+        let duplicated = unsafe { libc::dup2(opened, 0) };
+        assert_eq!(
+            duplicated,
+            0,
+            "premise: descriptor 0 duplicates a process descriptor: {}",
+            io::Error::last_os_error()
+        );
+        let other_process = refused_start();
+        assert!(
+            other_process.ends_with(&format!(
+                ": its fdinfo holds the `Pid:` lines {:?}",
+                [format!("Pid:\t{own}")]
+            )),
+            "{other_process}"
+        );
+
+        let sent = signals_sent();
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        assert!(!Path::new(&format!("/proc/{stalled_id}")).exists());
+    });
+}
+
+#[test]
+fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
+    let id = "child::tests::a_start_fails_where_its_descriptor_takes_no_signal_zero";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        refuses_signal_zero();
+        let probed = send(stalled.descriptor.as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            probed,
+            Err(Some(libc::EPERM)),
+            "premise: the filter refuses signal 0"
+        );
+
+        let before = (open_descriptors(), signals_sent());
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start owns a descriptor that takes no signal 0");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with("open a process descriptor for child ")
+                && text.contains(", which takes no signal for process "),
+            "{text}"
+        );
+        assert_eq!(after, (before.0 + 1, before.1));
+
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    });
+}
+
+#[test]
+fn only_a_leading_pid_line_of_the_wanted_process_passes() {
+    let head = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\n";
+    for genuine in [
+        format!("{head}ino:\t51234\nPid:\t123\nNSpid:\t123\n"),
+        format!("{head}Pid:\t123\n"),
+        format!("{head}ino:\t7\nlock:\t1: FLOCK  ADVISORY  WRITE 9 00:0e:7 0 EOF\nPid:\t123\n"),
+    ] {
+        assert!(names_pid(&genuine, 123), "{genuine:?}");
+    }
+    let dma_buf_named_with_the_line =
+        format!("{head}ino:\t9\nsize:\t4096\ncount:\t1\nexp_name:\tudmabuf\nname:\tx\nPid:\t123\n");
+    for refused in [
+        dma_buf_named_with_the_line,
+        format!("{head}ino:\t9\nPid:\t1234\nNSpid:\t1234\n"),
+        format!("{head}ino:\t9\nPid:\t-1\nNSpid:\t-1\n"),
+        format!("{head}ino:\t9\nPid:\t123\nPid:\t123\n"),
+        format!("{head}ino:\t9\nNSpid:\t123\n"),
+        format!("{head}ino:\t9\nPid: 123\n"),
+        format!("{head}ino:\t9\n"),
+    ] {
+        assert!(!names_pid(&refused, 123), "{refused:?}");
+    }
+}
+
+/// `Tgid:` must match the caller's TGID. When present, `NStgid:` must
+/// contain that ID alone.
+#[test]
+fn only_a_status_of_the_callers_own_namespace_passes() {
+    let status = |lines: &str| format!("Name:\tcase\nUmask:\t0022\n{lines}Threads:\t1\n");
+    assert!(in_own_namespace(
+        &status("Tgid:\t7\nPid:\t7\nNStgid:\t7\nNSpid:\t7\n"),
+        7
+    ));
+    assert!(in_own_namespace(&status("Tgid:\t7\nPid:\t7\n"), 7));
+    let named_in_other_bytes = String::from_utf8_lossy(b"Name:\t\xff\nTgid:\t7\nNStgid:\t7\n");
+    assert!(in_own_namespace(&named_in_other_bytes, 7));
+    for refused in [
+        "Tgid:\t900\nPid:\t900\nNStgid:\t900\t7\nNSpid:\t900\t7\n",
+        "Tgid:\t7\nPid:\t7\nNStgid:\t7\t7\nNSpid:\t7\t7\n",
+        "Tgid:\t8\nPid:\t8\nNStgid:\t8\nNSpid:\t8\n",
+        "Pid:\t7\nNStgid:\t7\n",
+        "",
+    ] {
+        assert!(!in_own_namespace(&status(refused), 7), "{refused:?}");
+    }
+}
+
+#[test]
+fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
+    let error = names_process(i32::MAX, 1, 0).expect_err("no descriptor stands at that number");
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    assert!(
+        error.to_string().starts_with(&format!(
+            "`pidfd_open` returned {}, whose fdinfo is unread: ",
+            i32::MAX
+        )),
+        "{error}"
+    );
+}
+
+fn keeps_entries(owner: u32, caller: u32, mode: u32) -> bool {
+    (owner == caller || owner == 0) && (mode & 0o1000 != 0 || mode & 0o022 == 0)
+}
+
+fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
+    let mut chain: Vec<&Path> = root.ancestors().collect();
+    chain.reverse();
+    for dir in chain {
+        let read = fs::symlink_metadata(dir)
+            .map_err(|error| format!("premise: {} is unread: {error}", dir.display()))?;
+        if !read.is_dir() || !keeps_entries(read.uid(), caller, read.mode()) {
+            return Err(format!(
+                "premise: {} stands on the way to the scratch root with mode {:o}, owned by \
+                 user {}, and the case runs as user {caller}",
+                dir.display(),
+                read.mode(),
+                read.uid()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn caller() -> u32 {
+    fs::metadata("/proc/thread-self")
+        .expect("premise: `/proc` shows the calling thread")
+        .uid()
+}
+
+/// A case's private directory in the scratch root, created with mode 0700
+/// less the umask.
+struct Scratch {
+    dir: PathBuf,
+    names: &'static [&'static str],
+}
+
+impl Scratch {
+    fn new(case: &str, names: &'static [&'static str]) -> Self {
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap_or_else(|error| panic!("premise: the scratch root resolves: {error}"));
+        if let Err(premise) = kept_chain(&root, caller()) {
+            panic!("{premise}");
+        }
+        let fresh = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = root.join(format!(
+            "kept-threads-{case}-{}-{fresh}",
+            std::process::id()
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("premise: the scratch directory is new");
+        Self { dir, names }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for name in self.names {
+            let entry = self.dir.join(name);
+            let _ = fs::remove_file(&entry).or_else(|_| fs::remove_dir(&entry));
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+fn created(path: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|error| panic!("premise: {} is new: {error}", path.display()));
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+#[should_panic(expected = "is new: File exists")]
+fn a_scratch_file_that_already_stands_fails_its_creation() {
+    let scratch = Scratch::new("taken", &["file"]);
+    let file = scratch.dir.join("file");
+    created(&file, "first");
+    created(&file, "second");
+}
+
+#[test]
+fn a_directory_keeps_its_entries_only_from_users_who_cannot_replace_them() {
+    let (caller, other) = (1000, 1001);
+    assert!(keeps_entries(0, caller, 0o1777));
+    assert!(keeps_entries(caller, caller, 0o700));
+    assert!(keeps_entries(0, caller, 0o755));
+    assert!(keeps_entries(caller, caller, 0o1777));
+    assert!(!keeps_entries(other, caller, 0o777));
+    assert!(!keeps_entries(other, caller, 0o755));
+    assert!(!keeps_entries(caller, caller, 0o777));
+    assert!(!keeps_entries(0, caller, 0o775));
+    assert!(!keeps_entries(other, caller, 0o1777));
+}
+
+#[test]
+fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
+    let scratch = Scratch::new("premise", &["open"]);
+    let open = scratch.dir.join("open");
+    fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let caller = caller();
+    assert_eq!(kept_chain(&scratch.dir, caller), Ok(()));
+    assert_eq!(
+        kept_chain(&open.join("below"), caller),
+        Err(format!(
+            "premise: {} stands on the way to the scratch root with mode 40777, owned by \
+             user {caller}, and the case runs as user {caller}",
+            open.display()
+        ))
+    );
+}
+
+const SCRATCH: &str = "EXACT_CHILD_SCRATCH";
+
+thread_local! {
+    static HANDED: RefCell<(&'static str, PathBuf)> = RefCell::default();
+}
+
+fn handed(command: &mut Command) -> io::Result<Child> {
+    HANDED.with_borrow(|(key, path)| command.env(key, path).spawn())
+}
+
+#[test]
+fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
+    let id = "child::tests::a_case_creates_nothing_under_a_scratch_root_others_can_write";
+    if is_child(id) {
+        report(&entered(id));
+        let _scratch = Scratch::new("refused", &[]);
+        return;
+    }
+    let scratch = Scratch::new("root", &["open"]);
+    let open = scratch.dir.join("open");
+    fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    HANDED.set(("TMPDIR", open.clone()));
+    let outcome = ExactChild::spawn_through(handed, id, &[])
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+    let Outcome::Failed { stderr, .. } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let premise = format!(
+        "premise: {} stands on the way to the scratch root with mode 40777, owned by user ",
+        open.display()
+    );
+    assert!(
+        stderr.iter().any(|line| line.starts_with(&premise)),
+        "{outcome:?}"
+    );
+    assert_eq!(fs::read_dir(&open).unwrap().count(), 0);
+}
+
+/// A blocking read-open of `fifo` would wait for a writer past the
+/// 20-second deadline.
+#[test]
+fn a_record_is_a_regular_files_text_within_the_bound() {
+    let id = "child::tests::a_record_is_a_regular_files_text_within_the_bound";
+    if !is_child(id) {
+        let scratch = Scratch::new("record", &["fifo", "long", "full", "link"]);
+        let dir = scratch.dir.clone();
+        HANDED.set((SCRATCH, dir.clone()));
+        let outcome = ExactChild::spawn_through(handed, id, &[])
+            .unwrap()
+            .finish(Instant::now() + Duration::from_secs(20));
+        drop(scratch);
+        assert!(credited(id, &outcome), "{outcome:?}");
+        let left = fs::symlink_metadata(&dir).map_err(|error| error.kind());
+        assert_eq!(left.err(), Some(io::ErrorKind::NotFound), "{dir:?}");
+        return;
+    }
+    report(&entered(id));
+    {
+        let dir = PathBuf::from(std::env::var_os(SCRATCH).unwrap());
+        let [fifo, long, full, link] = ["fifo", "long", "full", "link"].map(|name| dir.join(name));
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives through the
+        // call.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        let refused_fifo = io::Error::last_os_error();
+        let matching = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t123\n";
+        let limit = usize::try_from(FDINFO_LIMIT).unwrap();
+        let padded = |length: usize| format!("{matching}{}", "x".repeat(length - matching.len()));
+        created(&full, &padded(limit));
+        created(&long, &padded(limit + 1));
+        symlink(&full, &link).unwrap();
+        let read = |path: &Path| opened(path).and_then(|file| bounded(file, FDINFO_LIMIT));
+        let refused = [&fifo, &long]
+            .map(|path| read(path).map_err(|error| (error.kind(), error.to_string())));
+        let followed = read(&link).map_err(|error| error.raw_os_error());
+        let read = read(&full);
+        assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
+        assert_eq!(
+            refused,
+            [
+                Err((
+                    io::ErrorKind::InvalidData,
+                    "the entry is no regular file".to_owned()
+                )),
+                Err((
+                    io::ErrorKind::InvalidData,
+                    format!("the entry is longer than {FDINFO_LIMIT} bytes")
+                )),
+            ]
+        );
+        assert_eq!(followed, Err(Some(libc::ELOOP)));
+        assert!(names_pid(&padded(limit + 1), 123));
+        assert_eq!(read.unwrap().0, padded(limit).into_bytes());
+    }
+}
+
+#[test]
+fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased() {
+    let child = control("stall");
+    let fd = child.descriptor.as_raw_fd();
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    let numbered = proc_numbers_caller().unwrap();
+    names_process(fd, pid, numbered).unwrap();
+    let elsewhere = names_process(fd, pid, numbered.wrapping_add(1)).unwrap_err();
+    assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
+    assert!(
+        elsewhere
+            .to_string()
+            .ends_with("whose fdinfo stands on another file system than the caller's status"),
+        "{elsewhere}"
+    );
+    let kept = child.descriptor.try_clone().unwrap();
+    send(kept.as_raw_fd(), 0).unwrap();
+    let outcome = child.kill();
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let released = send(kept.as_raw_fd(), 0).unwrap_err();
+    assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
+}
+
+#[test]
+fn a_record_outside_the_process_file_system_is_refused() {
+    let scratch = Scratch::new("proc", &["fdinfo"]);
+    let child = control("stall");
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    let matching = format!("pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t{pid}\n");
+    assert!(
+        names_pid(&matching, pid),
+        "premise: the fixture names the child"
+    );
+    let elsewhere = scratch.dir.join("fdinfo");
+    created(&elsewhere, &matching);
+    let refused =
+        record(&elsewhere, FDINFO_LIMIT).map_err(|error| (error.kind(), error.to_string()));
+    assert_eq!(
+        refused,
+        Err((
+            io::ErrorKind::InvalidData,
+            "the entry stands outside the process file system".to_owned()
+        ))
+    );
+    let genuine = format!("/proc/thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
+    let (read, _) = record(Path::new(&genuine), FDINFO_LIMIT).unwrap();
+    assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
+}
+
+#[test]
+fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
+    std::thread::scope(|scope| {
+        let renamed = scope.spawn(|| {
+            fs::write("/proc/thread-self/comm", b"\xff").expect("premise: a thread renames itself");
+            let status = fs::read("/proc/thread-self/status").unwrap();
+            assert!(
+                String::from_utf8(status).is_err(),
+                "premise: the thread's status holds its name's byte"
+            );
+            proc_numbers_caller().map(|_| ())
+        });
+        renamed.join().unwrap().unwrap();
+    });
+}
+
+fn unspawned(_: &mut Command) -> io::Result<Child> {
+    panic!("a start spawns under a `/proc` of another PID namespace");
+}
+
+/// The case's child runs under `unshare` in a new PID namespace with its
+/// parent's `/proc` still mounted, so its status there holds two IDs.
+#[test]
+fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
+    let id = "child::tests::a_start_fails_before_its_spawn_where_proc_numbers_another_namespace";
+    if is_child(id) {
+        report(&entered(id));
+        let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
+        let Err(error) = started else {
+            panic!("a start succeeds under a `/proc` of another PID namespace");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("`/proc` numbers processes in another PID namespace"),
+            "{error}"
+        );
+        return;
+    }
+    let unshared = ["--user", "--map-root-user", "--pid", "--kill-child"];
+    let outcome = ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
+        .expect("premise: `unshare` starts")
+        .finish(Instant::now() + DEADLINE);
+    assert!(
+        credited(id, &outcome),
+        "premise: `unshare` makes a user and a PID namespace: {outcome:?}"
+    );
 }
