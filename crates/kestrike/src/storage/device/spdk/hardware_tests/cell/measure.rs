@@ -1679,4 +1679,10 @@ fn measure() {
 pub(crate) fn built_at_the_shipped_tick() {
     let found = warm_cycle::install_run();
     assert!(found == SHIPPED_INSTALL_RUN, "install_run found {found}");
+    let (lane, installed, pending, publishing) = warm_cycle::install_tick();
+    let whole = lane > 16 && installed == lane && pending == 0 && publishing;
+    assert!(
+        whole,
+        "one install tick of a lane of {lane} entries: {installed} installed and {pending} pending"
+    );
 }

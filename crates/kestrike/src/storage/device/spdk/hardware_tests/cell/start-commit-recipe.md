@@ -6,7 +6,8 @@ The harness is six things:
 
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
-3. the test functions `warmed` and `install_run` in `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`,
+3. the test functions `warmed`, `install_run` and `install_tick` in
+   `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`,
    carried as `cell/warmed.patch`, a diff against the start commit's file;
 4. the test build's definition of the warm load's install tick `INSTALL_RUN` in
    `crates/kestrike/src/storage/volume/warm.rs`, carried as `cell/tick.patch`, one hunk against the start
@@ -57,7 +58,10 @@ executable keeps the test build's publication run of 4 pairs and group bits of 2
 timing of a shipped build's warm open.
 
 The ignored case `storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick`, the probe,
-asserts that the tick reads `1 << 20` and names the tick it found when it fails; it opens no device. A block
+asserts that the tick reads `1 << 20` and names the tick it found when it fails; it opens no device. At that
+tick it then runs one install tick of a warm load over the simulated device, where one lane holds 23
+entries, and asserts that the tick makes all of them resident, leaves none pending and moves the load to its
+publication stage; it names the three counts when it fails. A block
 starts it by its exact name on each of its three executables, with no build between an executable's build and
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
 command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
@@ -148,7 +152,7 @@ overlaid() {
     git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
-957c3ff695d4613239c4c6ca5452d4a5d467fd44936b08e287ffee9324783675  $tree/$volume/warm_cycle_tests.rs
+ba42529790cf800a530f99ee8f9ae69499a2e9f999ffc2005fbe20c23aad7ee0  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }
@@ -209,7 +213,7 @@ clean "$root"
 git worktree add --detach "$tree" "$start"
 git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
 sha256sum --quiet -c <<EOF
-ad1349d9f8555ac3c1c205d3baa8dfcf08a5249964fc08747eb3d367af38b4d6  $tree/$cell/warmed.patch
+f328eabbb0e27e10b44f5b0d8639aac7b7be41956aa2f8d492b27c682717c634  $tree/$cell/warmed.patch
 40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
 EOF
 git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
@@ -557,8 +561,8 @@ nothing of a run's staged files, which a later run or a caller may remove.
   Cargo's own freshness check alone. A block therefore rests on its caller, who runs it in a clone or
   worktree made for that run that no other process writes. A later build made in a fresh private checkout of
   the captured commit closes this limit; the blocks make none.
-- The functions `warmed` and `install_run` reach the start checkout as the file `cell/warmed.patch`, a diff
-  against the start commit's `storage/volume/warm_cycle_tests.rs`: eleven added lines. The test build's
+- The functions `warmed`, `install_run` and `install_tick` reach the start checkout as the file
+  `cell/warmed.patch`, a diff against the start commit's `storage/volume/warm_cycle_tests.rs`: 59 added lines. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
   `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
   outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,

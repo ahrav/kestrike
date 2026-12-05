@@ -742,8 +742,12 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
         .filter(|line| !line.starts_with("+++"))
         .filter_map(|line| line.strip_prefix('+'))
         .collect();
-    assert_eq!(added.len(), 11, "{added:#?}");
-    for name in ["pub(crate) fn warmed(", "pub(crate) fn install_run("] {
+    assert_eq!(added.len(), 59, "{added:#?}");
+    for name in [
+        "pub(crate) fn warmed(",
+        "pub(crate) fn install_run(",
+        "pub(crate) fn install_tick(",
+    ] {
         let named = |line: &&&str| line.starts_with(name);
         assert_eq!(added.iter().filter(named).count(), 1, "{name}");
     }
@@ -2712,7 +2716,11 @@ fn the_probe_fails_with_the_tick_it_found_in_a_build_that_reads_another_tick_tha
         "pub(crate) fn built_at_the_shipped_tick() {\n",
         "    let found = warm_cycle::install_run();\n",
         "    assert!(found == SHIPPED_INSTALL_RUN, \"install_run found {found}\");\n",
-        "}\n",
+        "    let (lane, installed, pending, publishing) = warm_cycle::install_tick();\n",
+        "    let whole = lane > 16 && installed == lane && pending == 0 && publishing;\n",
+        "    assert!(\n        whole,\n",
+        "        \"one install tick of a lane of {lane} entries: {installed} installed and {pending} pending\"\n",
+        "    );\n}\n",
     );
     assert_eq!(include_str!("measure.rs").matches(body).count(), 1);
     assert!(!include_str!("measure.rs").contains("/*"));
@@ -2723,6 +2731,8 @@ fn the_probe_fails_with_the_tick_it_found_in_a_build_that_reads_another_tick_tha
         return;
     }
     assert_eq!(found.to_string(), test_tick());
+    let tick = crate::storage::warm_cycle::install_tick();
+    assert_eq!(tick, (23, found, 23 - found, false));
     let refusal = ended.expect_err("the probe passes at another tick than the shipped one");
     let line = format!("{FOUND}{found}");
     assert_eq!(refusal.downcast_ref::<String>(), Some(&line));
