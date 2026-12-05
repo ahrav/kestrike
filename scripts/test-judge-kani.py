@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import errno
+import functools
 import hashlib
 import importlib.util
 import io
@@ -97,15 +98,26 @@ MESSAGE_NAMES = (re.compile(re.escape("-C target-feature=+lse")), re.compile(r"(
 CARGO_CONFIG = re.compile(r"(^|/)\.cargo(/config(\.toml)?)?\Z")
 HARNESS_LINE = re.compile(r"#\[(cfg_attr\(kani, *)?kani::proof")
 SUBJECTS = "verification/kani/subjects.json"
-GIT_PLACE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
-             "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_PREFIX")
+GIT_PLACE = re.compile(r"GIT_(NAMESPACE|CEILING_DIRECTORIES|CONFIG|CONFIG_(KEY|VALUE)_\d+)\Z")
+
+
+@functools.lru_cache(maxsize=None)
+def git_local_env():
+    """The names `git rev-parse --local-env-vars` prints, the variables that Git itself counts as tying a command to
+    one repository, read from Git once for the run. A listing without `GIT_DIR` is refused as no such listing."""
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, check=True, text=True).stdout.split()
+    if "GIT_DIR" not in names:
+        raise OSError(f"git rev-parse --local-env-vars printed {names}, with no GIT_DIR")
+    return frozenset(names)
 
 
 def fixture_git_env():
-    """The environment of a fixture's Git: the caller's without the variables of `GIT_PLACE`, so Git finds the
-    repository at the directory it is given, and with no user or system configuration and no template, so no ambient
-    signing key, hook or template applies."""
-    return {**{name: value for name, value in os.environ.items() if name not in GIT_PLACE},
+    """The environment of a fixture's Git: the caller's without the names of `git_local_env` and those `GIT_PLACE`
+    fits, a namespace, a ceiling, `GIT_CONFIG` and the numbered configuration pairs, so Git finds the repository at
+    the directory it is given and `git config` writes that repository's file; and with no user or system
+    configuration and no template, so no ambient signing key, hook or template applies."""
+    local = git_local_env()
+    return {**{name: value for name, value in os.environ.items() if name not in local and not GIT_PLACE.match(name)},
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": ""}
 
 
@@ -1349,9 +1361,9 @@ class JudgeKani(unittest.TestCase):
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
 
     def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
-        """With `GIT_DIR` and `GIT_INDEX_FILE` naming a second repository, as under a Git hook, each of three cases that
-        make a scratch repository passes, the judge's own Git among its calls, and the second repository keeps its
-        configuration, its index, its `HEAD` and its branch."""
+        """With `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG` naming a second repository and its files, as under a Git
+        hook, each of three cases that make a scratch repository passes, the judge's own Git among its calls, and the
+        second repository keeps its configuration, its index, its `HEAD` and its branch."""
         other = Path(self.temp.name) / "other"
         other.mkdir()
         apart = fixture_git_env()
@@ -1369,7 +1381,8 @@ class JudgeKani(unittest.TestCase):
         for case in (self.test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks,
                      self.test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one,
                      self.test_the_tree_state_names_every_tracked_change_and_flag):
-            planted = mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index")})
+            planted = mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index"),
+                                                   "GIT_CONFIG": str(other / ".git" / "config")})
             planted.start()
             self.addCleanup(planted.stop)
             case()
