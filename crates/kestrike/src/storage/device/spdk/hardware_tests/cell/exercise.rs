@@ -76,6 +76,16 @@ owner file of this device whose cell-owner-scope is absent or not canonical (own
 digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. A zeroing removes the
 owner file, and the measure command zeroes ahead of its serve stretch and its refill. No command here zeroes:
 such a file stands, and each later start is refused the same way, until the operator empties the state directory.
+A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
+the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
+serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
+names it; any other owner file opens cold as the fallback with the reason Unauthorized, and an unreadable line
+refuses the open (owner-file). A cold open, a tenure's first fill or invalidation, a clean stop and a zeroing
+revoke the line durably ahead of their first write. The state directory's owner lock holds one user of the device
+from the line's read through each revocation inside that directory; no lock spans two state directories, so the
+claim covers tenures of one device that run one after another and none that overlap. A tenure on another host
+revokes nothing here, and a medium and line rolled back together, or a line restored from a copy, lie outside
+the claim.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the

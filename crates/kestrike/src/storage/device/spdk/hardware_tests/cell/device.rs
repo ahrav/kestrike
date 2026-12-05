@@ -25,6 +25,7 @@ use crate::storage::{
 
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
+pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
@@ -487,6 +488,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
                 Err(Refused::new(variant(&error)))
             }
         }
+    }
+
+    fn device_dir(&self) -> &Path {
+        Path::new(DEVICE_DIR)
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

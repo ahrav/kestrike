@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::binding::Files;
@@ -12,6 +12,7 @@ pub(crate) const OWNER_LIMIT: usize = 1 << 20;
 pub(crate) const SCOPE: &str = "cell-owner-scope";
 pub(crate) const SCOPE_LIMIT: usize = 4096;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
+pub(crate) const AUTHORIZATION_LIMIT: usize = OWNER_LIMIT;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     Files::sync_directory_of(&dir.join(OWNER))
@@ -87,4 +88,39 @@ pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
         Ok(_) => publish(dir, name, b"")?,
     }
     remove(dir, name)
+}
+
+/// `held_private` returns `Ok(false)` where no entry stands at `dir` and `Ok(true)` for a directory of mode 0700 that the process's user owns. It returns `InvalidData` for any other entry, a symbolic link at `dir` included.
+pub(crate) fn held_private(dir: &Path) -> io::Result<bool> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let user = fs::metadata("/proc/self")?.uid();
+    if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no private directory", dir.display()),
+        ));
+    }
+    Ok(true)
+}
+
+/// `made_private` requests mode 0700 when creating `dir`, then syncs its parent to persist the directory entry. Success requires a final `Ok(true)` from [`held_private`], even when another caller creates `dir` first.
+pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
+    if !held_private(dir)? {
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => {
+                let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+                fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    match held_private(dir)? {
+        true => Ok(()),
+        false => Err(io::ErrorKind::NotFound.into()),
+    }
 }

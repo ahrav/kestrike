@@ -24,6 +24,26 @@ pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
+/// `Devices` owns the scratch directory. On drop, `Devices` attempts to remove the entire directory tree and ignores removal errors.
+pub(crate) struct Devices {
+    root: std::path::PathBuf,
+    device: std::path::PathBuf,
+}
+
+impl Devices {
+    fn new() -> Self {
+        let root = crate::scratch::own_dir(&std::env::temp_dir(), "cell-device", 0o700);
+        let device = root.join("device");
+        Self { root, device }
+    }
+}
+
+impl Drop for Devices {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 pub(crate) struct Sim<'a> {
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
@@ -54,6 +74,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
+    devices: Devices,
 }
 
 impl<'a> Sim<'a> {
@@ -83,6 +104,7 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+            devices: Devices::new(),
         }
     }
 
@@ -240,6 +262,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
             let stopped = self.stop_driver(disk);
             Refused::new(variant(&error)).behind(stopped)
         })
+    }
+
+    fn device_dir(&self) -> &std::path::Path {
+        &self.devices.device
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
