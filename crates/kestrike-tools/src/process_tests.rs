@@ -2865,7 +2865,7 @@ fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
         kills += 1;
         Ok(())
     };
-    let stop = super::GroupStop::new(WAIT, None, None, PAUSE);
+    let stop = super::GroupStop::new(WAIT, None, Some(Duration::from_millis(200)), PAUSE);
     let stopped = super::stop_with(&mut child, &stop, &root.0, &mut send, &mut kill);
     let error = stopped.expect_err("a running child whose leader reads as reaped is a fault");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
