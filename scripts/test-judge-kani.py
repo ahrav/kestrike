@@ -1427,6 +1427,8 @@ class JudgeKani(unittest.TestCase):
             self.assertEqual(harness_census(base, [b"late.rs"]), {"late.rs"})
         with mock.patch.object(os, "read", side_effect=BlockingIOError(errno.EAGAIN, "the read would block")):
             self.assertRaisesRegex(OSError, "a.rs'? is not read whole: .*the read would block", harness_census, base, [b"a.rs"])
+        with mock.patch.object(os, "read", side_effect=[b"#[kani::proof]\n", BlockingIOError(errno.EAGAIN, "the second read would block")]):
+            self.assertRaisesRegex(OSError, "a.rs'? is not read whole: .*the second read would block", harness_census, base, [b"a.rs"])
 
     def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(self):
         """Each list stands over one fixed table with harness and tracked files of the case's own, and its faults equal
