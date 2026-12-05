@@ -1534,13 +1534,22 @@ fn a_written_escape_reserves_the_bytes_of_its_form() {
 
 /// Each token of `folded` exceeds 64 bytes to exercise the reader's folded-text reservation. The
 /// reader folds the 65-byte token `over` to `1.0e0` (5 bytes) and parses the 64-byte token `at`
-/// directly with a zero-byte reservation cost.
+/// directly with a zero-byte reservation cost. Both readers wrap a syntax error in `Some`, and the
+/// reader of `try_parse_unique` maps a repeated member to `None`; the mapping allocates nothing.
 #[test]
 fn a_long_float_token_returns_a_refused_reservation_of_its_folded_text() {
-    type Read = fn(&str) -> Result<Result<Value, crate::json::Error>, Unfit>;
-    let readers: [Read; 2] = [try_parse, |text| {
-        try_parse_unique(text).map(|read| read.map_err(|_| unreachable!("no repeat")))
-    }];
+    type Read = fn(&str) -> Result<Result<Value, Option<crate::json::Error>>, Unfit>;
+    let readers: [Read; 2] = [
+        |text| try_parse(text).map(|read| read.map_err(Some)),
+        |text| {
+            try_parse_unique(text).map(|read| {
+                read.map_err(|error| match error {
+                    UniqueError::Syntax(error) => Some(error),
+                    UniqueError::Repeated(..) => None,
+                })
+            })
+        },
+    ];
     let zeros = |count: usize| "0".repeat(count);
     let long = format!("1.{}", zeros(200_000));
     let short = format!("-12.{}e3", "5".repeat(100));

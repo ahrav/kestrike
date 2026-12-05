@@ -3,9 +3,11 @@
 //! remaining fields.
 
 use std::fs::{self, File};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
-use super::{CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, filled, sparse};
+use super::{
+    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, sparse,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
@@ -109,22 +111,10 @@ fn sparse_fails_its_case_where_the_soft_file_size_limit_is_below_the_length() {
         return;
     }
     let scratch = Scratch::new("sparse-limit");
-    let mut command = Command::new("/usr/bin/env");
-    command
-        .arg("--default-signal=XFSZ")
-        .arg(std::env::current_exe().expect("the test executable resolves"))
-        .args(["--exact", "--test-threads=1"])
-        .arg(format!("hit_gate::test_support::tests::{SPARSE_CASE}"))
-        .env("LLVM_PROFILE_FILE", "/dev/null")
-        .current_dir(&scratch.0)
-        .stdin(Stdio::null());
+    let mut command = restarting(&scratch, SPARSE_CASE);
     let start = Start::of(&mut command, SPARSE_CHILD);
     let output = command.output().expect("the child runs");
-    let shown = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let shown = shown(&output);
     assert_eq!(output.status.code(), Some(101), "{shown}");
     assert!(
         shown.contains("soft file-size limit (RLIMIT_FSIZE) admits a file of 1048576 bytes"),
@@ -137,8 +127,82 @@ fn sparse_fails_its_case_where_the_soft_file_size_limit_is_below_the_length() {
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
 }
 
+/// `restarting` returns the command that runs `case` of this module alone in a child of the test
+/// executable, which `env` starts with SIGXFSZ at its default action, with `scratch` as its
+/// working directory and its coverage profile at `/dev/null`.
+fn restarting(scratch: &Scratch, case: &str) -> Command {
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("--default-signal=XFSZ")
+        .arg(std::env::current_exe().expect("the test executable resolves"))
+        .args(["--exact", "--test-threads=1"])
+        .arg(format!("hit_gate::test_support::tests::{case}"))
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .current_dir(&scratch.0)
+        .stdin(Stdio::null());
+    command
+}
+
+fn shown(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_sparse_child_case_runs_only_with_the_token_of_its_start() {
     crate::restart::runs_its_own_rows(module_path!(), SPARSE_CASE, SPARSE_CHILD, &[], 1);
+}
+
+const WRITE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_WRITE_CHILD";
+const WRITE_CASE: &str =
+    "a_write_fails_its_case_and_keeps_the_file_where_the_soft_file_size_limit_is_below_the_length";
+
+/// The child sets its own soft file-size limit to 512 bytes and writes `held` with 512 bytes
+/// through `file`. Where `new` stands in the directory of its start, `placed_again` panics on 513
+/// bytes before it removes `held`; where `new` is absent, `file` panics on 513 bytes and leaves
+/// that path absent. Each child's case fails with exit code 101 and `held` keeps its 512 bytes.
+#[test]
+fn a_write_fails_its_case_and_keeps_the_file_where_the_soft_file_size_limit_is_below_the_length() {
+    if let Some(place) = started_again(WRITE_CHILD) {
+        soften(512);
+        let held = place.join("held");
+        file(&held, &[b'a'; 512]);
+        if place.join("new").try_exists().expect("the place lists") {
+            placed_again(&held, &[b'b'; 513]);
+        } else {
+            file(&place.join("new"), &[b'b'; 513]);
+        }
+        return;
+    }
+    for again in [false, true] {
+        let scratch = Scratch::new("write-limit");
+        let mut command = restarting(&scratch, WRITE_CASE);
+        let start = Start::of(&mut command, WRITE_CHILD);
+        if again {
+            fs::create_dir(start.place().join("new")).expect("the mark is made");
+        }
+        let output = command.output().expect("the child runs");
+        let shown = shown(&output);
+        assert_eq!(output.status.code(), Some(101), "{again}: {shown}");
+        assert!(
+            shown.contains("a fixture of 513 bytes needs a higher soft file size limit"),
+            "{again}: {shown}"
+        );
+        start.expect_taken();
+        let held = fs::read(start.place().join("held")).expect("the first file stands");
+        assert_eq!(held, [b'a'; 512], "{again}");
+        let new = fs::symlink_metadata(start.place().join("new")).map(|status| status.is_dir());
+        assert_eq!(new.ok(), again.then_some(true), "{again}");
+        assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_write_child_case_runs_only_with_the_token_of_its_start() {
+    crate::restart::runs_its_own_rows(module_path!(), WRITE_CASE, WRITE_CHILD, &[], 2);
 }

@@ -79,7 +79,9 @@ impl Stand {
         let path = single_path(&scratch.0);
         crate::fixtures::tests::script(&scratch.0.join("python3"), &format!("{PRELUDE}{body}"));
         for (number, answer) in answers.iter().enumerate() {
-            fs::write(scratch.0.join(number.to_string()), answer).expect("an answer is written");
+            let place = scratch.0.join(number.to_string());
+            crate::hit_gate::test_support::fitting(&place, answer.len());
+            fs::write(&place, answer).expect("an answer is written");
         }
         fs::create_dir(scratch.0.join("root")).expect("the root is made");
         let env = vec![("PATH".into(), path)];
