@@ -785,9 +785,10 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 32] = [
+const ITEMS: [(&str, &str); 33] = [
     ("fixtures", "close"),
     ("git", "command"),
+    ("git", "ready"),
     ("host_stop", "DELIVERED"),
     ("host_stop", "Delivered"),
     ("host_stop", "Disk"),

@@ -227,13 +227,14 @@ fn listed(environ: &Environ, commit: &str, reads: &[&Entry]) -> bool {
         names.push(0);
     }
     let words = ["cat-file", "--batch-check=%(objectname)", "-Z"];
-    git::git_command(environ)
-        .arg("--no-replace-objects")
+    let mut git = git::git_command(environ);
+    git.arg("--no-replace-objects")
         .args(words)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .stderr(std::process::Stdio::piped());
+    git::ready(&mut git)
+        .and_then(|git| git.spawn())
         .and_then(|child| git::fed(child, &names))
         .is_ok_and(|output| {
             let ids = reads
