@@ -638,6 +638,30 @@ pub(crate) fn sealed_suffix_block(
     blocks[0].to_vec()
 }
 
+pub(crate) fn block_records_at(
+    media: &[u8],
+    unit: usize,
+    session: u64,
+    lsn: u64,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    use super::super::super::recovery::delta::{Assembler, Block, decode};
+    let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
+    let expected = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
+        .expect("a written block decodes");
+    let mut assembler = Assembler::default();
+    assembler.admit(&parts).unwrap();
+    (parts.into_iter())
+        .filter_map(|part| {
+            super::super::super::recovery::delta_tests::fed(&mut assembler, part).unwrap()
+        })
+        .collect()
+}
+
 /// The storage key of object `n`.
 pub(crate) fn object_key(n: u8) -> [u8; 32] {
     key(n)

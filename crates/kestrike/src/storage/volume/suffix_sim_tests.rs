@@ -22,8 +22,7 @@ use super::super::super::publish_tests::key;
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
-use super::super::super::recovery::delta::{Block, Cause, Record, decode};
-use super::super::super::recovery::delta_tests::fed;
+use super::super::super::recovery::delta::{Cause, Record};
 use super::super::super::recovery::position;
 use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
@@ -137,26 +136,8 @@ fn delta_units(control: &SimControl) -> Vec<u64> {
 fn block_records(device: &SimControl, lsn: u64) -> Vec<Record> {
     let media = device.shared_media();
     let media = media.borrow();
-    let at = (DELTA + lsn) as usize * IO_UNIT;
-    let unit = &media[at..at + IO_UNIT];
-    let expected = Block {
-        shard: shard(),
-        session: predecessor_session().get(),
-        lsn,
-    };
-    let parts = decode(
-        Crc32c::detect(),
-        expected,
-        expected.session,
-        unit,
-        Vec::new(),
-    )
-    .expect("a written block decodes");
-    let mut assembler = super::super::super::recovery::delta::Assembler::default();
-    assembler.admit(&parts).unwrap();
-    (parts.into_iter())
-        .filter_map(|part| fed(&mut assembler, part).unwrap())
-        .collect()
+    let unit = (DELTA + lsn) as usize;
+    super::sim_tests::block_records_at(&media, unit, predecessor_session().get(), lsn)
 }
 
 /// Every record of the blocks `[0, head)` on the media, in LSN order.

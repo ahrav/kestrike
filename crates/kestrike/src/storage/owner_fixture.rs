@@ -1101,3 +1101,73 @@ pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (
     access.release();
     (locator.start_unit(), locator.len_units())
 }
+
+/// The portable pair `(deadline_ns, lifetime_ms)` that slot `slot` stores, read under one pool hold.
+pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u32) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let pair = access.tables().expiry(slot);
+    access.release();
+    (pair.deadline_ns, pair.lifetime_ms)
+}
+
+/// What [`Recovery::deadline`](super::portable::recovery::Recovery::deadline) and
+/// [`Recovery::retained`](super::portable::recovery::Recovery::retained) answer for `pair` under `storage`'s clock
+/// contract, a checkpoint root of that contract, `reading` and the monotonic sample `before`.
+pub(crate) fn pair_verdicts(
+    storage: &Storage<TestPlatform>,
+    (reading, before): (&super::portable::Reading, Option<u64>),
+    pair: (u64, u32),
+) -> [Result<u32, super::portable::recovery::Withheld>; 2] {
+    let local = storage.clock;
+    let recovery =
+        super::portable::recovery::Recovery::new(&local.encode(), &local, reading, before);
+    [recovery.deadline(pair), recovery.retained(pair)]
+}
+
+/// The tables [`Storage::holdings_into`] copies, with the judge's verdict against the index's bindings.
+#[derive(Debug)]
+pub(crate) struct Holders {
+    pub(crate) judged: Result<(), super::conservation::Fault>,
+    pub(crate) extents: Vec<super::conservation::Extent>,
+    /// The allocator's free runs as `(start, len)`.
+    pub(crate) free_runs: Vec<(u64, u64)>,
+    pub(crate) payload_units: u64,
+}
+
+impl Holders {
+    pub(crate) fn of(storage: &Storage<TestPlatform>) -> Self {
+        let mut bindings = Vec::new();
+        storage
+            .bindings_into(&mut bindings)
+            .expect("a live storage");
+        let mut holdings = super::conservation::Holdings::default();
+        storage.holdings_into(&mut holdings);
+        let judged = holdings.judge(&bindings);
+        Self {
+            judged,
+            extents: holdings.extents,
+            free_runs: holdings.free_runs,
+            payload_units: holdings.payload_units,
+        }
+    }
+
+    pub(crate) fn of_run(&self, (start, len): (u64, u32)) -> Vec<u32> {
+        let end = start + u64::from(len);
+        (self.extents.iter())
+            .filter(|extent| extent.start < end && start < extent.start + extent.len)
+            .map(|extent| extent.slot)
+            .collect()
+    }
+
+    pub(crate) fn free(&self, (start, len): (u64, u32)) -> bool {
+        let end = start + u64::from(len);
+        (self.free_runs.iter()).any(|&(at, run)| at <= start && end <= at + run)
+    }
+
+    pub(crate) fn conserved(&self) -> bool {
+        let held: u64 = self.extents.iter().map(|extent| extent.len).sum();
+        let free: u64 = self.free_runs.iter().map(|&(_, run)| run).sum();
+        self.judged.is_ok() && held + free == self.payload_units
+    }
+}

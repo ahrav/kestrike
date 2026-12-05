@@ -482,7 +482,7 @@ fn restarted_at<'a>(
 
 /// Ends `custody` the way its caller must: a driver directly, a volume through its quiesced release, and an owner
 /// through its close, polls on `control`'s ticks until nothing blocks it, and its shutdown.
-fn release<'a>(
+pub(super) fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {
@@ -577,16 +577,22 @@ fn unbrought_reading(
         panic!("the bring-up reached Live");
     };
     let Unbrought { exit, custody, .. } = *unbrought;
-    let (kind, outcome) = match &custody {
-        Custody::Driver { .. } => ("driver", None),
-        Custody::Volume { volume, .. } => ("volume", Some(volume.metadata_outcome())),
-        Custody::Owner(owner) => ("owner", Some(owner.volume_metadata_outcome())),
-    };
+    let (kind, outcome) = custody_reading(&custody);
     if kind == "driver" {
         assert_eq!(budget.used(), 0, "a returned driver charged nothing");
     }
     drop(release(custody, control));
     (exit, kind, outcome)
+}
+
+pub(super) fn custody_reading<'a>(
+    custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+) -> (&'static str, Option<MetadataOutcome>) {
+    match custody {
+        Custody::Driver { .. } => ("driver", None),
+        Custody::Volume { volume, .. } => ("volume", Some(volume.metadata_outcome())),
+        Custody::Owner(owner) => ("owner", Some(owner.volume_metadata_outcome())),
+    }
 }
 
 /// One turn of a bring-up with `turn_up`'s signature: `turn_up` itself, or a control's altered copy.
