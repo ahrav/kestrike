@@ -1278,16 +1278,34 @@ class JudgeKani(unittest.TestCase):
                 self.assertNotEqual({**base, **change}, base, "the planted change left the text unchanged")
                 self.assertEqual(configuration_faults(**{**base, **change}), [])
 
-    def subject_inputs(self):
-        """The committed subject list, the harness files and the tracked files, the tracked files from git's index."""
-        names = [name for name in subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout.split(b"\0") if name]
+    def subject_inputs(self, root=ROOT):
+        """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
+        where the list stands as a regular file."""
+        entries = [entry.split(b"\t", 1) for entry in subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True,
+                                                                    check=True).stdout.split(b"\0") if entry]
+        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") for mode, name in entries), "the list is no regular file of the index")
+        names = [name for _, name in entries]
         tracked = {name.decode("utf-8", "surrogateescape") for name in names}
-        return judge_kani.verus.utf8_text(ROOT / SUBJECTS), harness_census(ROOT, names), tracked
+        return judge_kani.verus.utf8_text(root / SUBJECTS), harness_census(root, names), tracked
 
     def test_the_subject_list_keys_each_harness_file_and_names_only_tracked_files(self):
         text, harnesses, tracked = self.subject_inputs()
         self.assertEqual(subject_faults(text, harnesses, tracked), [])
 
+    def test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks(self):
+        root, git = self.tree_repo()
+        (root / SUBJECTS).parent.mkdir(parents=True)
+        (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\r\n')
+        (root / "gone.rs").write_text("#[kani::proof]\n")
+        git("add", ".")
+        (root / "gone.rs").unlink()
+        self.assertEqual(self.subject_inputs(root), ('{\r\n "harnesses": {}\r\n}\r\n', set(), {"a.txt", "e.txt", "d/x.txt", "gone.rs", SUBJECTS}))
+        git("rm", "-q", "--cached", SUBJECTS)
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        os.replace(root / SUBJECTS, root / "list.json")
+        (root / SUBJECTS).symlink_to("../../list.json")
+        git("add", ".")
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
     def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
         base = Path(self.temp.name)
         texts = {b"a.rs": "#[kani::proof]\n", b"b.rs": "#[cfg_attr(kani,kani::proof)]\n", b"c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
