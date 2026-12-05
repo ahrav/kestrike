@@ -1851,6 +1851,14 @@ class SpanRule(unittest.TestCase):
         listing = CHECK.listed(report(BOARD_INIT_AND_RETURN))
         self.assertEqual([(section.name, section.ran) for section in listing], [("CReturn", True)])
 
+    def test_a_report_with_crlf_line_ends_reads_as_its_lf_form(self):
+        """`identity-board`'s report with CR LF line ends lists the sections of its LF form, and its `CReturn`
+        coverage line counts the action as covered."""
+        crlf = report(BOARD_INIT_AND_RETURN).replace("\n", "\r\n")
+        self.assertEqual(CHECK.listed(crlf), CHECK.listed(report(BOARD_INIT_AND_RETURN)))
+        case = dataclasses.replace(CASES["put"], coverage=("CReturn",))
+        self.assertEqual(CHECK.uncovered(case, crlf), [])
+
     def test_the_text_of_a_span_is_its_committed_columns_on_one_line(self):
         """Known answers from the real run: `UNCHANGED board` at 333:27-333:41 and `CAttach`'s four-line span
         353:8-356:109, cut by hand from `tla/Identity.tla`. Line 356 ends at column 109."""
@@ -1892,14 +1900,14 @@ class SpanRule(unittest.TestCase):
             self.assertEqual(CHECK.listed(cut + report(STALE_RAN)), CHECK.listed(report(STALE_RAN)))
 
     def test_an_unknown_line_or_a_report_without_a_section_raises(self):
-        """Planted: a span line without its columns inside the second report of shape 1, a span line there that ends
-        with a carriage return, since lines are cut at `\\n` alone, and a report holding a variable's one-count header
-        alone."""
+        """Planted: a span line without its columns inside the second report of shape 1, a span line there with a
+        carriage return inside it, since lines are cut at `\\n` alone and a carriage return comes off only at a line's
+        end, and a report holding a variable's one-count header alone."""
         line = "  line 294 of module Identity: 5"
         with self.assertRaisesRegex(ValueError, f"neither a header nor a span line: '{line}'"):
             CHECK.listed(plant(SHAPE_REPORTS, "End of statistics (", line + "\nEnd of statistics ("))
-        with self.assertRaisesRegex(ValueError, "neither a header nor a span line: '.*: 3203480\\\\r'"):
-            CHECK.listed(plant(SHAPE_REPORTS, ": 3203480\n", ": 3203480\r\n"))
+        with self.assertRaisesRegex(ValueError, "neither a header nor a span line: '.*: 3203480\\\\r5'"):
+            CHECK.listed(plant(SHAPE_REPORTS, ": 3203480\n", ": 3203480\r5\n"))
         with self.assertRaisesRegex(ValueError, "tlc.log's last complete coverage report has no section"):
             CHECK.listed(report("<epoch line 49, col 5 to line 49, col 9 of module Identity>: 1\n"))
 

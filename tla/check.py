@@ -133,8 +133,9 @@ def parsed(case, sany_log):
 
 # A coverage line opens a line with `<`, an action and ` line`, runs to the first `>`, on that line or a later
 # one, and ends its line with `: distinct:generated`, the distinct states the action found and the states it
-# generated. `COVERAGE` consumes only `\n<`, so `finditer` also matches a coverage line inside another's span.
-COVERAGE = re.compile(r"\n<(?=(\w+) line[^>]+>: (\d+):(\d+)$)", re.M)
+# generated. `COVERAGE` accepts an optional `\r` after the generated count and consumes only `\n<`, so `finditer`
+# also matches a coverage line inside another's span.
+COVERAGE = re.compile(r"\n<(?=(\w+) line[^>]+>: (\d+):(\d+)\r?$)", re.M)
 
 
 def uncovered(case, tlc_log):
@@ -174,13 +175,15 @@ def listed(tlc_log):
     a line that starts with `End of statistics (` ends it; a report that the next opening line or the end of the
     log reaches first is cut short and ignored. Inside a complete report every line is a header, `<Op location>` with
     no count, one, or two, and an optional parenthesized location after the module, or a span line, two spaces,
-    `|` per nesting level, a location and a count with an optional second count. Lines are cut at `\\n`. Raises
+    `|` per nesting level, a location and a count with an optional second count. Lines are cut at `\\n`, and a
+    carriage return before a line's end is taken off it. Raises
     ValueError, naming the condition, for a line of another form inside the last complete report, a span line
     before the report's first header, a log without a complete report, and a last complete report without a
     section.
     """
     pending, last = None, None
     for line in tlc_log.split("\n"):
+        line = line.removesuffix("\r")
         if line.startswith(REPORT_OPENS):
             pending = []
         elif pending is None:
