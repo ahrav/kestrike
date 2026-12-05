@@ -1779,7 +1779,10 @@ fn operand(before: &str) -> bool {
         || (before.starts_with(value) && !UNENDED.contains(&before))
 }
 
-const BLOCKS: [&str; 8] = ["if", "match", "while", "for", "loop", "unsafe", "fn", "'"];
+const BLOCKS: [&str; 19] = [
+    "if", "match", "while", "for", "loop", "unsafe", "fn", "'", "impl", "mod", "struct", "enum",
+    "union", "trait", "extern", "pub", "async", "const", "#",
+];
 
 /// `close` must index a `}`.
 fn block_statement(tokens: &[&str], close: usize) -> bool {
@@ -1989,7 +1992,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 81] = [
+    let planted: [(&str, Read); 83] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2350,6 +2353,26 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
                 (34, ".status()", false),
                 (39, ".status()", false),
             ],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    impl Local { fn foo() {} }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    mod inner { fn foo() {} }\n    || c.status()\n}\nfn c() -> impl FnOnce() {\n    let g = spawn_quiet();\n    struct S { a: u8 }\n    || c.status()\n}\nfn d() -> impl FnOnce() {\n    let g = spawn_quiet();\n    enum E { A, B }\n    || c.status()\n}\nfn e() -> impl FnOnce() {\n    let g = spawn_quiet();\n    union U { a: u8 }\n    || c.status()\n}\nfn f() -> impl FnOnce() {\n    let g = spawn_quiet();\n    trait T { fn foo(); }\n    || c.status()\n}\nfn g() -> impl FnOnce() {\n    let g = spawn_quiet();\n    extern \"C\" { fn ext(); }\n    || c.status()\n}\nfn h() -> impl FnOnce() {\n    let g = spawn_quiet();\n    pub fn inner() {}\n    || c.status()\n}\nfn i() -> impl FnOnce() {\n    let g = spawn_quiet();\n    async { y() }\n    || c.status()\n}\nfn j() -> impl FnOnce() {\n    let g = spawn_quiet();\n    const fn inner() {}\n    || c.status()\n}\nfn k() -> impl FnOnce() {\n    let g = spawn_quiet();\n    #[inline] fn inner() {}\n    || c.status()\n}\n",
+            &[
+                (4, ".status()", false),
+                (9, ".status()", false),
+                (14, ".status()", false),
+                (19, ".status()", false),
+                (24, ".status()", false),
+                (29, ".status()", false),
+                (34, ".status()", false),
+                (39, ".status()", false),
+                (44, ".status()", false),
+                (49, ".status()", false),
+                (54, ".status()", false),
+            ],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    let s = S { a: 1 };\n    || c.status()\n}\nfn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::A { .. } | Mode::B { .. } | Mode::C => c.output(),\n    };\n}\n",
+            &[(4, ".status()", false), (9, ".output()", true)],
         ),
     ];
     for (text, expected) in planted {
