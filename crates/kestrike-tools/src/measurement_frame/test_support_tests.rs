@@ -265,30 +265,29 @@ fn present_names_the_file_this_process_opened_and_none_that_a_second_process_alo
     assert_eq!(own.present(), ["file"]);
     counted_by_every_process(&mut every, 3);
     assert_eq!(own.present(), Vec::<String>::new());
+    bench.read();
+    assert_eq!(
+        own.opened(),
+        ["file"],
+        "a read of the names leaves no entry for a later read of the opens"
+    );
 }
 
 /// This process opens `file` and `other` twice in turn and a second process then opens `file`,
-/// so the two lists fit two orders of this process's opens. `opened` fails the case on one watch,
-/// and `present` on a second watch of the same directory returns both names.
+/// the history on which the two lists fit two orders of this process's opens. `present` returns
+/// both names.
 #[test]
-fn present_answers_where_opened_fails_over_the_order() {
+fn present_names_both_files_this_process_opened_in_turn_around_a_second_process_s_open() {
     let bench = Bench::new("opens-undecided");
     let other = bench.watched.join("other");
     fs::write(&other, b"read").expect("the second file is written");
-    let (mut ordered, mut named) = (Opens::own(&bench.watched), Opens::own(&bench.watched));
+    let mut own = Opens::own(&bench.watched);
     for _ in 0..2 {
         bench.read();
         fs::read(&other).expect("the second file reads");
     }
     bench.read_by_a_second_process();
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ordered.opened()))
-        .expect_err("the order of this process's opens is undecided");
-    let refused = message(refused);
-    assert!(
-        refused.ends_with("so the order of this process's opens is undecided"),
-        "{refused}"
-    );
-    assert_eq!(named.present(), ["file", "other"]);
+    assert_eq!(own.present(), ["file", "other"]);
 }
 
 #[test]
@@ -534,6 +533,18 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
                 ("a", false),
             ],
         ),
+        (
+            &["a", "n", "a", "n", "a", "w", "a", "c", "n"],
+            &[
+                ("a", true),
+                ("n", false),
+                ("a", false),
+                ("w", true),
+                ("n", false),
+                ("c", true),
+                ("n", true),
+            ],
+        ),
     ];
     for (names, events) in undecided {
         let (names, events) = lists(names, events);
@@ -556,13 +567,13 @@ fn lists(names: &[&str], events: &[(&str, bool)]) -> (Vec<String>, Vec<(String, 
 }
 
 /// Each row holds its history, the inotify names, the group's events and the names kept. Another
-/// process opens `n` once while this process opens `b`, and the two queues hold the two opens in
-/// opposite orders, so no entry of `n` lies between the fixed places around the `false` event.
-/// Where this process first opens `n` behind `c`, one entry of `n` ahead of the first entry of
-/// `c` is another process's and is left out. Where this process opened `n` first of all, the
-/// second entry of `n` fits a second open by this process and stays.
+/// process opens `n` while this process opens another name, and the two queues hold the two
+/// opens in opposite orders. Where an entry of `n` stands ahead of the first entry of a name that
+/// this process opened before it first opened `n`, and `n` has one `false` event, the first such
+/// entry belongs to the other process. The fixed places determine which remaining entries of `n`
+/// `own_among` keeps.
 #[test]
-fn own_among_leaves_out_an_entry_ahead_of_this_process_s_first_open_of_its_name() {
+fn own_among_gives_another_process_an_entry_ahead_of_a_name_this_process_opened_earlier() {
     type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], &'a [&'a str]);
     let rows: &[Row<'_>] = &[
         (
@@ -592,26 +603,6 @@ fn own_among_leaves_out_an_entry_ahead_of_this_process_s_first_open_of_its_name(
             &["a", "b", "c", "n"],
         ),
         (
-            "two entries of n ahead of this process's first open of n and one event: one is \
-             left out",
-            &["a", "n", "n", "b", "c", "n"],
-            &[
-                ("a", true),
-                ("b", true),
-                ("n", false),
-                ("c", true),
-                ("n", true),
-            ],
-            &["a", "n", "b", "c", "n"],
-        ),
-        (
-            "an event of n whose entry an earlier read took, ahead of this process's two opens \
-             of n behind b: both stay",
-            &["b", "n", "n"],
-            &[("n", false), ("b", true), ("n", true)],
-            &["b", "n", "n"],
-        ),
-        (
             "behind this process's first open of n: the inotify queue holds the other \
              process's open ahead of the open of b, the group behind it",
             &["n", "a", "n", "b", "c"],
@@ -637,6 +628,82 @@ fn own_among_leaves_out_an_entry_ahead_of_this_process_s_first_open_of_its_name(
             ],
             &["n", "a", "b", "n", "c"],
         ),
+        (
+            "an entry of n ahead of a and one between the fixed places: the one ahead of a is \
+             left out, where the fixed places alone give the later one",
+            &["n", "a", "n"],
+            &[("a", true), ("n", false), ("n", true)],
+            &["a", "n"],
+        ),
+        (
+            "the same with b between the two entries of n",
+            &["a", "n", "b", "n"],
+            &[("a", true), ("b", true), ("n", false), ("n", true)],
+            &["a", "b", "n"],
+        ),
+        (
+            "the false event of n behind its true event, and an entry of n ahead of w, which \
+             this process opened first",
+            &["n", "w", "n", "x"],
+            &[("w", true), ("n", true), ("x", true), ("n", false)],
+            &["w", "n", "x"],
+        ),
+        (
+            "two entries of n ahead of c, with a between them, and one event: the first is left \
+             out and the second stays",
+            &["n", "a", "n", "b", "c", "n"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+                ("n", true),
+            ],
+            &["a", "n", "b", "c", "n"],
+        ),
+        (
+            "an event of n whose entry an earlier read took, ahead of this process's two opens \
+             of n behind b: both stay",
+            &["b", "n", "n"],
+            &[("n", false), ("b", true), ("n", true)],
+            &["b", "n", "n"],
+        ),
+        (
+            "an earlier read took the entries of this process's first open of w and of the \
+             other process's open of n: no entry of n stands behind w, and both entries of n \
+             stay",
+            &["n", "n", "w"],
+            &[("w", true), ("n", false), ("n", true)],
+            &["n", "n", "w"],
+        ),
+        (
+            "a, whose first event is another process's, gives this process no earlier open: \
+             the first entry of b stays, and the fixed places give the event of b the entry \
+             behind a",
+            &["b", "a", "a", "b"],
+            &[("a", false), ("b", true), ("a", true), ("b", false)],
+            &["b", "a", "a"],
+        ),
+        (
+            "b, which this process first opened behind a, gives no earlier open for a: both \
+             entries of a stay",
+            &["a", "b", "a"],
+            &[("a", true), ("a", false), ("b", true)],
+            &["a", "b", "a"],
+        ),
+        (
+            "two false events of n: the order of first opens is not applied, and the fixed \
+             places give the second event the first entry behind b",
+            &["a", "n", "b", "n", "n"],
+            &[
+                ("n", false),
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("n", true),
+            ],
+            &["a", "n", "b", "n"],
+        ),
     ];
     for (history, names, events, kept) in rows {
         let (names, events) = lists(names, events);
@@ -646,9 +713,8 @@ fn own_among_leaves_out_an_entry_ahead_of_this_process_s_first_open_of_its_name(
 
 /// Each row holds the inotify names, the group's events, what `own_among` makes of the two (the
 /// names kept, or `None` where it panics over the order) and what `present_among` returns for the
-/// events. The first three rows are histories whose order one reading of the lists decides:
-/// `own_among` panics on two of them and keeps an entry of another process on the third. The
-/// next two are the histories whose order two readings share.
+/// events. On the first two rows and on the fourth and fifth `own_among` panics, and on the third
+/// it keeps an entry of another process.
 #[test]
 fn present_among_names_this_process_s_files_where_own_among_fails_over_the_order() {
     type Row<'a> = (
@@ -757,7 +823,10 @@ fn the_opens_role_runs_only_with_the_token_of_its_start() {
             "present_names_the_file_this_process_opened_and_none_that_a_second_process_alone_opened",
             2,
         ),
-        ("present_answers_where_opened_fails_over_the_order", 1),
+        (
+            "present_names_both_files_this_process_opened_in_turn_around_a_second_process_s_open",
+            1,
+        ),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
     }

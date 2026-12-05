@@ -860,6 +860,7 @@ fn each_outcome_file_is_opened_once_in_list_order() {
     );
     assert_eq!(opened_by("outcome absent"), ["a"]);
     assert_eq!(opened_by("outcome without a digest"), ["a"]);
+    assert_eq!(opened_by("a reference alone"), ["a"]);
 }
 
 #[test]

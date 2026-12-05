@@ -103,8 +103,9 @@ pub(crate) struct Opens {
     owners: Option<File>,
 }
 
-/// `SETTLED` bounds the repeated passes of [`Opens::opened`] for a watch that [`Opens::own`] made,
-/// from the first pass in which the group holds an event.
+/// `SETTLED` bounds the repeated passes of [`settled`], which [`Opens::opened`] and
+/// [`Opens::present`] run for a watch that [`Opens::own`] made, from the first pass in which the
+/// group holds an event.
 const SETTLED: Duration = Duration::from_secs(10);
 
 pub(crate) const NEEDS: &str =
@@ -227,20 +228,20 @@ impl Opens {
     /// a call is split between two calls: the call that holds its group event alone can count one
     /// below this process's opens, and the call that holds its inotify event alone one above. An
     /// open by another process that overlaps an open of another file by this process can stand in
-    /// the two queues in opposite orders; when the foreign open's inotify entry follows this
-    /// process's first open of the same name, [`own_among`] keeps that entry, and the count is one
-    /// above this process's opens.
+    /// the two queues in opposite orders. [`own_among`] states which entries of such an open the
+    /// order of this process's first opens gives to the other process. For every other such entry
+    /// the count can be one above this process's opens, or the count holds and the order differs
+    /// from this process's.
     ///
     /// # Panics
     ///
-    /// For a watch that [`Opens::own`] made, `opened` panics where the group's queue overflowed, and
-    /// where the group still holds an event at each pass for [`SETTLED`]. Each drain inside a pass
-    /// ends at the queue's `WouldBlock`.
+    /// For a watch that [`Opens::own`] made, `opened` panics where [`settled`] or [`own_among`]
+    /// panics.
     pub(crate) fn opened(&mut self) -> Vec<String> {
-        if self.owners.is_none() {
+        let Some(group) = &mut self.owners else {
             return drained(&mut self.queue, opened_in);
-        }
-        let (names, events) = self.settled();
+        };
+        let (names, events) = settled(&mut self.queue, group);
         own_among(names, &events)
     }
 
@@ -254,46 +255,47 @@ impl Opens {
     ///
     /// # Panics
     ///
-    /// `present` panics for a watch created by [`Opens::of`] and when [`Opens::opened`] panics
-    /// over the group's queue.
+    /// `present` panics for a watch created by [`Opens::of`]. `present` propagates panics from
+    /// [`settled`] for either queue. A read that returns `WouldBlock` ends that drain normally.
     pub(crate) fn present(&mut self) -> Vec<String> {
-        assert!(
-            self.owners.is_some(),
-            "Opens::of names no opener, so present needs a watch that Opens::own made"
-        );
-        let (_, events) = self.settled();
+        let group = self
+            .owners
+            .as_mut()
+            .expect("Opens::of names no opener, so present needs a watch that Opens::own made");
+        let (_, events) = settled(&mut self.queue, group);
         present_among(&events)
     }
+}
 
-    /// `settled` drains the inotify queue and then the group, and repeats both until a read of
-    /// the group holds no event. It returns the names of the inotify queue's `IN_OPEN` events and
-    /// the group's events, each in queue order.
-    ///
-    /// # Panics
-    ///
-    /// `settled` panics for a watch created by [`Opens::of`], and as [`Opens::opened`] states for
-    /// the group's queue.
-    fn settled(&mut self) -> (Vec<String>, Vec<(String, bool)>) {
-        let group = self.owners.as_mut().expect("the watch holds a group");
-        let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits in pid_t");
-        let (mut names, mut events) = (Vec::new(), Vec::new());
-        let mut end = None;
-        loop {
-            let mut read = drained(&mut self.queue, opened_in);
-            // An event of a file's own watch carries no name.
-            read.retain(|name| !name.is_empty());
-            names.extend(read);
-            let read = drained(group, |records| owners_in(records, own));
-            if read.is_empty() {
-                return (names, events);
-            }
-            events.extend(read);
-            let now = Instant::now();
-            assert!(
-                now < *end.get_or_insert(now + SETTLED),
-                "the group still holds an event at each read after {SETTLED:?}"
-            );
+/// `settled` drains the inotify queue `queue` and then the fanotify group `group`, and repeats
+/// both until a read of the group holds no event. It returns the names of the inotify queue's
+/// `IN_OPEN` events and the group's events, each in queue order.
+///
+/// # Panics
+///
+/// `settled` panics where a read of either queue fails other than with `WouldBlock` or returns
+/// no byte, where an event of either queue reports an overflow, where [`owners_in`] refuses an
+/// event of the group, and where the group still holds an event at each pass for [`SETTLED`].
+/// Each drain inside a pass ends at the queue's `WouldBlock`.
+fn settled(queue: &mut File, group: &mut File) -> (Vec<String>, Vec<(String, bool)>) {
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits in pid_t");
+    let (mut names, mut events) = (Vec::new(), Vec::new());
+    let mut end = None;
+    loop {
+        let mut read = drained(queue, opened_in);
+        // An event of a file's own watch carries no name.
+        read.retain(|name| !name.is_empty());
+        names.extend(read);
+        let read = drained(group, |records| owners_in(records, own));
+        if read.is_empty() {
+            return (names, events);
         }
+        events.extend(read);
+        let now = Instant::now();
+        assert!(
+            now < *end.get_or_insert(now + SETTLED),
+            "the group still holds an event at each read after {SETTLED:?}"
+        );
     }
 }
 
@@ -451,33 +453,39 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 ///
 /// `own_among` keeps only names with a `true` event, and every entry of a kept name without a
 /// `false` event. The first event of a name fixes the place of the name's first entry among the
-/// entries. For each `false` event of a kept name,
-/// `own_among` takes as candidates the remaining entries of that name between the fixed places
-/// around the event. Behind the name's `true` event it reserves the name's first remaining entry.
-/// `own_among` skips the event if fewer than two entries of the name remain. If the candidate set
-/// is empty, `own_among` uses the order of this process's first opens. Otherwise, it leaves out
-/// the first candidate or panics.
+/// entries. `own_among` skips a `false` event of a kept name if fewer than two entries of the
+/// name remain. Otherwise it first applies the order of this process's first opens. Where that
+/// order gives no entry to another process, `own_among` takes as candidates the remaining
+/// entries of the name between the fixed places around the event. Behind the name's `true` event
+/// it reserves the name's first remaining entry. It skips the event if the candidate set is
+/// empty, and otherwise leaves out the first candidate or panics.
 ///
 /// The inotify queue and the group take one open at two instants, so two opens by two processes
 /// that overlap can stand in the two queues in opposite orders. The other process's entry then
-/// can lie outside the fixed places around its event. The candidate set is empty if no eligible
-/// entry of that name lies between those places.
+/// can lie outside the fixed places around its event, or between them beside an entry of this
+/// process.
 ///
-/// For an empty candidate set of a `false` event of the name `n` that stands ahead of the `true`
-/// event of `n`, `own_among` reads two orders: the order of the `true` events, which is the
-/// order of this process's first opens of each name, and the order of `names`. Both hold this
-/// process's opens in the order it made them while each of its opens of the directory's files
-/// returns before its next begins, as the opens of one thread do. Let `w` be a name whose first
-/// event is `true` and stands ahead of the `true` event of `n`. This process first opened `w` at
-/// the first entry of `w` or behind it, and first opened `n` behind that, so another process
-/// opened each entry of `n` ahead of the first entry of `w`. `own_among` leaves out the first
-/// remaining entry of `n` ahead of the first entry of such a `w`.
+/// For a name `n` with one `false` event, `own_among` reads two orders: the order of the `true`
+/// events, which is the order of this process's first opens of each name, and the order of
+/// `names`. Both hold this process's opens in the order it made them while two conditions hold
+/// for this process's opens of the directory's files. Each open returns before the next begins,
+/// as the opens of one thread do. Each open returns before a read of the watch begins, so one
+/// read takes the open's records from both queues. Let `w` be another name whose first event is
+/// `true` and stands ahead of the first `true` event of `n`. This process first opened `w` at
+/// the first entry of `w` or behind it, and first opened `n` behind that. So an entry of `n`
+/// stands behind the first entry of `w`, and another process opened each entry of `n` ahead of
+/// the first entry of `w`. Where the first remaining entry of `n` stands ahead of the first
+/// entry of such a `w` and an entry of `n` stands behind that first entry, `own_among` leaves out
+/// the first remaining entry of `n` for the event.
 ///
-/// Every other entry of `n` outside the fixed places stays: an entry behind the first entry of
-/// each such `w`, and each entry where the `false` event stands behind the `true` event of `n`.
-/// For these the two lists fit an open of `n` by another process and also a second open of `n`
-/// by this process, so the count of `n` is one above this process's opens where another process
-/// opened the entry.
+/// A second entry of `n` ahead of the first entry of `w` stays, though another process opened it:
+/// one event then stands for two opens. An entry of `n` behind the first entry of each such `w`
+/// is undecided, and so is each entry of a name with two `false` events or more, where an earlier
+/// read can have taken the entry of one of the events. For an undecided entry of another process
+/// outside the fixed places, the lists also fit a further open of `n` by this process, the entry
+/// stays, and the count of `n` is one above this process's opens. For one between the fixed
+/// places, `own_among` can leave out an entry of this process in its place: the count holds and
+/// the order differs from this process's.
 ///
 /// # Panics
 ///
@@ -521,6 +529,24 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
             if standing.len() < 2 {
                 continue;
             }
+            let opened = events
+                .iter()
+                .position(|(other, mine)| *mine && other == name)
+                .expect("a kept name has a `true` event");
+            let witness = events[..opened]
+                .iter()
+                .zip(&places)
+                .filter_map(|((_, mine), place)| place.filter(|_| *mine))
+                .max();
+            let others = events
+                .iter()
+                .filter(|(other, mine)| !*mine && other == name)
+                .count();
+            let (first, last) = (standing[0], standing[standing.len() - 1]);
+            if others == 1 && witness.is_some_and(|witness| first < witness && witness < last) {
+                left_out[first] = true;
+                continue;
+            }
             let after = places[..at].iter().flatten().max();
             let before = places[at + 1..].iter().flatten().min();
             let within = |entry: &usize| {
@@ -533,21 +559,6 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
             let first = usize::from(!ahead);
             let candidates: Vec<usize> = standing[first..].iter().copied().filter(within).collect();
             let Some((&entry, &last)) = candidates.first().zip(candidates.last()) else {
-                let opened = events
-                    .iter()
-                    .position(|(other, mine)| *mine && other == name)
-                    .expect("a kept name has a `true` event");
-                let earlier = events[..opened]
-                    .iter()
-                    .zip(&places)
-                    .filter_map(|((_, mine), place)| place.filter(|_| *mine))
-                    .max();
-                let foreign = standing
-                    .iter()
-                    .find(|&&entry| ahead && earlier.is_some_and(|earlier| entry < earlier));
-                if let Some(&entry) = foreign {
-                    left_out[entry] = true;
-                }
                 continue;
             };
             let next = places[at + 1..].iter().position(Option::is_some);
