@@ -725,6 +725,7 @@ fn the_blank_between_two_words_is_each_code_point_the_interpreter_reads_as_one()
 /// over both where a backslash or a character reference stands in the name behind them. Each text
 /// stands behind the mild header of the row `the mild header over plain text` and reads risky, and the
 /// entry of that runbook then needs a live rung, as the carried row of the quoted paragraph records.
+/// The last text holds its anchor in capitals and reads marked.
 #[test]
 fn the_words_of_a_risky_class_join_over_an_anchor_and_a_line_end_as_written() {
     let rows = documents_support::rows(&RECORDED);
@@ -780,4 +781,14 @@ fn the_words_of_a_risky_class_join_over_an_anchor_and_a_line_end_as_written() {
             "{body:?}"
         );
     }
+    // The third reading settles a closed anchor as its pattern writes it, in lower case, where the
+    // words' own pattern reads an anchor in any case. An anchor in capitals whose `id` holds a percent
+    // escape therefore stays standing in that reading, its escape decodes to a character that closes
+    // no anchor, and the words do not join: the text reads as a mild header over markup.
+    let capitals =
+        format!("{mild}\nStep 1: Effect is HIGH\n<A ID=\"step%221\"></A>BLAST\\-RADIUS.\n");
+    assert_eq!(
+        stated_effect(&capitals).expect("it reads"),
+        Some(Effect::Marked)
+    );
 }
