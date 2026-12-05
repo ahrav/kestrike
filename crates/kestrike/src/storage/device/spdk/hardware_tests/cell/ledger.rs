@@ -1,10 +1,11 @@
-//! The ledger starts with a header line and records each acknowledgment in a synced line. `Ledger::parse` reads only newline-terminated lines.
+//! The ledger starts with a header line and records each acknowledgment in a synced line. `Book::open` and `commands::peer_rows` use `streamed`, which buffers one row of at most `Bounds::row` bytes including its line feed, consumes at most `Bounds::cap` bytes, stops at the first refused row, and drops an unterminated tail after a valid header. `Ledger::parse` applies the same row syntax to an entire input string.
 //!
-//! `Book::create` hard-links the synced staged header and writes its line feed after `state::sync_directory` succeeds. The line feed makes the header a complete row for `Ledger::parse`. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
+//! `Book::create` hard-links the synced staged header and writes its line feed after `state::sync_directory` succeeds. The line feed makes the header a whole row. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
 //!
-//! `Book::open` before its truncation, `Book::create` before the header's line feed, and `Book::room` and `Book::append` before a row's write call `single`, which refuses a descriptor whose inode has a link count other than one. A `single` failure in `Book::append` leaves the book usable.
+//! `single` requires the descriptor's inode to have exactly one link at the time of the check. On every open, `Book::open` checks after row validation and before the cut, the last whole row's rewrite, and both syncs. `Book::create` checks before writing the header's line feed. `Book::room` and `Book::append` check before a row write; failure of either check leaves the book usable.
 
 use std::fs::{File, OpenOptions, TryLockError};
+use std::hash::Hasher;
 use std::io::{self, BufRead};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -24,6 +25,8 @@ const NO_HEADER: &str = "the ledger holds no header line";
 pub(crate) const HEADER_BOUND: &str = "the ledger's header row is past a row's bound";
 pub(crate) const MEMORY: &str = "the ledger's rows take more memory than its reader can reserve";
 pub(crate) const LINKED: &str = "the ledger's file has a name besides the ledger's own, or none";
+pub(crate) const CHANGED: &str =
+    "the ledger's last whole row changed between its read and its rewrite";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,7 +150,7 @@ fn line_of(at: usize, row: &str, header: &Header, last: Option<&Line>) -> Result
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Bounds {
-    /// `streamed` holds a row of at most `row` bytes, its line feed included.
+    /// `streamed` holds a row of at most `row` bytes, its line feed included, and grows the row buffer up to `row` bytes of capacity; a caller's buffer keeps the capacity it brings.
     pub(crate) row: usize,
     /// `streamed` consumes at most `cap` bytes, an unterminated tail included.
     pub(crate) cap: u64,
@@ -167,7 +170,7 @@ pub(crate) enum Unread {
     Io(io::Error),
     /// The input holds a byte past `Bounds::cap`.
     Cap,
-    /// The first row passed `Bounds::row` bytes before a line feed.
+    /// The first row, its line feed included, passed `Bounds::row` bytes. `streamed` refuses it at the block that crosses the bound, before it reads any later block.
     Header,
     /// A whole row holds bytes of no UTF-8.
     Text,
@@ -184,9 +187,13 @@ pub(crate) struct Streamed {
     pub(crate) whole: u64,
     /// `last` is the offset at which the last whole row starts.
     pub(crate) last: u64,
+    /// `digest` is `hashed` over the bytes of `last..whole` as `streamed` read them.
+    pub(crate) digest: u64,
 }
 
 /// `streamed` parses a ledger one row at a time and holds at most `Bounds::row` bytes of a row in `row`.
+///
+/// `header_of` and `line_of` parse the text that precedes a row's LF or CRLF terminator. The terminator's bytes count toward `Bounds::row` and `Bounds::cap`. `Vec::try_reserve` can reserve capacity beyond the decoded row count.
 ///
 /// # Errors
 ///
@@ -199,7 +206,7 @@ pub(crate) fn streamed(
 ) -> Result<Streamed, Unread> {
     let mut header: Option<Header> = None;
     let mut lines: Vec<Line> = Vec::new();
-    let (mut taken, mut whole, mut last) = (0_u64, 0_u64, 0_u64);
+    let (mut taken, mut whole, mut last, mut digest) = (0_u64, 0_u64, 0_u64, hashed(&[]));
     loop {
         row.clear();
         let mut past = false;
@@ -212,7 +219,7 @@ pub(crate) fn streamed(
             if block.is_empty() {
                 break false;
             }
-            let feed = block.iter().position(|byte| *byte == b'\n');
+            let feed = memchr::memchr(b'\n', block);
             let take = feed.map_or(block.len(), |at| at + 1);
             taken = (taken.checked_add(take as u64))
                 .filter(|taken| *taken <= bounds.cap)
@@ -237,6 +244,7 @@ pub(crate) fn streamed(
                 taken,
                 whole,
                 last,
+                digest,
             });
         }
         if past {
@@ -250,14 +258,36 @@ pub(crate) fn streamed(
         let text = std::str::from_utf8(text).map_err(|_| Unread::Text)?;
         if let Some(header) = &header {
             let line = line_of(lines.len(), text, header, lines.last()).map_err(Unread::Row)?;
-            if lines.len() >= bounds.lines || lines.try_reserve(1).is_err() {
+            let more = if lines.len() < bounds.lines {
+                1
+            } else {
+                usize::MAX
+            };
+            if lines.try_reserve(more).is_err() {
                 return Err(Unread::Row(MEMORY.to_owned()));
             }
             lines.push(line);
         } else {
             header = Some(header_of(text, Some(expected)).map_err(Unread::Row)?);
         }
-        (last, whole) = (whole, taken);
+        (last, whole, digest) = (whole, taken, hashed(row));
+    }
+}
+
+fn hashed(row: &[u8]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    hasher.write(row);
+    hasher.finish()
+}
+
+/// `refusal` gives `Book::open`'s text for each `Unread`.
+pub(crate) fn refusal(unread: Unread) -> String {
+    match unread {
+        Unread::Io(error) => format!("the ledger: {:?}", error.kind()),
+        Unread::Cap => format!("the ledger: {:?}", io::ErrorKind::FileTooLarge),
+        Unread::Text => "the ledger's lines are no UTF-8 text".to_owned(),
+        Unread::Header => NO_HEADER.to_owned(),
+        Unread::Row(why) => why,
     }
 }
 
@@ -362,11 +392,11 @@ impl Book {
         Ok(Self::over(file, header.keys, len + 1))
     }
 
-    /// `open` returns `Ok(None)` if `dir.join(LEDGER)` is missing. On success, the returned book holds the lock on the file it validated. Recovery discards only the bytes after the last line feed and syncs the file and `dir`.
+    /// `open` returns `Ok(None)` if `dir.join(LEDGER)` is missing. On success, the returned book holds the lock on the file it validated. Recovery discards only the bytes after the last line feed, writes the last whole row over itself and syncs the file and `dir`. The write dirties the row's pages for the `sync_all` that follows on the same descriptor, so a whole row whose own sync failed is synced again.
     ///
     /// # Errors
     ///
-    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. After validation and before truncation, `open` calls `single` on the locked descriptor. If any check fails, `open` preserves the file contents. A sync error can follow successful truncation.
+    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `single` on the locked descriptor and rereads the last whole row. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through the digest check leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
@@ -389,24 +419,29 @@ impl Book {
         }
         let mut row = Vec::new();
         let read = streamed(io::BufReader::new(&file), expected, BOUNDS, &mut row);
-        let read = read.map_err(|unread| match unread {
-            Unread::Io(error) => failed(error),
-            Unread::Cap => failed(io::ErrorKind::FileTooLarge.into()),
-            Unread::Text => "the ledger's lines are no UTF-8 text".to_owned(),
-            Unread::Header => NO_HEADER.to_owned(),
-            Unread::Row(why) => why,
-        })?;
+        let read = read.map_err(refusal)?;
         single(&file)?;
         let Streamed {
             ledger,
             taken,
             whole,
             last,
+            digest,
         } = read;
+        #[cfg(test)]
+        if let Some(scanned) = SCANNED.take() {
+            scanned();
+        }
+        reread(&file, last, whole, &mut row).map_err(failed)?;
+        if hashed(&row) != digest {
+            return Err(CHANGED.to_owned());
+        }
         if whole != taken {
             file.set_len(whole).map_err(failed)?;
         }
-        rewritten(&file, last, whole, &mut row).map_err(failed)?;
+        file.write_all_at(&row, last).map_err(failed)?;
+        #[cfg(test)]
+        REPAIR_SYNCS.set(REPAIR_SYNCS.get() + 1);
         file.sync_all().map_err(failed)?;
         state::sync_directory(dir).map_err(failed)?;
         let mut book = Self::over(file, ledger.header.keys, whole);
@@ -419,7 +454,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `append` rejects `Op::Get`, lines that fail `admissible`, a session below the last row's, and rows that would exceed `MAX_LEDGER` before writing. A write or sync failure cuts the file back to its last synced length, syncs it, and returns the I/O error kind; where the cut or its sync fails, the error says that the unsynced line may stand. Every later `append` on the same book fails before writing.
+    /// Before writing, `append` rejects `Op::Get`, lines that fail `admissible`, sessions below the last row's session, and rows that would exceed `MAX_LEDGER`. It returns `LINKED` if the descriptor's inode has a link count other than one, or `the ledger: <kind>` if the metadata read fails. Each refusal leaves the book usable. After a write or sync failure, `append` attempts to truncate the file to its last synced length and sync it. If both operations succeed, `append` returns the original I/O error kind. If either fails, the error reports that the unsynced line may stand. After either recovery outcome, every later `append` on the same book fails before writing.
     pub(crate) fn append(
         &mut self,
         op: Op,
@@ -508,11 +543,16 @@ thread_local! {
 pub(crate) enum Fault {
     Cut,
     End,
+    Reread,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+    /// After `single` succeeds and before rereading the last whole row, `Book::open` takes and runs any callback stored in `SCANNED`.
+    pub(crate) static SCANNED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// `Book::open` adds one to `REPAIR_SYNCS` ahead of each call to the ledger's `sync_all`.
+    pub(crate) static REPAIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -524,15 +564,17 @@ fn faulted(fault: Fault) -> bool {
     planted
 }
 
-/// `last..whole` must span the last complete row.
-fn rewritten(file: &File, last: u64, whole: u64, row: &mut Vec<u8>) -> io::Result<()> {
+/// `reread` fills `row` with the bytes of `last..whole`, which must span the last complete row.
+fn reread(file: &File, last: u64, whole: u64, row: &mut Vec<u8>) -> io::Result<()> {
+    #[cfg(test)]
+    if faulted(Fault::Reread) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
     let len = (whole.checked_sub(last))
         .and_then(|len| usize::try_from(len).ok())
         .ok_or(io::ErrorKind::InvalidInput)?;
-    row.clear();
     row.resize(len, 0);
-    file.read_exact_at(row, last)?;
-    file.write_all_at(row, last)
+    file.read_exact_at(row, last)
 }
 
 fn single(file: &File) -> Result<(), String> {

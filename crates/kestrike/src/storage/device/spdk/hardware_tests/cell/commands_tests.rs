@@ -26,7 +26,7 @@ use super::exercise::{
 };
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
-use super::ledger_tests::{Metered, behind_a_bad_row};
+use super::ledger_tests::{Faulty, Metered, behind_a_bad_row, thread_reads};
 use super::measure::{Device, Standing};
 use super::measure_tests::{of_this_thread, on_low_cpus, on_two_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
@@ -4286,6 +4286,14 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     std::fs::write(&ledger, vec![b'x'; state::TEXT_LIMIT + 2]).unwrap();
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(refused.contains("past a row's bound"), "{refused}");
+    let (bad, ahead) = behind_a_bad_row(&own);
+    std::fs::write(&ledger, &bad).unwrap();
+    let before = thread_reads();
+    let refused = peer(&cell.exercise).unwrap_err();
+    let taken = thread_reads() - before;
+    assert!(refused.contains("the ledger's line 0"), "{refused}");
+    let most = (ahead + 8 * 1024 + 64 * 1024) as u64;
+    assert!(taken <= most, "{taken} bytes read of {}", bad.len());
 
     let read = std::rc::Rc::new(std::cell::Cell::new(0));
     let counted = |bytes: Vec<u8>| {
@@ -4323,6 +4331,26 @@ fn the_peer_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_and_i
     assert!(refused.contains("the ledger's line 0"), "{refused}");
     assert!(refused.contains("its header must name"), "{refused}");
     assert!(read.get() <= ahead + 64, "{} bytes read", read.get());
+}
+
+#[test]
+fn the_peer_reader_retries_an_interrupted_read_and_reports_any_other_as_unreadable() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let header = format!("{}\n", serde_json::json!(own));
+    let read = |kind| {
+        let rows = Faulty {
+            rows: header.as_bytes(),
+            reads: 0,
+            kind: Some(kind),
+        };
+        peer_rows(std::io::BufReader::with_capacity(16, rows), &own)
+    };
+    let retried = read(std::io::ErrorKind::Interrupted).unwrap();
+    assert_eq!((retried.header, retried.lines.len()), (own.clone(), 0));
+    assert_eq!(
+        read(std::io::ErrorKind::PermissionDenied).unwrap_err(),
+        "KESTRIKE_CELL_PEER_LEDGER is unreadable"
+    );
 }
 
 const PEER: u64 = (5 << 32) + 2;
