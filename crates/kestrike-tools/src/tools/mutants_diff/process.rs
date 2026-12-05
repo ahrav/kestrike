@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use crate::environ::Environ;
 use crate::process::{
-    GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, file_size_signal_default,
-    handled_set, leader_left_within, stop_group,
+    Environment, GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, exec_last,
+    file_size_signal_default, handled_set, leader_left_within, stop_group,
 };
 pub use crate::process::{INTERRUPT, Interrupt, ignore_signals, install_handlers};
 pub(super) use crate::process::{capture, exit_code};
@@ -132,8 +132,8 @@ pub fn supervise(
         command.current_dir(cwd);
     }
     lead_new_session(&mut command);
-    let mut child = command
-        .spawn()
+    let mut child = exec_last(&mut command, Environment::Cleared)
+        .and_then(|()| command.spawn())
         .map_err(|error| Stop::failed(&Fault::os(&error, Some(program))))?;
     let recorded = || interrupt.recorded().is_some();
     let ended = interrupt.check().map_err(Stop::from).and_then(|()| {
