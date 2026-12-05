@@ -1326,6 +1326,15 @@ fn rule_3_lifts_for_a_former_alone_behind_a_peer_that_opened() {
         boundary: Some(observed(&first, (session(3, 6), session(3, 8)))),
     };
     assert_eq!(behind.verdict(&misses()), Some("3"), "a refused peer");
+    let unbounded = Scene {
+        boundary: None,
+        ..behind
+    };
+    assert_eq!(
+        unbounded.verdict(&misses()),
+        Some("3"),
+        "a refused peer, with no boundary"
+    );
 }
 
 #[test]
@@ -3033,6 +3042,17 @@ fn rule_3_holds_a_successor_to_a_hit_of_each_key_it_filled_and_lifts_for_the_for
         None,
         "the former misses every key it filled, behind a successor that opened"
     );
+    for event in [Event::Plain, Event::Return] {
+        let unlifted = Scene {
+            event,
+            ..predecessor
+        };
+        assert_eq!(
+            unlifted.verdict(&misses()),
+            Some("3"),
+            "rule 3 holds the former to its fills at {event:?}"
+        );
+    }
     let unbounded = Scene {
         boundary: None,
         ..predecessor
@@ -3094,6 +3114,20 @@ fn rule_1_credits_a_formers_fill_beside_the_successors_own_lines() {
         Some("6"),
         "with no boundary, rule 1 credits the lower session's fill"
     );
+    let gone = opening(Opened::Refused, session(3, 2));
+    for boundary in [successor.boundary, None] {
+        let refused = Scene {
+            peer: beside(&gone, &former),
+            boundary,
+            ..successor
+        };
+        assert_eq!(
+            refused.verdict(&at(5, 1)),
+            Some("1"),
+            "a fill a refused peer's ledger alone records, with a boundary: {}",
+            boundary.is_some()
+        );
+    }
     assert_eq!(
         successor.verdict(&at(0, 2)),
         None,
@@ -3403,6 +3437,11 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
         judge(&reopened, &b, Some(1), &[]),
         [(Ok(()), Ok(Err(Six::Peer))), (Ok(()), Ok(Err(Six::Peer)))],
         "the former reopened under a refused open above its successor"
+    );
+    assert_eq!(
+        judge(&reopened, &b, Some(9), &[]),
+        [(Ok(()), Ok(Err(Six::Peer))), (Ok(()), Ok(Err(Six::Peer)))],
+        "a mark past both ledgers where neither open is the named former's"
     );
     let lifted = opening(Opened::Refused, session(3, 8));
     let tenured = opening(Opened::Cold, session(3, 2));
