@@ -47,7 +47,7 @@ fn a_stream_past_its_bound_is_oversize() {
     let pid = case.root.join("pid");
     let bytes = |count: u64| format!("head -c {count} /dev/zero");
     for script in [bytes(OUTPUT_BOUND), format!("{} >&2", bytes(OUTPUT_BOUND))] {
-        let ran = run(&mut shell(&script), Stderr::Capture, None).expect("the bound is admitted");
+        let ran = run(shell(&script), Stderr::Capture, None).expect("the bound is admitted");
         assert!(ran.status.success());
         assert_eq!((ran.stdout.len() + ran.stderr.len()) as u64, OUTPUT_BOUND);
     }
@@ -58,7 +58,7 @@ fn a_stream_past_its_bound_is_oversize() {
     ] {
         let started = Instant::now();
         let script = format!("echo $$ > {pid:?}; {script}");
-        let failed = run(&mut shell(&script), Stderr::Capture, None);
+        let failed = run(shell(&script), Stderr::Capture, None);
         assert!(
             matches!(failed, Err(Failure::Oversize)),
             "{script}: {failed:?}"
@@ -83,7 +83,7 @@ fn a_child_or_stream_past_its_deadline_is_stopped() {
         let started = Instant::now();
         let script = format!("echo $$ > {pid:?}; {script}");
         let before = pipes();
-        let failed = run(&mut shell(&script), Stderr::Capture, Some(deadline));
+        let failed = run(shell(&script), Stderr::Capture, Some(deadline));
         assert!(
             matches!(failed, Err(Failure::Deadline)),
             "{script}: {failed:?}"
@@ -109,7 +109,7 @@ fn an_oversize_stream_is_observed_while_the_other_stream_stays_open() {
             OUTPUT_BOUND + 1
         );
         let started = Instant::now();
-        let failed = run(&mut shell(&script), Stderr::Capture, None);
+        let failed = run(shell(&script), Stderr::Capture, None);
         stop_descendant(&descendant);
         assert!(matches!(failed, Err(Failure::Oversize)), "{failed:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -121,7 +121,7 @@ fn inherited_stderr_overrides_a_preconfigured_pipe() {
     let _processes = processes();
     let mut command = shell("echo done; echo err >&2");
     command.stderr(Stdio::piped());
-    let ran = run(&mut command, Stderr::Inherit, Some(Duration::from_secs(10)))
+    let ran = run(command, Stderr::Inherit, Some(Duration::from_secs(10)))
         .expect("the quick child finishes");
     assert_eq!(ran.stdout, b"done\n");
     assert!(ran.stderr.is_empty());

@@ -8,7 +8,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -21,9 +21,10 @@ use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as string_of;
 use crate::measurement_frame::test_support::{items, members};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, held_beneath};
 use crate::python::hexdigest;
 use crate::readiness::INPUT_LIMIT;
+use crate::readiness::sources::tests::respelled;
 use crate::recovery_packages::repeat_support::object;
 
 const RECORDED: &str = include_str!("reads_recorded.json");
@@ -121,7 +122,10 @@ impl Drop for Tree {
 /// `built` creates the entries of `row`'s tree in order, then applies the recorded modes of directories,
 /// files and FIFOs in reverse order, so an entry takes its mode before the directory that holds it.
 fn built(row: &Object) -> Tree {
-    let scratch = Scratch::new("readiness-reads");
+    built_in(row, Scratch::new("readiness-reads"))
+}
+
+fn built_in(row: &Object, scratch: Scratch) -> Tree {
     let tree = items(member(row, "tree"));
     let (mut folders, mut fifos) = (Vec::new(), Vec::new());
     for entry in tree {
@@ -257,22 +261,27 @@ fn called(row: &'static Object, root: &Path, walk: Option<Walk<'_>>) -> Value {
     }
 }
 
-/// `replaced` replaces `from` with `to` in every string value and keeps each object key.
-fn replaced(value: &Value, from: &Text, to: &Text) -> Value {
+/// `mapped` gives `value` with `rewrite` applied to every string value; each object key stays.
+fn mapped(value: &Value, rewrite: &dyn Fn(&Text) -> Text) -> Value {
     match value {
-        Value::String(string) => Value::String(string.replace(from, to)),
+        Value::String(string) => Value::String(rewrite(string)),
         Value::Array(items) => {
-            Value::Array(items.iter().map(|item| replaced(item, from, to)).collect())
+            Value::Array(items.iter().map(|item| mapped(item, rewrite)).collect())
         }
         Value::Object(object) => {
-            let mut replaced_object = Object::new();
+            let mut mapped_object = Object::new();
             for (key, item) in object.iter() {
-                replaced_object.insert(key.clone(), replaced(item, from, to));
+                mapped_object.insert(key.clone(), mapped(item, rewrite));
             }
-            Value::Object(replaced_object)
+            Value::Object(mapped_object)
         }
         other => other.clone(),
     }
+}
+
+/// `replaced` replaces `from` with `to` in every string value and keeps each object key.
+fn replaced(value: &Value, from: &Text, to: &Text) -> Value {
+    mapped(value, &|string| string.replace(from, to))
 }
 
 /// For ` is no UTF-8 text: `, the recorded reason names the offset as `in position <n>:` or, for a
@@ -320,32 +329,24 @@ fn marked<'a>(sentence: &'a [u8], marker: &str) -> Option<(&'a [u8], &'a [u8])> 
     Some((&sentence[..at], &sentence[at + marker.len()..]))
 }
 
-fn refusal_of(value: &Value) -> Option<&[u8]> {
-    match value {
-        Value::Object(object) => object
-            .get("refusal")
-            .map(|sentence| string_of(sentence).as_bytes()),
-        _ => None,
+/// `stated` selects the first marker in [`STATED`] order that occurs in `sentence` and rewrites the
+/// reason after that marker's first occurrence in the crate's wording. The head keeps its bytes, a
+/// lone surrogate among them, and a sentence with no marker stays as it is.
+fn stated(sentence: &Text) -> Text {
+    for (marker, worded) in STATED {
+        if let Some((head, tail)) = marked(sentence.as_bytes(), marker) {
+            let tail = std::str::from_utf8(tail).expect("the recorded reason is UTF-8");
+            let mut stated = Text::new();
+            stated.push_range(sentence, 0..head.len());
+            stated.push_str(marker);
+            stated.push_str(&worded(tail));
+            return stated;
+        }
     }
+    sentence.clone()
 }
 
 fn held(found: &Value, expected: &Value, name: &str) {
-    if let (Some(found_sentence), Some(recorded)) = (refusal_of(found), refusal_of(expected)) {
-        for (marker, worded) in STATED {
-            if let Some((head, tail)) = marked(recorded, marker) {
-                let shown = String::from_utf8_lossy;
-                let (found_head, found_tail) =
-                    marked(found_sentence, marker).unwrap_or_else(|| {
-                        panic!("{name}: {:?} holds {marker:?}", shown(found_sentence))
-                    });
-                assert_eq!(shown(found_head), shown(head), "{name}");
-                assert_eq!(found_head, head, "{name}");
-                let tail = std::str::from_utf8(tail).expect("the recorded reason is UTF-8");
-                assert_eq!(shown(found_tail), worded(tail), "{name}");
-                return;
-            }
-        }
-    }
     assert_eq!(found, expected, "{name}");
 }
 
@@ -516,9 +517,11 @@ fn bounded(row: &'static Object, root: PathBuf, fifos: &[PathBuf]) -> Value {
     }
 }
 
-/// `found_and_expected` returns the result from the row's tree first and its recorded result second,
-/// with the root written as `{root}` in the result of a row without `cwd`, so a refusal's marker is
-/// found in the row's own text alone. A row with `cwd` and `root` names its root relative to the
+/// `found_and_expected` returns the result from the row's tree first and its recorded result second.
+/// For a row without `cwd`, [`stated`] rewords the recorded refusal's reason and then [`respelled`]
+/// writes the root for each `{root}` of the recorded result, so a refusal's marker is found in the
+/// recorded text alone and the result from the tree is compared as returned. A row with `cwd` and
+/// `root` names its root relative to the
 /// test's working directory, whose path ends with `cwd`. A row's `spelled` pairs
 /// replace a text of the recorded result with the crate's text for it. The recorded `path` of an opened
 /// file is compared by the bytes of its encoding. A row's `permission` names a regular file under the
@@ -526,9 +529,12 @@ fn bounded(row: &'static Object, root: PathBuf, fifos: &[PathBuf]) -> Value {
 /// that bypasses the modes, the recorded result is the control's. After each call on a scratch tree, no
 /// descriptor of the tree stays open.
 fn found_and_expected(row: &'static Object) -> (Value, Value) {
+    found_and_expected_in(row, built(row))
+}
+
+fn found_and_expected_in(row: &'static Object, tree: Tree) -> (Value, Value) {
     flagged(row, "digest", false);
     flagged(row, "bytes", true);
-    let tree = built(row);
     let root = match (row.get("cwd"), row.get("root")) {
         (Some(cwd), Some(root)) => {
             let here = std::env::current_dir().expect("the test has a working directory");
@@ -579,21 +585,21 @@ fn found_and_expected(row: &'static Object) -> (Value, Value) {
             Err(error) => panic!("{}: the open of {probe:?} fails: {error}", name_of(row)),
         },
     };
-    let found = if row.get("cwd").is_some() {
-        found
-    } else {
-        replaced(
-            &found,
-            &Text::from_os(root.as_os_str()),
-            &Text::from("{root}"),
-        )
-    };
     let mut expected = recorded.clone();
     for pair in row.get("spelled").map_or(&[][..], items) {
         let [from, to] = items(pair) else {
             panic!("{}: a spelled pair holds two texts", name_of(row));
         };
         expected = replaced(&expected, string_of(from), string_of(to));
+    }
+    if let Value::Object(fields) = &mut expected
+        && let Some(Value::String(sentence)) = fields.get_mut("refusal")
+    {
+        *sentence = stated(sentence);
+    }
+    if row.get("cwd").is_none() {
+        let (marker, root) = (Text::from("{root}"), Text::from_os(root.as_os_str()));
+        expected = mapped(&expected, &|string| respelled(string, &marker, &root));
     }
     if let Value::Object(fields) = &mut expected
         && let Some(Value::String(at)) = fields.get_mut("path")
@@ -624,6 +630,53 @@ fn checked(case: &str) {
             let (found, expected) = found_and_expected(control);
             held(&found, &expected, name_of(control));
         }
+    }
+}
+
+/// The `it's` parent puts an apostrophe in the runbook path to exercise the library's choice of quote
+/// character. The `PosixPath('x')` parent puts path-literal syntax inside the scratch root's path.
+/// When the scratch root contains only printable ASCII other than `"` and `\`, the test checks that
+/// the over-limit refusal matches the explicit `PosixPath("…")` form.
+#[test]
+fn the_rows_replay_under_a_root_with_an_apostrophe_and_under_one_named_as_a_path_literal() {
+    const OVER: &str = "a runbook a byte over the limit";
+    let outer = Scratch::new("readiness-reads");
+    let under = |parent: &str| {
+        let parent = outer.0.join(parent);
+        match fs::DirBuilder::new().mode(0o700).create(&parent) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("{}: {error}", parent.display()),
+        }
+        Scratch::under(&parent, "readiness-reads")
+    };
+    for parent in ["it's", "PosixPath('x')"] {
+        for name in [OVER, "a runbook at the limit", "base"] {
+            let row = named(name);
+            let (found, expected) = found_and_expected_in(row, built_in(row, under(parent)));
+            held(&found, &expected, name);
+        }
+    }
+    let tree = built_in(named(OVER), under("it's"));
+    let root = tree.scratch.0.clone();
+    let (found, expected) = found_and_expected_in(named(OVER), tree);
+    assert_eq!(found, expected);
+    let written = root.to_str().filter(|root| {
+        root.bytes()
+            .all(|byte| matches!(byte, b' '..=b'~') && !matches!(byte, b'"' | b'\\'))
+    });
+    if let Some(root) = written {
+        let path = format!("{root}/docs/runbooks/failover/hold-device.md");
+        let refusal = |quote: char| {
+            object([(
+                "refusal",
+                Value::String(Text::from(format!(
+                    "runbook hold-device PosixPath({quote}{path}{quote}) exceeds 13 bytes"
+                ))),
+            )])
+        };
+        assert_eq!(found, refusal('"'));
+        assert_ne!(expected, refusal('\''));
     }
 }
 
@@ -726,25 +779,6 @@ fn an_interrupted_open_is_made_again() {
     let error = opened_retrying(&refused).expect_err("the open fails");
     assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR));
     assert_eq!(calls.get(), 1);
-}
-
-/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
-/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
-/// `ENAMETOOLONG`.
-fn held_beneath(root: &Path) -> usize {
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors list")
-        .filter_map(|entry| {
-            let entry = entry.expect("the descriptors list");
-            match fs::read_link(entry.path()) {
-                Ok(target) => Some(target),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
-                Err(error) => panic!("{}: {error}", entry.path().display()),
-            }
-        })
-        .filter(|target| target.starts_with(root))
-        .count()
 }
 
 #[test]
