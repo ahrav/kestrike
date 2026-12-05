@@ -746,8 +746,13 @@ block as `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs` rem
 passes. A fenced block is one `blocked` reads, its run of backquotes or tildes at a line's start
 behind at most three spaces: its lines stay as written, comment markers among them, and where
 `blocked` holds a fence open behind the page's own end of it, as behind the end of a list item,
-those lines stay as written too. A document of another kind is cut from its raw text, and a case
-that hands a document to a function of the judge reads it through `source`, with its comments.
+those lines stay as written too. A document of another kind is cut from its raw text.
+
+A case that compares its result with a result of the judge (`stated_effect`, `routed`,
+`cited_anchors`) hands that function the file's own text through `source`, with its comments. A
+case that asks which anchors the page holds for a hand row or a link reads the reader's text
+through `document`. The two readings give different anchors only where a heading's own line
+holds a comment.
 
 The reader refuses a Markdown document, and every row of it fails with the line's number and the
 form, where a line outside a fenced block holds one of these: a comment's opener inside a code

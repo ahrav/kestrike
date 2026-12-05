@@ -11,8 +11,12 @@
 //! For a document whose path ends in `.md`, `document` strips the lines of HTML comment blocks and
 //! the comments inside the other lines outside fenced blocks, and the cuts and the keys evaluate the
 //! remaining text. When `held::without_comments` rejects a line, `held::document_in` returns an
-//! error that names the line, and `held` reports it for each row of the document. `source`
-//! preserves Markdown comments for the judge's functions.
+//! error that names the line, and `held` reports it for each row of the document.
+//!
+//! `source` preserves Markdown comments. A case that compares its result with a result of the judge
+//! (`stated_effect`, `routed`, `cited_anchors`) passes that function the text from `source`. A case
+//! that checks which anchors a page defines for a hand row or a link reads the text from `document`.
+//! The two texts give different anchors only where a heading's own line holds a comment.
 //!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.
