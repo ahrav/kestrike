@@ -19,9 +19,9 @@ use crate::storage::recovery::Session;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
-    AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
-    ServingAuthority, SubmitRefusal, TickConfig, Volume,
+    AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
+    DeviceRange, Disk, DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand,
+    ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig, ValidatedBufferConfig, Volume,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
@@ -144,8 +144,7 @@ impl Record {
     }
 }
 
-/// `charged` lends `Dry` to `Volume::attach_charge`. `Dry` refuses every submission, so `quiesce` always returns
-/// `QuiesceStatus::Stopped`.
+/// `Dry` supplies device reports to `Volume::attach_charge`: `charged` uses the shape's description, and `planned` uses the driver's reports.
 pub(crate) struct Dry {
     geometry: DeviceGeometry,
     limits: Option<ReservationLimits>,
@@ -193,6 +192,22 @@ impl Dry {
             geometry: disk.geometry(),
             limits: disk.reservation_limits(),
             facts: disk.attach_facts().cloned(),
+        }
+    }
+
+    /// `attached` captures the geometry exposed by `volume`'s command table after validation.
+    pub(crate) fn attached<D: Disk>(volume: &mut Volume<'_, '_, TestPlatform, D>) -> Self {
+        let table = volume.table_mut();
+        let valid = table.geometry();
+        Self {
+            geometry: DeviceGeometry {
+                capacity: valid.capacity(),
+                max_transfer: valid.max_transfer(),
+                block_size: valid.block_size(),
+                queue_depth: valid.queue_depth(),
+            },
+            limits: table.reservation_limits(),
+            facts: table.attach_facts().cloned(),
         }
     }
 }
@@ -249,42 +264,32 @@ unsafe impl Disk for Dry {
     }
 }
 
-pub(crate) struct Planner<'p> {
-    live: Option<&'p Dry>,
-    depth: u16,
-    tick: TickConfig,
-    budget: usize,
+pub(crate) struct Planner {
+    pub(crate) table_depth: u16,
+    pub(crate) tick: TickConfig,
+    /// `budget` measures the attach budget in bytes.
+    pub(crate) budget: usize,
 }
 
-impl<'p> Planner<'p> {
-    pub(crate) fn new(
-        live: Option<&'p Dry>,
-        (depth, tick): (u16, TickConfig),
-        budget: usize,
-    ) -> Self {
-        Self {
-            live,
-            depth,
-            tick,
-            budget,
-        }
-    }
-}
-
-/// `planned` returns the warm-attach charge in bytes if the charge fits `planner.budget`. A fresh heap arena models the next attach: its pools have all buffers free, including the reservation buffers the tenure's command table holds in the live arena.
+/// `planned` computes the warm-attach charge using `disk`'s reports and a fresh heap arena configured by `pools`, with every buffer free.
 ///
 /// # Errors
 ///
-/// `planned` returns `Driver` if `planner.live` is `None`, the variant name if `attach_charge` fails, or `Envelope` if the charge exceeds `planner.budget`.
+/// `planned` propagates the warm storage error first, prefixes arena initialization errors with `arena: `, and propagates `sourced` errors before calling `Volume::attach_charge`. An `attach_charge` error maps through `variant`, as does `AttachError::Envelope` when `EngineBudget::charge` fails.
 pub(crate) fn planned(
-    planner: Planner<'_>,
+    (planner, pools): (Planner, &ValidatedBufferConfig),
+    disk: &Dry,
     (shape, layout): (&Shape, Layout),
     file: &OwnerFile,
     session: Session,
 ) -> Result<usize, String> {
-    let disk = planner.live.ok_or("Driver")?;
     let storage = shape.storage(true)?;
-    let free = shape.try_arena(TestPlatform::heap(PAGE))?;
+    let free = BufferArena::initialize(
+        pools,
+        TestPlatform::heap(PAGE),
+        &mut EngineBudget::new(usize::MAX),
+    )
+    .map_err(|error| format!("arena: {error:?}"))?;
     let authority = match disk.reservation_limits() {
         Some(limits) => ServingAuthority::fixture_limits_under(limits, session),
         None => ServingAuthority::fixture_under(session),
@@ -297,7 +302,7 @@ pub(crate) fn planned(
         disk,
         &*ScriptedClock::trusted(),
         &authority,
-        planner.depth,
+        planner.table_depth,
         planner.tick,
     )
     .map_err(|error| variant(&error))?;

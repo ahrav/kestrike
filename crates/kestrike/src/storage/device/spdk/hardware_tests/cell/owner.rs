@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
-use super::shape::{Planner, Record, Values, planned};
+use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
 use super::tools::sha256_of;
 use crate::failover::records::{
@@ -448,7 +448,7 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// `scope` returns the rig's `(run, cycle)` pair.
     fn scope(&self) -> (&str, u64);
 
-    fn planner(&self) -> Planner<'_>;
+    fn planner(&self) -> Planner;
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused>;
 
@@ -626,12 +626,12 @@ impl OwnerScope {
 }
 
 impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
-    fn new(marks: Marks, (layout, shape): (Layout, &Shape), volume: RigVolume<'s, 'a, D>) -> Self {
+    fn new(marks: Marks, (layout, shape): (Layout, Shape), volume: RigVolume<'s, 'a, D>) -> Self {
         Self {
             volume,
             marks,
             layout,
-            shape: shape.clone(),
+            shape,
         }
     }
 
@@ -900,7 +900,7 @@ fn scoped<'a, R: CellRig<'a>>(
     }
 }
 
-/// `open` attempts a warm load when [`scoped`] accepts an owner file of this serial and an earlier session. On load refusal, `open` falls back to a cold open under the next session. A missing owner file selects a cold open; any other owner file selects a cold fallback. Every cold open syncs owner-file removal before attaching.
+/// For a canonical owner file matching this serial and an earlier session, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and the scope line. If [`scoped`], `placed`, and `sourced` accept the file, `open` attempts a warm load. A load refusal triggers a cold open under the next session.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -941,6 +941,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if let Some(Ok(file)) = &standing {
             scoped(rig, dir, (file, cap))?;
         }
+        let carried = shape.clone();
         let note = |record: &mut OpenRecord, authority: &ServingAuthority| {
             record.session = Some(authority.session().get());
             record.generation = Some(authority.session().generation().get());
@@ -971,7 +972,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            return Ok(Tenure::new(Marks::new(dir), (layout, shape), volume));
+                            return Ok(Tenure::new(Marks::new(dir), (layout, carried), volume));
                         }
                         Err(code) => record.reason_code = code,
                     }
@@ -1009,7 +1010,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
         }
-        Ok(Tenure::new(marks, (layout, shape), volume))
+        Ok(Tenure::new(marks, (layout, carried), volume))
     })();
     match attempt {
         Ok(tenure) => (record, Some(tenure)),
@@ -1044,21 +1045,31 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     }
 }
 
-/// `later` returns session 1 of the next generation if that generation is less than `u32::MAX`; otherwise it returns `None`.
 fn later(session: u64) -> Option<Session> {
-    let generation = (session >> 32) + 1;
-    (generation < u64::from(u32::MAX)).then(|| crate::storage::recovery::session_at(generation, 1))
+    use crate::storage::recovery::session_at;
+    let (generation, attempt) = (session >> 32, (session as u32) / 2);
+    let last = u64::from(u32::MAX) - 1;
+    if (1..=last).contains(&generation) && attempt < crate::failover::records::ATTEMPTS_MAX {
+        return Some(session_at(generation, attempt));
+    }
+    (1..last)
+        .contains(&generation)
+        .then(|| session_at(generation + 1, 0))
 }
 
-/// `enveloped` returns the planned warm-attach charge for `file`'s checkpoint in the next generation. It prefixes each refusal reason with `warm-envelope ` and uses `Session` when `later` returns `None`.
 pub(super) fn enveloped<'a, R: CellRig<'a>>(
     rig: &R,
+    disk: &Dry,
     (shape, layout): (&Shape, Layout),
     file: &OwnerFile,
-) -> Result<usize, Cut> {
+) -> Result<Option<usize>, Cut> {
     let refused = |why: String| Cut::new(format!("warm-envelope {why}"));
+    if shape.guard().map_err(refused)?.is_none() {
+        return Ok(None);
+    }
     let session = later(file.session).ok_or_else(|| refused("Session".to_owned()))?;
-    planned(rig.planner(), (shape, layout), file, session).map_err(refused)
+    let rig = (rig.planner(), rig.arena().config());
+    (planned(rig, disk, (shape, layout), file, session).map(Some)).map_err(refused)
 }
 
 fn bound<'a, R: CellRig<'a>>(rig: &R, dir: &Path, (bytes, line): (u64, &str)) -> Result<(), Cut> {
@@ -1120,13 +1131,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         },
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
-    let guard = shape.guard();
-    if guard
-        .map_err(|why| Cut::new(format!("warm-envelope {why}")))?
-        .is_some()
-    {
-        enveloped(rig, (shape, layout), &file)?;
-    }
+    enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
     state::retire(dir, state::OWNER).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {

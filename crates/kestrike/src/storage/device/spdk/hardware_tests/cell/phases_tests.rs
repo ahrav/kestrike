@@ -194,7 +194,7 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         self.sim.scope()
     }
 
-    fn planner(&self) -> super::shape::Planner<'_> {
+    fn planner(&self) -> super::shape::Planner {
         self.sim.planner()
     }
 

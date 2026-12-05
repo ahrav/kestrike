@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
-use super::shape::{Dry, Planner, TABLE_DEPTH};
+use super::shape::{Planner, TABLE_DEPTH};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
@@ -37,7 +37,6 @@ pub(crate) struct Sim<'a> {
     pub(crate) serial: String,
     pub(crate) run: String,
     pub(crate) cycle: u64,
-    pub(crate) live: Option<Dry>,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
@@ -71,7 +70,6 @@ impl<'a> Sim<'a> {
             serial: SERIAL.to_owned(),
             run: RUN.to_owned(),
             cycle: CYCLE,
-            live: None,
             store_refuses: false,
             drawn: None,
             halted: false,
@@ -134,7 +132,6 @@ impl<'a> Sim<'a> {
             Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
         self.watched(Some(&control));
         self.control = Some(control);
-        self.live = Some(Dry::of(&capped));
         Ok(capped)
     }
 
@@ -174,7 +171,6 @@ impl<'a> Rig<'a> for Sim<'a> {
         self.watched(None);
         drop(volume);
         self.control = None;
-        self.live = None;
         self.stops += 1;
     }
 }
@@ -196,8 +192,12 @@ impl<'a> CellRig<'a> for Sim<'a> {
         (&self.run, self.cycle)
     }
 
-    fn planner(&self) -> Planner<'_> {
-        Planner::new(self.live.as_ref(), (self.depth, TICK), self.budget)
+    fn planner(&self) -> Planner {
+        Planner {
+            table_depth: self.depth,
+            tick: TICK,
+            budget: self.budget,
+        }
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
@@ -221,15 +221,20 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let attached = Volume::attach(
             storage,
             self.arena,
             disk,
             crate::storage::portable::scripted::ScriptedClock::trusted(),
             authority,
-            self.depth,
-            TICK,
-            &mut EngineBudget::new(self.budget),
+            table_depth,
+            tick,
+            &mut EngineBudget::new(budget),
         );
         attached.map_err(|(error, disk)| {
             let stopped = self.stop_driver(disk);
@@ -265,7 +270,6 @@ impl<'a> CellRig<'a> for Sim<'a> {
         self.watched(None);
         drop(disk);
         self.control = None;
-        self.live = None;
         self.stops += 1;
         if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));

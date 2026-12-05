@@ -109,7 +109,8 @@ A clean stop publishes cell-owner-scope, the run, the cycle, KESTRIKE_CELL_BYTES
 line, ahead of the owner file cell-owner. An open refuses an owner file of this device whose cell-owner-scope is
 absent or not canonical (owner-unbound) or names another digest, run, cycle or byte count (owner-scope), with
 nothing attached and both files kept. The run zeroes ahead of its serve stretch and its refill, and each
-zeroing removes the owner file, so a measured run meets no such file. Read behind the bind: the keys the tape adds, at the
+zeroing removes the owner file, so a measured run meets no such file. No exercise command zeroes: there such a
+file stands until the operator empties the state directory. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its
 writes, and checks the persistence profile and prefix area. It does not check the grant against the shape's

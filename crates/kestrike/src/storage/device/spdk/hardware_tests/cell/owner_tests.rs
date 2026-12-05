@@ -244,7 +244,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Tight<'a, POLLS> {
         self.sim.scope()
     }
 
-    fn planner(&self) -> super::shape::Planner<'_> {
+    fn planner(&self) -> super::shape::Planner {
         self.sim.planner()
     }
 
@@ -1067,11 +1067,12 @@ fn the_scope_line_of_a_fixed_value_is_one_literal_and_an_input_may_not_stand_at_
     }
     assert_eq!(state::SCOPE, "cell-owner-scope");
     let scratch = Scratch::new();
+    let state = scratch.path().canonicalize().unwrap();
     for name in ["cell-owner-scope", "cell-owner-scope.tmp"] {
-        let at = super::measure::collides(scratch.path(), &scratch.path().join(name));
+        let at = super::measure::collides(&state, &state.join(name));
         assert!(matches!(at, Ok(true)), "{name}: {at:?}");
     }
-    let free = super::measure::collides(scratch.path(), &scratch.path().join("workload"));
+    let free = super::measure::collides(&state, &state.join("workload"));
     assert!(matches!(free, Ok(false)), "{free:?}");
 }
 
@@ -3474,6 +3475,7 @@ fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner
         let acked = drive(&mut rig, dir, &mut tenure, &fills);
         assert_eq!(acked, vec![Outcome::Acked; fills.len()]);
         let (before, stops) = (accepted(&rig), rig.stops);
+        let scoped = state::read(dir, state::SCOPE).unwrap();
         let (stopped, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
             owner::clean_stop(rig, tenure, &mut admitting(passes))
         });
@@ -3493,6 +3495,8 @@ fn a_clean_stop_whose_gate_refuses_writes_no_further_unit_and_publishes_no_owner
         let written = passes.saturating_sub(1) as usize;
         assert_eq!(wrote * units, all * written, "{passes} passes");
         assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+        assert!(scoped.is_some(), "the whole stop's scope line");
+        assert_eq!(state::read(dir, state::SCOPE).unwrap(), scoped);
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, dir, &storages);
         assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
@@ -4866,6 +4870,7 @@ fn a_clean_stop_whose_capture_changed_behind_its_collection_publishes_no_owner_f
     let cut = stopped.unwrap_err();
     assert!(cut.what.starts_with("capture "), "{cut:?}");
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
     assert!(!rig.attached());
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
@@ -6748,6 +6753,8 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     let dir = scratch.path();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
+    let home = (super::sim::RUN.to_owned(), 7);
+    rig.cycle = home.1;
     zero(&mut rig, dir, &shape()).unwrap();
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, dir, &storages);
@@ -6757,7 +6764,7 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     let scope = OwnerScope::parse(standing.1.as_deref().unwrap()).unwrap();
     let bound = OwnerScope {
         run: super::sim::RUN.to_owned(),
-        cycle: super::sim::CYCLE,
+        cycle: 7,
         bytes: shape().bytes,
         owner_sha256: super::tools::sha256_of(file.line().as_bytes()),
     };
@@ -6767,28 +6774,28 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     );
 
     let lower = shape().bytes - (1 << 20);
-    let lowered = Shape {
-        bytes: lower,
-        ..shape()
-    };
+    let [lowered, raised] =
+        [lower, shape().bytes + (1 << 20)].map(|bytes| Shape { bytes, ..shape() });
     type Change = fn(&mut Sim<'_>, u64);
-    let changes: [(&str, Change, &Shape); 3] = [
+    let changes: [(&str, Change, &Shape); 5] = [
         ("run", |rig, _| rig.run = "another-run".to_owned(), &shape()),
         ("cycle", |rig, _| rig.cycle += 1, &shape()),
+        ("cycle", |rig, _| rig.cycle -= 1, &shape()),
         ("bytes", |rig, bytes| rig.bytes = bytes, &lowered),
+        ("bytes", |rig, bytes| rig.bytes = bytes, &raised),
     ];
     for (member, change, shape) in changes {
-        change(&mut rig, lower);
+        change(&mut rig, shape.bytes);
         let refused = refusal(&mut rig, dir, shape);
         assert_eq!(refused, ("owner-scope".to_owned(), Some(member.to_owned())));
         assert!(kept(&rig, dir) == standing, "{member}: nothing changed");
         let again = refusal(&mut rig, dir, shape);
         assert_eq!(again.1.as_deref(), Some(member), "the next open");
-        (rig.run, rig.cycle) = (super::sim::RUN.to_owned(), super::sim::CYCLE);
+        (rig.run, rig.cycle) = home.clone();
         rig.bytes = self::shape().bytes;
     }
 
-    (rig.run, rig.cycle) = ("another-run".to_owned(), super::sim::CYCLE + 1);
+    (rig.run, rig.cycle) = ("another-run".to_owned(), home.1 + 1);
     let first = refusal(&mut rig, dir, &shape());
     assert_eq!(first.1.as_deref(), Some("run"), "run ahead of cycle");
     (rig.run, rig.bytes) = (super::sim::RUN.to_owned(), lower);
@@ -6801,7 +6808,7 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     state::publish(dir, state::OWNER, other.line().as_bytes()).unwrap();
     let first = refusal(&mut rig, dir, &lowered);
     assert_eq!(first.1.as_deref(), Some("owner_sha256"), "digest first");
-    (rig.run, rig.cycle) = (super::sim::RUN.to_owned(), super::sim::CYCLE);
+    (rig.run, rig.cycle) = home;
     rig.bytes = shape().bytes;
     let refused = refusal(&mut rig, dir, &shape());
     let digest = ("owner-scope".to_owned(), Some("owner_sha256".to_owned()));
@@ -6894,10 +6901,12 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
     let storages = Storages::default();
     let (_, tenure) = opened(&mut rig, dir, &storages);
     rig.run = "r".repeat(pad + 1);
+    let scoped = state::read(dir, state::SCOPE).unwrap();
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
     let past = format!("owner-scope {} bytes", state::SCOPE_LIMIT + 1);
     assert_eq!(cut, Cut::new(past), "the writer's bound");
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), scoped);
     rig.run = super::sim::RUN.to_owned();
 
     let layout = shape().admitted().unwrap();
@@ -6984,9 +6993,10 @@ fn filled(rig: &mut Sim<'_>, dir: &std::path::Path, budget: usize) -> Result<Own
 fn charge_of(rig: &mut Sim<'_>, file: &OwnerFile) -> Result<usize, Cut> {
     let disk = rig.driver().unwrap();
     let layout = broad().admitted().unwrap();
-    let charge = owner::enveloped(rig, (&broad(), layout), file);
+    let dry = super::shape::Dry::of(&disk);
+    let charge = owner::enveloped(rig, &dry, (&broad(), layout), file);
     rig.stop_driver(disk).unwrap();
-    charge
+    charge.map(Option::unwrap)
 }
 
 fn reopened(rig: &mut Sim<'_>, dir: &std::path::Path) -> OpenRecord {
@@ -7001,9 +7011,18 @@ fn reopened(rig: &mut Sim<'_>, dir: &std::path::Path) -> OpenRecord {
 /// The multi-window capture isolates the warm-attach budget boundary. At `charge`, `clean_stop` publishes the owner file and the next open is warm. At `charge - 1`, the cold open and a one-unit source still fit, but the full capture exceeds the budget and `clean_stop` cuts before publication.
 #[test]
 fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing() {
-    let arena = broad().arena(TestPlatform::heap(4096));
+    let wide = Shape {
+        concurrency: broad().concurrency + 8,
+        ..broad()
+    };
+    let arenas = [&broad(), &wide].map(|shape| shape.arena(TestPlatform::heap(4096)));
+    let charges = arenas.each_ref().map(cut_below);
+    assert!(charges[0] < charges[1], "{charges:?}");
+}
+
+fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     let reference = Scratch::new();
-    let mut rig = Sim::new(&arena, broad().bytes);
+    let mut rig = Sim::new(arena, broad().bytes);
     let file = filled(&mut rig, reference.path(), super::owner::ENGINE_BUDGET).unwrap();
     let charge = charge_of(&mut rig, &file).unwrap();
     let window = u64::from(BUFFER_BYTES) / crate::storage::IO_UNIT as u64;
@@ -7015,7 +7034,7 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let control = Scratch::new();
-    let mut rig = Sim::new(&arena, broad().bytes);
+    let mut rig = Sim::new(arena, broad().bytes);
     let fitted = filled(&mut rig, control.path(), charge).unwrap();
     assert_eq!(fitted.captured, file.captured);
     let standing = kept(&rig, control.path());
@@ -7036,7 +7055,7 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
 
     let scratch = Scratch::new();
     let dir = scratch.path();
-    let mut rig = Sim::new(&arena, broad().bytes);
+    let mut rig = Sim::new(arena, broad().bytes);
     assert_eq!(super::shape::held(&broad(), charge - 1), Ok(()));
     rig.budget = charge - 1;
     assert_eq!(charge_of(&mut rig, &single), Ok(one));
@@ -7058,6 +7077,7 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
         (Opened::Cold, "Open", false)
     );
     assert!(!record.owner_file);
+    charge
 }
 
 /// A warm tenure that only read keeps its owner file, scope line and checkpoint units through a clean stop that the budget cuts: with the budget restored, the next open is warm and every filled key reads a hit.
@@ -7105,40 +7125,128 @@ fn a_warm_tenure_that_only_read_keeps_its_owner_file_through_a_refused_charge() 
 }
 
 #[test]
-fn the_planner_names_a_charge_past_the_budget_and_a_rig_with_no_live_driver() {
+fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_session() {
+    use crate::storage::recovery::session_at;
     let layout = shape().admitted().unwrap();
     let arena = shape().arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut rig = Sim::new(&arena, shape().bytes);
+    let top = u64::from(u32::MAX) - 1;
+    rig.generation = top;
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, dir, &storages);
     drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
     let file = clean_stop(&mut rig, tenure).unwrap();
+    assert_eq!(file.session >> 32, top, "the last generation publishes");
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(record.open, Opened::Warm, "{record:?}");
+    stop(&mut rig, tenure).unwrap();
+
     let disk = rig.driver().unwrap();
-    let charge = owner::enveloped(&rig, (&shape(), layout), &file).unwrap();
+    let dry = super::shape::Dry::of(&disk);
+    let planned = |rig: &Sim<'_>, shape: &Shape, file: &OwnerFile| {
+        owner::enveloped(rig, &dry, (shape, layout), file)
+    };
+    let charge = planned(&rig, &shape(), &file).unwrap().unwrap();
     rig.budget = charge - 1;
-    let over = owner::enveloped(&rig, (&shape(), layout), &file);
-    assert_eq!(over, Err(Cut::new("warm-envelope Envelope")));
+    let over = Err(Cut::new("warm-envelope Envelope"));
+    assert_eq!(planned(&rig, &shape(), &file), over);
+    let large = Shape {
+        bytes: 5 << 40,
+        ..shape()
+    };
+    assert_eq!(large.guard(), Ok(None));
+    assert_eq!(
+        planned(&rig, &large, &file),
+        Ok(None),
+        "no guard, no charge"
+    );
     rig.budget = charge;
-    let mut last = file.clone();
-    last.session = (u64::from(u32::MAX) - 1) << 32 | 2;
-    let unnamed = owner::enveloped(&rig, (&shape(), layout), &last);
-    assert_eq!(unnamed, Err(Cut::new("warm-envelope Session")));
+    let depth = std::mem::replace(&mut rig.depth, 0);
+    let refused = Err(Cut::new("warm-envelope Table"));
+    assert_eq!(
+        planned(&rig, &shape(), &file),
+        refused,
+        "the plan's own check"
+    );
+    rig.depth = depth;
+    let last = u64::from(crate::net::ownership::ActivatedEpoch::MAX);
+    let mut ended = file.clone();
+    ended.session = top << 32 | last;
+    let unnamed = Err(Cut::new("warm-envelope Session"));
+    assert_eq!(planned(&rig, &shape(), &ended), unnamed);
+    ended.session = (top - 1) << 32 | last;
+    assert_eq!(planned(&rig, &shape(), &ended), Ok(Some(charge)));
     rig.stop_driver(disk).unwrap();
-    let live = owner::enveloped(&rig, (&shape(), layout), &file);
-    assert_eq!(live, Err(Cut::new("warm-envelope Driver")));
 
     let limits = super::device::limits().unwrap();
-    let dry = super::shape::Dry::new(shape().bytes, &shape().values(), limits).unwrap();
-    (rig.live, rig.budget) = (Some(dry), super::owner::ENGINE_BUDGET);
+    let reserving = super::shape::Dry::new(shape().bytes, &shape().values(), limits).unwrap();
+    let next = session_at(top, (file.session as u32) / 2);
+    let authority = ServingAuthority::fixture_limits_under(limits, next);
+    let source = owner::sourced(layout, &file, &authority).unwrap();
+    let expected = crate::storage::Volume::attach_charge(
+        &shape().storage(true).unwrap(),
+        &arena,
+        &reserving,
+        &*crate::storage::portable::scripted::ScriptedClock::trusted(),
+        &crate::storage::warm_cycle::warmed(authority, source),
+        rig.depth,
+        crate::storage::volume_fixture::TICK,
+    )
+    .unwrap();
+    assert_ne!(expected, charge, "the reservation limits are charged");
     let held: Vec<_> = std::iter::from_fn(|| arena.acquire(PoolKind::Reservation).ok()).collect();
-    assert_eq!(
-        arena.report(PoolKind::Reservation).free,
-        0,
-        "{}",
-        held.len()
-    );
-    let reserving = owner::enveloped(&rig, (&shape(), layout), &file);
-    assert!(reserving.is_ok(), "{reserving:?}");
+    let free = arena.report(PoolKind::Reservation).free;
+    assert_eq!(free, 0, "{}", held.len());
+    let dry = super::shape::Dry::of(&reserving);
+    rig.budget = expected;
+    let fits = owner::enveloped(&rig, &dry, (&shape(), layout), &file);
+    assert_eq!(fits, Ok(Some(expected)));
+    rig.budget = expected - 1;
+    let short = owner::enveloped(&rig, &dry, (&shape(), layout), &file);
+    assert_eq!(short, Err(Cut::new("warm-envelope Envelope")));
+}
+
+#[test]
+fn a_clean_stop_cut_at_a_publish_step_publishes_no_owner_file_and_the_next_open_is_cold() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, dir, &shape()).unwrap();
+    let (pass, failed) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let (sync, rename) = (RecordStep::DirectorySync, RecordStep::Rename);
+    let cuts = [
+        (sync, "owner-scope ", 1, None),
+        (rename, "owner-file ", 2, Some(())),
+    ];
+    for (step, cut, creates, scope) in cuts {
+        let storages = Storages::default();
+        let (record, mut tenure) = opened(&mut rig, dir, &storages);
+        assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
+        drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+        state::remove(dir, state::SCOPE).unwrap();
+        let script = vec![(step, pass), (step, failed)];
+        let (stopped, reached) =
+            scripted(script, Box::new(|_| {}), || clean_stop(&mut rig, tenure));
+        let stopped = stopped.unwrap_err();
+        assert!(stopped.what.starts_with(cut), "{stopped:?}");
+        assert!(reached.contains(&(step, Some(failed))), "{reached:?}");
+        let made = |at: &&(RecordStep, _)| at.0 == RecordStep::Create;
+        assert_eq!(reached.iter().filter(made).count(), creates, "{reached:?}");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+        assert!(!dir.join("cell-owner.tmp").exists());
+        if scope.is_some() {
+            let line = state::read(dir, state::SCOPE).unwrap().unwrap();
+            assert!(OwnerScope::parse(&line).is_some(), "{line:?}");
+        }
+        assert!(!rig.attached());
+    }
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
+    assert!(!record.fallback);
+    stop(&mut rig, tenure).unwrap();
 }
