@@ -14,12 +14,14 @@ use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
+use super::shape::{Dry, Planner, planned};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::Session;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
-    ServingAuthority, Storage, Volume,
+    ServingAuthority, Storage, Volume, WarmSource,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -206,6 +208,8 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
     pub(crate) unstopped: bool,
@@ -237,6 +241,9 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             registration: None,
             authorities: std::mem::take(&mut self.sessions.drawn),
             serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            live: None,
             bytes: self.bytes,
             depth: self.depth,
             unstopped: false,
@@ -289,6 +296,9 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    pub(crate) live: Option<Dry>,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
     pub(crate) unstopped: bool,
@@ -387,7 +397,10 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.registration = Some(registration);
         let refusal = match ready {
             Ok(()) => match Capped::new(disk, self.bytes) {
-                Ok(capped) => return Ok(capped),
+                Ok(capped) => {
+                    self.live = Some(Dry::of(&capped));
+                    return Ok(capped);
+                }
                 Err((error, inner)) => {
                     disk = inner;
                     variant(&error)
@@ -439,6 +452,27 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         self.bytes
     }
 
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planned(
+        &self,
+        storage: &Storage<TestPlatform>,
+        session: Session,
+        warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
+    ) -> Result<usize, String> {
+        let (arena, depth) = (self.arena, self.depth);
+        let planner = Planner {
+            arena,
+            live: self.live.as_ref(),
+            depth,
+            tick: TICK,
+            budget: ENGINE_BUDGET,
+        };
+        planned(planner, storage, session, warm)
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))
     }
@@ -477,6 +511,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     fn service(&mut self) {}
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.live = None;
         self.halt(disk.into_inner())
     }
 }

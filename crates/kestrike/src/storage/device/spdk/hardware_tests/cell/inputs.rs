@@ -102,8 +102,14 @@ where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product's attach checks.
 Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
-checkpoint's further units are charged at the restart's attach; a shape that fails there cuts the run at its
-restart with the refusal named and emits no MEASURE line. Read behind the bind: the keys the tape adds, at the
+checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
+2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
+A clean stop publishes cell-owner-scope, the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner
+line, ahead of the owner file cell-owner. An open refuses an owner file of this device whose cell-owner-scope is
+absent or not canonical (owner-unbound) or names another digest, run, cycle or byte count (owner-scope), with
+nothing attached and both files kept. The run zeroes ahead of its serve stretch and its refill, and each
+zeroing removes the owner file, so a measured run meets no such file. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its
 writes, and checks the persistence profile and prefix area. It does not check the grant against the shape's

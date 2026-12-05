@@ -67,6 +67,13 @@ Set by start for the owner alone:
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
+A clean stop publishes cell-owner-scope, the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner
+line, ahead of the owner file cell-owner; for a shape with a warm guard it first charges the warm attach of its
+checkpoint against the attach budget of 2^28 bytes and, where that charge is refused, ends with `warm-envelope`
+and the refusal named, writing and publishing nothing. An open refuses an owner file of this device whose
+cell-owner-scope is absent or not canonical (owner-unbound) or names another digest, run, cycle or byte count
+(owner-scope), with nothing attached and both files kept. No command here zeroes: such a file stands, and
+each later start is refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the

@@ -6,19 +6,22 @@ use std::rc::Rc;
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
-use super::shape::TABLE_DEPTH;
+use super::shape::{Dry, Planner, TABLE_DEPTH, planned};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::recovery::session_at;
+use crate::storage::recovery::{Session, session_at};
 use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
+    WarmSource,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
+pub(crate) const RUN: &str = "simulated";
+pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
@@ -33,6 +36,9 @@ pub(crate) struct Sim<'a> {
     pub(crate) attempts: u32,
     pub(crate) generation: u64,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    live: Option<Dry>,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
@@ -64,6 +70,9 @@ impl<'a> Sim<'a> {
             attempts: 1,
             generation: 3,
             serial: SERIAL.to_owned(),
+            run: RUN.to_owned(),
+            cycle: CYCLE,
+            live: None,
             store_refuses: false,
             drawn: None,
             halted: false,
@@ -126,6 +135,7 @@ impl<'a> Sim<'a> {
             Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
         self.watched(Some(&control));
         self.control = Some(control);
+        self.live = Some(Dry::of(&capped));
         Ok(capped)
     }
 
@@ -165,6 +175,7 @@ impl<'a> Rig<'a> for Sim<'a> {
         self.watched(None);
         drop(volume);
         self.control = None;
+        self.live = None;
         self.stops += 1;
     }
 }
@@ -180,6 +191,26 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn cap(&self) -> u64 {
         self.cap.unwrap_or(self.bytes)
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planned(
+        &self,
+        storage: &Storage<TestPlatform>,
+        session: Session,
+        warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
+    ) -> Result<usize, String> {
+        let planner = Planner {
+            arena: self.arena,
+            live: self.live.as_ref(),
+            depth: self.depth,
+            tick: TICK,
+            budget: self.budget,
+        };
+        planned(planner, storage, session, warm)
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
@@ -247,6 +278,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         self.watched(None);
         drop(disk);
         self.control = None;
+        self.live = None;
         self.stops += 1;
         if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));

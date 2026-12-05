@@ -15,12 +15,13 @@ use super::tools::sha256_of;
 use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::recovery::Session;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
-    AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
-    ServingAuthority, SubmitRefusal, Volume,
+    AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
+    DeviceRange, Disk, DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand,
+    ReservationLimits, ServingAuthority, Storage, SubmitRefusal, TickConfig, Volume, WarmSource,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
@@ -147,8 +148,8 @@ impl Record {
 /// `QuiesceStatus::Stopped`.
 pub(crate) struct Dry {
     geometry: DeviceGeometry,
-    limits: ReservationLimits,
-    facts: AttachFacts,
+    limits: Option<ReservationLimits>,
+    facts: Option<AttachFacts>,
 }
 
 /// `IO_QUEUE` counts SPDK qpair entries, including completion headroom.
@@ -182,17 +183,25 @@ impl Dry {
                 block_size: SECTOR,
                 queue_depth: granted.depth,
             },
-            limits,
-            facts: facts_for(capacity, granted.transfer),
+            limits: Some(limits),
+            facts: Some(facts_for(capacity, granted.transfer)),
         })
+    }
+
+    pub(crate) fn of(disk: &impl Disk) -> Self {
+        Self {
+            geometry: disk.geometry(),
+            limits: disk.reservation_limits(),
+            facts: disk.attach_facts().cloned(),
+        }
     }
 }
 
 // SAFETY: `Dry` returns `DeviceGone` for every read, write and reservation submission before accessing either
 // range, so it accepts no command, holds no memory and has no completion to report. `quiesce` returns `Stopped`
 // over zero accepted commands. The geometry, limits and facts are owned fields that never change.
-// `reservation_limits` returns `Some` with the default `check_reservation_report`: `submit_reservation`
-// refuses every command, so no Report completes and the check receives no bytes.
+// `Dry::submit_reservation` refuses every `Report` before completion, so the default `check_reservation_report`
+// receives no report bytes.
 unsafe impl Disk for Dry {
     fn geometry(&self) -> DeviceGeometry {
         self.geometry
@@ -217,7 +226,7 @@ unsafe impl Disk for Dry {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
-        Some(self.limits)
+        self.limits
     }
 
     unsafe fn submit_reservation(
@@ -236,8 +245,49 @@ unsafe impl Disk for Dry {
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
-        Some(&self.facts)
+        self.facts.as_ref()
     }
+}
+
+pub(crate) struct Planner<'p> {
+    pub(crate) arena: &'p BufferArena<TestPlatform>,
+    pub(crate) live: Option<&'p Dry>,
+    pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) budget: usize,
+}
+
+/// `planned` returns the attach charge in bytes if it fits `planner.budget`. `warm` receives a fixture authority for `session` with any reservation limits `planner.live` reports; its `WarmSource` determines the authority used for charging.
+///
+/// # Errors
+///
+/// `planned` returns `Driver` if `planner.live` is `None`, propagates an error string from `warm`, returns the variant name for an `attach_charge` error, or returns `Envelope` if the charge exceeds `planner.budget`.
+pub(crate) fn planned(
+    planner: Planner<'_>,
+    storage: &Storage<TestPlatform>,
+    session: Session,
+    warm: &dyn Fn(&ServingAuthority) -> Result<WarmSource, &'static str>,
+) -> Result<usize, String> {
+    let disk = planner.live.ok_or("Driver")?;
+    let authority = match disk.reservation_limits() {
+        Some(limits) => ServingAuthority::fixture_limits_under(limits, session),
+        None => ServingAuthority::fixture_under(session),
+    };
+    let source = warm(&authority)?;
+    let authority = warmed(authority, source);
+    let charge = Volume::attach_charge(
+        storage,
+        planner.arena,
+        disk,
+        &*ScriptedClock::trusted(),
+        &authority,
+        planner.depth,
+        planner.tick,
+    )
+    .map_err(|error| variant(&error))?;
+    let mut budget = EngineBudget::new(planner.budget);
+    (budget.charge(charge)).map_err(|over| variant(&AttachError::Envelope(over)))?;
+    Ok(charge)
 }
 
 /// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
