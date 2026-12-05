@@ -5232,7 +5232,10 @@ class LaneCancellation(unittest.TestCase):
         quint.parent.mkdir(parents=True)
         quint.write_text("#!/usr/bin/env bash\nexit 0\n")
         quint.chmod(0o755)
-        python = ('  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
+        # The stand-in answers each of the judge's commands the shard runs, `artifact` among them, so the case
+        # reads no run from the environment of the process that starts it.
+        python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
+                  '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
                   '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
         step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
