@@ -548,6 +548,11 @@ class OverlapRoster(unittest.TestCase):
                       ("  pure val NONE = -1\n", '  pure val NONE = -1\n  pure val slash = "\\"  // rec("H1")\n'))
         self.scan((self.WITNESS, '  pure val sep = "\\"\n  pure val marker = "/*"\n' + self.WITNESS + "  // */\n"))
 
+    def test_blanks_or_a_comment_between_the_tokens_of_a_recorder_and_behind_val_are_read(self):
+        self.scan(('rec("H1")', 'rec /* note */ ( "H1" )'))
+        with self.assertRaisesRegex(ValueError, "witnessExtra"):
+            self.scan((self.WITNESS, "  val /* note */ witnessExtra = true\n" + self.WITNESS))
+
 
 class Dispatch(unittest.TestCase):
     def test_every_dispatcher_refuses_an_undeclared_family(self):
