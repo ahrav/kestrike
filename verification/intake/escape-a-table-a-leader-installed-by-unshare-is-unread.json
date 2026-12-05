@@ -8,7 +8,7 @@
   },
   "defect": "The recheck kept the first listed thread as its witness by that thread's start tick alone, which shows that no exec replaced the leader and not which table the process's ID names. A leader that calls `unshare(CLONE_FILES)` installs a copy of its table under the process's ID while every other thread keeps the table it left, so with a thread from before the walk listed first the recheck ended without the read of `<pid>/fd`, in the rounds and in every closing pass; a table the leader installed behind the walk's first reading of `<pid>/fd` stayed unread, the answer lacked a device that table alone held and `Host::check_unused` admitted a namespace the leader held.",
   "property": {
-    "text": "The recheck of a closing pass reads the table under the process's ID again unless the first listed thread started before the walk and, when the pass compared the threads, `kcmp` placed that thread on the leader's table, or placed there first a later listed thread that started before the walk too, and over a process table whose IDs `kcmp` does not resolve it reads that table again for every process.",
+    "text": "The recheck of the closing pass reads the table under the process's ID again unless the first listed thread started before the walk and, when the pass compared the threads, `kcmp` placed that thread on the leader's table, or placed there first a later listed thread that started before the walk too, and over a process table whose IDs `kcmp` does not resolve it reads that table again for every process.",
     "place": "documentation",
     "pointer": "crates/kestrike/src/bind/walk.rs, module documentation"
   },

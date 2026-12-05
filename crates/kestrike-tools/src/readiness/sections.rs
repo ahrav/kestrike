@@ -105,7 +105,9 @@ pub type Source = (Text, Vec<(Text, Text)>, Text);
 /// `README.md` occurrences than there are matched links, or a link cites no anchor this way, the
 /// result also holds the whole README and each fragment written behind a `README.md` and a `#` in
 /// `content` and in its decoded form, decoded, so a mention of the README that no link carries is
-/// cited as well.
+/// cited as well. The occurrences are also counted in the decoded form with its line feeds dropped:
+/// the address in a tag's `href` resolves with each line feed dropped, so a name with a line feed
+/// inside it, as written or as a character reference, cites the whole README.
 ///
 /// # Errors
 ///
@@ -115,7 +117,8 @@ pub fn cited_anchors(content: &str) -> Result<BTreeSet<String>, Refusal> {
     let named = content
         .matches("README.md")
         .count()
-        .max(whole.matches("README.md").count());
+        .max(whole.matches("README.md").count())
+        .max(whole.replace('\n', "").matches("README.md").count());
     let mut cited = BTreeSet::new();
     if named == 0 {
         return Ok(cited);

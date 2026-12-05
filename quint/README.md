@@ -222,12 +222,81 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT python3 scripts/verify-receipts.py 
   --job quint --receipt DIR/receipt.json --evidence DIR --read-only
 ```
 
-The judge reads the run and attempt from those two variables alone. It
+The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
 shards judged with no run identity or with another run's. A passing shard's
 artifact is kept 14 days and a failed one's 90, and a refused join's shards
 are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
 re-derivable while those artifacts or a saved copy of them exist.
+
+Outside GitHub the two shards and their join run under a host run, which
+names itself. `python3 scripts/judge-quint.py host-run` mints the name,
+`host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`, the UTC second of the
+minting and eight hexadecimal digits from the system's random source. Mint
+one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
+shard and on the host that joins, with `GITHUB_RUN_ID` and
+`GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
+modified tracked file. Install the tools first, then mint the name and start
+both shards together, as the two CI jobs start on one VM:
+
+```sh
+EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
+name=$(python3 scripts/judge-quint.py host-run)
+QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
+QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
+wait
+```
+
+The join refuses a shard whose runner starts more than 365 minutes behind the
+second the name states: the lane's 360-minute runner deadline and 5 minutes of
+clock slack. A shard started only after the other has ended can start past
+that minute while the first ran inside its own deadline, and the join then
+refuses it. The tools come first because two shards that both find the tool
+cache empty would both install into one staging directory.
+
+A shard whose environment names no run, or a run of each kind, ends with the
+judge's line before it fetches a tool. Each shard prints the directory its
+evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
+copy both evidence directories under those names into `JOIN/shards/`, as
+files, since the judge refuses a symbolic link, and join them:
+
+```sh
+QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
+QUINT_HOST_RUN=$name python3 scripts/verify-receipts.py credit \
+  --job quint --receipt JOIN/receipt.json --evidence JOIN
+```
+
+The join runs no case. It writes the lane's receipt, which names the run
+under `host` and holds a `ci` of nulls, and `credit` judges that receipt
+again from both shard directories under the run's name, as it judges a
+GitHub join's. `scripts/acceptance.py judge` and `scripts/readiness.py judge`
+judge a host join through that `credit` call, under the environment of their
+own command, so set `QUINT_HOST_RUN` to the run's name on that command too:
+under no run or another run `credit` refuses the join as `unbound-input`, and
+the judges credit no record from it. The lane reads `EVIDENCE` as it is named:
+a `JOIN` whose path passes through a linked directory joins and credits, and
+a `JOIN` that is itself a symbolic link ends the lane with a line that names
+it, since the judge's writer and `credit` refuse such a directory. A shard
+that failed a case or ran past its deadline keeps its evidence, and the join
+over it writes the lane's refused receipt. Inside a workflow run, whose
+runner sets GitHub's two variables, unset them on each command of a host run:
+the judge refuses an environment that names both kinds, a host run's name in
+a CI variable and a number in the host variable.
+
+The join holds both shards to the one name: in the directory names, in each
+identity record and in each results record, so a host shard and a GitHub
+shard join under neither run. It holds each host shard to the revision and
+the registry digest of the joining checkout, and its runner's recorded start
+to the window the name opens: no earlier than 5 minutes ahead of the second
+the name states, and no later than the lane's 360-minute runner deadline and
+those 5 minutes behind it. A run started again takes a new name, with both
+shards; a shard run again under a kept name past that window, and a second
+shard a day behind the first, are refused. The workflow's aggregate credits a
+lane from a receipt of the workflow's run alone and lists a host receipt as
+incomplete. The judge leaves unshown where and when a host run ran, since the
+name and the start are the producer's own statements, that its two shards ran
+in one attempt, and that a shard ran once: a shard run again inside the
+window under a kept name reads as the first.
 
 A mutation case that runs under a recipe and declares a violation must violate
 at the recipe's last action: its trace holds the initial state and one state

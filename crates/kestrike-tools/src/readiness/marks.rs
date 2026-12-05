@@ -3,7 +3,7 @@
 //! Each `LazyLock` compiles its pattern on first access, and every function accepts any `&str`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -170,8 +170,21 @@ fn outside(line: &str) -> Vec<&str> {
     parts
 }
 
-/// For each `(number, line)` of `shown`, the line's parts outside [`spans`] joined, or `None` where
-/// the line's code spans cannot be told; a later pair of a number replaces the earlier entry.
+/// [`unspanned_beside`] over `shown` with no line led by a fence run.
+pub fn unspanned<'a>(
+    shown: impl IntoIterator<Item = (usize, &'a str)>,
+) -> BTreeMap<usize, Option<Cow<'a, str>>> {
+    unspanned_beside(shown, &BTreeSet::new())
+}
+
+/// For each `(number, line)` of `shown` whose number is outside `runs`, the line's parts outside
+/// [`spans`] joined by the letter `x`, one for each span, or `None` where the line's code spans
+/// cannot be told; a later pair of a number replaces the earlier entry. The page shows a span as
+/// code between the texts on its two sides, and the letter keeps them apart: the two form no link
+/// and no definition across the span, and an anchor behind a span that leads a line leads nothing.
+///
+/// A line whose number is in `runs` gets no entry. It continues the run of lines it stands in,
+/// makes that run read again, and keeps what the run holds of [`bare`] for the lines above it.
 ///
 /// A run of lines ends ahead of a line whose number does not follow the previous number by one, and
 /// at a line of spaces and tabs alone, which starts the next run. Once a run is unread, each of its
@@ -180,12 +193,17 @@ fn outside(line: &str) -> Vec<&str> {
 /// [`bare`] rejects a part before a span, or where such a part ends inside a web address (`://` or
 /// `www.` in any case, followed by no space, tab, line feed, vertical tab, form feed or carriage
 /// return) or inside a footnote's label (`[^` followed by no `]`).
-pub fn unspanned<'a>(
+pub fn unspanned_beside<'a>(
     shown: impl IntoIterator<Item = (usize, &'a str)>,
+    runs: &BTreeSet<usize>,
 ) -> BTreeMap<usize, Option<Cow<'a, str>>> {
     let mut rest = BTreeMap::new();
     let (mut last, mut loose, mut plain): (Option<usize>, bool, bool) = (None, false, true);
     for (at, line) in shown {
+        if runs.contains(&at) {
+            (last, loose) = (Some(at), false);
+            continue;
+        }
         if last.and_then(|last| last.checked_add(1)) != Some(at)
             || line.trim_matches([' ', '\t']).is_empty()
         {
@@ -201,7 +219,7 @@ pub fn unspanned<'a>(
         let text = if ahead.is_empty() {
             Cow::Borrowed(line)
         } else {
-            Cow::Owned(parts.concat())
+            Cow::Owned(parts.join("x"))
         };
         loose = loose
             || text.contains('`')
