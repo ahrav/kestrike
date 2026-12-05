@@ -9,7 +9,7 @@ use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
-use crate::paths::tests::{Scratch, names_in};
+use crate::paths::tests::{Scratch, held_beneath, names_in};
 use crate::process::{Interrupt, Interrupted};
 use crate::process_support::{Stat, marker, records};
 use crate::restart::{Start, runs_its_own_rows, started_again};
@@ -3027,22 +3027,6 @@ fn a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s() {
     }
 }
 
-fn descriptors_beneath(top: &Path) -> usize {
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors list")
-        .filter_map(|entry| {
-            let entry = entry.expect("the descriptors list");
-            match fs::read_link(entry.path()) {
-                Ok(target) => Some(target),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
-                Err(error) => panic!("{}: {error}", entry.path().display()),
-            }
-        })
-        .filter(|target| target.starts_with(top))
-        .count()
-}
-
 #[test]
 fn opened_at_opens_each_set_of_flags_its_callers_pass() {
     use std::os::fd::AsFd;
@@ -3089,11 +3073,7 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
             "{entry:?} with {flags:#o}"
         );
         assert!(names_in(top).is_empty(), "{flags:#o} makes no entry");
-        assert_eq!(
-            descriptors_beneath(top),
-            1,
-            "{flags:#o} opens no descriptor"
-        );
+        assert_eq!(held_beneath(top), 1, "{flags:#o} opens no descriptor");
     }
     let made = fs::OpenOptions::new()
         .write(true)
@@ -3101,10 +3081,6 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
         .open(top.join("new"))
         .expect("the control makes the entry");
     assert_eq!(names_in(top), ["new"], "the control's entry is seen");
-    assert_eq!(
-        descriptors_beneath(top),
-        2,
-        "the control's descriptor is seen"
-    );
+    assert_eq!(held_beneath(top), 2, "the control's descriptor is seen");
     drop(made);
 }

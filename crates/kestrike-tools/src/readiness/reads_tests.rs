@@ -21,7 +21,7 @@ use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as string_of;
 use crate::measurement_frame::test_support::{items, members};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, held_beneath};
 use crate::python::hexdigest;
 use crate::readiness::INPUT_LIMIT;
 use crate::readiness::sources::tests::respelled;
@@ -743,25 +743,6 @@ fn an_interrupted_open_is_made_again() {
     let error = opened_retrying(&refused).expect_err("the open fails");
     assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR));
     assert_eq!(calls.get(), 1);
-}
-
-/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
-/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
-/// `ENAMETOOLONG`.
-fn held_beneath(root: &Path) -> usize {
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors list")
-        .filter_map(|entry| {
-            let entry = entry.expect("the descriptors list");
-            match fs::read_link(entry.path()) {
-                Ok(target) => Some(target),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
-                Err(error) => panic!("{}: {error}", entry.path().display()),
-            }
-        })
-        .filter(|target| target.starts_with(root))
-        .count()
 }
 
 #[test]
