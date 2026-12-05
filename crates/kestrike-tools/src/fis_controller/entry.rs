@@ -145,9 +145,9 @@ fn stopped(stopped: Stopped) -> Ended {
     match stopped {
         Stopped::Rejected(refusal) => rejected(refusal),
         Stopped::Bound(error) => Ended::Uncaught(Text::from(error.to_string())),
-        Stopped::Failed(failure @ (Failure::System(_) | Failure::Unreadable(_))) => {
-            Ended::Rejected(failure.classed())
-        }
+        Stopped::Failed(
+            failure @ (Failure::System(_) | Failure::Unreadable(_) | Failure::Value(_)),
+        ) => Ended::Rejected(failure.classed()),
         Stopped::Failed(
             failure @ (Failure::Refused(_) | Failure::Overflow(_) | Failure::Interrupted(_)),
         ) => Ended::Uncaught(failure.classed()),
