@@ -4449,12 +4449,12 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (
             "a directory",
             |path| std::fs::create_dir(path).unwrap(),
-            false,
+            true,
         ),
         (
             "bytes of no text",
             |path| std::fs::write(path, b"\xff\n").unwrap(),
-            false,
+            true,
         ),
         (
             "a read that cannot be made",

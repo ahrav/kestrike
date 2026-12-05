@@ -915,15 +915,12 @@ enum Held {
     Unread(std::io::ErrorKind),
 }
 
-/// `held` returns `Other` for readable content that differs from both the pending and confirmed texts, including
-/// malformed content, and `Unread` where the read itself fails.
 fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     match state::read(dir, name) {
         Ok(Some(text)) if text == line => Held::Confirmed,
         Ok(Some(text)) if text == pending => Held::Pending,
         Ok(Some(_)) => Held::Other,
         Ok(None) => Held::Absent,
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Held::Other,
         Err(error) => Held::Unread(error.kind()),
     }
 }
