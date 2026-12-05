@@ -2,11 +2,11 @@
 //! every child it starts. The cases run `a_control_child` of this
 //! executable in a child, with the scenario its environment names.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -260,6 +260,52 @@ fn open_descriptors() -> usize {
         .count()
 }
 
+const REAP: Duration = Duration::from_secs(20);
+
+thread_local! {
+    static SPAWNED: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+fn noted(command: &mut Command) -> io::Result<Child> {
+    let child = command.spawn()?;
+    SPAWNED.set(Some(child.id()));
+    Ok(child)
+}
+
+struct Unreaped {
+    case: &'static str,
+    pid: libc::pid_t,
+}
+
+impl Drop for Unreaped {
+    fn drop(&mut self) {
+        let Self { case, pid } = *self;
+        let until = Instant::now() + REAP;
+        let outstanding = loop {
+            let mut status = 0;
+            // SAFETY: `status` provides writable storage for one `c_int`
+            // throughout the `waitpid` call.
+            let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+            if waited == pid {
+                return;
+            }
+            if waited != 0 {
+                let error = io::Error::last_os_error();
+                break format!("{case}: the wait for child {pid} fails: {error}");
+            }
+            if Instant::now() >= until {
+                break format!("{case}: child {pid} of a failed start still runs after {REAP:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        if std::thread::panicking() {
+            eprintln!("{outstanding}");
+        } else {
+            panic!("{outstanding}");
+        }
+    }
+}
+
 fn descriptor_zero() -> (PathBuf, String) {
     (
         fs::read_link("/proc/thread-self/fd/0").expect("descriptor 0 is open"),
@@ -394,19 +440,29 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
         );
 
         let before = (open_descriptors(), signals_sent());
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn_through(noted, CONTROL, &[(SCENARIO, "pass")]);
+        let Some(spawned) = SPAWNED.take() else {
+            panic!("the start spawned no child: {:?}", started.err());
+        };
+        let pid = libc::pid_t::try_from(spawned).unwrap();
+        let unreaped = Unreaped { case: id, pid };
         let after = (open_descriptors(), signals_sent());
         let Err(error) = started else {
             panic!("a start owns a descriptor that takes no signal 0");
         };
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
         let text = error.to_string();
-        assert!(
-            text.starts_with("open a process descriptor for child ")
-                && text.contains(", which takes no signal for process "),
-            "{text}"
-        );
+        let returned: RawFd = text
+            .strip_prefix(&format!(
+                "open a process descriptor for child {pid}: `pidfd_open` returned "
+            ))
+            .and_then(|rest| rest.split_once(", which takes no signal for process "))
+            .and_then(|(number, _)| number.parse().ok())
+            .unwrap_or_else(|| panic!("{text}"));
         assert_eq!(after, (before.0 + 1, before.1));
+        names_process(returned, pid, proc_numbers_caller().unwrap())
+            .unwrap_or_else(|error| panic!("behind the failed start: {error}"));
+        drop(unreaped);
 
         let outcome = stalled.kill();
         assert!(
@@ -757,6 +813,24 @@ fn a_record_outside_the_process_file_system_is_refused() {
     let genuine = format!("/proc/thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
     let (read, _) = record(Path::new(&genuine), FDINFO_LIMIT).unwrap();
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
+}
+
+#[test]
+fn record_refuses_an_entry_one_byte_past_its_bound() {
+    let comm = Path::new("/proc/thread-self/comm");
+    let name = fs::read(comm).expect("premise: `/proc` shows the calling thread's name");
+    let length = u64::try_from(name.len()).unwrap();
+    assert!(length > 0, "premise: the name's entry holds a byte");
+    let (read, _) = record(comm, length).unwrap();
+    assert_eq!(read, name);
+    let refused = record(comm, length - 1).map_err(|error| (error.kind(), error.to_string()));
+    assert_eq!(
+        refused,
+        Err((
+            io::ErrorKind::InvalidData,
+            format!("the entry is longer than {} bytes", length - 1)
+        ))
+    );
 }
 
 #[test]
