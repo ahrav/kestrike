@@ -1463,8 +1463,8 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             text.split('\n').any(whole),
             "{args:?}: one line holds {command}"
         );
-        let usage = text.split_whitespace().collect::<Vec<&str>>().join(" ");
-        let flat = shape_section(&usage, bounds);
+        let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let flat = shape_section(&flattened, bounds);
         for sentence in [
             command.as_str(),
             "no --filename: each job names its own device",
@@ -1553,8 +1553,8 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
     for (run, bounds, opening, next, runs, file) in texts {
         assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
         let text = stderr(&run);
-        let usage = text.split_whitespace().collect::<Vec<&str>>().join(" ");
-        let flat = shape_section(&usage, bounds);
+        let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let flat = shape_section(&flattened, bounds);
         let sentence = format!("each job names its own device. {opening}{overwrite}{next}");
         assert_eq!(flat.matches(&sentence).count(), 1, "{sentence}: {text}");
         let named = "JOBFILE of the command below is the path of the file that holds the \
@@ -1573,7 +1573,7 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
         // Counting in the whole usage keeps each sentence unique across sections.
         for sentence in [named, truncates, overwrite, verify, stays, &command] {
-            assert_eq!(usage.matches(sentence).count(), 1, "{sentence}: {text}");
+            assert_eq!(flattened.matches(sentence).count(), 1, "{sentence}: {text}");
         }
         let ran = flat.find(&command);
         assert!(
