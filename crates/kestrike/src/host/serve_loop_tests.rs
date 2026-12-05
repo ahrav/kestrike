@@ -229,9 +229,8 @@ fn staged_clocked<R>(
         Role::Restart,
         own_holds(),
         volume,
-        || storage(1),
-        ahead_us,
-        body,
+        (|| storage(1), ahead_us, TRUSTED),
+        |staged| live(staged, body),
     )
 }
 
@@ -243,7 +242,13 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(Role::Restart, registry, volume, make, 0, body)
+    staged_as(
+        Role::Restart,
+        registry,
+        volume,
+        (make, 0, TRUSTED),
+        |staged| live(staged, body),
+    )
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -263,9 +268,8 @@ pub(crate) fn staged_fresh_on<R>(
         Role::Fresh,
         shared_table(Vec::new()),
         (store, media),
-        make,
-        0,
-        body,
+        (make, 0, TRUSTED),
+        |staged| live(staged, body),
     )
 }
 
@@ -275,16 +279,15 @@ fn staged_as<R>(
     role: Role,
     registry: Control,
     (store, media): (Shared, Media),
-    make: fn() -> Storage<TestPlatform>,
-    ahead_us: u64,
-    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+    (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
     let recovered = store.clone();
     let pair = crate::host::recover_tests::role_pair(role, &store);
-    staged_by(
+    staged_reading_by(
         (registry, pair, role == Role::Fresh),
         (store, media),
-        (make, ahead_us),
+        (make, ahead_us, reading),
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
             tenure(recovered_on(
@@ -345,26 +348,20 @@ pub(crate) fn staged_reading_on<R>(
     reading: Reading,
     body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
-    let recovered = volume.0.clone();
-    let pair = crate::host::recover_tests::role_pair(Role::Restart, &volume.0);
-    staged_reading_by(
-        (registry, pair, false),
+    staged_as(
+        Role::Restart,
+        registry,
         volume,
         (|| storage(1), 0, reading),
-        move |disk, arena, fencing_clock, serving| {
-            let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-            tenure(recovered_on(
-                Role::Restart,
-                &recovered,
-                disk,
-                arena,
-                fencing_clock,
-                serving,
-                (&mut attempts, 0),
-            ))
-        },
         body,
     )
+}
+
+fn live<'w, R>(staged: Result<Stage<'w>, Short>, body: impl FnOnce(Stage<'w>) -> R) -> R {
+    match staged {
+        Ok(stage) => body(stage),
+        Err((exit, outcome)) => panic!("the bring-up ended {exit:?} with {outcome:?}"),
+    }
 }
 
 /// A [`Stage`] over the storage `make` builds, whose tenure `recover` acquires for the host issuing as `own` on
@@ -388,10 +385,7 @@ pub(crate) fn staged_by<R>(
         (store, media),
         (make, ahead_us, TRUSTED),
         recover,
-        |staged| match staged {
-            Ok(stage) => body(stage),
-            Err((exit, _)) => panic!("the bring-up ended {exit:?}"),
-        },
+        |staged| live(staged, body),
     )
 }
 

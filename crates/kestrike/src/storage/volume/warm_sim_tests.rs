@@ -654,10 +654,11 @@ pub(crate) fn block_records_at(
     let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
         .expect("a written block decodes");
     let mut assembler = Assembler::default();
-    assembler.admit(&parts).unwrap();
+    assembler.admit(&parts).expect("the block's parts admit");
     (parts.into_iter())
         .filter_map(|part| {
-            super::super::super::recovery::delta_tests::fed(&mut assembler, part).unwrap()
+            super::super::super::recovery::delta_tests::fed(&mut assembler, part)
+                .expect("a part assembles")
         })
         .collect()
 }

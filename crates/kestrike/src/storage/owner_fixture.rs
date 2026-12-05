@@ -1089,6 +1089,10 @@ pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u3
     let mut access = pool.lock().expect("the pool gate");
     let free = access.tables().extents().free_set();
     access.release();
+    holds_run(&free, (start, len))
+}
+
+fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
     let end = start + u64::from(len);
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
@@ -1160,9 +1164,8 @@ impl Holders {
             .collect()
     }
 
-    pub(crate) fn free(&self, (start, len): (u64, u32)) -> bool {
-        let end = start + u64::from(len);
-        (self.free_runs.iter()).any(|&(at, run)| at <= start && end <= at + run)
+    pub(crate) fn free(&self, run: (u64, u32)) -> bool {
+        holds_run(&self.free_runs, run)
     }
 
     pub(crate) fn conserved(&self) -> bool {
