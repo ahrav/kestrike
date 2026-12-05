@@ -35,7 +35,8 @@
 //! error at once, and so does an answer of running or ended behind a record that names another
 //! parent or behind `ESRCH` from the leader's own SIGKILL. Inside the cleanup a failed question
 //! ends the cleanup, and the stop returns the error that led to the cleanup. Where `pidfd_open`
-//! fails with `EMFILE`, `ENFILE` or `ENOMEM`, the stop runs its cleanup by the id and returns the
+//! fails with `EMFILE`, `ENFILE` or `ENOMEM`, the stop runs [`stop_by_id`]. It returns `InvalidInput`
+//! if [`admitted`] rejects a bound; otherwise it reports the
 //! open's error. [`leader`], [`leader_left_within`] and [`leader_left_by`] run
 //! outside a stop: they read the state file by the id and, where it is missing, as in a procfs that
 //! hides the processes of another user, ask the kernel by the id through [`held`].
@@ -1545,13 +1546,10 @@ enum Signalled {
 /// and takes its status.
 ///
 /// [`stop_opened`] handles an open that fails with `EMFILE`, `ENFILE` or `ENOMEM`: the stop then
-/// acts by the id alone. `waitid` on `child.id()` answers each question of [`cleanup`]. If the
-/// first check returns [`Held::Running`] or [`Held::Ended`], cleanup requests SIGKILL for the
-/// group. Only if [`collected`] then returns [`GroupStopped::Running`] does cleanup send the
-/// leader's own SIGKILL by the id. If that call succeeds, [`reap`] uses the stop's bound. The id
-/// names `child` until cleanup reaps it if the caller keeps the sole-waiter contract throughout
-/// cleanup. Where a wait reaped `child` ahead of the call, these acts reach the child of this
-/// process that holds the id.
+/// runs [`stop_by_id`]. If another waiter reaps the leader before or during the call, PID reuse
+/// can redirect cleanup. The group SIGKILL targets the group named by the reused PID. If
+/// `child.try_wait()` returns `Ok(None)`, `stop_by_id` attempts to kill the child at that PID.
+/// After a successful child kill, an unbounded `child.wait()` can reap the replacement child.
 ///
 /// A signal to the group succeeds where one member took it, the held leader included. A member other
 /// than the leader that the caller lacks permission to signal keeps running while the group's signal
@@ -1599,9 +1597,10 @@ enum Signalled {
 /// the stop's acts ahead of the error left it. The third error shares its kind with a refused
 /// record of the leader's state, which the cleanup follows.
 ///
-/// Where the open fails with `EMFILE`, `ENFILE` or `ENOMEM`, `stop_group` runs [`cleanup`] by the
-/// id and returns an error that keeps the open's kind, names the leader's id and the open's error,
-/// and says whether cleanup requested SIGKILL for the group by ID.
+/// Where the open fails with `EMFILE`, `ENFILE` or `ENOMEM`, `stop_group` runs [`stop_by_id`]
+/// and returns an error that keeps the open's kind, names the leader's id and the open's error,
+/// and says whether cleanup requested SIGKILL for the group by ID; for a grace or a reap's bound
+/// that [`admitted`] refuses, `stop_group` returns `InvalidInput` behind the same acts.
 ///
 /// `stop_group` runs cleanup on each remaining error: the grace or the reap's bound lies past the
 /// range of the monotonic clock, which the stop checks ahead of its first signal; the check of the
@@ -1629,9 +1628,9 @@ pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<
 }
 
 /// `stop_opened` is [`stop_group`] with `open` opening the process descriptor of the leader's
-/// identity, for which [`stop_group`] passes [`pidfd`]. Behind [`Unheld::Scarce`] it runs
-/// [`cleanup`] by PID: `waited` answers each question with `P_PID` and `child.id()`, and `kill` on
-/// that id sends the leader's own SIGKILL.
+/// identity, for which [`stop_group`] passes [`pidfd`]. Behind [`Unheld::Scarce`] it asks [`held`]
+/// once by the id and returns `InvalidInput` for a bound [`admitted`] refuses, else the error of
+/// [`stop_by_id`], which runs in both cases.
 fn stop_opened(
     child: &mut Child,
     stop: &GroupStop<'_>,
@@ -1642,18 +1641,10 @@ fn stop_opened(
         Ok(leader) => leader,
         Err(Unheld::Refused(error)) => return Err(error),
         Err(Unheld::Scarce(error)) => {
-            let group = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
-            let mut ask =
-                |asked: Asked| waited(libc::P_PID, pid, asked.wait()).map_err(Fault::Unvouched);
-            let mut kill = || {
-                // SAFETY: `kill` takes two integers and touches no memory of the caller.
-                match unsafe { libc::kill(group, libc::SIGKILL) } {
-                    0 => Ok(()),
-                    _ => Err(io::Error::last_os_error()),
-                }
-            };
-            let cleaned = cleanup(child, stop, group, &mut signal_group, &mut ask, &mut kill);
-            return Err(unheld(pid, cleaned, &error));
+            let bounds = admitted(stop.grace).and_then(|()| stop.reap.map_or(Ok(()), admitted));
+            let (held, kill) = (held(pid), &mut Child::kill);
+            let unheld = stop_by_id(child, stop, &error, held, &mut signal_group, kill);
+            return Err(bounds.err().unwrap_or(unheld));
         }
     };
     stop_with(
@@ -1664,6 +1655,43 @@ fn stop_opened(
         &mut |asked| leader.state(asked),
         &mut || leader.kill(),
     )
+}
+
+/// `stop_by_id` is the stop behind [`Unheld::Scarce`], by the id and through `child`, and returns
+/// the error [`unheld`] formats. `held` contains the result of `held(pid)`: [`Held::Gone`]
+/// withholds every signal and wait, and a failed answer counts as a held child. `stop_by_id` then
+/// requests SIGKILL for the group by the id and calls `child.try_wait()`. Only behind `Ok(None)`
+/// does it call `kill(child)`, for which [`stop_opened`] passes `Child::kill`, and behind a kill
+/// that succeeds it waits through `child` under the stop's bound, with `child.wait()` where the
+/// stop has none. A handle that holds a status answers `try_wait` from it, which skips the kill
+/// and the wait.
+fn stop_by_id(
+    child: &mut Child,
+    stop: &GroupStop<'_>,
+    error: &io::Error,
+    held: io::Result<Held>,
+    send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
+    kill: &mut dyn FnMut(&mut Child) -> io::Result<()>,
+) -> io::Error {
+    if matches!(held, Ok(Held::Gone)) {
+        return unheld(child.id(), Cleaned::Gone, error);
+    }
+    let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+    let _ = send(group, libc::SIGKILL);
+    if matches!(child.try_wait(), Ok(None)) {
+        match kill(child) {
+            Ok(()) => drop(match stop.reap {
+                Some(limit) => {
+                    let polls = || child.try_wait();
+                    polled_while(&within(limit), stop.poll, &|| false, polls).map(drop)
+                }
+                None => child.wait().map(drop),
+            }),
+            Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(_) => drop(child.try_wait()),
+        }
+    }
+    unheld(child.id(), Cleaned::Requested, error)
 }
 
 /// `unheld` is the error of a stop whose identity `pidfd_open` refused for want of a descriptor or
@@ -1740,7 +1768,7 @@ enum Cleaned {
     Requested,
 }
 
-/// After `Fault::Cleanup`, and behind [`Unheld::Scarce`] in [`stop_opened`], `cleanup` attempts to
+/// After `Fault::Cleanup` in [`stop_with`], `cleanup` attempts to
 /// kill and reap the leader. It first calls `ask(Asked::Now)` and returns immediately where the
 /// question fails or the answer is [`Held::Gone`]. For a leader that reads running or
 /// ended, `cleanup` requests SIGKILL for `group`, then checks the leader through [`collected`],
@@ -1831,9 +1859,12 @@ fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> 
         (Ok(Some(Leader::Reaped)), _) => Err(unvouched("its wait finds the child running")),
         (Ok(Some(state)), _) => Ok(state),
         (Ok(None), held) => Ok(kept(held)),
-        (Err(error), held) if scarce(&error) => {
-            leads(pid)?;
-            Ok(kept(held))
+        (Err(error), _) if scarce(&error) => {
+            let led = leads(pid);
+            match ask(Asked::Now)? {
+                Held::Gone => Ok(Leader::Reaped),
+                held => Ok(led.map(|()| kept(held))?),
+            }
         }
         (Err(error), _) => Err(Fault::Cleanup(error)),
     }

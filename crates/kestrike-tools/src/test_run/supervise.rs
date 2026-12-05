@@ -36,9 +36,11 @@ pub enum Supervised {
 /// through a process descriptor that [`process::stop_group`] opens on the leader's PID at its
 /// entry. Where that open fails with an error other than `EMFILE`, `ENFILE` or `ENOMEM`, the stop
 /// returns before signaling the group and its fault leaves the group running; where the open fails
-/// with one of the three, the stop requests SIGKILL for the group by the leader's PID and its
-/// fault says so. If cleanup cannot send SIGKILL to the leader, [`process::stop_group`]
-/// calls `try_wait` once to reap the leader if it has exited. A group member
+/// with one of the three, the stop requests SIGKILL for the group by the leader's PID, or
+/// withholds it where the kernel answers that the PID names no child of this process, and its
+/// fault says which. If cleanup's SIGKILL to the leader returns `ESRCH`, cleanup ends with no
+/// wait; after another error, [`process::stop_group`] calls `try_wait` once to reap the leader if
+/// it has exited. A group member
 /// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
