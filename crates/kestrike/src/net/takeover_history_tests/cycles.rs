@@ -2741,24 +2741,27 @@ fn windowed(
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
         }
+        assert!(!matches!(event, Event::Dropped { .. }), "{UNWINDOWED_DROP}");
         if at >= window.start {
-            event.record(&mut script);
+            event.record(&mut script, true);
             continue;
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
             Event::Publish { n, label, .. } => {
                 let tenure = None;
-                Event::Publish { n, label, tenure }.record(&mut script);
+                Event::Publish { n, label, tenure }.record(&mut script, true);
             }
             Event::Invalidate { n, .. } => {
-                Event::Invalidate { n, tenure: None }.record(&mut script)
+                Event::Invalidate { n, tenure: None }.record(&mut script, true)
             }
-            _ => event.record(&mut script),
+            _ => event.record(&mut script, true),
         }
     }
     script.finish()
 }
+
+const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop";
 
 /// The oracle's judgment of a run.
 struct Judgment {

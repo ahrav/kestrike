@@ -1,0 +1,1876 @@
+//! Retention and preservation read a `Dropped` row by its tenure tag and
+//! its cut, and the ownership monitor reads a `Dropped` step by the same
+//! pair.
+
+use super::action::ActionKind;
+use super::checker::check;
+use super::golden::*;
+use super::history::History;
+use super::ids::{ClockSample, CutId, OpId, Tenure};
+use super::obligation::Obligation;
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
+use super::ownership::{O3, Step, judge};
+use super::preservation::preserved;
+use super::script::Script;
+use super::tenure_golden::{CUT, Retained, T1, retained};
+use super::verdict::{Inconclusive, Verdict};
+
+const OTHER_CUT: CutId = CutId(2);
+const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
+const T1_THIRD: Tenure = Tenure { g: 1, a: 4 };
+const THIRD_CUT: CutId = CutId(3);
+/// A drop tagged `UNLOGGED` yields `Verdict::Inconclusive(Inconclusive::UnloggedTenure { .. })`.
+const UNLOGGED: Tenure = Tenure { g: 1, a: 8 };
+
+const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+const COLD: &str = "host loss replaced a retained cut with a cold start";
+
+/// `Refused` selects the history used to test whether a drop qualifies for
+/// `T1` and `CUT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    Dropped,
+    NoDrop,
+    OtherTenure,
+    UnloggedTenure,
+    OtherCut,
+    BeforeActivation,
+    Uninformed,
+    RestoredOne,
+    RestoredBoth,
+    ServedOne,
+    MissedOne,
+    InvalidatedOne,
+    PublishedOne,
+    FilledOne,
+    PendingInvalidation,
+    ExpiredOne,
+    EvictedOne,
+    ExpiryOfOne,
+    EndedOne(VisibilityCause),
+    UninformedRemoval(ActionKind),
+    ReleasedSlot(VisibilityCause),
+    RecoveredMiss,
+    UninformedLookup,
+    RecordedThenDropped,
+    LateDrop,
+    DroppedFor(LoadCause),
+}
+
+/// `After` selects what the history records once `T1_SECOND` has activated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    Served,
+    ColdAgain,
+    CapturedThenCold,
+    RecordedThenCold,
+    PublishedThenWarm,
+    /// `PublishedThenWarm`, then a complete hit of `(J, C)`, which `CUT` captured.
+    PublishedThenWarmServed,
+    RestoredAndServed,
+}
+
+/// Separate keys let the history distinguish restoring one retained entry
+/// from restoring both.
+fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    if let Refused::ReleasedSlot(_) = refused {
+        s.hold_slot(3, (K, A));
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (J, C), CUT, (0, 2));
+    if refused == Refused::BeforeActivation {
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    }
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    match refused {
+        Refused::Dropped => s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved),
+        Refused::DroppedFor(cause) => s.dropped(RECOVERED, (T1, CUT), cause),
+        Refused::NoDrop | Refused::BeforeActivation | Refused::LateDrop => {}
+        Refused::MissedOne => {
+            s.lookup(K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::InvalidatedOne => {
+            s.invalidate(K, Outcome::Acknowledged);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::PublishedOne => {
+            s.publish(J, B, BODY);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::FilledOne => {
+            s.fill(J, B, BODY);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::PendingInvalidation => {
+            let pending = s.begin_invalidate(K);
+            s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ExpiredOne => {
+            s.lookup(K, Outcome::Expired, Some(A));
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::EvictedOne => {
+            s.evict(K, A);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ExpiryOfOne => {
+            s.expire(K, A, 1);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::EndedOne(cause) => {
+            s.ended(K, A, cause);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::UninformedRemoval(kind) => {
+            s.without_information_next();
+            match kind {
+                ActionKind::Evict => s.evict(K, A),
+                ActionKind::Expire => s.expire(K, A, 1),
+                _ => s.ended(K, A, VisibilityCause::Eviction),
+            }
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ReleasedSlot(cause) => {
+            s.end_slot_visibility(3, (K, A), cause);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::RecoveredMiss => {
+            s.recovered_lookup(RECOVERED, K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::UninformedLookup => {
+            s.without_information_next();
+            s.lookup(K, MISSING, None);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::RecordedThenDropped => {
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::OtherTenure => s.dropped(RECOVERED, (Tenure::INITIAL, CUT), LoadCause::Saved),
+        Refused::UnloggedTenure => s.dropped(RECOVERED, (UNLOGGED, CUT), LoadCause::Saved),
+        Refused::OtherCut => s.dropped(RECOVERED, (T1, OTHER_CUT), LoadCause::Saved),
+        Refused::Uninformed => {
+            s.without_information_next();
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::RestoredOne => {
+            s.restore(K, A, CUT);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::RestoredBoth => {
+            s.restore(K, A, CUT);
+            s.restore(J, C, CUT);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+        Refused::ServedOne => {
+            let op = s.lookup(K, HIT, Some(A));
+            let payload = bytes(K, A, BODY);
+            s.deliver(op, K, A, BODY, Outcome::Complete, payload);
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }
+    }
+    s.activate(RECOVERED, Some(T1_SECOND), second);
+    if refused == Refused::LateDrop {
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    }
+    match after {
+        After::Served => {}
+        After::RestoredAndServed => {
+            for (key, label) in [(K, A), (J, C)] {
+                s.restore(key, label, CUT);
+                let op = s.lookup(key, HIT, Some(label));
+                let payload = bytes(key, label, BODY);
+                s.deliver(op, key, label, BODY, Outcome::Complete, payload);
+            }
+            return s.finish();
+        }
+        After::ColdAgain => {
+            s.activate(RECOVERED, Some(T1_THIRD), None);
+        }
+        After::CapturedThenCold => {
+            s.publish(K, B, BODY);
+            s.captured(RECOVERED, (K, B), OTHER_CUT, (0, 3));
+            s.activate(RECOVERED, Some(T1_THIRD), None);
+        }
+        After::RecordedThenCold => {
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+            s.activate(RECOVERED, Some(T1_THIRD), None);
+        }
+        After::PublishedThenWarm | After::PublishedThenWarmServed => {
+            s.publish(K, B, BODY);
+            s.captured(RECOVERED, (K, B), OTHER_CUT, (0, 3));
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+            s.restore(K, B, OTHER_CUT);
+            let op = s.lookup(K, HIT, Some(B));
+            let payload = bytes(K, B, BODY);
+            s.deliver(op, K, B, BODY, Outcome::Complete, payload);
+            if after == After::PublishedThenWarmServed {
+                let op = s.lookup(J, HIT, Some(C));
+                let payload = bytes(J, C, BODY);
+                s.deliver(op, J, C, BODY, Outcome::Complete, payload);
+            }
+            return s.finish();
+        }
+    }
+    s.lookup(K, MISSING, None);
+    s.lookup(J, MISSING, None);
+    s.finish()
+}
+
+fn violated(history: &History) -> &'static str {
+    assert_violates(history, Obligation::Restart)
+}
+
+fn restart(history: &History, nth: usize) -> OpId {
+    let mut restarts = (history.rows().iter()).filter(|row| row.kind == ActionKind::Restart);
+    restarts.nth(nth).expect("a restart row").op
+}
+
+fn passes_with_no_member(history: &History) -> bool {
+    let empty = |accounts: Vec<_>| {
+        accounts
+            .first()
+            .is_some_and(|account: &super::preservation::Preserved| {
+                (account.tenure, account.members, account.served) == (T1, 0, 0)
+            })
+    };
+    matches!(check(history), Verdict::Pass(_)) && preserved(history).is_ok_and(empty)
+}
+
+#[test]
+fn a_cold_start_behind_the_activating_tenures_drop_passes_with_an_empty_retained_set() {
+    let dropped = history(Refused::Dropped, None, After::Served);
+    let verdict = check(&dropped);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    let accounts = preserved(&dropped).expect("a history that passes");
+    let [account] = accounts.as_slice() else {
+        panic!("{accounts:?}");
+    };
+    assert_eq!(
+        (account.tenure, account.members, account.served),
+        (T1, 0, 0)
+    );
+    assert!(account.excused.is_empty());
+}
+
+#[test]
+fn a_drop_row_of_another_tenure_cut_or_span_keeps_the_retained_set() {
+    for refused in [
+        Refused::OtherTenure,
+        Refused::OtherCut,
+        Refused::Uninformed,
+        Refused::LateDrop,
+    ] {
+        let kept = history(refused, None, After::Served);
+        assert_eq!(violated(&kept), LOST, "{refused:?}");
+    }
+    for (refused, tag) in [
+        (Refused::UnloggedTenure, UNLOGGED),
+        (Refused::BeforeActivation, T1),
+    ] {
+        let unlogged = check(&history(refused, None, After::Served));
+        assert!(
+            matches!(
+                unlogged,
+                Verdict::Inconclusive(Inconclusive::UnloggedTenure { tenure, .. }) if tenure == tag
+            ),
+            "{refused:?}: {unlogged:?}"
+        );
+    }
+}
+
+#[test]
+fn a_history_with_no_drop_row_keeps_the_refusing_tenures_retained_set() {
+    let dropped = check(&history(Refused::Dropped, None, After::Served));
+    assert!(matches!(dropped, Verdict::Pass(_)), "{dropped:?}");
+    let undropped = history(Refused::NoDrop, None, After::Served);
+    assert_eq!(violated(&undropped), LOST);
+}
+
+/// A `Dropped` row counts when `load_cause` is `Saved` or `Limit`. Under `Clock`, `T1` keeps its retained set and the
+/// history fails at the first captured entry `T1` never restored.
+#[test]
+fn control_a_drop_behind_a_load_refused_for_the_clock_keeps_the_retained_set() {
+    let counted = history(Refused::Dropped, None, After::Served);
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        let dropped = history(Refused::DroppedFor(cause), None, After::Served);
+        assert!(
+            passes_with_no_member(&dropped),
+            "{cause:?}: {:?}",
+            check(&dropped)
+        );
+    }
+    let planted = history(Refused::DroppedFor(LoadCause::Clock), None, After::Served);
+    assert_eq!(planted.rows().len(), counted.rows().len());
+    let differing: Vec<_> = (planted.rows().iter().zip(counted.rows()))
+        .filter(|(planted, counted)| planted != counted)
+        .collect();
+    let [(clock, saved)] = differing.as_slice() else {
+        panic!("{differing:?}");
+    };
+    assert_eq!(clock.kind, ActionKind::Dropped);
+    assert_eq!((clock.tenure, clock.cut), (Some(T1), Some(CUT)));
+    assert_eq!(
+        (clock.load_cause, saved.load_cause),
+        (Some(LoadCause::Clock), Some(LoadCause::Saved))
+    );
+    let mut unchanged = (*clock).clone();
+    unchanged.load_cause = saved.load_cause;
+    assert_eq!(&unchanged, *saved, "the rows differ in the cause alone");
+    let captured = (planted.rows().iter()).find(|row| row.kind == ActionKind::Captured);
+    let entry = captured.expect("a captured entry").op;
+    let Verdict::Violation(failed) = check(&planted) else {
+        panic!("{:?}", check(&planted));
+    };
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, lost, entry)
+    );
+    assert!(matches!(preserved(&planted), Err(Verdict::Violation(failed)) if failed.rule == lost));
+    let again = history(
+        Refused::DroppedFor(LoadCause::Clock),
+        None,
+        After::ColdAgain,
+    );
+    assert_eq!(violated(&again), lost);
+    let restored = history(
+        Refused::DroppedFor(LoadCause::Clock),
+        Some(CUT),
+        After::RestoredAndServed,
+    );
+    let verdict = check(&restored);
+    assert!(
+        matches!(verdict, Verdict::Violation(failed) if failed.rule == lost),
+        "{verdict:?}"
+    );
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        let admitted = check(&cold_behind_an_empty_cut(cause));
+        assert!(
+            matches!(admitted, Verdict::Pass(_)),
+            "{cause:?}: {admitted:?}"
+        );
+    }
+    let unadmitted = cold_behind_an_empty_cut(LoadCause::Clock);
+    assert!(cold_at(&unadmitted, 1), "{:?}", check(&unadmitted));
+}
+
+/// `CUT` is recorded and captures nothing, so `T1` owes no restore and drops `CUT` for `cause`. `OTHER_CUT`'s earlier
+/// capture of `(K, A)` is the capture behind which the cold start of `T1_SECOND` is judged.
+fn cold_behind_an_empty_cut(cause: LoadCause) -> History {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.cut_recorded(RECOVERED, CUT);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), cause);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    s.lookup(K, MISSING, None);
+    s.finish()
+}
+
+#[test]
+fn a_tenure_that_restored_answered_a_lookup_or_wrote_keeps_its_retained_set() {
+    for refused in [
+        Refused::RestoredOne,
+        Refused::ServedOne,
+        Refused::MissedOne,
+        Refused::ExpiredOne,
+        Refused::InvalidatedOne,
+        Refused::PublishedOne,
+        Refused::FilledOne,
+    ] {
+        let used = history(refused, None, After::Served);
+        assert_eq!(violated(&used), LOST, "{refused:?}");
+    }
+    // With both entries restored `T1`'s own activation passes, so the verdict is the cold start's.
+    let restored = history(Refused::RestoredBoth, None, After::Served);
+    assert_eq!(violated(&restored), COLD);
+}
+
+/// A live eviction, expiry or visibility end of `(K, A)` counts as a use of `T1`, so `T1`'s subsequent drop leaves
+/// the retained set whole. The outstanding restore of `(K, A)` fails `Obligation::Restart` at the pair's capture.
+#[test]
+fn a_tenure_that_removed_an_entry_keeps_its_retained_set() {
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for (refused, rule) in [
+        (Refused::EvictedOne, stale),
+        (Refused::ExpiryOfOne, LOST),
+        (Refused::EndedOne(VisibilityCause::Eviction), stale),
+        (Refused::EndedOne(VisibilityCause::Expiry), LOST),
+        (
+            Refused::EndedOne(VisibilityCause::CollisionCollateral),
+            LOST,
+        ),
+        (Refused::EndedOne(VisibilityCause::GraceEnd), LOST),
+    ] {
+        let used = history(refused, None, After::Served);
+        let removal = (used.rows().iter())
+            .find(|row| {
+                matches!(
+                    row.kind,
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+                )
+            })
+            .expect("the removal row");
+        assert!(!removal.evidence.is_recovery(), "{refused:?}");
+        let captured = (used.rows().iter()).find(|row| row.kind == ActionKind::Captured);
+        let entry = captured.expect("the capture of (K, A)").op;
+        let Verdict::Violation(failed) = check(&used) else {
+            panic!("{refused:?}: {:?}", check(&used));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (Obligation::Restart, rule, entry),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A slot release in `T1` that ends visibility of `(K, A)` counts as a use of `T1`.
+#[test]
+fn a_slot_release_that_ends_visibility_in_the_dropping_tenure_keeps_its_retained_set() {
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for (cause, rule) in [
+        (VisibilityCause::Eviction, stale),
+        (VisibilityCause::Expiry, LOST),
+    ] {
+        let released = history(Refused::ReleasedSlot(cause), None, After::Served);
+        let removals = (released.rows().iter()).filter(|row| {
+            matches!(
+                row.kind,
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+            )
+        });
+        assert_eq!(removals.count(), 0, "the history records the release alone");
+        let release = (released.rows().iter()).find(|row| row.kind == ActionKind::Release);
+        let release = release.expect("the slot release");
+        assert_eq!(release.cause, Some(cause));
+        let captured = (released.rows().iter()).find(|row| row.kind == ActionKind::Captured);
+        let entry = captured.expect("the capture of (K, A)").op;
+        let Verdict::Violation(failed) = check(&released) else {
+            panic!("{cause:?}: {:?}", check(&released));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (Obligation::Restart, rule, entry),
+            "{cause:?}"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_records_no_use_of_the_tenure_leaves_its_drop_counted() {
+    for refused in [
+        Refused::PendingInvalidation,
+        Refused::RecoveredMiss,
+        Refused::UninformedLookup,
+        Refused::RecordedThenDropped,
+        Refused::UninformedRemoval(ActionKind::Evict),
+        Refused::UninformedRemoval(ActionKind::Expire),
+        Refused::UninformedRemoval(ActionKind::VisibilityEnded),
+    ] {
+        let dropped = history(refused, None, After::Served);
+        if let Refused::UninformedRemoval(kind) = refused {
+            let removal = (dropped.rows().iter()).find(|row| row.kind == kind);
+            let removal = removal.expect("the removal row");
+            assert!(!removal.evidence.is_recovery() && !removal.records_event());
+        }
+        assert!(
+            passes_with_no_member(&dropped),
+            "{refused:?}: {:?}",
+            check(&dropped)
+        );
+    }
+}
+
+#[test]
+fn a_later_activation_of_the_dropped_cut_fails_though_it_restores_and_serves_every_entry() {
+    let unrecorded = "host loss activated a cut no capture recorded";
+    let again = history(Refused::Dropped, Some(CUT), After::RestoredAndServed);
+    assert_eq!(violated(&again), unrecorded);
+    let undropped = check(&history(
+        Refused::RestoredBoth,
+        Some(CUT),
+        After::RestoredAndServed,
+    ));
+    assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
+    let renewed = check(&history(Refused::Dropped, None, After::PublishedThenWarm));
+    assert!(matches!(renewed, Verdict::Pass(_)), "{renewed:?}");
+}
+
+fn cold_at(history: &History, nth: usize) -> bool {
+    let Verdict::Violation(failed) = check(history) else {
+        return false;
+    };
+    (failed.obligation, failed.rule, failed.op)
+        == (Obligation::Restart, COLD, restart(history, nth))
+}
+
+#[test]
+fn the_admission_ends_at_the_first_capture_or_cut_record_behind_the_drop() {
+    let again = check(&history(Refused::Dropped, None, After::ColdAgain));
+    assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
+    for after in [After::CapturedThenCold, After::RecordedThenCold] {
+        let ended = history(Refused::Dropped, None, after);
+        assert!(cold_at(&ended, 2), "{after:?}: {:?}", check(&ended));
+    }
+}
+
+#[test]
+fn a_cold_start_is_judged_against_the_latest_activation_that_names_a_cut() {
+    let undropped = history(
+        Refused::RecordedThenDropped,
+        Some(OTHER_CUT),
+        After::ColdAgain,
+    );
+    assert!(cold_at(&undropped, 2), "{:?}", check(&undropped));
+}
+
+#[test]
+fn an_unrecorded_cut_and_a_cold_start_with_no_drop_keep_their_texts() {
+    let unrecorded = history(Refused::Dropped, Some(OTHER_CUT), After::Served);
+    assert_eq!(
+        violated(&unrecorded),
+        "host loss activated a cut no capture recorded"
+    );
+    assert_eq!(violated(&retained(Retained::ColdStart)), COLD);
+}
+
+/// `Cold` selects the outcome of `T1_SECOND`'s cold lookup of `K`; `Old` and `Refilled` distinguish the original
+/// publication of `A` from a later publication of the same label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cold {
+    Old,
+    Missed,
+    Fresh,
+    Refilled,
+    OtherLabel,
+    OtherKey,
+}
+
+/// `DamageThenDrop` records whole-volume damage before `T1` activates `CUT`; `DropThenDamage` records it after
+/// `T1_SECOND` activates and before its first lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    NoDrop,
+    Drop,
+    DamageThenDrop,
+    DropThenDamage,
+}
+
+/// Dropping `CUT` makes a cold hit on `(K, A)` a restart violation unless `A` is published again.
+fn cold_tenure(behind: Behind, cold: Cold) -> (History, OpId) {
+    let mut s = Script::new();
+    if cold == Cold::Refilled {
+        let pending = s.begin_publish(K, A, BODY, None);
+        s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    } else {
+        s.publish(K, A, BODY);
+    }
+    if behind != Behind::NoDrop {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if behind == Behind::DamageThenDrop {
+            s.damaged(RECOVERED, None);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    }
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    if behind == Behind::DropThenDamage {
+        s.damaged(RECOVERED, None);
+    }
+    let label = match cold {
+        Cold::Old => Some(A),
+        Cold::Missed => None,
+        Cold::Fresh => {
+            s.publish_replacing(K, B, BODY);
+            Some(B)
+        }
+        Cold::Refilled => {
+            s.publish(K, A, BODY);
+            Some(A)
+        }
+        Cold::OtherLabel => {
+            s.publish_replacing(K, B, BODY);
+            Some(A)
+        }
+        Cold::OtherKey => {
+            s.publish(J, C, BODY);
+            Some(A)
+        }
+    };
+    let Some(label) = label else {
+        let op = s.lookup(K, MISSING, None);
+        return (s.finish(), op);
+    };
+    let op = s.lookup(K, HIT, Some(label));
+    let payload = bytes(K, label, BODY);
+    s.deliver(op, K, label, BODY, Outcome::Complete, payload);
+    (s.finish(), op)
+}
+
+#[test]
+fn a_cold_tenure_behind_a_drop_that_serves_a_member_of_the_dropped_cut_fails_at_the_hit() {
+    // Whole-volume damage permits a cold start. A hit on a member captured by the dropped cut violates the restart
+    // obligation.
+    for behind in [Behind::Drop, Behind::DamageThenDrop, Behind::DropThenDamage] {
+        let (served, hit) = cold_tenure(behind, Cold::Old);
+        let Verdict::Violation(failed) = check(&served) else {
+            panic!("{behind:?}: {:?}", check(&served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{behind:?}"
+        );
+        for cold in [Cold::Missed, Cold::Fresh, Cold::Refilled] {
+            let legal = check(&cold_tenure(behind, cold).0);
+            assert!(
+                matches!(legal, Verdict::Pass(_)),
+                "{behind:?} {cold:?}: {legal:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_publication_of_another_label_or_another_key_in_the_cold_tenure_explains_no_hit() {
+    for cold in [Cold::OtherLabel, Cold::OtherKey] {
+        let (served, hit) = cold_tenure(Behind::Drop, cold);
+        let publication = (served.rows().iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace))
+            .expect("the cold tenure's publication");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+        assert!(publication.responded < lookup.invoked, "{cold:?}");
+        assert_eq!((lookup.key(), lookup.label), (Some(K), Some(A)), "{cold:?}");
+        let other = match cold {
+            Cold::OtherLabel => (Some(K), Some(B)),
+            _ => (Some(J), Some(C)),
+        };
+        assert_eq!((publication.key(), publication.label), other, "{cold:?}");
+        assert!(revived_at(&served, hit), "{cold:?}: {:?}", check(&served));
+        let undropped = check(&cold_tenure(Behind::NoDrop, cold).0);
+        assert!(
+            matches!(undropped, Verdict::Pass(_)),
+            "{cold:?}: {undropped:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cold_tenure_with_no_drop_that_reads_an_older_uncovered_label_passes() {
+    let undropped = check(&cold_tenure(Behind::NoDrop, Cold::Old).0);
+    assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
+}
+
+/// `Retry` places the cold tenure's timed-out publication of `A` against that tenure's hit on `(K, A)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    /// The publication's custody ends before the lookup begins.
+    Before,
+    /// The publication begins after the hit responds.
+    After,
+    /// The publication overlaps the hit and samples second 5, later than the hit's clock sample.
+    SampledLater,
+    /// `Before`, in a history whose first tenure served `(K, A)` before the capture.
+    BehindAnEarlierHit,
+    Dated(u64, u64),
+    SampledEarlier,
+    BehindAnAbstractInvalidation,
+    BehindALiveInvalidation,
+}
+
+fn retried(retry: Retry) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    if retry == Retry::BehindAnEarlierHit {
+        let early = s.lookup(K, HIT, Some(A));
+        let payload = bytes(K, A, BODY);
+        s.deliver(early, K, A, BODY, Outcome::Complete, payload);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let payload = bytes(K, A, BODY);
+    let hit = match retry {
+        Retry::Before | Retry::BehindAnEarlierHit => {
+            let second = s.begin_publish(K, A, BODY, None);
+            s.close_custody(second, timed_out);
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            hit
+        }
+        Retry::SampledEarlier => {
+            let mut second = s.begin_publish(K, A, BODY, None);
+            second.set_clock(ClockSample::Seconds(0));
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            s.close_custody(second, timed_out);
+            hit
+        }
+        Retry::BehindAnAbstractInvalidation | Retry::BehindALiveInvalidation => {
+            let filled = s.fill(K, A, BODY);
+            let mut covering = s.begin_invalidate(K);
+            if retry == Retry::BehindAnAbstractInvalidation {
+                covering.set_evidence(RECOVERED);
+            }
+            s.close(covering, Some(Outcome::Acknowledged));
+            let second = s.open(filled, ActionKind::Publish, K, Some(A));
+            s.close_custody(second, timed_out);
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            hit
+        }
+        Retry::Dated(deadline, sample) => {
+            let second = s.begin_publish(K, A, BODY, Some(deadline));
+            s.close_custody(second, timed_out);
+            let open = s.begin_lookup(K, ClockSample::Seconds(sample));
+            let hit = s.end_lookup(open, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            hit
+        }
+        Retry::After => {
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            let second = s.begin_publish(K, A, BODY, None);
+            s.close_custody(second, timed_out);
+            hit
+        }
+        Retry::SampledLater => {
+            let mut second = s.begin_publish(K, A, BODY, None);
+            second.set_clock(ClockSample::Seconds(5));
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            s.close_custody(second, timed_out);
+            hit
+        }
+    };
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_publication_of_the_hits_tenure_explains_the_hit_only_in_a_legal_order_before_it() {
+    let explained = check(&retried(Retry::Before).0);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+    for retry in [Retry::After, Retry::SampledLater, Retry::BehindAnEarlierHit] {
+        let (served, hit) = retried(retry);
+        let second = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        match retry {
+            Retry::After => assert!(second.invoked > lookup.responded),
+            Retry::SampledLater => {
+                assert!(second.invoked < lookup.invoked);
+                assert!(second.sample() > lookup.sample() && lookup.sample().is_some());
+            }
+            _ => assert!(second.custody_end < lookup.invoked),
+        }
+        let Verdict::Violation(failed) = check(&served) else {
+            panic!("{retry:?}: {:?}", check(&served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{retry:?}"
+        );
+    }
+}
+
+#[test]
+fn a_retry_that_overlaps_the_hit_and_samples_an_earlier_second_explains_it() {
+    let (served, hit) = retried(Retry::SampledEarlier);
+    let second = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let lookup = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+        .expect("the cold hit");
+    assert!(second.invoked < lookup.invoked && lookup.responded < second.responded);
+    assert!(second.sample() < lookup.sample() && second.sample().is_some());
+    let explained = check(&served);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+}
+
+#[test]
+fn an_abstract_invalidation_between_the_retrys_fill_and_its_publication_leaves_the_hit_explained() {
+    let (served, _) = retried(Retry::BehindAnAbstractInvalidation);
+    let fill = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Fill)
+        .expect("the cold tenure's fill");
+    let second = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let covering = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    assert!(covering.evidence.is_recovery());
+    assert_eq!(covering.outcome, Some(Outcome::Acknowledged));
+    assert!(fill.responded < covering.invoked && covering.responded < second.invoked);
+    assert_eq!(fill.op, second.op);
+    let explained = check(&served);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+    let (live, _) = retried(Retry::BehindALiveInvalidation);
+    let covered = check(&live);
+    assert!(matches!(covered, Verdict::Violation(_)), "{covered:?}");
+}
+
+#[test]
+fn a_retry_whose_deadline_has_passed_at_the_hits_sample_explains_no_hit() {
+    let mut unexpected = Vec::new();
+    for (deadline, sample) in [(1, 1), (3, 5)] {
+        let (served, hit) = retried(Retry::Dated(deadline, sample));
+        let retry = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        assert_eq!(retry.deadline, Some(deadline));
+        assert_eq!(lookup.sample(), Some(sample));
+        assert!(retry.custody_end < lookup.invoked);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{deadline} {sample}: {:?}", check(&served)));
+        }
+    }
+    for (deadline, sample) in [(2, 1), (6, 5)] {
+        let live = check(&retried(Retry::Dated(deadline, sample)).0);
+        if !matches!(live, Verdict::Pass(_)) {
+            unexpected.push(format!("{deadline} {sample}: {live:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Earlier {
+    Expired,
+    Evicted,
+    Expiry,
+    Ended,
+    UninformedEviction,
+    Restored,
+    OverlappingHit,
+}
+
+fn retried_behind(earlier: Earlier) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let dated = matches!(earlier, Earlier::Expired | Earlier::Expiry);
+    let (dropper, cold) = match earlier {
+        Earlier::Restored => (T1_SECOND, T1_THIRD),
+        _ => (T1, T1_SECOND),
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, dated.then_some(1));
+    s.close_custody(first, timed_out);
+    let mut early = None;
+    match earlier {
+        Earlier::Expired => {
+            s.lookup(K, Outcome::Expired, Some(A));
+        }
+        Earlier::Evicted => s.evict(K, A),
+        Earlier::Expiry => s.expire(K, A, 1),
+        Earlier::Ended => s.ended(K, A, VisibilityCause::Eviction),
+        Earlier::UninformedEviction => {
+            s.without_information_next();
+            s.evict(K, A);
+        }
+        Earlier::Restored => {
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+        }
+        Earlier::OverlappingHit => early = Some(s.begin_lookup(K, ClockSample::Seconds(1))),
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(dropper), Some(CUT));
+    s.dropped(RECOVERED, (dropper, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(cold), None);
+    let second = s.begin_publish(K, A, BODY, None);
+    if let Some(early) = early {
+        let early = s.end_lookup(early, HIT, Some(A));
+        s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
+    s.close_custody(second, timed_out);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_use_of_the_member_ahead_of_the_retry_leaves_the_cold_hit_unexplained() {
+    let mut explained = Vec::new();
+    for earlier in [
+        Earlier::Expired,
+        Earlier::Evicted,
+        Earlier::Expiry,
+        Earlier::Ended,
+        Earlier::Restored,
+        Earlier::OverlappingHit,
+    ] {
+        let (served, hit) = retried_behind(earlier);
+        let retry = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let used = (served.rows().iter())
+            .find(|row| match earlier {
+                Earlier::Expired => row.outcome == Some(Outcome::Expired),
+                Earlier::Evicted => row.kind == ActionKind::Evict,
+                Earlier::Expiry => row.kind == ActionKind::Expire,
+                Earlier::Ended => row.kind == ActionKind::VisibilityEnded,
+                Earlier::Restored => row.kind == ActionKind::Restore,
+                _ => row.kind == ActionKind::Lookup && row.op != hit,
+            })
+            .expect("the earlier use");
+        assert!(
+            !used.evidence.is_recovery() && used.records_event(),
+            "{earlier:?}"
+        );
+        match earlier {
+            Earlier::OverlappingHit => {
+                assert!(used.invoked < retry.invoked && used.responded > retry.invoked);
+                assert_eq!(used.outcome, Some(Outcome::Hit));
+            }
+            _ => assert!(used.responded < retry.invoked, "{earlier:?}"),
+        }
+        if !revived_at(&served, hit) {
+            explained.push(format!("{earlier:?}: {:?}", check(&served)));
+        }
+    }
+    assert!(explained.is_empty(), "{explained:#?}");
+    let uninformed = check(&retried_behind(Earlier::UninformedEviction).0);
+    assert!(matches!(uninformed, Verdict::Pass(_)), "{uninformed:?}");
+}
+
+/// A live publication of `A` in the cold tenure explains the cold hit on `(K, A)`. The same fill and publication
+/// recorded under one abstract hypothesis is recovery evidence, and the hit fails as a revived exclusion.
+#[test]
+fn a_publication_recorded_as_recovery_evidence_explains_no_live_hit_behind_a_drop() {
+    let (refilled, hit) = cold_tenure(Behind::Drop, Cold::Refilled);
+    let live = check(&refilled);
+    assert!(matches!(live, Verdict::Pass(_)), "{live:?}");
+    let publication = (refilled.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+    let flow = publication.op;
+    let abstracted = edited(&refilled, |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == flow) {
+            row.evidence = RECOVERED.into();
+        }
+    });
+    let kinds: Vec<ActionKind> = (abstracted.rows().iter())
+        .filter(|row| row.op == flow)
+        .map(|row| {
+            assert!(row.evidence.is_recovery());
+            row.kind
+        })
+        .collect();
+    assert!(kinds.contains(&ActionKind::Fill) && kinds.contains(&ActionKind::Publish));
+    let Verdict::Violation(failed) = check(&abstracted) else {
+        panic!("{:?}", check(&abstracted));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (
+            Obligation::Restart,
+            "a recovery-safe exclusion was revived after restart",
+            hit
+        )
+    );
+}
+
+/// `T1_SECOND` and `T1_THIRD` both start cold after `T1` drops `CUT`. The `T1_THIRD` hit serves `(K, A)`, the pair
+/// `CUT` captured. When `late` is true, `T1_SECOND` invokes the publication of `A` after the hit responds.
+fn later_cold_tenure(late: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    if !late {
+        s.publish(K, A, BODY);
+    }
+    s.activate(RECOVERED, Some(T1_THIRD), None);
+    let hit = s.lookup(K, HIT, Some(A));
+    let payload = bytes(K, A, BODY);
+    s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+    if late {
+        s.in_tenure(Some(T1_SECOND));
+        s.publish(K, A, BODY);
+    }
+    (s.finish(), hit)
+}
+
+/// A cold tenure holds no entry of the tenures before it. A publication of `A` in `T1_SECOND` explains no hit in
+/// `T1_THIRD`, whether `T1_SECOND` invokes the publication before the hit or after the hit responds.
+#[test]
+fn a_publication_of_an_earlier_cold_tenure_explains_no_hit_of_a_later_cold_tenure() {
+    for late in [false, true] {
+        let (unexplained, hit) = later_cold_tenure(late);
+        let publication = (unexplained.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the second publication");
+        let served = (unexplained.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+        match late {
+            true => {
+                assert_eq!(publication.tenure, Some(T1_SECOND));
+                assert!(publication.invoked > served.responded);
+            }
+            false => assert!(publication.responded < served.invoked),
+        }
+        let Verdict::Violation(failed) = check(&unexplained) else {
+            panic!("{late}: {:?}", check(&unexplained));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{late}"
+        );
+    }
+}
+
+/// `Shape` selects the tenures behind `T1`'s drop of `CUT`, the cut that captured `(K, A)`, up to the tenure
+/// that serves the pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// `T1_SECOND` starts cold and looks nothing up. A cut record names `OTHER_CUT`, which captured nothing, and
+    /// `T1_THIRD` activates `OTHER_CUT`.
+    AnotherCut,
+    /// The first publication of the pair times out. `T1_SECOND` starts cold and publishes the pair, and `OTHER_CUT`
+    /// captures it there. `T1_THIRD` activates `OTHER_CUT` and restores the pair before the hit.
+    HeldCapture,
+    /// `HeldCapture` with no publication behind the drop.
+    UnheldCapture,
+    /// `OTHER_CUT` captures the pair before the drop. `T1_SECOND` activates `OTHER_CUT` and restores the pair before
+    /// the hit.
+    EarlierCapture,
+    /// `EarlierCapture` with the restore behind the hit's response.
+    RestoredBehindTheHit,
+    RestoredInsideTheHit,
+    BehindAWarmTenure,
+    /// `EarlierCapture` up to the restore in `T1_SECOND`, where `THIRD_CUT` then captures the pair. `T1_THIRD`
+    /// activates `THIRD_CUT` and restores the pair before the hit.
+    Chained(Between),
+    Removed(Removal),
+    RetriedCapture,
+    RetriedCaptureBehindAHit,
+    /// A cut record follows the drop, and whole-volume damage admits the cold start of `T1_SECOND`.
+    ColdBehindACutRecord,
+    /// `CUT` captures the pair between `T1`'s activation and the drop. `T1_SECOND` starts cold.
+    CapturedInTheDroppingTenure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Nothing,
+    Evicted,
+    EvictedThenRestored,
+    EvictedInTheFirstTenure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Evicted,
+    Expiry,
+    Ended,
+    Uninformed,
+    Overlapping,
+}
+
+fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
+    let earlier = matches!(
+        shape,
+        Shape::EarlierCapture
+            | Shape::RestoredBehindTheHit
+            | Shape::RestoredInsideTheHit
+            | Shape::BehindAWarmTenure
+            | Shape::Chained(_)
+    );
+    let mut s = Script::new();
+    if matches!(
+        shape,
+        Shape::HeldCapture
+            | Shape::UnheldCapture
+            | Shape::Removed(_)
+            | Shape::RetriedCapture
+            | Shape::RetriedCaptureBehindAHit
+    ) {
+        let pending = s.begin_publish(K, A, BODY, None);
+        s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+        if shape == Shape::RetriedCaptureBehindAHit {
+            let early = s.lookup(K, HIT, Some(A));
+            s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+        }
+    } else {
+        s.publish(K, A, BODY);
+    }
+    let late = shape == Shape::CapturedInTheDroppingTenure;
+    if !late {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    }
+    if earlier {
+        s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    }
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    if late {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    }
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    match shape {
+        Shape::AnotherCut => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+        }
+        Shape::HeldCapture | Shape::UnheldCapture | Shape::Removed(_) => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            match shape {
+                Shape::UnheldCapture => {}
+                Shape::Removed(Removal::Expiry) => {
+                    let dated = s.begin_publish(K, A, BODY, Some(1));
+                    s.close(dated, Some(Outcome::Acknowledged));
+                }
+                _ => {
+                    s.publish(K, A, BODY);
+                }
+            }
+            let mut overlapping = None;
+            match shape {
+                Shape::Removed(Removal::Evicted) => s.evict(K, A),
+                Shape::Removed(Removal::Expiry) => s.expire(K, A, 1),
+                Shape::Removed(Removal::Ended) => s.ended(K, A, VisibilityCause::Eviction),
+                Shape::Removed(Removal::Uninformed) => {
+                    s.without_information_next();
+                    s.evict(K, A);
+                }
+                Shape::Removed(Removal::Overlapping) => overlapping = Some(s.begin_evict(K, A)),
+                _ => {}
+            }
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            if let Some(open) = overlapping {
+                s.close(open, None);
+            }
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+        }
+        Shape::EarlierCapture
+        | Shape::RestoredBehindTheHit
+        | Shape::RestoredInsideTheHit
+        | Shape::Chained(_) => {
+            s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+            if matches!(shape, Shape::EarlierCapture | Shape::Chained(_)) {
+                s.restore(K, A, OTHER_CUT);
+            }
+            if let Shape::Chained(between) = shape {
+                match between {
+                    Between::Nothing => {}
+                    Between::Evicted => s.evict(K, A),
+                    Between::EvictedThenRestored => {
+                        s.evict(K, A);
+                        s.restore(K, A, OTHER_CUT);
+                    }
+                    Between::EvictedInTheFirstTenure => {
+                        s.in_tenure(Some(Tenure::INITIAL));
+                        s.evict(K, A);
+                        s.in_tenure(None);
+                    }
+                }
+                s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+                s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+                s.restore(K, A, THIRD_CUT);
+            }
+        }
+        Shape::RetriedCapture | Shape::RetriedCaptureBehindAHit => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            let retry = s.begin_publish(K, A, BODY, None);
+            s.close_custody(retry, Outcome::NoInformation(NoInformation::TimedOut));
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+        }
+        Shape::BehindAWarmTenure => {
+            s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+            s.restore(K, A, OTHER_CUT);
+            s.cut_recorded(RECOVERED, THIRD_CUT);
+            s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+        }
+        Shape::ColdBehindACutRecord => {
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            s.damaged(RECOVERED, None);
+        }
+        Shape::CapturedInTheDroppingTenure => {
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+        }
+    }
+    let hit = if shape == Shape::RestoredInsideTheHit {
+        let open = s.begin_lookup(K, ClockSample::Seconds(1));
+        s.restore(K, A, OTHER_CUT);
+        s.end_lookup(open, HIT, Some(A))
+    } else {
+        s.lookup(K, HIT, Some(A))
+    };
+    let payload = bytes(K, A, BODY);
+    s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+    if shape == Shape::RestoredBehindTheHit {
+        s.restore(K, A, OTHER_CUT);
+    }
+    (s.finish(), hit)
+}
+
+/// A hit on a member of a dropped cut fails at the hit in each tenure activated behind the drop, unless that
+/// tenure holds the member before the hit. A restore from the activated cut holds the member when that cut
+/// captured it before the drop, or in a tenure that held it behind the drop before the capture.
+#[test]
+fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_drop() {
+    let revived = |served: &History, hit: OpId, shape: &str| {
+        let Verdict::Violation(failed) = check(served) else {
+            panic!("{shape}: {:?}", check(served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{shape}"
+        );
+    };
+    for shape in [
+        Shape::AnotherCut,
+        Shape::UnheldCapture,
+        Shape::RestoredBehindTheHit,
+        Shape::ColdBehindACutRecord,
+        Shape::CapturedInTheDroppingTenure,
+        Shape::BehindAWarmTenure,
+    ] {
+        let (served, hit) = served_behind_the_drop(shape);
+        if shape == Shape::BehindAWarmTenure {
+            let named: Vec<Option<CutId>> = (served.rows().iter())
+                .filter(|row| row.kind == ActionKind::Restart)
+                .map(|row| row.cut)
+                .collect();
+            assert_eq!(named, [Some(CUT), Some(OTHER_CUT), Some(THIRD_CUT)]);
+            let lookup = (served.rows().iter())
+                .find(|row| row.op == hit && row.kind == ActionKind::Lookup)
+                .expect("the hit");
+            assert_eq!(lookup.tenure.or(Some(T1_THIRD)), Some(T1_THIRD));
+        }
+        revived(&served, hit, &format!("{shape:?}"));
+    }
+    let other = history(Refused::Dropped, None, After::PublishedThenWarmServed);
+    let hit = (other.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Lookup)
+        .expect("the hit of the dropped cut's other member");
+    assert_eq!((hit.outcome, hit.label), (Some(Outcome::Hit), Some(C)));
+    revived(&other, hit.op, "PublishedThenWarmServed");
+    for shape in [
+        Shape::HeldCapture,
+        Shape::EarlierCapture,
+        Shape::Chained(Between::Nothing),
+    ] {
+        let held = check(&served_behind_the_drop(shape).0);
+        assert!(matches!(held, Verdict::Pass(_)), "{shape:?}: {held:?}");
+    }
+    let again = history(Refused::Dropped, Some(CUT), After::RestoredAndServed);
+    let Verdict::Violation(failed) = check(&again) else {
+        panic!("{:?}", check(&again));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (
+            Obligation::Restart,
+            "host loss activated a cut no capture recorded",
+            restart(&again, 1)
+        )
+    );
+}
+
+const T1_FOURTH: Tenure = Tenure { g: 1, a: 6 };
+
+#[test]
+fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_hit() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    s.captured(RECOVERED, (J, C), OTHER_CUT, (0, 2));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.dropped(RECOVERED, (T1_THIRD, OTHER_CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_FOURTH), None);
+    let first = s.clone();
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = s.finish();
+    let drops: Vec<Option<CutId>> = (served.rows().iter())
+        .filter(|row| row.kind == ActionKind::Dropped)
+        .map(|row| row.cut)
+        .collect();
+    assert_eq!(drops, [Some(CUT), Some(OTHER_CUT)]);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let mut missed = first;
+    missed.lookup(K, MISSING, None);
+    missed.lookup(J, MISSING, None);
+    let cold = check(&missed.finish());
+    assert!(matches!(cold, Verdict::Pass(_)), "{cold:?}");
+}
+
+fn revived_at(served: &History, hit: OpId) -> bool {
+    let Verdict::Violation(failed) = check(served) else {
+        return false;
+    };
+    let revived = "a recovery-safe exclusion was revived after restart";
+    (failed.obligation, failed.rule, failed.op) == (Obligation::Restart, revived, hit)
+}
+
+#[test]
+fn a_restore_that_completes_inside_the_lookup_holds_the_member_before_the_hit() {
+    let (served, hit) = served_behind_the_drop(Shape::RestoredInsideTheHit);
+    let lookup = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+        .expect("the hit");
+    let restore = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Restore)
+        .expect("the restore");
+    assert!(lookup.invoked < restore.responded && restore.responded < lookup.responded);
+    let inside = check(&served);
+    assert!(matches!(inside, Verdict::Pass(_)), "{inside:?}");
+    let (behind, hit) = served_behind_the_drop(Shape::RestoredBehindTheHit);
+    assert!(revived_at(&behind, hit), "{:?}", check(&behind));
+}
+
+#[test]
+fn a_capture_behind_the_drop_carries_the_member_only_while_the_capturing_tenure_holds_it() {
+    let mut unexpected = Vec::new();
+    let (retried, hit) = served_behind_the_drop(Shape::RetriedCaptureBehindAHit);
+    if !revived_at(&retried, hit) {
+        unexpected.push(format!("RetriedCaptureBehindAHit: {:?}", check(&retried)));
+    }
+    let retried = check(&served_behind_the_drop(Shape::RetriedCapture).0);
+    if !matches!(retried, Verdict::Pass(_)) {
+        unexpected.push(format!("RetriedCapture: {retried:?}"));
+    }
+    for shape in [
+        Shape::Removed(Removal::Evicted),
+        Shape::Removed(Removal::Expiry),
+        Shape::Removed(Removal::Ended),
+        Shape::Chained(Between::Evicted),
+    ] {
+        let (served, hit) = served_behind_the_drop(shape);
+        let capture = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let removal = (served.rows().iter())
+            .find(|row| {
+                matches!(
+                    row.kind,
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+                )
+            })
+            .expect("the removal");
+        assert!(
+            !removal.evidence.is_recovery() && removal.records_event(),
+            "{shape:?}"
+        );
+        assert!(removal.responded < capture.responded, "{shape:?}");
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{shape:?}: {:?}", check(&served)));
+        }
+    }
+    for shape in [
+        Shape::HeldCapture,
+        Shape::Chained(Between::Nothing),
+        Shape::Chained(Between::EvictedThenRestored),
+        Shape::Chained(Between::EvictedInTheFirstTenure),
+        Shape::Removed(Removal::Uninformed),
+        Shape::Removed(Removal::Overlapping),
+    ] {
+        let (served, _) = served_behind_the_drop(shape);
+        if shape == Shape::Removed(Removal::Overlapping) {
+            let capture = (served.rows().iter())
+                .rfind(|row| row.kind == ActionKind::Captured)
+                .expect("the capture behind the drop");
+            let eviction = (served.rows().iter())
+                .find(|row| row.kind == ActionKind::Evict)
+                .expect("the eviction");
+            assert!(eviction.invoked < capture.responded && capture.responded < eviction.responded);
+        }
+        let held = check(&served);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{shape:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Miss {
+    BehindTheCapture,
+    AheadOfTheCapture,
+    Absent,
+    AtThePublicationsSecond,
+    InTheFirstTenure,
+}
+
+fn published_around_the_capture(miss: Miss) -> (History, OpId) {
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_clock(ClockSample::Seconds(5));
+    let missed = |s: &mut Script, second: u64| {
+        let open = s.begin_lookup(K, ClockSample::Seconds(second));
+        s.end_lookup(open, MISSING, None);
+    };
+    if miss == Miss::AheadOfTheCapture {
+        missed(&mut s, 1);
+    }
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    match miss {
+        Miss::BehindTheCapture => missed(&mut s, 1),
+        Miss::AtThePublicationsSecond => missed(&mut s, 5),
+        Miss::InTheFirstTenure => {
+            s.in_tenure(Some(Tenure::INITIAL));
+            missed(&mut s, 1);
+            s.in_tenure(None);
+        }
+        Miss::AheadOfTheCapture | Miss::Absent => {}
+    }
+    s.close(second, Some(Outcome::Acknowledged));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_publication_that_every_legal_order_places_behind_the_capture_does_not_vouch_for_it() {
+    let (served, hit) = published_around_the_capture(Miss::BehindTheCapture);
+    let publication = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let capture = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    let miss = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(publication.invoked < capture.responded && capture.responded < miss.invoked);
+    assert!(miss.responded < publication.responded);
+    assert_eq!((miss.sample(), publication.sample()), (Some(1), Some(5)));
+    assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let mut unexpected = Vec::new();
+    for miss in [
+        Miss::AheadOfTheCapture,
+        Miss::Absent,
+        Miss::AtThePublicationsSecond,
+        Miss::InTheFirstTenure,
+    ] {
+        let vouched = check(&published_around_the_capture(miss).0);
+        if !matches!(vouched, Verdict::Pass(_)) {
+            unexpected.push(format!("{miss:?}: {vouched:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn restored_through(tenures: u64) -> (History, OpId) {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(Tenure { g: 2, a: 0 }), None);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    for warm in 1..=tenures {
+        s.activate(
+            RECOVERED,
+            Some(Tenure { g: 2, a: 2 * warm }),
+            Some(OTHER_CUT),
+        );
+        s.restore(K, A, OTHER_CUT);
+        if warm < tenures {
+            s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+        }
+    }
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
+    let tenures = 35;
+    let (served, hit) = restored_through(tenures);
+    assert!(served.rows().len() <= super::bounds::HISTORY_BOUND);
+    let captures = (served.rows().iter())
+        .filter(|row| row.kind == ActionKind::Captured && row.cut == Some(OTHER_CUT))
+        .count() as u64;
+    assert_eq!(captures, tenures);
+    super::retention::CARRIED_EVALUATIONS.with(|count| count.set(0));
+    let revived = revived_at(&served, hit);
+    let evaluations = super::retention::CARRIED_EVALUATIONS.with(std::cell::Cell::get);
+    assert!(revived, "{:?}", check(&served));
+    assert!(
+        evaluations <= captures,
+        "{evaluations} evaluations of {captures} captures"
+    );
+}
+
+fn captured_around_a_restore(later: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.restore(K, A, OTHER_CUT);
+    if later {
+        s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    }
+    s.activate(RECOVERED, Some(T1_FOURTH), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn of_two_captures_in_one_tenure_around_a_restore_the_later_one_carries_the_member() {
+    let (served, hit) = captured_around_a_restore(true);
+    let rows = served.rows();
+    let captures: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Captured && row.cut == Some(THIRD_CUT))
+        .collect();
+    let restore = (rows.iter())
+        .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .expect("the restore between the captures");
+    let [earlier, later] = captures[..] else {
+        panic!("two captures of the third cut: {captures:?}");
+    };
+    let (first, between, second) = (earlier.interval(), restore.interval(), later.interval());
+    assert!(first.1 < between.0 && between.1 < second.0);
+    assert_eq!((earlier.key(), earlier.label), (later.key(), later.label));
+    let passed = check(&served);
+    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    let (alone, hit_alone) = captured_around_a_restore(false);
+    assert!(revived_at(&alone, hit_alone), "{:?}", check(&alone));
+    assert!(!revived_at(&served, hit));
+}
+
+const S1: Tenure = Tenure { g: 3, a: 10 };
+const S2: Tenure = Tenure { g: 3, a: 12 };
+const S3: Tenure = Tenure { g: 3, a: 14 };
+
+fn warm(tenure: Tenure, cut: CutId) -> [Step; 2] {
+    let durable = Some(cut);
+    [
+        Step::Fenced { tenure, durable },
+        Step::Recovered {
+            tenure,
+            cut: durable,
+        },
+    ]
+}
+
+fn cold(tenure: Tenure) -> [Step; 2] {
+    [
+        Step::Fenced {
+            tenure,
+            durable: None,
+        },
+        Step::Recovered { tenure, cut: None },
+    ]
+}
+
+fn dropped(tenure: Tenure, cut: CutId) -> [Step; 1] {
+    dropped_for(tenure, cut, LoadCause::Saved)
+}
+
+fn dropped_for(tenure: Tenure, cut: CutId, cause: LoadCause) -> [Step; 1] {
+    [Step::Dropped { tenure, cut, cause }]
+}
+
+fn steps(parts: &[&[Step]]) -> Vec<Step> {
+    parts.concat()
+}
+
+/// `o3_at` returns the zero-based step index for a `Restart` violation of
+/// `O3` and panics on any other verdict.
+fn o3_at(steps: &[Step]) -> u32 {
+    match judge(steps) {
+        Err(Verdict::Violation(violation)) => {
+            assert_eq!(
+                (violation.obligation, violation.rule),
+                (Obligation::Restart, O3)
+            );
+            violation.op.0
+        }
+        judged => panic!("{judged:?}"),
+    }
+}
+
+#[test]
+fn the_monitor_admits_cutless_fences_behind_the_latest_tenures_drop_of_its_durable_cut() {
+    let first = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &cold(S2)]);
+    assert_eq!(judge(&first), Ok(()));
+    let second = steps(&[&first, &cold(S3)]);
+    assert_eq!(judge(&second), Ok(()));
+    let renewed = steps(&[&first, &warm(S3, OTHER_CUT)]);
+    assert_eq!(judge(&renewed), Ok(()));
+}
+
+/// A `Dropped` step counts when its cause is `Saved` or `Limit`. Under `Clock`, `S2`'s cutless fence expects `CUT`, so
+/// `judge` reports an O3 violation at step 4, the cold recovery of `S2`.
+#[test]
+fn control_the_monitor_counts_no_drop_behind_a_load_refused_for_the_clock() {
+    let list = |cause| steps(&[&warm(S1, CUT), &dropped_for(S1, CUT, cause), &cold(S2)]);
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        assert_eq!(judge(&list(cause)), Ok(()), "{cause:?}");
+    }
+    let (planted, counted) = (list(LoadCause::Clock), list(LoadCause::Saved));
+    let differing: Vec<_> = (planted.iter().zip(&counted))
+        .enumerate()
+        .filter(|(_, (planted, counted))| planted != counted)
+        .collect();
+    let clock = Step::Dropped {
+        tenure: S1,
+        cut: CUT,
+        cause: LoadCause::Clock,
+    };
+    assert_eq!(differing, [(2, (&clock, &dropped(S1, CUT)[0]))]);
+    let recovered =
+        "a successor recovered from a cut other than the one its volume last made durable";
+    assert_eq!(recovered, O3);
+    assert_eq!(o3_at(&planted), 4);
+    let uncounted = dropped_for(S1, CUT, LoadCause::Clock);
+    let second = steps(&[&planted, &cold(S3)]);
+    assert_eq!(o3_at(&second), 4);
+    let unretired = steps(&[&warm(S1, CUT), &uncounted, &warm(S2, CUT)]);
+    assert_eq!(judge(&unretired), Ok(()));
+    let then_counted = steps(&[&warm(S1, CUT), &uncounted, &dropped(S1, CUT), &cold(S2)]);
+    assert_eq!(judge(&then_counted), Ok(()));
+    let counted_first = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &uncounted, &cold(S2)]);
+    assert_eq!(o3_at(&counted_first), 5);
+}
+
+#[test]
+fn the_monitor_fails_a_cold_recovery_behind_a_fence_that_carries_a_cut() {
+    let undropped = steps(&[
+        &warm(S1, CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &[Step::Recovered {
+            tenure: S2,
+            cut: None,
+        }],
+    ]);
+    assert_eq!(o3_at(&undropped), 3);
+    let captured = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+        &[Step::Fenced {
+            tenure: S3,
+            durable: Some(OTHER_CUT),
+        }],
+        &[Step::Recovered {
+            tenure: S3,
+            cut: None,
+        }],
+    ]);
+    assert_eq!(o3_at(&captured), 6);
+}
+
+#[test]
+fn the_monitor_counts_no_drop_of_another_tenure_or_another_cut() {
+    let earlier_tenure = steps(&[&warm(S1, CUT), &warm(S2, CUT), &dropped(S1, CUT), &cold(S3)]);
+    assert_eq!(o3_at(&earlier_tenure), 6);
+    let other_cut = steps(&[&warm(S1, CUT), &dropped(S1, OTHER_CUT), &cold(S2)]);
+    assert_eq!(o3_at(&other_cut), 4);
+    let unrecovered = [Step::Fenced {
+        tenure: S2,
+        durable: None,
+    }];
+    let twice = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &unrecovered,
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&twice), 5);
+    let renewed = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &warm(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(judge(&renewed), Ok(()));
+}
+
+#[test]
+fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_the_cut() {
+    let unrecovered = [Step::Fenced {
+        tenure: S2,
+        durable: None,
+    }];
+    let inherited = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &unrecovered,
+        &dropped(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&inherited), 6);
+    let warm_again = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &unrecovered,
+        &[Step::Recovered {
+            tenure: S2,
+            cut: Some(CUT),
+        }],
+    ]);
+    assert_eq!(o3_at(&warm_again), 4);
+    let retired = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &warm(S2, CUT)]);
+    assert_eq!(o3_at(&retired), 4);
+    let counted_first = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(o3_at(&counted_first), 5);
+    let counted_last = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(judge(&counted_last), Ok(()));
+    let repeated = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(o3_at(&repeated), 6);
+    let doubled = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, CUT),
+        &cold(S2),
+    ]);
+    assert_eq!(
+        o3_at(&doubled),
+        5,
+        "a repeated drop of a retired cut counts no second time"
+    );
+    let fenced = [Step::Fenced {
+        tenure: S1,
+        durable: Some(CUT),
+    }];
+    let premature = steps(&[&fenced, &dropped(S1, CUT), &cold(S2)]);
+    assert_eq!(o3_at(&premature), 3);
+    let again = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &dropped(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&again), 6);
+    let renamed = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&renamed), 6);
+    let redropped = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &dropped(S1, OTHER_CUT),
+        &[Step::Fenced {
+            tenure: S2,
+            durable: Some(CUT),
+        }],
+        &dropped(S2, CUT),
+        &cold(S3),
+    ]);
+    assert_eq!(o3_at(&redropped), 7);
+}
+
+#[test]
+fn a_drop_step_of_a_tenure_with_no_fence_is_malformed() {
+    for unfenced in [
+        steps(&[&dropped(S1, CUT)]),
+        steps(&[&warm(S1, CUT), &dropped(S2, CUT)]),
+    ] {
+        let judged = judge(&unfenced);
+        let malformed = matches!(
+            judged,
+            Err(Verdict::Inconclusive(Inconclusive::Malformed { op, .. }))
+                if op.0 as usize == unfenced.len() - 1
+        );
+        assert!(malformed, "{judged:?}");
+    }
+}

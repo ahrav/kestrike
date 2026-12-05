@@ -38,7 +38,7 @@ PROJECTIONS = {
         "prefix": ["fill(0)", "fill(1)", "capture", "publish", "settle"],
         "step": "step", "settings": {"BOUND": "19"},
         "witnesses": ["witnessAckedExcludedRetained", "witnessSuccessorRefusesAcked", "witnessFailedCasRetained",
-                      "witnessLostReplyRetained"],
+                      "witnessLostReplyRetained", "witnessFallbackKeepsAcked"],
         "mutants": {
             # The successor recovers before its fences adopt the pages.
             "recover-before-page-fence": ("ExclusionCovered", "witnessAckedExcludedRetained", [(
@@ -50,6 +50,9 @@ PROJECTIONS = {
                 ('all { host(r.t), acked, P::st.live.get(r.k - 1) != 0, joint("ack"), C::replyId(i), '
                  'P::drop(r.k - 1, "invalidate") },',
                  'all { host(r.t), acked, joint("ack"), C::replyId(i), keepP },')]),
+            # The successor drops the named checkpoint before its fences adopt the pages.
+            "fallback-before-page-fence": ("DropCovered", "witnessFallbackKeepsAcked", [(
+                "action fallback = all { C::fenced.get(P::st.ten) == C::PAGES, joint(", "action fallback = all { joint(")]),
         },
     },
     "prefix-saturation": {

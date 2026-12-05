@@ -43,6 +43,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use crate::failover::records::{Layout, ShardRecord};
+use crate::index::KeyHasher;
 use crate::storage::device::sim::Media;
 use crate::storage::page_coverage::Coverage;
 use crate::storage::warm_sim::{LoadClock, warm_device};
@@ -93,6 +94,8 @@ impl DerefMut for Living<'_, '_, '_> {
 pub(super) struct Relaunches<'s, 'm> {
     pub(super) life: Lifecycle<'s, 'm>,
     pub(super) fresh: Vec<Fresh<'s, 'm>>,
+    /// A clone of the index hasher each storage of `fresh` holds, in the same order.
+    pub(super) hashers: Vec<KeyHasher>,
     pub(super) config: OwnerConfig,
     pub(super) audit: Verdict,
 }
@@ -160,8 +163,8 @@ impl Mixed<'_, '_, '_> {
     /// # Panics
     ///
     /// As [`relaunch`](Self::relaunch); unless the plan's geometry is
-    /// `Geometry::Warm`; when `warm_device` returns `None`, which builds no
-    /// device; and at the successor owner's start when the load built a
+    /// `Geometry::Warm` or `Geometry::SealedWarm`; when `warm_device` returns
+    /// `None`; and at the successor owner's start when the load built a
     /// device and ended in an outcome that closes the storage's admission,
     /// as a refused load does. [`probe_warm`](Self::probe_warm) reads a
     /// load that must be refused. A load still initializing when
@@ -200,6 +203,7 @@ impl Mixed<'_, '_, '_> {
         &mut self,
         now: u64,
         (named, clock): (Named<'_>, LoadClock),
+        coverage: Option<&Coverage>,
         between: impl FnOnce(&Media) -> R,
     ) -> (MetadataOutcome, R) {
         assert!(
@@ -207,7 +211,7 @@ impl Mixed<'_, '_, '_> {
             "a warm relaunch runs under a Warm or SealedWarm geometry"
         );
         let mut ran = None;
-        self.relaunch_from(now, Some((named, Some(clock), None)), |media| {
+        self.relaunch_from(now, Some((named, Some(clock), coverage)), |media| {
             ran = Some(between(media));
         });
         (
@@ -297,6 +301,7 @@ impl Mixed<'_, '_, '_> {
         life.release(dead)
             .expect("a drained bundle frees writable attach");
         let fresh = self.relaunches.fresh.remove(0);
+        self.relaunches.hashers.remove(0);
         for net in &fresh.links.nets {
             net.borrow_mut().launch();
         }
@@ -328,7 +333,11 @@ impl Mixed<'_, '_, '_> {
     /// [`warm_device`]. The probe uses private storage, a
     /// private buffer arena, and a copy of the closed incarnation's media,
     /// so the world's media, incarnations and relaunches keep their state
-    /// after a refused load. For `MetadataOutcome::Open` the probe returns
+    /// after a refused load. The probe queues `clock.monotonic_ns` when
+    /// `clock` is `Some` and `super::ticks(now)` when `clock` is `None`, and
+    /// its index routes keys under a clone of the next successor storage's
+    /// hasher.
+    /// For `MetadataOutcome::Open` the probe returns
     /// `Some(Ok(open(&storage)))`, for each other outcome
     /// `Some(Err(outcome))`, and `None` when `warm_device` builds no device.
     ///
@@ -340,7 +349,9 @@ impl Mixed<'_, '_, '_> {
     /// geometry is `Geometry::Warm` or `Geometry::SealedWarm`.
     pub(super) fn probe_warm<R>(
         &self,
+        now: u64,
         named: Named<'_>,
+        (clock, coverage): (Option<LoadClock>, Option<&Coverage>),
         open: impl FnOnce(&Storage<TestPlatform>) -> R,
     ) -> Option<Result<R, MetadataOutcome>> {
         assert!(
@@ -353,7 +364,13 @@ impl Mixed<'_, '_, '_> {
         );
         let media = self.scene.control.shared_media().borrow().clone();
         let media = Rc::new(RefCell::new(media));
-        loaded_over(&media, named, None, |storage, _| open(storage))
+        let tick = clock.map_or(super::ticks(now), |clock| clock.monotonic_ns);
+        let hasher = self.relaunches.hashers.first();
+        let hasher = hasher.expect("a relaunchable run holds its next successor's hasher");
+        let successor = Some((tick, hasher.clone()));
+        loaded_over(&media, named, (clock, coverage), successor, |storage, _| {
+            open(storage)
+        })
     }
 }
 
@@ -361,21 +378,31 @@ impl Mixed<'_, '_, '_> {
 /// a storage of the warm geometry and a buffer arena built for the load, and
 /// runs `open` over them after an `Open` load. The storage's index routes
 /// keys under `PRIVATE_PAIR`, so the load's routing is the same in every
-/// process. Returns `Some(Ok(open(..)))` after an `Open` load,
+/// process. `Some(successor)` replaces that pair with the successor's hasher
+/// and queues the successor's monotonic sample ahead of the load.
+/// Returns `Some(Ok(open(..)))` after an `Open` load,
 /// `Some(Err(outcome))` after any other, and `None` when `warm_device`
 /// builds no device.
 pub(super) fn loaded_over<R>(
     media: &Media,
     named: Named<'_>,
-    clock: Option<LoadClock>,
+    (clock, coverage): (Option<LoadClock>, Option<&Coverage>),
+    successor: Option<(u64, KeyHasher)>,
     open: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Device<'s, '_>) -> R,
 ) -> Option<Result<R, MetadataOutcome>> {
     let (shape, chunk_len) = Geometry::Warm.shape();
     let mut storage = storage_warm_as(shape, chunk_len);
     let (k0, k1) = PRIVATE_PAIR;
-    storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
+    let (tick, hasher) = match successor {
+        Some((tick, hasher)) => (Some(tick), hasher),
+        None => (None, KeyHasher::with_key_pair(k0, k1)),
+    };
+    storage.install_hasher(hasher);
+    if let Some(tick) = tick {
+        set_clock(&storage, &[Some(tick)]);
+    }
     let buffers = arena(8);
-    let mut device = warm_device(&storage, &buffers, media, named, clock, None)?;
+    let mut device = warm_device(&storage, &buffers, media, named, clock, coverage)?;
     let outcome = device.volume.metadata_outcome();
     if outcome != MetadataOutcome::Open {
         return Some(Err(outcome));
@@ -383,7 +410,7 @@ pub(super) fn loaded_over<R>(
     Some(Ok(open(&storage, &mut device)))
 }
 
-/// The index key pair of the storage an owner-less load runs on.
+/// `PRIVATE_PAIR` keeps index routing reproducible across processes when `successor` is `None`.
 const PRIVATE_PAIR: (u64, u64) = (0x6c6f_6164_6564_5f6f, 0x7665_725f_7061_6972);
 
 /// An incarnation's lifecycle index as the device index of its audit
