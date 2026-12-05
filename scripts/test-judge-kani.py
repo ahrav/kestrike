@@ -1299,10 +1299,9 @@ class JudgeKani(unittest.TestCase):
     def subject_inputs(self, root=ROOT):
         """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
         where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict. The
-        repository's root is read under the caller's environment and any other root, a fixture's, under
-        `fixture_git_env`."""
-        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True,
-                                 env=None if root == ROOT else fixture_git_env()).stdout
+        repository's root is read under the caller's environment, and a fixture's root under the environment its
+        fixture set for the case."""
+        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
         entries = [(*fields.split(b" "), name) for fields, name in (entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry)]
         self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" for mode, _, stage, name in entries),
                         "the list is no regular file of the index")
@@ -1350,13 +1349,15 @@ class JudgeKani(unittest.TestCase):
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
 
     def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
-        """With `GIT_DIR` and `GIT_INDEX_FILE` naming a second repository, as under a Git hook, the scratch case passes
-        and that repository keeps its configuration, its index, its `HEAD` and its branch."""
+        """With `GIT_DIR` and `GIT_INDEX_FILE` naming a second repository, as under a Git hook, each of three cases that
+        make a scratch repository passes, the judge's own Git among its calls, and the second repository keeps its
+        configuration, its index, its `HEAD` and its branch."""
         other = Path(self.temp.name) / "other"
         other.mkdir()
+        apart = fixture_git_env()
 
         def git(*args):
-            return subprocess.run(["git", "-C", str(other), *args], capture_output=True, check=True, env=fixture_git_env()).stdout
+            return subprocess.run(["git", "-C", str(other), *args], capture_output=True, check=True, env=apart).stdout
         git("init", "-q")
         (other / "kept.txt").write_text("k\n")
         git("add", ".")
@@ -1365,8 +1366,15 @@ class JudgeKani(unittest.TestCase):
         def state():
             return [(other / ".git" / name).read_bytes() for name in ("config", "index", "HEAD")] + [git("for-each-ref")]
         before = state()
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index")}):
-            self.test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks()
+        for case in (self.test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks,
+                     self.test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one,
+                     self.test_the_tree_state_names_every_tracked_change_and_flag):
+            planted = mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index")})
+            planted.start()
+            self.addCleanup(planted.stop)
+            case()
+            if (Path(self.temp.name) / "repo").exists():
+                shutil.rmtree(Path(self.temp.name) / "repo")
         self.assertEqual(state(), before)
 
     def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
@@ -2153,10 +2161,14 @@ class JudgeKani(unittest.TestCase):
     def test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one(self):
         """A checkout on an unborn branch samples as no revision on a changed tree, however clean its index, and Git's
         revision lookup returns None there rather than the text Git printed; the judge refuses a judged revision that
-        is no commit object id, a record of none included."""
+        is no commit object id, a record of none included. The repository's own revision is read first, under the
+        caller's environment; from the fixture on the case runs under the fixture's."""
+        self.assertEqual(judge_kani.rc11.git_revision(), subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
+                                                                      text=True, check=True).stdout.strip())
         root = Path(self.temp.name) / "unborn"
         root.mkdir()
-        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, env=fixture_git_env())
+        self.fixture_git()
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
         (root / "untracked.txt").write_text("u\n")
         with mock.patch.object(judge_kani, "ROOT", root), mock.patch.object(judge_kani.rc11, "ROOT", root):
             self.assertIsNone(judge_kani.rc11.git_revision())
@@ -2167,19 +2179,24 @@ class JudgeKani(unittest.TestCase):
                 run = self.write_record("pr", revision=revision)
                 with self.assertRaisesRegex(judge_kani.Refusal, "is no commit object id"):
                     judge_kani.check_provenance(self.evidence, run, revision)
-        self.assertEqual(judge_kani.rc11.git_revision(), subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
-                                                                      text=True, check=True).stdout.strip())
+
+    def fixture_git(self):
+        """Put the rest of the case under `fixture_git_env`, so the fixture's Git and the judge's own, which the case
+        gives a scratch root, both run apart from a repository the caller's environment names."""
+        patch = mock.patch.dict(os.environ, fixture_git_env(), clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def tree_repo(self):
         """Return a repository holding the committed files `a.txt`, the empty `e.txt` and `d/x.txt`, and a `git` that
-        runs in it."""
+        runs in it. The rest of the case runs under `fixture_git`."""
         root = Path(self.temp.name) / "repo"
         (root / "d").mkdir(parents=True)
-        isolated = fixture_git_env()
+        self.fixture_git()
 
         def git(*args):
             return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", *args],
-                                  capture_output=True, check=True, text=True, env=isolated).stdout
+                                  capture_output=True, check=True, text=True).stdout
         git("init", "-q")
         git("config", "user.email", "test@example.invalid")
         git("config", "user.name", "test")
