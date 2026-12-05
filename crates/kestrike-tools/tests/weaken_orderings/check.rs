@@ -6,7 +6,8 @@ use std::process::Command;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::orderings::check::{CATALOG, check};
+use kestrike_tools::orderings::built::Record;
+use kestrike_tools::orderings::check::{CATALOG, check, check_built};
 use kestrike_tools::orderings::sites::EXTERNAL;
 
 use super::fixture::{Fixture, head_bytes, own_git, replace_entry, sha256_of};
@@ -62,8 +63,39 @@ fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     found
 }
 
+/// `built_record` returns the newest file `kestrike-<16 hex>.d` of `deps` that holds a rule for
+/// `libkestrike-<the same hex>.rlib`: the record Cargo leaves there when it builds the kernel
+/// crate's library. A build of the tools crate alone leaves none.
+fn built_record(deps: &Path) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(deps).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let digits = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("kestrike-"));
+        let Some(digits) = digits.and_then(|name| name.strip_suffix(".d")) else {
+            continue;
+        };
+        let hex = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+        if digits.len() != 16 || !digits.bytes().all(hex) {
+            continue;
+        }
+        let library = format!("/libkestrike-{digits}.rlib: ");
+        let names = |text: String| text.lines().any(|line| line.contains(&library));
+        let written = entry.metadata().and_then(|status| status.modified());
+        if let (Ok(true), Ok(written)) = (fs::read_to_string(&path).map(names), written) {
+            found.push((written, path));
+        }
+    }
+    found.into_iter().max().map(|(_, path)| path)
+}
+
 /// `check` on the checkout exits 0, prints the report the library's check gives for the same tree and
-/// leaves its working directory empty. On a tree exported from `HEAD` under [`READ`], `check` exits 0
+/// leaves its working directory empty. The case passes the record [`built_record`] finds in the
+/// `deps` directory beside the tool's binary to both. Before invoking `check`, the test prints the
+/// selected path or reports that `built_record` found no record.
+/// On a tree exported from `HEAD` under [`READ`], `check` exits 0
 /// and preserves the listing of the scratch directory, which holds the exported tree and the command's
 /// working directory. In the control the case makes one empty file in the tree, and the listing differs
 /// by that file and its parent directory.
@@ -73,7 +105,20 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let scratch = Scratch::new("check");
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
-    let run = tool(&top, &["check"], &start);
+    let deps = Path::new(super::BINARY).with_file_name("deps");
+    let record = built_record(&deps);
+    let mut args = vec!["check"];
+    match &record {
+        Some(record) => {
+            println!("check takes the build record {}", record.display());
+            args.extend(["--record", record.to_str().expect("UTF-8")]);
+        }
+        None => println!(
+            "{} holds no record of a build of the kernel crate's library: check runs with none",
+            deps.display()
+        ),
+    }
+    let run = tool(&top, &args, &start);
     assert_eq!(
         run.status.code(),
         Some(0),
@@ -81,7 +126,13 @@ fn the_command_prints_the_report_and_writes_nothing() {
         String::from_utf8_lossy(&run.stderr)
     );
     let read = |path: &str| read_decoded(&top, path);
-    let (expected, code) = check(&read, &top, &top, EXTERNAL, &package_sources);
+    let (expected, code) = match &record {
+        None => check(&read, &top, &top, EXTERNAL, &package_sources),
+        Some(record) => {
+            let record = Record::read(&top, record);
+            check_built(&read, &top, &top, EXTERNAL, &package_sources, &record)
+        }
+    };
     assert_eq!(code, 0);
     let printed = String::from_utf8(run.stdout).expect("UTF-8");
     assert_eq!(json::parse(&printed).expect("one JSON report"), expected);
