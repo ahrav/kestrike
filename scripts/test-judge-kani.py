@@ -190,8 +190,9 @@ def subject_faults(text, harness_files, tracked):
     Form. One JSON object, written as `json.dumps(value, indent=1)` and one newline. Its member `harnesses` maps
     each harness file to its row, the files that the rule below names from that file's text; a member `by_hand`
     behind it, where the list holds a hand row, keeps in the same form the rows a maintainer writes for what the rule
-    leaves out: the file that defines a type a module re-exports by `pub use`, and the file of an item a macro
-    generates. Each key and each path is one string, the file's whole path from the repository's root, a file at
+    leaves out: the file that defines a type a module re-exports by `pub use`, the file of an item a macro
+    generates, and the file of each path and import that a refusal a hand row answers names, as stated below. Each
+    key and each path is one string, the file's whole path from the repository's root, a file at
     the root as `./name`. Keys stand in the order of their paths with a leading `./` dropped, and each row is
     sorted as Python sorts its written strings, each path once. A harness file whose text names no file keeps
     its key with an empty row.
@@ -240,15 +241,21 @@ def subject_faults(text, harness_files, tracked):
     brings each construct of the refusals below, and each `#[path]` on a harness file's module or on a module its
     read text declares in code, to the maintainers. One `#[path]` is settled: `crates/kestrike-tools/src/rust_text.rs`
     declares its test module at `rust_text_tests.rs`, that harness file is read as text at its own path, and its row
-    stands. The refusals: a path that a read of the code with blanks around
-    `::` finds and the text's read lacks, a `mod` item whose name it does not take or with no file at its place, an
-    include it does not place, one whose first argument is a raw string or holds a backslash among them, a path that begins with `crate`, `super`, `self` or a declared module, or a
-    `mod x;`, in a harness file with no `src/` directory, a path that begins with a name that a `Cargo.toml`
-    gives by `name =` (a package or a target, `-` read as `_`), or a tracked `.rs` file whose text holds
-    `kani::proof`, blanks allowed around `::`, with no line that `HARNESS_LINE` fits. A path of such a name, and
-    an import inside an included `.rs` file (a path of R2 (b) or of such a name, a `mod x;` or an include), pass
-    where `by_hand` holds a row for the harness; no hand row passes another refusal, and `subject_faults` checks
-    none of them.
+    stands. The refusals, each read from the code: a path that a read with blanks around `::` finds and the text's
+    read lacks; a `mod` item whose name it does not take or with no file at its place; an include it does not
+    place, one whose first argument is a raw string or holds a backslash among them; in a harness file with no
+    `src/` directory, a path that begins with `crate`, `super`, `self` or a declared module, or a `mod x;`; a path
+    that begins with the name of a package or a target, which a line of a tracked `Cargo.toml` that begins
+    `name =` gives (`-` read as `_`), a module the harness file declares excepted; and, inside a `.rs` file that the
+    read text includes, `crate`, `super`, `self` or such a name with `::` behind it, blanks allowed before the
+    `::`, a `mod x;` item or an include. One more is read from the raw text, a line at a time: a tracked `.rs` file
+    with a line that holds `kani::proof`, blanks allowed around `::` on that line, and with no line that
+    `HARNESS_LINE` fits. A proof attribute with a comment or a line break between `kani` and `::proof` fits
+    neither read, so its file is a key only where another of its lines fits `HARNESS_LINE`; a proof file spells its
+    attribute on one line as `HARNESS_LINE` reads it. The refusals of a package's name and of an import inside an
+    included file pass where `by_hand` holds a row for the harness, whatever paths that row holds, and the
+    maintainer who writes the row names in it the file of each such path and import; every other refusal stands
+    whatever `by_hand` holds, and `subject_faults` checks none of them.
 
     Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark included, or no object of `harnesses`
     and an optional `by_hand` each mapping strings to lists of strings; a harness file is no key; a key is no
