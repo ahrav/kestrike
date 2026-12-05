@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -295,11 +296,26 @@ def subject_text(value):
     return json.dumps(value, indent=1) + "\n"
 
 
-def harness_census(root, tracked):
-    """The files of `tracked` named `*.rs` whose text under `root` holds a line that fits `HARNESS_LINE`; a tracked
-    file that the work tree lacks is no harness file."""
-    return {name for name in tracked if name.endswith(".rs") and (Path(root) / name).is_file()
-            and HARNESS_LINE.search((Path(root) / name).read_text(encoding="utf-8", errors="replace"))}
+def harness_census(root, names):
+    """The files of `names`, Git's bytes of tracked names, that end in `.rs` and whose text under `root` holds a line
+    that fits `HARNESS_LINE`, each name decoded as UTF-8 with surrogate escapes. Each file is opened by its bytes
+    and read through the descriptor that open gives; a name the work tree lacks is no harness file, and an entry
+    that is no regular file is refused by name."""
+    found = set()
+    for name in (name for name in names if name.endswith(b".rs")):
+        try:
+            descriptor = os.open(os.path.join(os.fsencode(root), name), os.O_RDONLY | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise OSError(f"the tracked name {name!r} is no regular file")
+            with open(descriptor, "rb", closefd=False) as file:
+                if HARNESS_LINE.search(file.read().decode("utf-8", "replace")):
+                    found.add(name.decode("utf-8", "surrogateescape"))
+        finally:
+            os.close(descriptor)
+    return found
 
 
 class JudgeKani(unittest.TestCase):
@@ -1264,9 +1280,9 @@ class JudgeKani(unittest.TestCase):
 
     def subject_inputs(self):
         """The committed subject list, the harness files and the tracked files, the tracked files from git's index."""
-        listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
-        tracked = {name for name in listing.decode("utf-8", "surrogateescape").split("\0") if name}
-        return judge_kani.verus.utf8_text(ROOT / SUBJECTS), harness_census(ROOT, tracked), tracked
+        names = [name for name in subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout.split(b"\0") if name]
+        tracked = {name.decode("utf-8", "surrogateescape") for name in names}
+        return judge_kani.verus.utf8_text(ROOT / SUBJECTS), harness_census(ROOT, names), tracked
 
     def test_the_subject_list_keys_each_harness_file_and_names_only_tracked_files(self):
         text, harnesses, tracked = self.subject_inputs()
@@ -1274,11 +1290,16 @@ class JudgeKani(unittest.TestCase):
 
     def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
         base = Path(self.temp.name)
-        texts = {"a.rs": "#[kani::proof]\n", "b.rs": "#[cfg_attr(kani,kani::proof)]\n", "c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
-                 "d.rs": "#[cfg_attr(not(kani), kani::proof)]\n", "e.txt": "#[kani::proof]\n", "untracked.rs": "#[kani::proof]\n"}
+        texts = {b"a.rs": "#[kani::proof]\n", b"b.rs": "#[cfg_attr(kani,kani::proof)]\n", b"c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
+                 b"d.rs": "#[cfg_attr(not(kani), kani::proof)]\n", b"e.txt": "#[kani::proof]\n", b"untracked.rs": "#[kani::proof]\n",
+                 b"f.rs": "// #[kani::proof]\n", b"g.rs": "#[kani::proof_for_contract(f)]\n", "\u00e9".encode() + b"\xff.rs": "#[kani::proof]\n"}
         for name, line in texts.items():
-            (base / name).write_text(line, encoding="utf-8")
-        self.assertEqual(harness_census(base, {"a.rs", "b.rs", "c.rs", "d.rs", "e.txt", "gone.rs"}), {"a.rs", "b.rs", "c.rs"})
+            with open(os.path.join(os.fsencode(base), name), "wb") as file:
+                file.write(line.encode("utf-8"))
+        tracked = [name for name in texts if name != b"untracked.rs"] + [b"gone.rs"]
+        self.assertEqual(harness_census(base, tracked), {"a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "\u00e9\udcff.rs"})
+        (base / "dir.rs").mkdir()
+        self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
 
     def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(self):
         text, harnesses, tracked = self.subject_inputs()
