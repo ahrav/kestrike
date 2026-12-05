@@ -5,13 +5,12 @@
 /// then mint). The store decides each issued bump once, by an exact-version compare-and-swap, also after its
 /// sender stopped; a request the store never decides is a lost request. A decided bump's reply is delivered at
 /// most twice, to any slot; its sender accepts the first delivery alone, and a reply never delivered is a lost
-/// reply. The device's `ready` flag stands for the
-/// driver's single-reach statement, which the model trusts. The ghost sets `commits`, `acks`, `mints` and
-/// `crossings` record what the store committed, which acknowledgment its own sender accepted, which fencing value
-/// each slot minted and which session each slot crossed the fencing boundary under, and `quit` the slots whose run
-/// ended ahead of its mint; no guard reads them. An entry of `commits` or `acks` is a slot with the pre-bump value
-/// `n` of its bump, and one of `mints` or `crossings` a slot with the session's epoch `2n + 2`. `start` keeps the
-/// initial record's `E`.
+/// reply. The device's `ready` flag stands for the driver's single-reach statement, which the model trusts. The
+/// ghost sets `commits`, `acks`, `mints` and `crossings` record what the store committed, which acknowledgment its
+/// own sender accepted, which fencing value each slot minted and which session each slot crossed the fencing
+/// boundary under, and `quit` the slots whose run ended ahead of its mint; no guard reads them. An entry of
+/// `commits` or `acks` is a slot with the pre-bump value `n` of its bump, and one of `mints` or `crossings` a slot
+/// with the session's epoch `2n + 2`. `start` keeps the initial record's `E`.
 module mint {
   const BOUND: int
   const STARTS: Set[int]
