@@ -273,7 +273,9 @@ The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, 
 `crates/kestrike-tools/tests/red_green/`) run the tool through the runner `scripts/reproduce-test.py`
 under the `python3` of the host's `PATH`, with a test executable and a `cargo` that are Python stand-ins;
 `crates/kestrike-tools/tests/red_green/children.rs` links /usr/bin/python3 into the one directory of a
-case's `PATH` in two cases and starts `python3` on a stub runner in a third. One case of
+case's `PATH` in two cases, starts `python3` on a stub runner in a third, and in two more puts a shell
+wrapper named `python3` ahead of the case's `PATH`, which records its signal mask or writes a marker and
+then runs the `python3` of the host's `PATH`. One case of
 `crates/kestrike-tools/tests/pre_push_checks/row_unit.rs` starts a `python3` of the host's `PATH` from
 its row's stub and is skipped where none loads `ctypes`. One case of
 `crates/kestrike-tools/tests/readiness.rs`,

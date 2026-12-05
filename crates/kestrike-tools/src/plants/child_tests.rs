@@ -737,3 +737,78 @@ fn the_host_s_python_serves_a_resolved_path_by_the_load_s_role() {
         host.asks(&helper, if both { "both names" } else { "the selector" });
     }
 }
+
+/// The text of a stand-in that writes `ran` beside itself and prints the name of the first variable
+/// of this test process's environment, or `absent` where its own environment lacks that name.
+fn marking(interpreter: bool) -> String {
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
+    let line = if interpreter { "#!/bin/sh\n" } else { "" };
+    format!("{line}echo ran > \"${{0%/*}}/ran\"\n{probe}\n")
+}
+
+#[test]
+fn a_logged_program_without_an_interpreter_line_does_not_run_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("logged-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        crate::fixtures::tests::script(&bin.join("sweep"), &marking(interpreter));
+        let env = vec![(
+            OsString::from("PATH"),
+            std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .expect("the entries hold no colon"),
+        )];
+        let argv = [OsString::from("sweep")];
+        let log = scratch.0.join("sweep");
+        let done = logged(&started(&log, &argv, &env, &scratch.0), &Interrupt::new());
+        let ran = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter);
+        if interpreter {
+            assert_eq!(done.expect("the program runs"), (0, "absent\n".to_owned()));
+        } else {
+            let Err(Stopped::NoVerdict(reason)) = done else {
+                panic!("the start fails: {done:?}");
+            };
+            assert_eq!(
+                reason.reason().to_string(),
+                "`campaign sweep` did not run: Exec format error"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_python3_without_an_interpreter_line_answers_no_question_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("question-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        let name = crate::process::tests::ambient();
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        let script = format!(
+            "{line}echo ran > \"${{0%/*}}/ran\"\n\
+             if [ \"${{{name}+x}}\" = x ]; then exit 9; fi\n\
+             read -r held < \"/dev/fd/$4\" && echo \"[\\\"$held\\\", \\\"failed\\\"]\"\n"
+        );
+        let env = stand_in(&bin, &script);
+        let names = names(&scratch.0);
+        let staged = staged(&env, &scratch.0, &names, [b"held\n", b""]);
+        let answer = verdict_texts(&staged, &Interrupt::new());
+        let ran = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter);
+        if interpreter {
+            assert_eq!(answer, Ok([Text::from("held"), Text::from("failed")]));
+        } else {
+            assert_eq!(
+                answer,
+                Err(Text::from("`python3` did not run: Exec format error"))
+            );
+        }
+    }
+}
