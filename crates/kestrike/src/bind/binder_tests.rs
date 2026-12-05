@@ -459,7 +459,7 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
         (
             // Without a mount table the kernel's release is no evidence,
             // and the write-combining check outranks the in-use check.
-            |f| fs::remove_file(f.host.proc.join("self/mountinfo")).unwrap(),
+            |f| fs::remove_file(f.host.proc.join("thread-self/mountinfo")).unwrap(),
             |e| matches!(e, BindError::Wc(WcError::Kernel)),
         ),
         (
@@ -484,7 +484,7 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
         assert!(untouched(&binder));
     }
     let fixture = Fixture::new(4096);
-    fs::remove_file(fixture.host.proc.join("self/mountinfo")).unwrap();
+    fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("mounts")),

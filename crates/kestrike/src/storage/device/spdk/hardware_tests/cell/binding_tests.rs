@@ -581,7 +581,9 @@ const REPLACEMENTS: [(&str, &str, &str); 35] = [
         ADAPTER,
         concat!(
             "        let records = bind::fixture::mountinfo(table, \"/\");\n",
-            "        fs::write(self.0.proc.join(\"self/mountinfo\"), records).unwrap();\n",
+            "        let task = self.0.proc.join(\"thread-self\");\n",
+            "        fs::create_dir_all(&task).unwrap();\n",
+            "        fs::write(task.join(\"mountinfo\"), records).unwrap();\n",
         ),
         concat!(
             "        fs::write(self.0.proc.join(\"self/",

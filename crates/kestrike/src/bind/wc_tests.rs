@@ -781,7 +781,7 @@ fn a_srcversion_or_a_pat_table_a_mount_covers_is_no_evidence() {
         }
         match tail {
             Some(tail) => fixture.mounts(&mounts(tail)),
-            None => fs::remove_file(fixture.root.join("proc/self/mountinfo")).unwrap(),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }
         fixture.host.check_wc_loaded(&manifest)
     };
@@ -820,7 +820,7 @@ fn a_srcversion_or_a_pat_table_a_mount_covers_is_no_evidence() {
         );
         match tail {
             Some(tail) => fixture.mounts(&mounts(tail)),
-            None => fs::remove_file(fixture.root.join("proc/self/mountinfo")).unwrap(),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }
         fixture
             .host
@@ -868,7 +868,7 @@ fn a_kernel_release_a_mount_covers_does_not_pass_the_manifest() {
             Some(tail) => fixture.mounts(&format!(
                 "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
             )),
-            None => fs::remove_file(fixture.root.join("proc/self/mountinfo")).unwrap(),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }
         fixture.host.check_wc(&manifest)
     };
@@ -952,7 +952,7 @@ fn an_unapproved_module_missing_beside_an_unreadable_mount_table_is_not_read_as_
     let covered = fixture.root.join("sys/module/vfio");
     fs::remove_dir_all(&covered).unwrap();
     fs::create_dir_all(&covered).unwrap();
-    fs::remove_file(fixture.root.join("proc/self/mountinfo")).unwrap();
+    fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap();
     assert_eq!(
         fixture.host.check_wc_loaded(&manifest),
         Err(WcError::Loaded("vfio".into())),

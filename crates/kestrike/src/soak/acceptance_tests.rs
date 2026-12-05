@@ -1964,8 +1964,8 @@ fn through_a_proc_mount(base: &Path) {
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
     let host = |table: Vec<u8>| {
         let proc = base.join(format!("proc-{}", table.len()));
-        std::fs::create_dir_all(proc.join("self")).unwrap();
-        std::fs::write(proc.join("self/mountinfo"), table).unwrap();
+        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
+        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
         Host {
             proc,
             ..Host::system()

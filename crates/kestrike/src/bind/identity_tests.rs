@@ -3016,7 +3016,7 @@ fn a_mount_over_or_inside_configfs_is_placed_by_its_parent_link() {
     let checked = |mounts: &str| {
         let root =
             "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
-        fixture.file("proc/self/mountinfo", &format!("{root}{mounts}"));
+        fixture.file("proc/thread-self/mountinfo", &format!("{root}{mounts}"));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     let configfs = "31 20 0:61 / /config rw - configfs configfs rw\n";
@@ -7031,7 +7031,10 @@ fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
             "proc/sys/kernel/random/boot_id",
             (None, None, table.clone(), true),
         ),
-        ("proc/self/mountinfo", (ids.clone(), None, None, true)),
+        (
+            "proc/thread-self/mountinfo",
+            (ids.clone(), None, None, true),
+        ),
         (
             "proc/self/status",
             (ids.clone(), ids.clone(), table.clone(), false),
@@ -7087,7 +7090,7 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     let table = fixture.host.mount_table().unwrap();
     let mounts = fs::OpenOptions::new()
         .write(true)
-        .open(fixture.host.proc.join("self/mountinfo"))
+        .open(fixture.host.proc.join("thread-self/mountinfo"))
         .unwrap();
     mounts.set_len(super::host::MOUNT_TABLE_BYTES).unwrap();
     let fits = fixture.host.mount_table().unwrap();
@@ -7119,7 +7122,7 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         cut,
         Err("the mount table exceeds 67108864 bytes".to_owned())
     );
-    fs::remove_file(fixture.host.proc.join("self/mountinfo")).unwrap();
+    fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
     let absent = fixture
         .host
         .mount_table()
@@ -7258,7 +7261,7 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
     table.extend_from_slice(b"30 1 0:30 / /sys/class/net/eth\xff rw - tmpfs tmpfs rw\n");
     table.extend_from_slice(b"31 1 0:31 / /mnt/p\xff rw - proc proc rw\n");
     assert!(std::str::from_utf8(&table).is_err());
-    fs::write(host.proc.join("self/mountinfo"), &table).unwrap();
+    fs::write(host.proc.join("thread-self/mountinfo"), &table).unwrap();
     let mounts = host.mount_table().unwrap();
     let mut kept = mounts.lines();
     for row in records.lines() {
@@ -7403,7 +7406,7 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
     let table = |sysfs: &str| {
         let root = "20 1 259:1 / / rw,relatime shared:1 - xfs /dev/nvme0n1p1 rw\n";
-        fixture.file("proc/self/mountinfo", &format!("{root}{sysfs}"));
+        fixture.file("proc/thread-self/mountinfo", &format!("{root}{sysfs}"));
     };
     table("21 20 0:25 / /sys rw shared:2 master:7 propagate_from:3 - sysfs sysfs rw\n");
     assert_eq!(
@@ -7494,7 +7497,7 @@ fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_li
         let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
         let table =
             format!("{root}30 31 {moved} rw - sysfs sysfs rw\n31 20 {under} rw - sysfs sysfs rw\n");
-        fixture.file("proc/self/mountinfo", &table);
+        fixture.file("proc/thread-self/mountinfo", &table);
         let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
         (found, fixture.host.kernel_text(&seqnum).is_some())
     };
@@ -7513,7 +7516,7 @@ fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_li
     let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
     let listing =
         "30 31 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n31 20 0:25 / /sys rw - sysfs sysfs rw\n";
-    fixture.file("proc/self/mountinfo", &format!("{root}{listing}"));
+    fixture.file("proc/thread-self/mountinfo", &format!("{root}{listing}"));
     assert_eq!(
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         covered,
@@ -7530,7 +7533,7 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
     let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
     let stack = "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:25 / /sys rw - sysfs sysfs rw\n";
     let resolve = |table: &str| {
-        fixture.file("proc/self/mountinfo", table);
+        fixture.file("proc/thread-self/mountinfo", table);
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
     };
     let covered = Err(IdentityError::Unverifiable("controllers"));
@@ -7569,7 +7572,7 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
     let debug = |tmpfs: &str, debugfs: u32| {
         let debugfs = format!("24 {debugfs} 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
         fixture.file(
-            "proc/self/mountinfo",
+            "proc/thread-self/mountinfo",
             &format!("{root}{stack}{tmpfs}{debugfs}"),
         );
         fixture.host.kernel_text(&state).is_some()
@@ -7596,7 +7599,7 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
         );
         let checked = super::identity::linked_records(&table).is_some();
         assert_eq!(checked, linked, "the links of {links:?}");
-        fixture.file("proc/self/mountinfo", &table);
+        fixture.file("proc/thread-self/mountinfo", &table);
         let unused = fixture.host.check_unused("nvme1n1").err();
         (
             fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
@@ -7878,5 +7881,20 @@ fn a_listing_read_under_the_filter_is_unverifiable() {
         resolved,
         Err(IdentityError::Unverifiable("controllers")),
         "a listing that opens and whose read fails"
+    );
+}
+
+#[test]
+fn a_miss_in_the_calling_thread_s_one_whole_view_is_not_found() {
+    let fixture = Fixture::new(4096);
+    own_thread_status(&fixture);
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    fs::remove_file(fixture.host.proc.join("self/mountinfo")).unwrap();
+    assert_eq!(
+        (fixture.host)
+            .resolve(&DeviceRequest::ebs("vol-0123456789abcdef1"))
+            .map(drop),
+        Err(IdentityError::NotFound),
+        "the thread's own table, a whole sysfs, admits the miss"
     );
 }

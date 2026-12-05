@@ -231,6 +231,10 @@ impl Fixture {
             &format!("{INSTANCE}\n"),
         );
         fixture.file("proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
+        // procfs links `thread-self` to the calling thread's directory. The
+        // fixture uses the process's status and mount table for the calling
+        // thread.
+        symlink("self", fixture.host.proc.join("thread-self")).unwrap();
         fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();
@@ -240,9 +244,6 @@ impl Fixture {
         fixture.file("proc/stat", "processes 1\n");
         fixture.file("proc/self/status", &format!("Name:\ttest\n{TRACER}"));
         fixture.file("sys/kernel/uevent_seqnum", "7065\n");
-        // procfs links `thread-self` to the calling thread's directory; a
-        // fixture process has one thread, whose status is the process's.
-        symlink("self", fixture.host.proc.join("thread-self")).unwrap();
         fixture.file("proc/kallsyms", "ffffffff81000000 T _stext\n");
         fixture.file("proc/net/rt6_stats", RT6_STATS);
         fixture.file("proc/sys/net/ipv6/conf/default/disable_ipv6", "0\n");
@@ -359,13 +360,13 @@ impl Fixture {
     }
 
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
-    /// the records to the fixture's `proc/self/mountinfo` with `/` as each
+    /// the records to the fixture's `proc/thread-self/mountinfo` with `/` as each
     /// mount root.
     pub(super) fn mounts(&self, table: &str) {
         self.rooted_mounts(&[(table, "/")]);
     }
 
-    /// `rooted_mounts` writes the fixture's `proc/self/mountinfo` from
+    /// `rooted_mounts` writes the fixture's `proc/thread-self/mountinfo` from
     /// `parts` in their order, each table's lines as records whose root is
     /// the part's root.
     pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
@@ -373,7 +374,7 @@ impl Fixture {
         for &(table, root) in parts {
             records.push_str(&numbered(table, root, 20 + records.lines().count()));
         }
-        self.file("proc/self/mountinfo", &records);
+        self.file("proc/thread-self/mountinfo", &records);
     }
 
     /// Loop device `name` configured over the file at absolute host path

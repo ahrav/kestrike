@@ -874,7 +874,9 @@ impl Host {
 
     pub(crate) fn mounts(&self, table: &str) {
         let records = bind::fixture::mountinfo(table, "/");
-        fs::write(self.0.proc.join("self/mountinfo"), records).unwrap();
+        let task = self.0.proc.join("thread-self");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("mountinfo"), records).unwrap();
     }
 
     pub(crate) fn proc(&self) -> &Path {

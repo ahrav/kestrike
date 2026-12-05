@@ -87,8 +87,9 @@ fn an_approved_module_that_reports_no_srcversion_is_refused_loaded() {
         }
     }
     // With no mount table every approved module's attribute is unverifiable, so the first of the manifest is named.
-    let unreadable =
-        loaded_after(|fixture| fs::remove_file(fixture.root.join("proc/self/mountinfo")).unwrap());
+    let unreadable = loaded_after(|fixture| {
+        fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap()
+    });
     if unreadable != refused(MODULES[0]) {
         wrong.push(format!("beside an unreadable mount table: {unreadable:?}"));
     }

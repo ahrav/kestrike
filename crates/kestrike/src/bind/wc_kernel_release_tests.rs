@@ -51,7 +51,7 @@ fn assert_premises(fixture: &Fixture, release: &str, manifest: &WcManifest) {
         "premise: the host prints the release {release}"
     );
     assert_eq!(
-        fs::read_to_string(fixture.root.join("proc/self/mountinfo")).unwrap(),
+        fs::read_to_string(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         MOUNTS,
         "premise: the mount table covers nothing"
     );
@@ -195,7 +195,7 @@ fn an_unreadable_or_covered_release_is_refused_kernel() {
             );
         }),
         ("the mount table is unreadable", |fixture| {
-            fs::remove_file(fixture.root.join("proc/self/mountinfo")).unwrap();
+            fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap();
         }),
     ];
     for (case, stage) in staged {

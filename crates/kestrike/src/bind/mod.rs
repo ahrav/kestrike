@@ -169,6 +169,8 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod identity_thread_view_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
