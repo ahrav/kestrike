@@ -2264,7 +2264,7 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "wanted",
         ),
         (
-            "assert!(p as a::B<u8>::C<u8, u16> == q, \"m\", k > 0);\n",
+            "assert!(p as a::B<u8, u16>::C<u8, u16> == q, \"m\", k > 0);\n",
             "m",
         ),
         (
@@ -2278,6 +2278,24 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!(p as $m::Word<u8, u16> == q, \"m\", k > 0);\n", "m"),
         ("assert!(f as fn(u8) < n, \"m\", k > 0);\n", "m"),
         ("assert!(p as a::$t < n, \"m\", k > 0);\n", "m"),
+        ("assert!(f as fn(u8) + n < m, \"m {}\", k > 0);\n", "m {}"),
+        (
+            "assert!(f as extern 0 fn(u8) -> u8 < n, \"failed\", k > 0);\n",
+            "failed",
+        ),
+        ("assert!(f as fn(u8) -> Word<u8> | a, \"m\", c | d);\n", "m"),
+        (
+            "assert!(stop as fn() -> ! < other && n < limit, \"m\", n >> ::core::primitive::u8::MIN == 0);\n",
+            "m",
+        ),
+        (
+            "assert_eq!(s as &$m::Word<u8, u16>, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(|| -> $t<u8, u16> { p }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2311,6 +2329,11 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("panic!(b'm');\n", vec![]),
         ("panic!(\"m\".trim());\n", vec![]),
         ("assert!(p as *const T < q, \"m\", v > 0);\n", vec![]),
+        ("assert!(f as fn(u8) -> u8 < n, \"m\", k > 0);\n", vec![]),
+        (
+            "assert_eq!(s as &$m::Word<u8, u16>, \"operand\");\n",
+            vec![],
+        ),
         ("$panic!(\"m\");\n", vec![]),
         ("let _ = expect(\"x\");\n", vec![]),
         ("S::expect(\"x\");\n", vec![]),

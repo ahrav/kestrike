@@ -109,27 +109,38 @@ call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
 each comma outside an angle list. An operand may start at the group's
 first entry, behind a keyword other than `true` and `false` (a name
 behind `.` or `$` is no keyword), and behind any sign other than `::`,
-`?`, `#`, `$` and a `>` that closed a list. A `<` behind `::`, or behind
+`?`, `#`, `$`, a `>` that closed a list and a `!` that the read of an
+`as` cast's type, described next, takes as the never type
+(`f as fn() -> ! < n`). A `<` behind `::`, or behind
 a segment of a path in the type of an `as` cast, opens a list. The
 cast's type is read forward from `as`: any of `*`, `&`, `const`, `mut`,
-`dyn`, a lifetime and a closed `for<..>` binder; then `fn`, which
-`unsafe` and `extern` with or without a literal may precede, or a path
+`dyn`, a lifetime and a closed `for<..>` binder; then `!`, or `fn`, which
+`unsafe` and `extern` with or without an ABI string may precede, or a path
 that may start with `::` or with a closed `<..>` that has `::` behind it
 and whose segments `::` joins, each with its list directly behind its
 name or behind `::` (`as a::B<u8>::C<u8, u16>`,
 `as &dyn for<'a> Tr<'a, u8>`). A `$` and a name are a segment where the
 name is `crate` or has `::` behind it (`as ::$m::Word<u8, u16>`). Where
-a parenthesis group stands behind `fn`, or behind a segment's name in
-its list's place, and `->` follows the group, the return type is read
-the same way (`as fn(u8) -> Result<u8, u16>`,
-`as &dyn Fn(u8) -> Result<u8, u16>`). The type ends before the first
+a parenthesis group stands behind `fn`, or in the place of a segment's
+list, directly behind the segment's name or behind its `::`, and `->`
+follows the group, the return type is read the same way
+(`as fn(u8) -> Result<u8, u16>`, `as &dyn Fn(u8) -> Result<u8, u16>`,
+`as &dyn Fn::(u8) -> Result<u8, u16>`). The read ends before the first
 entry that is none of these and behind a segment's list that no `>`
-closes. Two shapes of a cast's type stay unread, so a comma of their
-list splits. A `<` directly behind `$` and a name other than `crate`
-opens no list (`as $t<u8, u16>`, `as a::$t<u8, u16>`): the fragment may
-stand for a whole type or for a parenthesis group, behind which the
-compiler reads `<` as an operator. A path behind a repetition `$(..)`
-is no part of the type (`as $($m::)* Word<u8, u16>`).
+closes. A `<` behind the place where the read ended falls under the
+rules for every other `<`: one behind `::` opens a list, and one
+directly behind a name opens none, so a comma behind it splits. A macro
+fragment that is no segment ends the read where it stands. A `<`
+directly behind `$` and a name other than `crate`, outside every open
+list, opens no list (`as $t<u8, u16>`, `as a::$t<u8, u16>`): the
+fragment may stand for a whole type or for a parenthesis group, behind
+which the compiler reads `<` as an operator. A fragment in the place of
+a lifetime, an ABI, a parameter group or the name before that group
+ends the read before the path or the return type behind it (`as &$lt Word<u8, u16>`,
+`as extern $abi fn(u8) -> Result<u8, u16>`,
+`as fn $p -> Result<u8, u16>`, `as $f(u8) -> Result<u8, u16>`), and a
+repetition `$(..)` ends it before the path behind it
+(`as $($m::)* Word<u8, u16>`).
 A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
