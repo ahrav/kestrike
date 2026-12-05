@@ -195,7 +195,7 @@ pub(crate) struct Peer<'c> {
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. When `paired` selects the boundary, `histories` requires `former` to equal the lower open session and `successor` the higher. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after the boundary.
+/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `former` to equal the lower open session and `successor` the higher. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after the boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     pub(crate) former: u64,
@@ -334,13 +334,11 @@ struct Judged<'j> {
     unwritten: Option<Act>,
 }
 
-/// `Roles` holds the two owners of a case with a peer. `here` is `true` where this cell's owner is the former; `from` and `to` are the former's and the successor's open sessions, and equal the boundary's pair where `paired` selects one.
+/// `here` is `true` when this cell owns the former ledger.
 struct Roles<'r> {
     here: bool,
     formers: &'r Ledger,
     successors: &'r Ledger,
-    from: u64,
-    to: u64,
 }
 
 impl Case<'_> {
@@ -358,33 +356,32 @@ impl Case<'_> {
         self.roles().map(|roles| roles.here)
     }
 
-    fn partners(&self) -> bool {
-        let Some(peer) = self.peer else {
-            return false;
-        };
-        let sessions = self.open.session.zip(peer.open.session);
+    fn partners(&self) -> Option<(u64, u64)> {
+        let peer = self.peer?;
         let refused = [self.open.open, peer.open.open].contains(&Opened::Refused);
-        sessions.is_some_and(|(own, other)| own != other) && !refused
-    }
-
-    fn paired(&self) -> Option<Boundary<'_>> {
-        self.boundary.filter(|_| self.partners())
+        let (own, other) = self.open.session.zip(peer.open.session)?;
+        (own != other && !refused).then_some((own, other))
     }
 
     fn mismatched(&self) -> Option<Boundary<'_>> {
-        let pair = self.paired()?;
-        let (own, other) = self.open.session.zip(self.peer?.open.session)?;
+        let pair = self.boundary?;
+        let (own, other) = self.partners()?;
         ((pair.former, pair.successor) != (own.min(other), own.max(other))).then_some(pair)
     }
 
-    /// `roles` assigns the former role to the open with the lower `session`. It returns `None` when `self.peer` is `None`, either `session` is `None`, the sessions are equal, or the boundary names a different session pair.
+    /// When `partners` returns a pair and `mismatched` returns `None`, `roles` selects the participant with the lower open `session` as former regardless of boundary presence.
     fn roles(&self) -> Option<Roles<'_>> {
         let Peer { open, ledger, .. } = self.peer?;
         let (own, other) = self.open.session.zip(open.session)?;
-        if own == other || self.mismatched().is_some() {
+        if own == other {
             return None;
         }
-        let (here, from, to) = (own < other, own.min(other), own.max(other));
+        let here = match self.boundary {
+            Some(boundary) if own == boundary.former => true,
+            Some(boundary) if other == boundary.former => false,
+            Some(_) => return None,
+            None => own < other,
+        };
         let (formers, successors) = if here {
             (self.ledger, ledger)
         } else {
@@ -394,8 +391,6 @@ impl Case<'_> {
             here,
             formers,
             successors,
-            from,
-            to,
         })
     }
 
@@ -581,8 +576,7 @@ impl Judged<'_> {
         let case = self.case;
         // For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
         let inherited = (case.peer)
-            .filter(|peer| case.event == Event::Successor && peer.open.open != Opened::Refused)
-            .filter(|_| case.here() == Some(false))
+            .filter(|_| case.event == Event::Successor && case.here() == Some(false))
             .map(|peer| index(&peer.ledger.lines, case.pattern.keys));
         case.hits().all(|(key, version, intact)| {
             let own = &own[key as usize];
@@ -636,7 +630,7 @@ impl Judged<'_> {
 
     fn rule_6(&self) -> Result<(), Six> {
         let case = self.case;
-        if !case.partners() {
+        if case.partners().is_none() {
             return Err(Six::Peer);
         }
         let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
@@ -644,15 +638,17 @@ impl Judged<'_> {
             here,
             formers,
             successors,
-            from,
-            to,
         } = case.roles().ok_or(Six::Peer)?;
         let late_line = (formers.lines.iter()).any(|line| boundary.behind(line));
         if late_line || boundary.late() {
             return Err(Six::Late);
         }
-        let tenure = (formers.lines.iter().map(|line| line.session)).fold(from, u64::max);
-        if !formers.lines.iter().all(|line| line.session < to)
+        let tenure =
+            (formers.lines.iter().map(|line| line.session)).fold(boundary.former, u64::max);
+        if !formers
+            .lines
+            .iter()
+            .all(|line| line.session < boundary.successor)
             || !(successors.lines.iter()).all(|line| line.session > tenure)
             || (here && case.hits().next().is_some())
         {
