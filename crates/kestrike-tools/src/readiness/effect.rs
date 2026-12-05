@@ -233,6 +233,9 @@ pub fn shown(text: &str) -> Result<String, Refusal> {
     decoded(&unlinked(text), false)
 }
 
+/// `readings` returns the three forms of `text` that the searches of [`routed`] read, in the order
+/// of [`Readings`].
+///
 /// # Errors
 ///
 /// `readings` returns the fault of [`decoded`], which reads `text` itself ahead of its [`unlinked`]
