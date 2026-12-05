@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -349,6 +349,38 @@ fn a_marker_name_that_holds_no_regular_file_is_refused_and_left_as_it_stands() {
     );
 }
 
+/// `queue` requires a FIFO read end opened with `O_NONBLOCK` and reads from `pipe` once into a
+/// buffer of `room` bytes. `queue` returns up to `room` bytes. For `room > 0`, a read from an empty
+/// FIFO yields `WouldBlock` while a writer is open and EOF after all writers close; `queue` returns
+/// an empty vector for either outcome. With `room` set to the expected length plus one, the
+/// comparison detects both missing and extra bytes.
+///
+/// # Panics
+///
+/// `queue` panics where the read fails with an error other than `WouldBlock`.
+fn queue(mut pipe: &fs::File, room: usize) -> Vec<u8> {
+    let mut bytes = vec![0; room];
+    let read = match pipe.read(&mut bytes) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+        Err(error) => panic!("the read of the FIFO's queue fails: {error}"),
+    };
+    bytes.truncate(read);
+    bytes
+}
+
+/// The test's thread holds the read end of each FIFO, so the library's nonblocking open returns a
+/// descriptor and the refusal comes from that descriptor's status. The refused write queues nothing
+/// in the marker's FIFO. The control keeps a write end open, so the empty FIFO yields `WouldBlock`;
+/// a subsequent read detects the byte the control writes. The test queues 23 bytes in the
+/// sentinel's FIFO and closes its own write end before the library opens the sentinel. Unlinking
+/// the sentinel leaves its queue accessible through the test's read end. The library reads no byte
+/// of the queue: one 24-byte read detects both missing bytes and extra bytes.
+///
+/// A FIFO's reader sees end of file only after every copy of the write end is closed, and a child
+/// that another thread forks while a write end is open keeps a copy until it runs its program.
+/// Each queue check therefore reads up to `room` queued bytes once, regardless of whether a writer
+/// remains open.
 #[test]
 fn a_fifo_with_its_other_end_open_is_refused_by_the_opened_descriptor_s_status() {
     let scratch = Scratch::new("marker-open-fifo");
@@ -356,7 +388,7 @@ fn a_fifo_with_its_other_end_open_is_refused_by_the_opened_descriptor_s_status()
     fs::create_dir(&custody).expect("made");
     let marker = custody.join("4242.json");
     fifo(&marker);
-    let mut reader = fs::OpenOptions::new()
+    let reader = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&marker)
@@ -364,12 +396,24 @@ fn a_fifo_with_its_other_end_open_is_refused_by_the_opened_descriptor_s_status()
     let record = held(&[("pgid", number(4242))]);
     let error = write_custody_marker(&custody, "4242", &record, &boot).expect_err("refused");
     assert!(matches!(error, MarkerError::Irregular(_)), "{error:?}");
-    let mut queued = Vec::new();
-    let _ = reader.read_to_end(&mut queued);
-    assert!(queued.is_empty(), "nothing is written into the pipe");
+    assert_eq!(queue(&reader, 1), b"", "nothing is written into the pipe");
+    let mut control = fs::OpenOptions::new()
+        .write(true)
+        .open(&marker)
+        .expect("the control's write end opens");
+    assert_eq!(
+        queue(&reader, 1),
+        b"",
+        "an open write end that wrote nothing reads as an empty queue"
+    );
+    control
+        .write_all(b"x")
+        .expect("the control's byte is queued");
+    assert_eq!(queue(&reader, 1), b"x", "a byte in the pipe is read");
+    drop(control);
     let sentinel = custody.join("starting-5.json");
     fifo(&sentinel);
-    let mut held_open = fs::OpenOptions::new()
+    let held_open = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&sentinel)
@@ -393,10 +437,9 @@ fn a_fifo_with_its_other_end_open_is_refused_by_the_opened_descriptor_s_status()
     assert_eq!(line, None);
     assert_eq!(parsed(&custody.join("supervisor-5.json")).get("case"), None);
     assert!(!sentinel.exists(), "the sentinel's name is removed");
-    let mut left = Vec::new();
-    held_open.read_to_end(&mut left).expect("drained");
     assert_eq!(
-        left, br#"{"case": "piped::case"}"#,
+        queue(&held_open, 24),
+        br#"{"case": "piped::case"}"#,
         "the queued bytes stay unread"
     );
 }
