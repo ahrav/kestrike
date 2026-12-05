@@ -87,15 +87,15 @@ and the maintenance pool metadata_commands. Each attach's command table is table
 queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
 again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
 The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.
-The input check runs the build's attach checks on the record with this harness's reservation limits, a heap
-arena and no device.
+The input check runs the build's attach checks on the selected shape, the default one included, with this
+harness's reservation limits, a heap arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
-a record those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
+a shape those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
 I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
 charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
-of the payload's 4096-byte units, the payload being the volume less its metadata prefix, each count rounded up
+of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
 to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
 charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
 where the shape has no warm guard.

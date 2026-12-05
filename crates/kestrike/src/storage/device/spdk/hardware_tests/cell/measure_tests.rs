@@ -314,6 +314,12 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         let named = format!("KESTRIKE_CELL_{first}");
         assert_eq!(read(&malformed), Err(named));
     }
+    let beside = given(&whole, &[("CLASS", "candidate"), ("SHAPE", "shape.json")]);
+    for (targets, first) in [("t.json", "TARGETS"), ("/t.json", "SHAPE")] {
+        let malformed = given(&beside, &[("TARGETS", targets)]);
+        let named = format!("KESTRIKE_CELL_{first}");
+        assert_eq!(read(&malformed), Err(named), "{targets}");
+    }
 }
 
 pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
@@ -1142,19 +1148,24 @@ fn a_refused_input_is_named_before_any_effect() {
     let (kept, absent) = (state.join("cell-tape"), scratch.path().join("absent"));
     let (upward, kept) = (upward.to_str().unwrap(), kept.to_str().unwrap());
     let absent = absent.to_str().unwrap();
-    let pairs = [
-        (("STATE", upward), ("TOP", kept)),
-        (("TOP", kept), ("WORKLOAD", absent)),
-        (("SEED", "9"), ("BYTES", "2147483648")),
-        (("SHAPE", absent), ("TOOLS", absent)),
+    let classed = [("CLASS", "candidate"), ("TARGETS", absent)];
+    let pairs: [(&[(&str, &str)], _, _); 6] = [
+        (&[], ("STATE", upward), ("TOP", kept)),
+        (&[], ("TOP", kept), ("WORKLOAD", absent)),
+        (&[], ("SEED", "9"), ("BYTES", "2147483648")),
+        (&[], ("SHAPE", absent), ("TOOLS", absent)),
+        (&[], ("SHAPE", kept), ("WORKLOAD", absent)),
+        (&classed, ("TARGETS", kept), ("WORKLOAD", absent)),
     ];
     let first_of = |changes: &[(&str, &str)]| {
         let bad = given(&whole, changes);
         checked(&|name| bad.get(name).cloned().map(Into::into)).err()
     };
-    for (first, later) in pairs {
-        assert_eq!(first_of(&[later]), named(later.0), "{later:?}");
-        assert_eq!(first_of(&[first, later]), named(first.0), "{first:?}");
+    for (under, first, later) in pairs {
+        let alone = [under, &[later][..]].concat();
+        assert_eq!(first_of(&alone), named(later.0), "{later:?}");
+        let both = [under, &[first, later][..]].concat();
+        assert_eq!(first_of(&both), named(first.0), "{first:?}");
     }
     let walked = [
         "WC_MANIFEST",
@@ -1670,8 +1681,17 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     assert!(stretch.ends_with("\n        ended"));
     assert_eq!(stretch.matches("ended").count(), 2);
     let measure = include_str!("measure.rs");
+    let body_of = |signature: &str| {
+        let body = &measure[at(measure, signature)..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let driven = body_of("\nfn driven<T>(");
     let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n";
-    at(measure, handed);
+    at(driven, handed);
+    let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
+    assert_eq!(words.filter(|word| *word == "io").count(), 4);
+    let recorded = "\n    let ended = ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
+    at(body_of("\npub(crate) fn command("), recorded);
     let carried = [
         "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
