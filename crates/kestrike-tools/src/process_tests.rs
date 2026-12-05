@@ -72,9 +72,21 @@ fn a_capture_waits_for_the_child_and_its_output() {
     );
 }
 
-/// `group_leader` starts `sh -c SCRIPT` leading a process group of its own.
+/// # Panics
+///
+/// `sole_waiter` panics if this process ignores SIGCHLD or carries `SA_NOCLDWAIT`: the kernel would
+/// then reap a fixture's child, and the child's id could name another process.
+fn sole_waiter() {
+    if let Err(reason) = super::refuse_ignored_sigchld() {
+        panic!("the fixture starts no child under the action its runner handed down: {reason}");
+    }
+}
+
+/// `group_leader` calls [`sole_waiter`] before spawning so the kernel cannot automatically reap the
+/// leader and release its PID for reuse.
 fn group_leader(script: &str) -> std::process::Child {
     use std::os::unix::process::CommandExt;
+    sole_waiter();
     Command::new("sh")
         .args(["-c", script])
         .process_group(0)
@@ -114,10 +126,19 @@ fn ignoring_term() -> std::process::Child {
     child
 }
 
-/// `held_ignoring_term` is [`ignoring_term`] with the leader in its guard from the statement that
-/// starts it, so a panic of the wait for the leader's status kills and reaps the leader.
+/// `held_ignoring_term` starts a group leader that ignores SIGTERM and blocks in `read` on a pipe
+/// whose writer the returned `Held` owns, after [`sole_waiter`]. After `spawn` succeeds,
+/// `held_ignoring_term` wraps the child in `Held` and returns once the leader's status shows SIGTERM
+/// ignored. The leader exits when the pipe's last writer closes, as when the test process ends.
 fn held_ignoring_term() -> Held {
-    let child = Held(group_leader(IGNORES_TERM));
+    use std::os::unix::process::CommandExt;
+    sole_waiter();
+    let leader = Command::new("sh")
+        .args(["-c", "trap '' TERM; read line"])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let child = Held(leader.expect("the leader starts"));
     let start = Instant::now();
     while !ignores_term(child.id()) {
         let waited = start.elapsed();
@@ -1700,9 +1721,7 @@ impl Kept {
     /// The test process ignores SIGCHLD or carries `SA_NOCLDWAIT`, before the start: the kernel would
     /// reap the child, and its id could then name another process.
     fn start(command: &mut Command) -> Self {
-        if let Err(reason) = super::refuse_ignored_sigchld() {
-            panic!("the fixture starts no child under the action its runner handed down: {reason}");
-        }
+        sole_waiter();
         Self(Some(command.spawn().expect("the child starts")))
     }
 
@@ -2929,7 +2948,7 @@ fn an_exited_leader_whose_state_file_is_hidden_still_gets_its_group_signalled() 
 
 /// `reaped` records the leader's pin state when the stop returns.
 struct PlantedStop {
-    error: std::io::Error,
+    stopped: std::io::Result<super::GroupStopped>,
     sent: Vec<i32>,
     kills: usize,
     rereads: usize,
@@ -2944,10 +2963,6 @@ struct PlantedStop {
 /// as the process group; it stands from the start, or from the sender's first call where `late` is
 /// true. The sender records each signal request and returns `Ok(true)`, `kill` kills the leader, and
 /// `reread` removes the planted record and reads the state, which the kernel then gives.
-///
-/// # Panics
-///
-/// The stop returns `Ok`.
 fn stopped_on_a_planted_record(parent: u32, beside: u32, late: bool, ended: bool) -> PlantedStop {
     let root = hiding("reaped-view");
     let mut child = Held(group_leader("exec sleep 120"));
@@ -2993,9 +3008,8 @@ fn stopped_on_a_planted_record(parent: u32, beside: u32, late: bool, ended: bool
         &mut reread,
     );
     let reaped = pinned.reaped();
-    let error = stopped.expect_err("a stop on the planted record returns an error");
     PlantedStop {
-        error,
+        stopped,
         sent,
         kills,
         rereads,
@@ -3028,9 +3042,11 @@ fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
         ),
     ] {
         let left = stopped_on_a_planted_record(other, 0, late, ended);
+        let mut child = unreaped(left.child, &left.pinned, name);
+        let error = left.stopped.expect_err(name);
         let words = format!("the leader's state reads as reaped while {found}");
         assert_eq!(
-            (left.error.kind(), left.error.to_string()),
+            (error.kind(), error.to_string()),
             (std::io::ErrorKind::InvalidData, words),
             "{name}"
         );
@@ -3039,7 +3055,6 @@ fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
             (signals, 0, 0),
             "{name}"
         );
-        let mut child = unreaped(left.child, &left.pinned, name);
         let held = waitable(pid_of(&child), false);
         assert_eq!(held, Some(ended), "{name}: the kernel holds the child");
         if !ended {
@@ -3057,8 +3072,11 @@ fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
 #[test]
 fn a_refused_record_of_a_running_child_is_followed_by_the_cleanup() {
     let mut left = stopped_on_a_planted_record(std::process::id(), 1, false, false);
-    assert_eq!(left.error.kind(), std::io::ErrorKind::InvalidData);
-    let text = left.error.to_string();
+    let error = left
+        .stopped
+        .expect_err("a record of another group is refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    let text = error.to_string();
     assert!(text.contains("names the process group"), "{text}");
     assert_eq!(
         (left.sent.as_slice(), left.kills, left.rereads),
@@ -3074,6 +3092,7 @@ fn a_refused_record_of_a_running_child_is_followed_by_the_cleanup() {
 /// `alive` lets the leader exit even when signal delivery fails.
 fn lingerer(alive: &Path) -> Held {
     use std::os::unix::process::CommandExt;
+    sole_waiter();
     std::fs::create_dir(alive).expect("made");
     let leader = Command::new("sh")
         .args(["-c", &lingering("$1"), "sh"])
@@ -3377,6 +3396,7 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
 
 fn piped(script: &str) -> Held {
     use std::os::unix::process::CommandExt;
+    sole_waiter();
     let leader = Command::new("sh")
         .args(["-c", script])
         .stdin(std::process::Stdio::piped())
@@ -3407,7 +3427,9 @@ fn an_unbounded_reap_that_finds_the_leader_ended_closes_its_piped_stdin() {
         assert_eq!(child.stdin.is_some(), open, "{reap:?}");
     }
 
-    let mut child = piped("exec sleep 30");
+    let child = piped("exec sleep 30");
+    let pinned = Pinned::child(&child);
+    let mut child = child;
     let mut kill = |child: &mut std::process::Child| {
         child.kill()?;
         let ended = held_ended(child.id());
@@ -3417,11 +3439,13 @@ fn an_unbounded_reap_that_finds_the_leader_ended_closes_its_piped_stdin() {
     let stop = super::GroupStop::new(grace, None, None, PAUSE);
     let mut send = |_: libc::pid_t, _: i32| Ok(true);
     let stopped = super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill, reread);
+    let mut child = unreaped(child, &pinned, "behind ESRCH");
     let error = stopped.expect_err("a child the kernel holds behind ESRCH is a fault");
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
     assert!(child.stdin.is_some(), "behind ESRCH");
     let status = child.wait().expect("the case reaps its child");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
+    pinned.released();
 }
 
 /// A signal that finds the group empty leads to the reap. With an unbounded reap, a leader that still
@@ -3550,6 +3574,11 @@ fn a_cleanup_whose_own_sigkill_returns_esrch_leaves_the_status_in_place() {
             &mut super::leader_under,
         );
         let reaped = pinned.reaped();
+        let mut child = if reaps {
+            child
+        } else {
+            unreaped(child, &pinned, name)
+        };
         let error = stopped.expect_err(name);
         assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{name}");
         assert_eq!(kills, 1, "{name}");
@@ -3628,27 +3657,31 @@ fn admitted_bound() -> Duration {
 
 /// After an entry refusal and the reap of that attempt's leader, a row starts another attempt only
 /// while less than `ADMITS` has elapsed since the row's start. The entry accepts a bound whose clock
-/// reading is less than a second old.
-const ADMITS: Duration = Duration::from_secs(120);
+/// reading is less than a second old. The two rows' allowances and their last attempts together stay
+/// under the 120 seconds that the restarted run of the case is given.
+const ADMITS: Duration = Duration::from_secs(30);
 
-/// `ending_at_term` starts `sleep 120` leading a process group of its own and returns once the
-/// leader's command name reads `sleep`. `env --default-signal=TERM` sets `SIGTERM` to its default
-/// action ahead of that exec, so `SIGTERM` ends the returned leader when this process inherited
-/// `SIGTERM` ignored.
+/// `ending_at_term` starts a shell that leads a process group of its own and blocks in `read` on a
+/// pipe whose writer the returned `Held` owns, after [`sole_waiter`], and returns once the leader's
+/// command name reads `sh`. `env --default-signal=TERM` sets `SIGTERM` to its default action ahead
+/// of that exec, so `SIGTERM` ends the returned leader when this process inherited `SIGTERM`
+/// ignored. The leader exits when the pipe's last writer closes, as when the test process ends.
 fn ending_at_term() -> Held {
     use std::os::unix::process::CommandExt;
+    sole_waiter();
     let leader = Command::new("/usr/bin/env")
-        .args(["--default-signal=TERM", "sleep", "120"])
+        .args(["--default-signal=TERM", "sh", "-c", "read line"])
+        .stdin(std::process::Stdio::piped())
         .process_group(0)
         .spawn();
     let child = Held(leader.expect("the leader starts"));
     let comm = format!("/proc/{}/comm", child.id());
     let named = super::polled(WAIT, PAUSE, &|| false, || {
         let name = std::fs::read_to_string(&comm)?;
-        Ok((name == "sleep\n").then_some(()))
+        Ok((name == "sh\n").then_some(()))
     });
     let named = named.expect("the leader's name reads");
-    assert!(named.is_some(), "the leader runs sleep within {WAIT:?}");
+    assert!(named.is_some(), "the leader runs sh within {WAIT:?}");
     child
 }
 
@@ -3746,13 +3779,64 @@ fn the_case_of_a_held_bound_passes_under_an_ignored_and_under_a_blocked_sigterm(
     }
 }
 
+/// Closing the last pipe writer gives the shell's `read` EOF, so the shell exits even though it
+/// ignores `SIGTERM`.
+#[test]
+fn a_leader_that_ignores_sigterm_ends_when_its_pipe_s_writer_closes() {
+    let mut child = held_ignoring_term();
+    drop(child.stdin.take());
+    let ended = held_ended(child.id());
+    assert!(
+        matches!(ended, super::Held::Ended(code) if code >= 0),
+        "{ended:?}"
+    );
+    child.wait().expect("the case reaps its child");
+}
+
+#[test]
+fn the_starters_of_a_leader_refuse_a_process_that_ignores_sigchld() {
+    let name = "the_starters_of_a_leader_refuse_a_process_that_ignores_sigchld";
+    let scratch = crate::paths::tests::Scratch::new("starters");
+    let alive = scratch.0.join("lingerer");
+    type Starter = Box<dyn Fn() -> Held + std::panic::UnwindSafe>;
+    let starters: [(&str, Starter); 5] = [
+        (
+            "group_leader",
+            Box::new(|| Held(group_leader("exec sleep 120"))),
+        ),
+        ("ending_at_term", Box::new(ending_at_term)),
+        ("held_ignoring_term", Box::new(held_ignoring_term)),
+        ("lingerer", Box::new(move || lingerer(&alive))),
+        ("piped", Box::new(|| piped("exec sleep 120"))),
+    ];
+    let waits = super::refuse_ignored_sigchld().is_ok();
+    for (starter, start) in starters {
+        match std::panic::catch_unwind(start) {
+            Ok(mut child) => {
+                assert!(waits, "{starter} started a leader under an ignored SIGCHLD");
+                child.kill().expect("the case kills its child");
+                child.wait().expect("the case reaps its child");
+            }
+            Err(panic) => {
+                let text = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+                assert!(!waits, "{starter} refused a process that waits: {text}");
+                assert!(text.contains(super::SIGCHLD_IGNORED), "{starter}: {text}");
+            }
+        }
+    }
+    if waits {
+        crate::restart::passes_under(module_path!(), name, &["--ignore-signal=CHLD"]);
+    }
+}
+
 const ELSEWHERE_ROLE: &str = "KESTRIKE_PROCESS_ELSEWHERE_ROLE";
 
 /// A wait outside the stop that reaps the leader frees its id, so the role runs these two stops in a
 /// process whose one thread starts one child at a time: no other child can take the freed id. A leader
 /// reaped at the closing `SIGKILL` gives `ECHILD` at the reap's `try_wait`, and the stop returns
 /// `ReapedElsewhere` with zero calls of the leader's kill. A leader reaped inside that kill, which then
-/// returns `ESRCH`, gives `ECHILD` at the second `try_wait` and the same result. The guard `Held` kills
+/// returns `ESRCH`, gives `Held::Gone` at the probe after that `ESRCH` and the same result. The guard
+/// `Held` kills
 /// and reaps a leader that still runs at its drop, including during panic unwinding. Once the outside
 /// reap has run, the role forgets the guard, so the guard never polls the freed id.
 #[test]
