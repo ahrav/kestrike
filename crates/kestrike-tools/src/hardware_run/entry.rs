@@ -698,6 +698,10 @@ fn unhandled(err: &mut dyn Write, message: &Text) -> io::Result<u8> {
 /// supplies the host facts. After `made` and `started` succeed, `run` calls `registry` with the
 /// manifest's `profiles`; its error is the role's first failure.
 ///
+/// The caller runs `run` on a thread whose stack holds the walk of `--artifacts` by
+/// [`paths::resolve`](crate::paths::resolve), which recurses once for each nested link up to
+/// [`paths::DEPTH`](crate::paths::DEPTH) links.
+///
 /// The caller ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`. The
 /// caller is the one waiter of each child `run` starts, from the Git probes through the build, until
 /// `run` returns, as [`supervise`](crate::test_run::supervise()) requires; `started` rejects an
