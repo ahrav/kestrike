@@ -4357,6 +4357,43 @@ fn the_peer_reader_retries_an_interrupted_read_and_reports_any_other_as_unreadab
     );
 }
 
+#[test]
+fn the_peer_reader_holds_each_row_to_the_text_limit_and_drops_a_tail_that_parses_as_a_row() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let head = format!("{}\n", serde_json::json!(own));
+    let row = format!("\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":{PEER}}}\n");
+    let padded = |row: &str, len: usize| format!("{{{}{row}", " ".repeat(len - row.len() - 1));
+    let at = format!("{head}{}", padded(&row, state::TEXT_LIMIT));
+    assert_eq!(at.len(), head.len() + state::TEXT_LIMIT);
+    assert_eq!(peer_rows(at.as_bytes(), &own).unwrap().lines.len(), 1);
+    let past = format!("{head}{}", padded(&row, state::TEXT_LIMIT + 1));
+    let refused = peer_rows(past.as_bytes(), &own).unwrap_err();
+    assert!(
+        refused.contains("the ledger's line 0 is past a row's bound"),
+        "{refused}"
+    );
+
+    let wide = padded(&head[1..], state::TEXT_LIMIT);
+    let admitted = peer_rows(wide.as_bytes(), &own).unwrap();
+    assert_eq!((admitted.header, admitted.lines.len()), (own.clone(), 0));
+    let wider = padded(&head[1..], state::TEXT_LIMIT + 1);
+    let refused = peer_rows(wider.as_bytes(), &own).unwrap_err();
+    assert!(
+        refused.contains("the ledger's header row is past a row's bound"),
+        "{refused}"
+    );
+
+    let next = row.replace("\"seq\":0", "\"seq\":1");
+    let torn = format!("{head}{{{row}{{{}", next.trim_end());
+    let whole = format!("{torn}\n");
+    assert_eq!(peer_rows(whole.as_bytes(), &own).unwrap().lines.len(), 2);
+    assert_eq!(
+        peer_rows(torn.as_bytes(), &own).unwrap().lines.len(),
+        1,
+        "a row with no line feed is a tail"
+    );
+}
+
 const PEER: u64 = (5 << 32) + 2;
 
 fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {

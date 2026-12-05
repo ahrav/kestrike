@@ -420,6 +420,10 @@ impl Book {
         let mut row = Vec::new();
         let read = streamed(io::BufReader::new(&file), expected, BOUNDS, &mut row);
         let read = read.map_err(refusal)?;
+        #[cfg(test)]
+        if let Some(scanned) = SCANNED.take() {
+            scanned();
+        }
         single(&file)?;
         let Streamed {
             ledger,
@@ -428,21 +432,15 @@ impl Book {
             last,
             digest,
         } = read;
-        #[cfg(test)]
-        if let Some(scanned) = SCANNED.take() {
-            scanned();
-        }
         reread(&file, last, whole, &mut row).map_err(failed)?;
         if hashed(&row) != digest {
             return Err(CHANGED.to_owned());
         }
         if whole != taken {
-            file.set_len(whole).map_err(failed)?;
+            cut(&file, whole).map_err(failed)?;
         }
         file.write_all_at(&row, last).map_err(failed)?;
-        #[cfg(test)]
-        REPAIR_SYNCS.set(REPAIR_SYNCS.get() + 1);
-        file.sync_all().map_err(failed)?;
+        settled(&file).map_err(failed)?;
         state::sync_directory(dir).map_err(failed)?;
         let mut book = Self::over(file, ledger.header.keys, whole);
         book.next = ledger.lines.len() as u64;
@@ -544,14 +542,15 @@ pub(crate) enum Fault {
     Cut,
     End,
     Reread,
+    Settle,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
-    /// After `single` succeeds and before rereading the last whole row, `Book::open` takes and runs any callback stored in `SCANNED`.
+    /// `Book::open` takes and runs a callback stored in `SCANNED` after `streamed` returns and before `single` reads the link count.
     pub(crate) static SCANNED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    /// `Book::open` adds one to `REPAIR_SYNCS` ahead of each call to the ledger's `sync_all`.
+    /// `REPAIR_SYNCS` counts repair sync attempts, including calls that `Fault::Settle` interrupts before `sync_all`.
     pub(crate) static REPAIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -592,6 +591,18 @@ fn cut(file: &File, len: u64) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
     file.set_len(len)
+}
+
+/// `settled` syncs the ledger after `Book::open` rewrites its last whole row.
+fn settled(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        REPAIR_SYNCS.set(REPAIR_SYNCS.get() + 1);
+        if faulted(Fault::Settle) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+    }
+    file.sync_all()
 }
 
 fn synced(file: &File) -> io::Result<()> {

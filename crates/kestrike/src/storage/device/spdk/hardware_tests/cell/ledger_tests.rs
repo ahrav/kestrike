@@ -705,8 +705,13 @@ fn an_open_refuses_a_torn_ledger_with_a_second_name_and_leaves_both_names_bytes(
     torn.extend_from_slice(b"{\"seq\":1,");
     let alias = linked_beside(&scratch);
     std::fs::hard_link(&path, &alias).unwrap();
-    for standing in [torn, whole] {
+    let third = alias.with_file_name("ledger-copy-2");
+    for (standing, names) in [(torn.clone(), 2), (whole, 2), (torn, 3)] {
+        if names == 3 {
+            std::fs::hard_link(&path, &third).unwrap();
+        }
         std::fs::write(&path, &standing).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().nlink(), names);
         let planted = planted(&path);
         REPAIR_SYNCS.set(0);
         let (opened, steps) = steps_of(vec![], || Book::open(&dir, &header()).map(drop));
@@ -720,7 +725,7 @@ fn an_open_refuses_a_torn_ledger_with_a_second_name_and_leaves_both_names_bytes(
             standing,
             "the ledger's bytes"
         );
-        assert_eq!(opened, Err(LINKED.to_owned()));
+        assert_eq!(opened, Err(LINKED.to_owned()), "a ledger of {names} names");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(modified, planted, "the refusal comes ahead of the rewrite");
         assert_eq!(
@@ -734,6 +739,7 @@ fn an_open_refuses_a_torn_ledger_with_a_second_name_and_leaves_both_names_bytes(
         );
     }
     std::fs::remove_file(&alias).unwrap();
+    std::fs::remove_file(&third).unwrap();
     let planted = planted(&path);
     let (opened, steps) = steps_of(vec![], || Book::open(&dir, &header()).map(drop));
     assert_eq!(opened, Ok(()), "the one-link control");
@@ -758,7 +764,27 @@ fn an_alias_linked_under_a_held_book_refuses_room_and_append_until_its_removal()
     assert_eq!(book.append(Op::Fill, 4, 1, SESSION), Err(LINKED.to_owned()));
     assert_eq!(std::fs::read(&path).unwrap(), standing);
     assert_eq!(std::fs::read(&alias).unwrap(), standing);
+    let third = alias.with_file_name("ledger-copy-2");
+    std::fs::hard_link(&path, &third).unwrap();
+    let three = "a ledger of three names";
+    assert_eq!(
+        book.room(Op::Fill, 4, 1, SESSION),
+        Err(LINKED.to_owned()),
+        "{three}"
+    );
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION),
+        Err(LINKED.to_owned()),
+        "{three}"
+    );
     std::fs::remove_file(&alias).unwrap();
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION),
+        Err(LINKED.to_owned()),
+        "one alias of two stands"
+    );
+    assert_eq!(std::fs::read(&third).unwrap(), standing);
+    std::fs::remove_file(&third).unwrap();
     assert_eq!(book.room(Op::Fill, 4, 1, SESSION), Ok(()));
     assert_eq!(
         book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
@@ -1216,6 +1242,18 @@ fn the_ledgers_reader_retries_an_interrupted_read_and_returns_any_other_read_err
         Err(Unread::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
         other => panic!("{other:?}"),
     }
+    for reads in 0..=bytes.len().div_ceil(16) {
+        let rows = Faulty {
+            rows: bytes.as_bytes(),
+            reads,
+            kind: Some(io::ErrorKind::PermissionDenied),
+        };
+        let blocks = io::BufReader::with_capacity(16, rows);
+        match streamed(blocks, &header(), BOUNDS, &mut Vec::new()) {
+            Err(Unread::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+            other => panic!("an error behind {reads} reads of 16 bytes: {other:?}"),
+        }
+    }
     let eio = io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(refusal(Unread::Io(eio)), "the ledger: InputOutputError");
     assert_eq!(refusal(Unread::Cap), "the ledger: FileTooLarge");
@@ -1224,4 +1262,200 @@ fn the_ledgers_reader_retries_an_interrupted_read_and_returns_any_other_read_err
         "the ledger's lines are no UTF-8 text"
     );
     assert_eq!(refusal(Unread::Header), "the ledger holds no header line");
+}
+
+fn torn_behind_one_row(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let whole = std::fs::read(&path).unwrap();
+    let mut torn = whole.clone();
+    torn.extend_from_slice(b"{\"seq\":1,");
+    std::fs::write(&path, &torn).unwrap();
+    (whole, torn)
+}
+
+fn two_names_and_a_file_for_the_ledgers_name(
+    scratch: &Scratch,
+) -> ([std::path::PathBuf; 2], std::path::PathBuf, String) {
+    let first = linked_beside(scratch);
+    let second = first.with_file_name("ledger-copy-2");
+    let fresh = first.with_file_name("fresh");
+    let replacement = format!("{}\n", serde_json::to_string(&header()).unwrap());
+    std::fs::write(&fresh, &replacement).unwrap();
+    ([first, second], fresh, replacement)
+}
+
+#[test]
+fn an_open_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_ledgers_name() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let (_, torn) = torn_behind_one_row(&dir);
+    let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+    let (from, to) = (path.clone(), names.clone());
+    let hook: Box<dyn FnOnce()> = Box::new(move || {
+        for name in &to {
+            std::fs::hard_link(&from, name).unwrap();
+        }
+        std::fs::rename(&fresh, &from).unwrap();
+    });
+    SCANNED.set(Some(hook));
+    let opened = Book::open(&dir, &header()).map(drop);
+    assert!(SCANNED.take().is_none(), "the open ran the exchange");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().nlink(),
+        1,
+        "the file now at the ledger's name has one link"
+    );
+    assert_eq!(
+        opened,
+        Err(LINKED.to_owned()),
+        "the held file has two names"
+    );
+    for name in &names {
+        assert_eq!(std::fs::read(name).unwrap(), torn, "the tail stands");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+}
+
+#[test]
+fn a_create_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_ledgers_name() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let unterminated = serde_json::to_string(&header()).unwrap();
+    let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+    let (from, to) = (path.clone(), names.clone());
+    let observe = Box::new(move |step| {
+        if step == RecordStep::DirectorySync && fresh.exists() {
+            for name in &to {
+                std::fs::hard_link(&from, name).unwrap();
+            }
+            std::fs::rename(&fresh, &from).unwrap();
+        }
+    });
+    let (created, _) = scripted(vec![], observe, || Book::create(&dir, &header()));
+    assert_eq!(std::fs::metadata(&path).unwrap().nlink(), 1);
+    assert_eq!(created.map(drop).unwrap_err(), LINKED);
+    for name in &names {
+        assert_eq!(std::fs::read_to_string(name).unwrap(), unterminated);
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+}
+
+#[test]
+fn a_tail_that_parses_as_the_next_row_with_no_line_feed_is_no_row_and_is_cut() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let whole = std::fs::read(&path).unwrap();
+    let next = "{\"seq\":1,\"op\":\"invalidate\",\"key\":11,\"version\":2,\"session\":12884901892}";
+    let torn = [whole.clone(), next.as_bytes().to_vec()].concat();
+    let ended = format!("{}\n", std::str::from_utf8(&torn).unwrap());
+    assert_eq!(
+        Ledger::parse(&ended, Some(&header())).unwrap().lines.len(),
+        2,
+        "the tail lacks a line feed alone"
+    );
+    let blocks = io::BufReader::with_capacity(16, &torn[..]);
+    let read = streamed(blocks, &header(), BOUNDS, &mut Vec::new()).unwrap();
+    assert_eq!(read.ledger.lines.len(), 1);
+    assert_eq!(
+        (read.whole, read.taken),
+        (whole.len() as u64, torn.len() as u64)
+    );
+    std::fs::write(&path, &torn).unwrap();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), whole);
+    assert_eq!(
+        book.append(Op::Invalidate, 11, 2, SESSION + 2).unwrap().seq,
+        1
+    );
+    drop(book);
+    assert_eq!(std::fs::read(&path).unwrap(), ended.as_bytes());
+}
+
+#[test]
+fn the_ledgers_reader_admits_rows_that_end_in_a_carriage_return_and_a_line_feed_as_parse_does() {
+    let head = serde_json::to_string(&header()).unwrap();
+    let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";
+    let text = format!("{head}\r\n{row}\r\n");
+    let parsed = Ledger::parse(&text, Some(&header())).unwrap();
+    assert_eq!(parsed.lines.len(), 1);
+    let read = |bounds: Bounds| {
+        let blocks = io::BufReader::with_capacity(16, text.as_bytes());
+        streamed(blocks, &header(), bounds, &mut Vec::new())
+    };
+    let at = Bounds {
+        row: row.len() + 2,
+        ..BOUNDS
+    };
+    let admitted = read(at).unwrap();
+    assert_eq!(admitted.ledger, parsed);
+    assert_eq!(
+        (admitted.last, admitted.whole),
+        ((head.len() + 2) as u64, text.len() as u64),
+        "a carriage return is a byte of its row"
+    );
+    let short = Bounds {
+        row: row.len() + 1,
+        ..BOUNDS
+    };
+    match read(short) {
+        Err(Unread::Row(why)) => assert_eq!(why, "the ledger's line 0 is past a row's bound"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_open_whose_cut_or_file_sync_fails_returns_no_book_and_syncs_behind_its_cut_and_rewrite() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (whole, torn) = torn_behind_one_row(dir);
+    let failed = Err("the ledger: InputOutputError".to_owned());
+    let open = || steps_of(vec![], || Book::open(dir, &header()).map(drop));
+
+    FAULT.set(Some(Fault::Cut));
+    let (opened, steps) = open();
+    assert_eq!(FAULT.get(), None, "the open reached its cut");
+    assert_eq!(opened, failed);
+    assert_eq!(std::fs::read(&path).unwrap(), torn, "the tail stands");
+    assert!(steps.is_empty(), "no directory sync: {steps:?}");
+
+    for standing in [&whole, &torn] {
+        std::fs::write(&path, standing).unwrap();
+        let planted = planted(&path);
+        REPAIR_SYNCS.set(0);
+        FAULT.set(Some(Fault::Settle));
+        let (opened, steps) = open();
+        assert_eq!(FAULT.get(), None, "the open reached its file sync");
+        assert_eq!(opened, failed);
+        assert_eq!(REPAIR_SYNCS.get(), 1);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(
+            modified > planted,
+            "the last row is written again ahead of the file sync"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            whole,
+            "the cut comes ahead of the file sync"
+        );
+        assert!(steps.is_empty(), "no directory sync: {steps:?}");
+    }
+    let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
 }
