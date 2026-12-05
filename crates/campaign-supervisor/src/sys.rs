@@ -342,7 +342,7 @@ fn interruptions() -> io::Result<libc::sigset_t> {
 /// later inherit, so each stays pending until [`interruption`] takes it. A
 /// process-directed signal stays pending only while every thread blocks
 /// it, so the process's first thread calls this before it starts another.
-/// A spawned child inherits the mask; [`contain`] clears the worker's mask.
+/// A spawned child inherits the mask; [`spawn_contained`] clears the worker's mask.
 /// SIGCHLD uses its default disposition so exited children remain waitable.
 pub(crate) fn block_interruptions() -> io::Result<()> {
     child_exits()?;
