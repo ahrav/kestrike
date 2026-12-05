@@ -185,7 +185,11 @@ generations only rise across it.
   controller's authorization for this release; every unreleased
   restart of another release and every unreleased handoff reads verified or was abandoned
   ([RB-wave](RB-wave.md) step 7), since the gate refuses the rollback `busy` while one stands. A restart of this
-  release may stand.
+  release may stand. A `Rollback` of another release id behind an abandoned canary ([RB-wave](RB-wave.md) step 7)
+  is governed by this precondition alone, also where the installed wave reads `Held` with `authorization` or is
+  halted: it goes out under a current authorization for its own release, behind that step's proof that the canary
+  is abandoned and behind the action's read of both lists for its own target, and no renewal of the abandoned
+  release is sent, since such a renewal admits nothing behind its abandoned canary.
 - **Target proof:** the release names the earlier artifact's digest as its target and holds one format set for it
   and one for every digest a fresh host of the zone reports (step 1's list). The release id is bound to no other
   target or descriptor: the gate holds no restart of that id toward another digest, and the installed release

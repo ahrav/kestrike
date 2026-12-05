@@ -181,10 +181,17 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Precondition:** one precondition governs each send. For a `Start` sent while `gate.state` reads `Idle` or
   `Done`, step 1: the first `Start` of a release, and a `Start` for a later color of a finished wave, whose
   `Done` step 1's invariant fits. For every other `Start`, the precondition of the step that sends the operator
-  here, in place of step 1's invariant on `gate.state`: step 4 for the renewal of an authorization under a held
-  wave; step 6 for a batch behind a halt, which governs the batch's `Resume` and its `Start` of another release
-  id alike, also where the halted wave's canary is abandoned; and step 7 for a `Start` of another release id
-  behind an abandoned canary that no batch behind a halt sends. For every send, the
+  here, in place of step 1's invariant on `gate.state`: step 4 for a send under a wave that reads `Held` with
+  `authorization`: the renewal of the installed
+  release's authorization, and, where that wave's canary is abandoned, the one `Start` of another release id that
+  replaces it, sent under a current authorization for the replacement, behind step 7's proof that the canary is
+  abandoned and behind this step's held reread of both lists for the replacement's target, with no renewal of the
+  abandoned release sent, since such a renewal admits nothing behind its abandoned canary; step 6 alone for a
+  batch behind a halt, which governs the batch's `Resume` and its `Start` of another release id alike, also where
+  the halted wave's canary is abandoned, with separate reads for its two targets; and step 7 for a `Start` of
+  another release id behind an abandoned canary under a wave that reads neither `Held` with `authorization` nor
+  halted. Step 7 states which release id such a `Start` may carry in each of these and is a second entry in none.
+  For every send, the
   action's read of its two lists ahead of it; an authorization the controller minted for this release, zone and
   color.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
@@ -342,8 +349,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   [RB-control-plane](RB-control-plane.md)). `authorization` clears only when the gate installs a current
   authorization (`Gate::start`): an accepted `Start` or `Rollback` of the installed release for the wave's color
   or a later one, or of another release id once no unreleased action of another release stands. Each such send goes through
-  step 2, or for a `Rollback` through [RB-rollback](RB-rollback.md) step 2, whose action reads the two lists ahead
-  of it. A `Start` of an
+  step 2, or for a `Rollback` through [RB-rollback](RB-rollback.md) step 2, whose action reads the two lists
+  ahead of it. Behind an abandoned canary the way forward is the replacement's `Start` under a current
+  authorization for that release, through step 2, and a renewal of the installed release admits nothing. A
+  `Start` of an
   earlier color of the installed release, and a repeat of the installed release and authorization, read
   `Accepted` and leave the installed authorization, so the hold stays. `moved` clears when another release id
   replaces the canary's release, after an `Abandon` of the canary when it is still unreleased (step 7; until then
@@ -503,7 +512,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Deviation:** the canary was abandoned: go forward only by a `Start` or `Rollback` of another release id
   ([RB-rollback](RB-rollback.md)). Send that `Start` through step 2 and that `Rollback` through RB-rollback
   step 2: each action reads the two lists ahead of the send. Where the send goes in a batch behind a `Resume`,
-  the `Resume` goes behind step 6's read for the installed release's target.
+  the `Resume` goes behind step 6's read for the installed release's target. Where the wave reads `Held` with
+  `authorization`, the replacement stands under step 4's precondition, and this step supplies its proof and the
+  release id.
 - **Retry or reconcile:** a lost reply: read the target proof again and, while it holds, send the `Abandon` of
   the same id again; it is idempotent by action id (`Command::Abandon`). The next document shows `gate.state` and
   `gate.reason` only and does not show an action's release (that readback: `TBD - BLOCKS EXECUTION`).
