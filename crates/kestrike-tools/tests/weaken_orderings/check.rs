@@ -4,6 +4,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::SystemTime;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
@@ -23,7 +24,8 @@ const READ: [&str; 2] = ["crates/kestrike/src", "verification"];
 /// for `HEAD` of the checkout `top` under [`READ`], and returns the path to `tree`. Git reads the
 /// commit's objects with lazy fetching off and writes one file in `scratch`, which this function
 /// removes. The archive's mask keeps each directory writable by its owner, and `tar` runs without
-/// `TAR_OPTIONS`.
+/// `TAR_OPTIONS`. `tree` gets the epoch as its modification time, so an entry made in it later moves
+/// that time on a clock of any resolution.
 fn exported(top: &Path, scratch: &Path) -> PathBuf {
     let (packed, tree) = (scratch.join("tree.tar"), scratch.join("tree"));
     fs::create_dir(&tree).expect("made");
@@ -40,6 +42,8 @@ fn exported(top: &Path, scratch: &Path) -> PathBuf {
     let unpacked = unpacked.expect("tar starts");
     assert!(unpacked.status.success(), "{unpacked:?}");
     fs::remove_file(&packed).expect("removed");
+    let holder = fs::File::open(&tree).expect("opens");
+    holder.set_modified(SystemTime::UNIX_EPOCH).expect("set");
     tree
 }
 
@@ -102,7 +106,7 @@ fn agreed(run: &Output, root: &Path, label: &str) -> u8 {
 /// working directory, and gives the code and the report of the library's check for that tree. The
 /// working tree's binary can refuse the data of `HEAD` with code 1; code 2 fails the case, since the
 /// tree then lacks an input. In the control the case makes one empty file in the tree, and the two
-/// listings differ at that file alone, the tree's directory aside.
+/// listings differ at that file and at the tree's directory alone.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
@@ -126,9 +130,8 @@ fn the_command_prints_the_report_and_writes_nothing() {
     fs::File::create_new(&made).expect("made");
     let planted = listing(&scratch.0);
     let differing = planted.symmetric_difference(&ahead);
-    let differing = differing.map(|(path, _)| path.as_path());
-    let differing: BTreeSet<&Path> = differing.filter(|path| *path != tree).collect();
-    assert_eq!(differing, BTreeSet::from([made.as_path()]));
+    let differing: BTreeSet<&Path> = differing.map(|(path, _)| path.as_path()).collect();
+    assert_eq!(differing, BTreeSet::from([tree.as_path(), made.as_path()]));
 }
 
 /// A tree that holds none of the check's inputs exits 2 with the report of one member, `error`, naming
