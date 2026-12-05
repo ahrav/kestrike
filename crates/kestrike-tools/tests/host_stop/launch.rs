@@ -1018,18 +1018,6 @@ fn read_ends(pipe: Option<&Path>) -> Vec<i32> {
         .collect()
 }
 
-/// `Holder::drop` sends the holder SIGKILL and waits until this process, a subreaper, has collected
-/// it or another parent has reaped it.
-struct Holder(crate::process_support::Pinned);
-
-impl Drop for Holder {
-    fn drop(&mut self) {
-        use crate::chaos_receipt_replay::collected;
-        let _ = self.0.signal(libc::SIGKILL);
-        crate::pre_push_checks::push::waited(|| collected(&self.0) || self.0.reaped());
-    }
-}
-
 /// A call that ends at its cut, or at a raised signal, while a descendant of its child holds both
 /// output streams returns with as many open descriptors in this process as before the call, beside
 /// the pidfd the case opened on the holder, and the thread count returns to its value before the
@@ -1046,7 +1034,7 @@ impl Drop for Holder {
 #[test]
 fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
 {
-    use crate::chaos_receipt_replay::{Gate, adopting};
+    use crate::chaos_receipt_replay::{Gate, Killed, adopting};
     use crate::pre_push_checks::push::waited;
     use crate::process_support::{Pinned, records};
     let Some((role, place)) = window() else {
@@ -1101,7 +1089,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
                 panic!("one record: {named:?}");
             };
             let pinned = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
-            let holder = Holder(pinned.expect("the holder is pinned"));
+            let holder = Killed::collecting(pinned.expect("the holder is pinned"));
             if raised {
                 let streams = [1, 2].map(|stream| {
                     fs::read_link(format!("/proc/{}/fd/{stream}", stat.pid))
@@ -1139,7 +1127,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
         assert_eq!(failed(ended), "holder gave no answer: timed out after 5s");
     }
     assert!(
-        !holder.0.ended(),
+        !holder.pin.ended(),
         "{role}: the holder runs on with the streams"
     );
     assert_eq!(
@@ -1154,7 +1142,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
         before.0
     );
     gate.release();
-    assert!(waited(|| holder.0.ended()), "{role}: the holder ends");
+    assert!(waited(|| holder.pin.ended()), "{role}: the holder ends");
     assert!(
         place.join("holder.met").exists() && !place.join("holder.wrote").exists(),
         "{role}: the holder's first write behind the return fails on a pipe with no reader"

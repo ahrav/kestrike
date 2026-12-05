@@ -258,6 +258,31 @@ pub fn collected(pinned: &Pinned) -> bool {
     }
 }
 
+/// A pinned process that the drop ends: it sends SIGKILL through the pin and, where `collects` is set
+/// and the send succeeds, waits until this process has collected the process or the pin reads it as
+/// reaped.
+pub struct Killed {
+    pub pin: Pinned,
+    collects: bool,
+}
+
+impl Killed {
+    pub fn collecting(pin: Pinned) -> Self {
+        Self {
+            pin,
+            collects: true,
+        }
+    }
+}
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        if self.pin.signal(libc::SIGKILL).is_ok() && self.collects {
+            waited(|| collected(&self.pin) || self.pin.signal(0).is_ok_and(|stands| !stands));
+        }
+    }
+}
+
 /// A judge the stand-in published at a marker, pinned by the token `MARK`, which the fixture gives the
 /// tool and the tool's judges inherit. On drop, `Judge` attempts to send `SIGKILL` to the pinned
 /// process. A judge made with [`Judge::published`] polls for reaping if the `SIGKILL` call returns
@@ -268,8 +293,7 @@ pub fn collected(pinned: &Pinned) -> bool {
 pub struct Judge {
     pub pid: libc::pid_t,
     record: crate::process_support::Stat,
-    held: Pinned,
-    reaps: bool,
+    held: Killed,
 }
 
 impl Judge {
@@ -292,8 +316,10 @@ impl Judge {
         Self {
             pid: stat.pid,
             record: *stat,
-            held,
-            reaps,
+            held: Killed {
+                pin: held,
+                collects: reaps,
+            },
         }
     }
 
@@ -301,33 +327,24 @@ impl Judge {
     /// process, read from `/proc` while that process has not exited.
     pub fn child_of(&self, parent: u32) -> bool {
         i64::from(self.record.parent) == i64::from(parent)
-            && self.held.wrote(&self.record).unwrap_or(false)
+            && self.held.pin.wrote(&self.record).unwrap_or(false)
     }
 
     pub fn running(&self) -> bool {
-        !self.held.ended()
+        !self.held.pin.ended()
     }
 
     pub fn reaped(&self) -> bool {
-        waited(|| self.held.reaped())
+        waited(|| self.held.pin.reaped())
     }
 
     pub fn kill(&self) -> bool {
-        self.held
-            .signal(libc::SIGKILL)
-            .unwrap_or_else(|error| panic!("the judge {} is signalled: {error}", self.pid));
-        waited(|| self.held.ended())
+        let sent = self.held.pin.signal(libc::SIGKILL);
+        sent.unwrap_or_else(|error| panic!("the judge {} is signalled: {error}", self.pid));
+        waited(|| self.held.pin.ended())
     }
 
     pub fn collected(&self) -> bool {
-        collected(&self.held)
-    }
-}
-
-impl Drop for Judge {
-    fn drop(&mut self) {
-        if self.held.signal(libc::SIGKILL).is_ok() && self.reaps {
-            waited(|| self.collected() || self.held.signal(0).is_ok_and(|stands| !stands));
-        }
+        collected(&self.held.pin)
     }
 }
