@@ -59,7 +59,7 @@ fn read_manifest_closing(
 /// # Errors
 ///
 /// The errors of [`read_manifest`].
-pub(super) fn read_checked(
+pub(crate) fn read_checked(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<(Object, Text), Error> {
@@ -546,6 +546,37 @@ fn predecessors<'a>(
         }
         (name, role) = index_by(roles, after).map_err(|fault| (name, fault))?;
     }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WaitFault {
+    /// The requested name where `roles` lacks it, and otherwise the role whose entry or `after`
+    /// the chain read when it failed.
+    pub(crate) role: Text,
+    /// The `Display` text of the `Fault` that `waits` encountered.
+    pub(crate) sentence: Text,
+}
+
+/// `waits` counts the `after` links from `name` in `roles`, and returns `None` when the count exceeds
+/// `roles.len()`. The caller passes the `roles` of a profile that [`check_manifest`] accepted, and
+/// `name` is a key of `roles`.
+///
+/// # Errors
+///
+/// `waits` returns a [`WaitFault`] whose `role` is `name` when `roles` lacks `name`, and otherwise
+/// the role whose entry is no object or whose `after` names no key of `roles`; `sentence` is that
+/// fault's `Display` text.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn waits(roles: &Object, name: &Text) -> Result<Option<usize>, WaitFault> {
+    let faulted = |role: &Text, fault: Fault| WaitFault {
+        role: role.clone(),
+        sentence: Text::from(fault.to_string()),
+    };
+    let role = roles
+        .get_text(name)
+        .ok_or_else(|| faulted(name, Fault::Absent(name.repr())))?;
+    predecessors(roles, name, role).map_err(|(role, fault)| faulted(role, fault))
 }
 
 /// The checks of one case, in order; `env` is its role's `env`, where the role holds one.

@@ -747,3 +747,58 @@ fn a_field_of_many_members_is_refused_as_one_of_ten_is_and_the_check_builds_noth
         "an object of {OBJECT} as a case: the check asked the allocator for {bytes} bytes"
     );
 }
+
+fn roles(document: &str) -> Object {
+    match json::parse(document).expect("the roles are JSON") {
+        Value::Object(roles) => roles,
+        other => panic!("the roles are an object, not {other:?}"),
+    }
+}
+
+fn wait_fault(role: &str, sentence: &str) -> super::WaitFault {
+    super::WaitFault {
+        role: Text::from(role),
+        sentence: Text::from(sentence),
+    }
+}
+
+#[test]
+fn waits_counts_each_role_ahead_of_a_role() {
+    let chain = roles(r#"{"a": {}, "b": {"after": "a"}, "c": {"after": "b"}}"#);
+    assert_eq!(super::waits(&chain, &Text::from("c")), Ok(Some(2)));
+    assert_eq!(super::waits(&chain, &Text::from("a")), Ok(Some(0)));
+    let open = roles(r#"{"a": {"after": null}}"#);
+    assert_eq!(super::waits(&open, &Text::from("a")), Ok(Some(0)));
+    let looped = roles(r#"{"a": {"after": "b"}, "b": {"after": "a"}}"#);
+    assert_eq!(super::waits(&looped, &Text::from("a")), Ok(None));
+}
+
+#[test]
+fn waits_gives_each_fault_with_the_role_it_read_and_the_fault_s_sentence() {
+    let keyed = roles(r#"{"a": {"after": "b"}, "b": []}"#);
+    assert_eq!(
+        super::waits(&keyed, &Text::from("a")),
+        Err(wait_fault(
+            "b",
+            "an array stands where an object is read by key"
+        ))
+    );
+    let hashed = roles(r#"{"a": {"after": ["b"]}}"#);
+    assert_eq!(
+        super::waits(&hashed, &Text::from("a")),
+        Err(wait_fault(
+            "a",
+            "an array stands where a key or a set member is read"
+        ))
+    );
+    let absent = roles(r#"{"a": {"after": "z"}}"#);
+    assert_eq!(
+        super::waits(&absent, &Text::from("a")),
+        Err(wait_fault("a", "no role 'z' stands in the profile's roles"))
+    );
+    let unnamed = roles(r#"{"a": {}}"#);
+    assert_eq!(
+        super::waits(&unnamed, &Text::from("q")),
+        Err(wait_fault("q", "no role 'q' stands in the profile's roles"))
+    );
+}
