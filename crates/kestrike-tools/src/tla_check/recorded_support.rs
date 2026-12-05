@@ -1,11 +1,13 @@
 //! Each test recording is a JSON object whose first member `recorded` names the script the rows were
 //! recorded from, the blob id of its bytes then, each other tracked file the rows read with its blob
 //! id, the interpreter's release and the recorder's command; its second member `rows` holds each call
-//! with its arguments and what it returned or raised. The reader accepts a document only when the
-//! checkout contains the recorded bytes of the script and of each input.
+//! with its arguments and what it returned or raised. The reader accepts a document only when a read of
+//! the script and of each input under the top gives the recorded blob id.
 
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use super::{Case, Error};
 use crate::json::{self, Object, Value};
@@ -184,8 +186,10 @@ pub(super) fn replay(
 ) -> usize {
     let mut count = 0;
     for row in rows.iter().filter(|row| row.function == function) {
-        let found = call(&row.arguments).map_err(|error| raised(&error));
         let arguments = json::line(&Value::Array(row.arguments.clone()));
+        let found = panic::catch_unwind(AssertUnwindSafe(|| call(&row.arguments)))
+            .unwrap_or_else(|_| panic!("{function} of {arguments} panics on its row"))
+            .map_err(|error| raised(&error));
         assert_eq!(
             found,
             expected(row),
@@ -309,6 +313,8 @@ pub(super) fn case_of(fields: &Object) -> Case {
     }
 }
 
+static CASES: LazyLock<Vec<Case>> = LazyLock::new(super::cases);
+
 /// `named` selects the case of [`super::cases`] named by `arguments[0]`; an object in `arguments[1]`
 /// replaces the fields it names with its values.
 pub(super) fn named(arguments: &[Value]) -> Case {
@@ -320,11 +326,11 @@ pub(super) fn named(arguments: &[Value]) -> Case {
             json::line(&Value::Array(other.to_vec()))
         ),
     };
-    let case = super::cases()
-        .into_iter()
+    let case = CASES
+        .iter()
         .find(|case| case.name == name)
         .unwrap_or_else(|| panic!("no case is named {name}"));
-    let mut made = fields(&case);
+    let mut made = fields(case);
     for (key, value) in replaced.into_iter().flat_map(Object::iter) {
         let key = key.to_str().expect("a field's name is UTF-8");
         assert!(made.get(key).is_some(), "a case has no field {key}");

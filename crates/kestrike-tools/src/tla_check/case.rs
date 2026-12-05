@@ -15,16 +15,23 @@ pub const PROFILES: [(&str, &[&str]); 2] = [("pr", &["pr"]), ("scheduled", &["pr
 
 pub const COMPLETED: &str = "Model checking completed. No error has been found.";
 
-/// Each setting's name with its value text, in the order a case writes them; a name stands once.
+/// Each setting's name with its value text, in the order a case writes them. Each declared case holds a
+/// name once, and a caller that builds a case keeps each name once.
 pub type Settings = Vec<(String, String)>;
 
 /// One TLC run and the one outcome that passes it.
 ///
-/// `base` names the configuration template, and `module` names the root module TLC checks. `coverage`
-/// names the actions a passing positive run executes. `target` is the module that `mutation`, an anchor
-/// and its replacement, edits in the case's copy. `ends` names the actions one of which takes the last
-/// step of a violation case's counterexample. `liveness` checks the temporal properties once, on the
-/// complete state graph. `tier` places the case in [`PROFILES`].
+/// `base` names the configuration template file, and `module` names the root module TLC checks. `coverage`
+/// names the actions a passing positive run executes. `target` is the module file that `mutation`, an
+/// anchor and its replacement, edits in the case's copy. `ends` names the actions one of which takes the
+/// last step of a violation case's counterexample. `liveness` checks the temporal properties once, on the
+/// complete state graph, and requires `symmetry` false, since symmetry can hide a violating cycle.
+/// `tier` places the case in [`PROFILES`].
+///
+/// `spec` names the specification the configuration selects. A nonempty `invariant` sets the
+/// configuration's invariants to `TypeOK` followed by that name, or to `TypeOK` alone where the name is
+/// `TypeOK`. `extra` is text appended to the configuration, and `symmetry` retains the template's
+/// `SYMMETRY` statement.
 ///
 /// Equality compares `settings` as the ordered list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +172,8 @@ pub fn killing(case: &Case) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
+/// Every case of the lifecycle, identity, recovery and device families, in that order and each family in
+/// its declared order; each name stands once in the list.
 pub fn cases() -> Vec<Case> {
     let mut all = lifecycle::cases();
     all.extend(identity::cases());
