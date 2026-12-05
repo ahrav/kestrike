@@ -414,13 +414,14 @@ and approvals.
   still report. A digest a host may still report is the one its report carries and that of each build its
   deployment can start there. Confirm in the change that each process that seals a host's report takes its
   identity from `BuildIdentity::running` in that same process at each of its starts, the first, after a restart
-  and after a replacement of its executable. A host's reference build is the build its report carries, or, on a
-  host whose deployment record shows that no build that seals a host report has run there, the build its
-  deployment starts there to seal its first report. Confirm too that every other process of the host that reads
-  or writes a format family, each owner process its supervisor starts after a restart or after a replacement of
-  the executable on disk among them, runs the reference build or a listed build whose declared set equals the
-  reference build's in every family when the gate accepts a `Start`, and, from that acceptance until the host's
-  last such process has restarted under the release, runs the build it ran then or the release's target. An
+  and after a replacement of its executable. A host's reference build is the build its report carries when the
+  gate accepts the release's first `Start` or `Rollback`, or, on a host whose deployment record shows that no
+  build that seals a host report has run there, the build its deployment starts there to seal its first report.
+  Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
+  each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
+  them, runs the reference build or a listed build whose declared set equals the reference build's in every
+  family at that acceptance, and, from that acceptance until the host's last such process has restarted under
+  the release, runs the build it ran then or the release's target. An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
   release's listed sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a
@@ -433,13 +434,15 @@ and approvals.
   digest to its set is made by the release pipeline or by the controller that builds the descriptor, and this
   repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
   than the one its digest names, while recovery on a device reads the formats that its own binary holds. The
-  record holds for the release id, its target digest and the whole format list, the directory versions, the
-  deployment revision and the change's code that this step read. A change of any of them before step 12 is signed
+  record holds for the release id, its target digest and the whole format list, the directory versions, each
+  host's reported digest, the deployment revision and the change's code that this step read. A change of any of
+  them before step 12 is signed
   takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
-  its comparison. The record covers the first send and each resend of the release it names, after the decision
-  as before it, and no other release, a rollback release toward an earlier artifact among them. The proof that
-  the release id, target digest and format list a `Start` ([RB-wave](RB-wave.md) step 2) carries at each such
-  send are the ones this step read: `TBD - BLOCKS EXECUTION` (the authorization names the target digest alone,
+  its comparison. The record covers the first send and each resend of the release it names, by a `Start`
+  ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
+  before it, and no other release. The proof that the release id, target digest and format list each such send
+  carries, and the deployment revision it runs under, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
+  authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
   that release is installed). A release whose every entry matches lifts no other step's block.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
@@ -458,8 +461,9 @@ and approvals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the release id, its target digest and its whole format list as read; each zone's directory
-  version and the deployment revision; each listed host with its deployment record, the digest it reports and
-  its reference build; the code that builds each report-sealing process's identity, and how each host's processes
+  version and the deployment revision; each listed host with its deployment record, the digest it reports where
+  a build that seals a host report has run there, and its reference build; the code that builds each
+  report-sealing process's identity, and how each host's processes
   were bound to their builds; for each digest, where its executable was obtained and the SHA-256 computed over
   it, the listed set and the declared set read from that executable, and how each was read.
 
