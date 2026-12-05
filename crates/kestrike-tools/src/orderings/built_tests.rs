@@ -1,7 +1,7 @@
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -183,8 +183,18 @@ fn only_a_record_that_names_the_kernel_crates_library_is_read() {
         written(&path, text.as_bytes(), built(0));
         assert_eq!(unreadable(&top, &path), named(NO_LIBRARY), "{label}");
     }
-    let below = format!("a: b/libkestrike-{DIGITS}.rlib");
-    let text = text_for(&["kestrike-0.d", &below], &[&source]);
+    let refused = [
+        format!("/d/a: b/libkestrike-{DIGITS}.rlib: {source}\n\n{source}:\n"),
+        format!("/d/libkestrike-{DIGITS}.rlib: {SOURCES}/end: {source}\n\n{source}:\n"),
+        format!("/d/kestrike-{DIGITS}: /x/libkestrike-{DIGITS}.rlib: {source}\n\n{source}:\n"),
+        format!("/d/libkestrike-0f.rmeta: x/libkestrike-0f.rlib: {source}\n\n{source}:\n"),
+    ];
+    for text in refused {
+        written(&path, text.as_bytes(), built(0));
+        let expected = named(&format!("{UNRULED} 1 is no rule"));
+        assert_eq!(unreadable(&top, &path), expected, "{text}");
+    }
+    let text = text_for(&[&library()[1]], &[&source]);
     written(&path, text.as_bytes(), built(0));
     let read = Record::read(&top, &path).expect("the record reads");
     assert!(read.lists(&source) && !read.lists(&test_only));
@@ -221,9 +231,10 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
     let failed = format!("{} cannot be read: ", long.display());
     let sentence = unreadable(&top, &long);
     assert!(sentence.starts_with(&failed), "{sentence}");
+    written(&top.join("Cargo.toml"), b"", built(0));
     let whole = text_for(&[&library()[1]], &[&source]);
     let unruled = |line: usize| format!("{UNRULED} {line} is no rule");
-    let rows: [(&[u8], String); 8] = [
+    let rows: [(&[u8], String); 9] = [
         (b"", "is empty".to_owned()),
         (
             b"out.rlib: a.rs\n\xff\n",
@@ -237,6 +248,7 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
         (b"out.d: a.rs\n\na.rs:\n:\n", unruled(4)),
         (b"out.d: a.rs b.rs\n\na.rs:\n", unruled(1)),
         (b"out.d: a.rs\n\na.rs:\nb.rs:\n", unruled(1)),
+        (b"out.d: a b.rs\n\na b.rs:\n", unruled(3)),
         (
             b"/d/libkestrike-0f.rlib: Cargo.toml\n\nCargo.toml:\n",
             "lists no source under crates/kestrike/src".to_owned(),
@@ -272,6 +284,11 @@ fn a_listed_crate_path_that_leaves_the_checkout_is_refused() {
     symlink(&outside, top.join(SOURCES).join("away")).expect("linked");
     symlink("loop.rs", top.join(SOURCES).join("loop.rs")).expect("linked");
     symlink("loop.rs", outside.join("loop.rs")).expect("linked");
+    symlink("mod.rs", top.join(SOURCES).join("far0")).expect("linked");
+    for at in 1..60 {
+        let link = top.join(SOURCES).join(format!("far{at}"));
+        symlink(format!("far{}", at - 1), link).expect("linked");
+    }
     let source = format!("{SOURCES}/mod.rs");
     let unknown = "cannot be followed to a place under the checkout";
     let rows = [
@@ -289,6 +306,7 @@ fn a_listed_crate_path_that_leaves_the_checkout_is_refused() {
             "holds a .. component",
         ),
         (format!("{SOURCES}/{}/x.rs", "n".repeat(256)), unknown),
+        (format!("{SOURCES}/far59"), unknown),
     ];
     for (listed, reason) in rows {
         let path = record(&top, &[&source, &listed]);
@@ -369,6 +387,41 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     assert_eq!(read().line().to_string(), stale(&b));
     fs::remove_dir(top.join(&b)).expect("removed");
     written(&top.join(&b), b"", built(0));
+    let chain = |links: usize| {
+        let directory = top.join(format!("chain{links}"));
+        fs::create_dir(&directory).expect("made");
+        symlink(top.join(&a), directory.join("l0")).expect("linked");
+        for at in 1..links {
+            symlink(format!("l{}", at - 1), directory.join(format!("l{at}"))).expect("linked");
+        }
+        format!("chain{links}/l{}", links - 1)
+    };
+    let (short, long) = (chain(5), chain(60));
+    let path = record(&top, &[&b, &short]);
+    let read = Record::read(&top, &path).expect("the record reads");
+    assert!(read.lists(&a) && read.lists(&b));
+    let path = record(&top, &[&b, &long]);
+    let read = Record::read(&top, &path).expect("the record reads");
+    assert_eq!(read.line().to_string(), stale(&a));
+    let closed = top.join("closed");
+    written(&closed.join("x.rs"), b"", built(1));
+    let path = record(&top, &[&b, "closed/x.rs"]);
+    let read = Record::read(&top, &path).expect("the record reads");
+    assert_eq!(read.line().to_string(), stale("closed/x.rs"));
+    written(&closed.join("x.rs"), b"", built(0));
+    assert!(
+        Record::read(&top, &path)
+            .expect("the record reads")
+            .lists(&b)
+    );
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("closed");
+    if fs::metadata(closed.join("x.rs")).is_err() {
+        let read = Record::read(&top, &path).expect("the record reads");
+        assert_eq!(read.line().to_string(), stale("closed/x.rs"));
+    } else {
+        println!("this process searches a directory of mode 000: the row is skipped");
+    }
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("opened");
     let unnamed = top.join(SOURCES).join(OsStr::from_bytes(b"\xff.rs"));
     written(&unnamed, b"", built(1));
     symlink(&unnamed, top.join(SOURCES).join("alias.rs")).expect("linked");

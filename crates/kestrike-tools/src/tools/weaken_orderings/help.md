@@ -485,19 +485,23 @@ before any other input, and a record `check` refuses ends it with exit
 The record's form is one rule for each output of the build, the output,
 `: ` and every file the build read, then one line `<file>:` for each of
 those files, with a space in a file's name written `\ `, and lines
-that start with `# `.
+that start with `# ` or are `#` alone.
 `check` takes the files from the `<file>:` lines, so each name stands on
 its own line, and requires each output's rule to be the output, `: ` and
 those names joined by single spaces; it refuses a record whose lines
-disagree, as a name that holds a line feed makes them. `check` takes a
+disagree, as a name that holds a line feed makes them, a record whose
+output path itself holds a colon and a space, and a `<file>:` line whose
+name holds a space with no backslash ahead of it. `check` takes a
 record only where one output is named `libkestrike-<hex>.rlib`, the
 library as a build writes it: a test build links an executable and
 `cargo check` writes metadata alone, so the record of either is refused,
-as is the record of another crate. That name shows the kind of output
-and nothing of the build's flags: a library built with `--cfg test`
-among its flags, or a test build whose output carries the library's
-name, leaves a record `check` cannot tell apart, so the caller vouches
-that the record is of a build with `cfg(test)` off. The record also
+as is the record of a crate whose library has another name. That name
+shows the crate's library name and the kind of output: a library built
+with `--cfg test` among its flags, a test build whose output carries
+the library's name, and the library of another package or another
+checkout under that name each leave a record `check` cannot tell apart,
+so the caller vouches for the package and the checkout, as it does for
+`cfg(test)`. The record also
 lists a file the build read as text or bytes, by `include_str!` or
 `include_bytes!`, as it lists a compiled module, and `check` refuses an
 excluded file of either kind.
@@ -527,7 +531,8 @@ such file. The time compared is FILE's own, so FILE is the file rustc
 wrote or a copy that keeps its time; a copy made later reads as fresh.
 That comparison is all `check` knows of the record's freshness. The
 rest is Cargo's: `check` does not see the variables the record names
-under `# env-dep:`, the crates the library depends on, the manifest,
+under `# env-dep:`, the crates the library depends on, a manifest the
+record does not list,
 the profile, the features or the toolchain, and the record's time is
 later than the compiler's start by a part of the build, so a file
 written inside that interval reads as older. The refutation holds for
@@ -749,7 +754,7 @@ reported as `{"error": ...}` on standard output. A build record is
 refused, before any other input is read, where FILE names no regular
 file, cannot be read, is larger than the bound, is empty, is no UTF-8 text
 without a NUL, holds a `<file>:` line that names no file or another
-line that is neither empty, a line that starts with `# ` nor an
+line that is neither empty, `#` alone, a line that starts with `# ` nor an
 output's rule, which holds `: `, over the
 files of the `<file>:` lines, holds no rule for
 `libkestrike-<hex>.rlib`, or lists

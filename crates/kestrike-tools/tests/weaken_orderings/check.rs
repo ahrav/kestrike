@@ -128,15 +128,17 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let empty = listing(&scratch.0);
     let record = std::env::var_os(RECORD).map(std::path::absolute);
     let record = record.map(|record| record.expect("the working directory resolves"));
-    let mut args = vec!["check"];
+    let mut command = Command::new(super::BINARY);
+    command.arg(&top).args(["weaken-orderings", "check"]);
     match &record {
         Some(record) => {
             println!("check takes the build record {}", record.display());
-            args.extend(["--record", record.to_str().expect("UTF-8")]);
+            command.arg("--record").arg(record);
         }
         None => println!("{RECORD} names no build record: check runs with none"),
     }
-    let run = tool(&top, &args, &start);
+    let run = command.current_dir(&start).output();
+    let run = run.expect("the binary starts");
     assert_eq!(
         agreed(&run, &top, record.as_deref(), "on the checkout"),
         0,
@@ -153,7 +155,8 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let label = format!("on `HEAD` under {READ:?}");
     if agreed(&run, &tree, None, &label) == 2 {
         let mut status = Command::new("git");
-        status.arg("--no-optional-locks").arg("-C").arg(&top);
+        status.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"]);
+        status.arg(&top).arg("--work-tree=.");
         status.args(["status", "--porcelain", "--untracked-files=all", "--"]);
         status.args(READ).arg("crates/kestrike-tools/src");
         let status = own_git(&mut status).output().expect("git starts");

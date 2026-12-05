@@ -193,7 +193,8 @@ impl Tree {
     fn refuted(&self) -> String {
         format!(
             "{} is excluded as a file that test-only items alone load, and the build record lists \
-             it: the library's build, taken as one outside cfg(test), read it",
+             it: a build of a library of the kernel crate's name read it, which the caller vouches \
+             is this checkout's and outside cfg(test)",
             self.leaf
         )
     }
