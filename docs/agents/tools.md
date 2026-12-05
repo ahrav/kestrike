@@ -370,8 +370,13 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/genmc/refusal.rs` | `scripts/judge-rc11.py` | The judge's refusal and its completions, `Refusal`; the interrupted exits, `INTERRUPTED`; `read_json`; and `single`, under the same names in both. |
 | `crates/kestrike-tools/src/genmc/sources.rs` | `scripts/judge-genmc.py` | The sources of a GenMC case build and the forms a transcription check compares: `INCLUDED`, `code`, `normalized`, `bodies` and `package_sources`, under the same names in both, and the text that stands for each lexeme kind, `lexeme_text` in the Rust module and `LEXEME_TEXT` in the Python file. The Python file's `read_source` reads a declared file with the file's own line ends, as `read_decoded` does in the Rust module, and itself reads each `\r\n` as `\n` and refuses a carriage return that no line feed follows; the Rust module's transcription check does both on the text `read_decoded` gives, as its row states. `package_sources` lists the same files in both for a package whose files stand under the checkout; the Rust module alone takes the checkout root and refuses a file of the package that leaves it through a link, which the Python file reads. `normalized` and `bodies` read a word character through `WORD` and `is_word` of `crates/kestrike-tools/src/python.rs`, the crate's word class limited to the code points Unicode 13.0 had assigned, so on a text that both lexers read alike the two files agree on the spaces beside a letter, a number or a digit assigned later and on a header beside one, under an interpreter whose tables are Unicode 13.0's (Python 3.9); the check of the ordering catalog in `crates/kestrike-tools/src/orderings/check.rs` reads both functions too. The lexer of `crates/kestrike-tools/src/rust_text.rs`, which `code` reads, keeps the crate's word class: where a letter or a number assigned after Unicode 13.0 stands directly ahead of a literal's prefix or a quote, the two lexers can read the literal apart, and the forms then differ. |
 | `crates/kestrike-tools/src/genmc/transcription.rs` | `scripts/judge-genmc.py` | The transcription check: `ORDERING`, `STRENGTH`, `arguments`, `strengths`, `locate`, `transcription_drift` and `check_transcription`, under the same names in both, and the method rule of each binding kind, `kind_rule` in the Rust module and `KINDS` in the Python file; and the membership of a production file among the transcribed files, `contains` in the Rust module and `site["file"] not in declared["transcribed"]` of `transcription_drift` in the Python file. Where the Rust module comes to read the file of a strength or of a binding's side, it alone refuses a path, the package joined to a kernel file or a production file as declared, that is absolute, holds a `..` component or leaves the checkout through a link; the Python file attempts the read. Both refuse a file of a strength or of a binding's side that each of them opens and decodes as UTF-8 and whose text holds a carriage return that no line feed follows, with the same sentence: the file, the line of that carriage return counted by line feeds, and `a carriage return with no line feed behind it`. The word class of `ORDERING`, `STRENGTH` and the constant pattern of `strengths` in the Rust module, the left edge of a callee in its `calls`, the edges of a header in `bodies` and the punctuation rule of `normalized` in `crates/kestrike-tools/src/genmc/sources.rs` are read through `WORD` of `crates/kestrike-tools/src/python.rs`, the crate's word class limited to the code points Unicode 13.0 had assigned, and the digits of `ERROR_EVENT`, `GRAPH_EVENT`, `GRAPH_ERROR`, `TEXT_EVENT` and the execution count in `crates/kestrike-tools/src/genmc/case.rs` through the crate's one table of the decimal digits assigned after Unicode 13.0, which they leave out, so the agreement on them is with the Python file under an interpreter whose tables are Unicode 13.0's (Python 3.9); under an interpreter with later tables the Python file's `\d`, `\w` and `int` read more code points. A drift line writes a value by `python::repr`, which leaves a code point that Unicode 13.0 leaves unassigned as it is, where the Python file under Python 3.9 writes its escape: the two agree on whether such a binding drifts and not on that line's text. |
+| `crates/kestrike-tools/src/guest_binder/check.rs` | `scripts/guest-binder.py` | The judgment of a run's inputs, `check`, and the digest of an input's bytes, `sha256`, under the same names in both: the refusals, each as a rejected input with the same sentence, of a bound outside its range of `BOUNDS` in that order, a handshake deadline above the run deadline, a kernel and then an initrd that is no regular file the real user may read, a `--qemu` that is no regular file the real user may execute, under `kvm` no read and write access to `/dev/kvm`, and a `<qemu> --version` that cannot start, exits other than 0 or runs past 10 seconds (`VERSION_LIMIT`); and the version line, the first line of the stripped standard output with `\r\n` and `\r` read as `\n`, or the empty text. The Rust `check` returns a `Checked` that holds the version line and the backing's size; the Rust `sha256` takes the reader of an opened file, where the Python file's takes a path, and `Run::inputs` of `run.rs` opens each input once for it. The rows `checks` and `runs` of `crates/kestrike-tools/src/guest_binder/record_recorded.json` hold both, through the cases of `crates/kestrike-tools/src/guest_binder/record_recorded_tests.rs`. Stated differences: behind the colon of the version's refusal (line 163) stands the Rust module's text (`it did not start: <error>`, `it exited <code>`, `it ran past 10 seconds`, `its capture failed: <error>`), where the Python file writes the interpreter's exception; the version's two streams decode as UTF-8, where the Python file decodes them in the locale's encoding, and a stream that is no UTF-8 is `RunFault::VersionText`, where the Python file raises `UnicodeDecodeError`; with SIGCHLD ignored or carrying `SA_NOCLDWAIT` the check refuses with the sentence of `process::refuse_ignored_sigchld`, behind the refusals of lines 150 to 159 and ahead of the version's start, where the Python file starts the child and reads a lost status as 0; a `<qemu> --version` child that its trace stops reads as exit `-<signal>` and is killed by SIGKILL and reaped, and one that keeps the capture's pipes open ends at the capture's limit with `it ran past 10 seconds` and is killed and reaped the same way, where the Python file reads the stop as the exit and leaves the stopped child unreaped; for a bare `--qemu` name the standard library's start through `posix_spawnp` passes over a `PATH` candidate whose start fails with `EACCES`, `ENOENT`, `ESTALE` or `ENOTDIR` and stops at the first whose start fails with another error (`ENOEXEC` for a file with no interpreter line, `ELOOP` for a link loop), refused with `it did not start: <error>`, where Python's `subprocess` starts the later candidate; paths and environment values reach the refusals and the record as UTF-8 text with each other byte kept as a surrogate, which is the Python file's text where its filesystem encoding is UTF-8 (each UTF-8 locale, and the C and POSIX locales through the interpreter's locale coercion) and differs under another filesystem encoding; the version's child is started with the standard library's `Command`, which leaves open each descriptor above 2 that lacks close-on-exec, where Python's `subprocess` closes those descriptors; the version's child keeps each signal disposition the standard library leaves, an ignored SIGXFSZ included, where Python's `subprocess` resets SIGPIPE, SIGXFZ and SIGXFSZ to their defaults in the child; and where the standard library starts the child through `execvp` (a C library it cannot read as glibc 2.24 or later), a file the kernel refuses with `ENOEXEC` runs under `/bin/sh`, where Python's `subprocess` refuses it. |
 | `crates/kestrike-tools/src/guest_binder/console.rs` | `scripts/guest-binder.py` | The reading of a logged guest console: `PREFIX`, `PASSING`, `REPORT_BOUND`, `CONSOLE_BYTES`, `LINE_CHARS` and `EXIT_CODE`, and `kind`, `console_lines`, `console_entries`, `exit_code`, `summary_line`, `passing_summary`, `console_reports`, `console_ready`, `console_exit`, `console_summary` and `overflowed`, under the same names in both. Every count of characters is a count of code points, and a word is split at the white space of Python's `str.split()`. The Python file states the rules of a console line a second time in the loop of `Run.follow` (lines 445 to 461); the Rust module states each once, in `summary_line`, `kind` and `exit_code` and in `line_report`, `ready_facts` and `exit_value`, which hold the report behind a line's first `PREFIX`, the handshake's facts and the value of a well-formed exit code that the loop and `console_entries`, `console_ready` and `console_exit` read. The loop's rules across lines stand in the Rust module over a whole console: the first four summary lines in `console_summary`, the one exit report with a well-formed code in `console_exit` and the overflow past `REPORT_BOUND` reports in `overflowed`; the loop's count of exit reports and its keeping of the first `REPORT_BOUND` reports, which `console_reports` returns all of, stand in no function of the Rust module. Whether a handshake came before is the `ready` argument of `kind`, which a caller of one line holds, and which `console_entries` holds over a whole console, a handshake of empty facts included. Under other names: the kinds `"ready"`, `"exit"` and `"report"` are `Kind`, whose `as_str` gives the same words; `console_entries` returns a list where the Python file yields from a generator; `EXIT_CODE` is matched as a whole through `classes::compiled`, where the Python file calls `fullmatch`. The cases of `crates/kestrike-tools/src/guest_binder/recorded_tests.rs` hold the functions to the rows of `crates/kestrike-tools/src/guest_binder/console_recorded.json`. Stated differences: none. |
+| `crates/kestrike-tools/src/guest_binder/inputs.rs` | `scripts/guest-binder.py` | The run's inputs and the words QEMU starts with: `TEST`, `VOLUME`, `INSTANCE`, `MODEL`, `PCI`, `BOUNDS` and `guest_argv`, under the same names in both, `BOUNDS` as an array of the same five names and ranges in the same order. `Args` holds the members the Python file's `parser` gives (lines 122 to 134), each bound as an integer of any size and `--accel` as `Accel`. The rows `checks` of `crates/kestrike-tools/src/guest_binder/record_recorded.json` hold the 29 words of `guest_argv` under `tcg` at the ends of each bound; the case derives the words under `kvm` from each row by its third word, the one `Accel::as_str` fills. Stated differences: none. |
 | `crates/kestrike-tools/src/guest_binder/inventory.rs` | `scripts/guest-binder.py` | The namespace ids: `NAMESPACE_CASES` and the ids `NAMESPACE_REPORTS` names, which the Python file builds at its load from the `qemu` entry of `scripts/test-inventory.json` (lines 103 and 104) and which `namespace_ids` in the Rust module returns from the parsed entry it is given, each id that is no text written as `str` writes it, an empty object or an empty text in place of `namespace_cases` giving no id. Stated differences: where the Python file's load raises (`qemu` absent or no object; `namespace_cases` absent, null, a number, a boolean, an object or a text that holds an item; a case that is no object; a case with no `id`), `namespace_ids` returns a `Fault` that names the member and what stands there; and an id that is an array or an object holds a code point that Unicode 13.0 leaves unassigned as that code point, as `python::str_of` writes it, where the Python file under Python 3.9 writes its escape, so the witness that `namespace_gaps` expects for that id differs. |
+| `crates/kestrike-tools/src/guest_binder/outcome.rs` | `scripts/guest-binder.py` | The ends of a run: the seven exits `PASSED` to `DEADLINE` and `OUTCOMES` of the Python file are `Outcome`, with its `exit` and its `words`, and `OUTCOMES` in the Rust module; `Stop` in both, its code held as an `Outcome`; and the refusal of a harness resource that the Python file's `main` writes for an `OSError` (line 501), `Stop::resource`. Stated differences: where the Python file raises out of `main` (a version that is no UTF-8, a `guest.json` that cannot be created, written or closed, a record whose text cannot be reserved), the Rust module returns a `RunFault`. |
+| `crates/kestrike-tools/src/guest_binder/record.rs` | `scripts/guest-binder.py` | The run's record, which `guest.json` holds: the members of `Run.__init__` (lines 306 to 319) and those `guest`, `open`, the supervision and `finish` add, each present once its step writes it, as the fields of `Record` and its `value`; and the judgment of a run whose console closed, `judge` (lines 463 to 480), as `Record::judge`, which takes the namespace ids as an argument where the Python file's `namespace_gaps` reads them at its load. The rows `runs` of `crates/kestrike-tools/src/guest_binder/record_recorded.json` hold the judgment and the text of `guest.json` for each outcome. Stated differences: none. |
+| `crates/kestrike-tools/src/guest_binder/run.rs` | `scripts/guest-binder.py` | A run's directory, backing and sequence: `Run.open`, `Run.guest` and `Run.finish` (lines 325 to 365 and 482 to 488) as `Run::open`, `Run::guest` and `Run::finish`; the name `<run>-<attempt>-guest` from `GITHUB_RUN_ID` where it is set and not empty, else `local-<seconds>-<pid>`, and `GITHUB_RUN_ATTEMPT` as given, `1` where it is unset; the suffixes `.2`, `.3` and on behind a taken name, with missing parents made as `Path.mkdir(parents=True)` makes them; the inputs' absolute paths as `os.path.abspath` gives them, and their digests, each from one open of the path behind the version's capture (lines 344 to 347); the backing, `volume.raw` of `backing_mib << 20` bytes with no block written, in a private directory named `guest-binder-` and eight letters; the removal of that directory whatever the supervision returned, `cleanup.backing_removed`, and the refusal of a kept backing behind an outcome; and `guest.json` as `json.dumps(record, indent=2, sort_keys=True)` and a line feed, with the lines `record: <path>` and `<outcome>` or `<outcome>: <reason>`. `Run::guest` takes the supervision and the removal as values, where the Python file calls `Run.supervise` and `shutil.rmtree`, and `Run::finish` returns the two lines and the exit for its caller to write. The cases of `crates/kestrike-tools/src/guest_binder/run_tests.rs` and the rows `opens` and `runs` of `crates/kestrike-tools/src/guest_binder/record_recorded.json` hold them. Stated differences: the private directory's parent is `TMPDIR` where it is set and not empty, else `/tmp`, judged by `exposed` of `crates/kestrike-tools/src/chaos_replay/receipt.rs` before the directory is made, a parent that fails being a rejected input with its path and the reason, where the Python file's `tempfile` tries its candidates in turn and judges none (line 350); behind the colon of line 338 and of line 501 stands the Rust error's text, where the Python file writes the interpreter's; `guest.json` and `volume.raw` are created exclusively, so an entry at the name is a `RunFault::Record` or a refused harness resource, where the Python file truncates it; a `guest.json` that cannot be written is a `RunFault`, where the Python file raises; a record whose text cannot be reserved is `RunFault::Memory`, where the interpreter raises `MemoryError`; an opened input that is a directory is refused with `EISDIR`, as the Python file's `open` refuses it, and one of another kind that is no regular file (a character device) is refused with a harness resource, where the Python file hashes it; paths and the run's id and attempt reach the record as the `check.rs` row states; `Run::guest` and `Run::finish` take SIGXFSZ as their caller leaves it, so under a soft `RLIMIT_FSIZE` below the backing's or the record's size the caller installs `stream::catch_file_size_signal` first to get the refusal of a harness resource or a `RunFault::Record`, where the interpreter ignores SIGXFSZ from its start; `remove_tree` is `fs::remove_dir_all` with its error passed over and a symbolic link at its path left in place, as `shutil.rmtree(ignore_errors=True)` leaves one, and where it stops at its first error the rest of the tree stands, where `shutil.rmtree(ignore_errors=True)` goes on past each entry it cannot remove; in both, `backing_removed` is false where the lookup of the private directory succeeds behind the removal and true where that lookup fails, a failed lookup of a directory that stands included. |
 | `crates/kestrike-tools/src/guest_binder/witnesses.rs` | `scripts/guest-binder.py` | The binder's witnesses: `REPORTS`, `ordered` and `namespace_gaps`, under the same names in both, with the two sentences of `namespace_gaps` and its lists written as Python writes a list. The Rust `namespace_gaps` takes the ids as an argument, where the Python file reads `NAMESPACE_REPORTS` of its load. Stated difference: a list of the first sentence writes a code point that Unicode 13.0 leaves unassigned as that code point, where the Python file under Python 3.9 writes its escape. |
 | `crates/kestrike-tools/src/guest_binder/witnesses.rs` | `scripts/verify-receipts.py` | The seven witnesses of a passing guest run, `REPORTS` in the Rust module and `GUEST_REPORTS` in the Python file (line 514), and their order rule, `ordered` in the Rust module and the lines of `guest_gaps` in the Python file that compare the witnesses' first positions (lines 3000 to 3002). |
 | `crates/kestrike-tools/src/hardware_host/` | `scripts/hardware-lane.py` | The records of one host. The observer log: `Observer` in both, with `events`, `append`, whose `frontier` branch is the Rust module's `append_after`: under the lock that gives the ordinal, `after` maps each other role of the profile to the ordinal of its last earlier event, the `role` of each earlier event of the profile read and the `ordinal` of each event of another role (lines 773 to 777), and it takes the place of a caller's `after`; `role_events`, which the Rust module reads from a snapshot it is given; and `ready`, which holds the same filter as `role_events`; the log's name, the `O_NOFOLLOW` of every open, the lines `events` and `append` count and skip, the event's members and its line in `json.dumps(event, sort_keys=True)`; the lock's wait, `lock` in the Python file and `Observer::lock` in the Rust module, with `POLL`, the one reading before the first attempt, the one reading after each refusal and its sentence. The Rust module's `events` and `append` unlock through the log's descriptor before they close it, on every way out behind the lock's taking, and make the unlock again while a signal interrupts it, where the Python file ends the lock by the close alone. An unlock that succeeds leaves a copy of that descriptor in a forked child no lock past their return. An unlock that fails behind a read that gave its text or behind an append's write returns `ObserverError::Lock`, with the append's line in the log, a result the Python file does not have; every other result of one process is the same. The host reservation, `reserve_host` in both, whose descriptor the Python file returns and the Rust module holds as `Reservation` with `spawn_holding`. The custody markers: `held_custody`, `boot_id`, `BOOT_ID`, `stat_fields` and `group_members` in both; `BOOT_IDENTITY`, which the Rust module holds as `is_identity`; and `group_still_held` with `members_hold_memory`, which the Rust module holds as `still_held`: the nine states, their order, their texts and the two that remove a marker. A launch's identity: `git_revision` and `mappings_facts` in both, the latter with `MAPPED_FUNCTIONS`, `MAPPED_VOLUME` and `MAPPED_ADDRESS` of the Python file written in the Rust module's body. The Rust module's `mappings_facts` opens the mappings file without blocking, so it gives none while another process holds a write lease on the file, where the Python file's blocking read waits until the holder releases the lease or the kernel breaks it and then gives the facts; the holder of a lease is the file's owner or a process with `CAP_LEASE`. `git_revision` and `Reservation::spawn_holding` start no child while descriptor 0, 1 or 2 is closed or close-on-exec, or while `SIGCHLD` is ignored or carries `SA_NOCLDWAIT`, where Python's `subprocess` starts the child. In `append_after` an earlier event of the profile whose `role` is no text is `EventError::Role`, where the Python file makes a key of a number, a boolean or null and writes it as text where `sort_keys` can order the frontier's keys, raises `TypeError` at the sort where it cannot, as for a number beside a text role, so that both files append nothing there, and raises `TypeError` for a list or an object (line 776); `crates/kestrike-tools/src/hardware_host/observer_recorded.json` holds the frontier's rows, which the cases of `crates/kestrike-tools/src/hardware_host/observer_frontier_tests.rs` read. |
@@ -513,9 +518,19 @@ active submodule whose local repository lacks the commit its gitlink records mak
 both end the scan with exit 2 and no refusal line. The tool's reference is the script
 scan-research-artifacts.py of the repository's history at commit
 `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
-[Rules held twice](#rules-held-twice). It refuses four classes, each with one line
+[Rules held twice](#rules-held-twice). It refuses seven classes, each with one line
 `refuses CLASS:PATH DETAIL` on standard output:
 
+- `bench-target`: a `Cargo.toml` anywhere in the tree declares a bench target, as a `[[bench]]` table or
+  as an item of an inline `bench = [..]` array, that no entry admits. The detail is the target's `name`,
+  or `(unnamed)`. A top-level `bench` key of any other type counts as one target, and `bench = false` in
+  a library or a binary declares none.
+- `bench-crate`: a dependency table of a `Cargo.toml` names a benchmark harness crate, one of the
+  nineteen names of `BENCH_CRATES` in `crates/kestrike-tools/src/research_artifacts/manifests.rs`,
+  lowered and with `_` read as `-`. The tables are `dependencies`, `dev-dependencies`,
+  `build-dependencies` and their `_` spellings, of the package, of `[workspace]` and of each
+  `[target.X]`. A dependency is the crate its `package` key names, or else its own key. The detail is
+  the crate and its table.
 - `benches-path`: a directory of the path is named `benches`.
 - `bench-path`: a component of the path, a directory or the file itself, is named `bench` or `benchmarks`.
 - `bench-line`: a file whose name ends in `.rs` holds a line that opens, behind white space alone, with
@@ -524,17 +539,52 @@ scan-research-artifacts.py of the repository's history at commit
   clone has not fetched, that file is judged by its path alone, as the script judges it.
 - `profile-output`: the file's base name is one a profiler writes, a row of `PROFILE_OUTPUT` in
   `crates/kestrike-tools/src/research_artifacts/rules.rs`.
+- `stale-admission`: an entry of the admissions file admits nothing the scan refuses in the tree.
+
+The admissions file is `verification/end-to-end-benchmarks.json` at the head: a JSON object whose one
+key `admitted` holds a list of objects, each of one of two forms, with string values. An entry with the
+keys `manifest`, `name` and `reason` admits the bench target `name` of the `Cargo.toml` at `manifest`,
+and the paths `benches/<name>.rs` and `benches/<name>/..` beside that manifest with the lines they
+hold, by the spellings of the paths and of the manifest alone: the manifest declares the target `name`,
+or declares no such target and holds a `[package]` whose `autobenches` is anything but `false`; the
+scan reads no edition and checks no source file's presence. A declared target with
+a string `path` narrows that: the file where the `path` is `benches/<name>.rs`, and the directory where the
+`path` is that file or a file below the directory written with no `..`. Where the entry admits a
+target or a path, it also admits the harness crates of that manifest's package tables and of its
+`[target.X]` tables, and of no `[workspace]` table. An entry with the keys `path` and `reason` admits the file at `path`, or with a `/`
+at its end each path below it, where `benches-path`, `bench-path` or `bench-line` refuses it. An entry
+that covers a file clears that file's `benches-path`, `bench-path` and `bench-line` refusals; the scan decides for each entry over the whole tree
+whether it is in use, by a target it admits or by a covered file that credits it. A file refused by
+`benches-path` or `bench-path` credits each entry that covers it; a file refused by `bench-line` alone
+credits them where one of its attribute lines has ASCII white space alone ahead of its `#` and ASCII
+alone from the line's start through the first `bench` or `feature` behind that `#`. `name`
+and `reason` each hold a character that is not white space. No entry admits a path that is a link or a
+submodule, a profiler's output, or a harness crate by its path. A tree without the file admits nothing.
 
 Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
-or a refused command line. Exit 1 with one line on standard error is also Git that cannot start or
+a refused command line, or a manifest or an admissions file the scan cannot read: a path the listing
+names twice, a link or a submodule, one above 1,048,576 bytes by the size the listing gives or by the
+bytes `git cat-file` writes, a listing record with no object id, a path whose `<commit>:<path>` Git
+rejects or resolves to another object than the listing's record, a blob Git cannot read, a reader
+thread that does not start, bytes that are not UTF-8, a manifest that is not TOML or that holds a
+carriage return outside a `\r\n`, and an admissions file that is not JSON, nests deeper than 992
+levels (each `NaN`, `Infinity` or `-Infinity` one level below its container), or is off the form above (another top-level shape, an entry with other keys or a value that is not a
+string, a blank `name` or `reason`, a `manifest` that is no `Cargo.toml` path, a `path` that is empty,
+starts with `/` or holds an empty component, `.` or `..`, or one entry listed twice). The scan reads
+the admissions file and then each manifest in the listing's order, and the first it cannot read gives
+the line. Exit 1 with one line on standard error is also Git that cannot start or
 whose wait fails, a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
 top that cannot be entered, or a `git grep` record of no form Git writes, where a counted line's number
-is ASCII digits behind an optional `-`, as Git's `%d` writes a line past `i32::MAX`. Exit 120 is a write that
+is ASCII digits behind an optional `-`, as Git's `%d` writes a line past `i32::MAX`; Git that cannot
+start for a blob's read names the path ahead of `git: <system error>`. Exit 120 is a write that
 failed: after a failed write to standard output the tool tries one line on standard error, and after a
-failed write to standard error it writes nothing more. A path that holds a
+failed write to standard error it writes nothing more. In a refusal line, a path, a target's name, a
+crate or a table that holds a
 character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate
-escape.
+escape. A line with no verdict on standard error writes a path or a value of a manifest or of the
+admissions file as it stands, with a byte that is no UTF-8 as its surrogate escape; the work tree's
+top prints as a refusal line's path prints. The text behind a failed Git command is Git's.
 
 The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
 `scan` judges one commit and writes its lines to two descriptors it is given; its caller catches or
@@ -543,14 +593,19 @@ root `crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFS
 command; a caller of the root ignores SIGPIPE for each of its writes, the line it writes where SIGXFSZ
 cannot be caught among them. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
 `scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
-head to the four classes in each run of the tools test executable that selects it, as the workspace
+head to the seven classes in each run of the tools test executable that selects it, as the workspace
 lane's `cargo test` does.
 
-At this head the tool reads no manifest and no admissions file: bench targets, benchmark harness crates
-and the admissions of `verification/end-to-end-benchmarks.json` come with the next change of the scan,
-and until then the tool refuses a path an admission would admit, and passes a tree whose manifest or
-admissions file the script finds of no form it reads (exit 2 there). The tool holds the tree's listing and
-the lines `git grep` selects whole, with no bound on their size.
+The tool holds the tree's listing and the lines `git grep` selects whole, with no bound on their size,
+and beside them one blob at a time: it reads the admissions file and each manifest by the object id of
+its listing record, parses and drops each on a thread with a stack of 64 MiB, and keeps of a manifest
+the targets, the crates and `autobenches`. Ahead of the first read one `git cat-file --batch-check -Z` resolves
+`<commit>:<path>` of those blobs from the caller's directory; where an answer differs from the
+listing's id or the command fails, as on a Git before 2.42, which has no `-Z` (more starts, the same verdicts; not run), the tool resolves each path again with `git rev-parse --verify
+--default` ahead of its read. Each Git child takes `--no-replace-objects`, as the script's do. The bound of
+1 MiB on those blobs is the tool's own and judges, without capping a read: a blob the listing gives
+above it is refused ahead of its read, and a blob whose bytes read pass it, as a tag's peeled blob in
+a blob's record or one listed `BAD` can, is refused once held whole.
 
 `git grep` runs with `LC_ALL=C` in its own copy of the environment and the pattern
 `^[^[:graph:]]*#.*(bench|feature)`, which selects a line whose bytes ahead of its first `#` are ASCII
@@ -562,9 +617,8 @@ tried again at each later byte of a line; on one worker with Git 2.50.1, one lin
 2^22 signs took 0.02, 0.04 and 0.08 s, so the time grows with the line's length. The other Git
 children take the environment as the caller hands it. Where the tool differs from the script:
 
-- The usage and the help name the tool without `.py` and are written at a fixed width; the help's
-  description names the four classes the tool reads. `--head=--` is the value `--`, and `-h=` is a usage
-  fault with exit 2.
+- The usage and the help name the tool without `.py` and are written at a fixed width. `--head=--` is
+  the value `--`, and `-h=` is a usage fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
 - The bytes of `--head` and of the work tree's top reach Git as the caller gives them. Under a locale
   whose codeset is no UTF-8, where the C library's decoder and Python's codec disagree on a byte
@@ -576,7 +630,11 @@ children take the environment as the caller hands it. Where the tool differs fro
   traceback with exit 1 where no entry stands under that name, and the tool scans the tree; where a
   link of that name to a subtree stands beside the top, the script searches that subtree and passes a
   line outside it that the tool refuses, on the strict side. The pre-push tool's scan runs inside the
-  work tree, where `--show-cdup` gives a relative top that no codec changes.
+  work tree, where `--show-cdup` gives a relative top that no codec changes. Under `LC_ALL=C` with the
+  interpreter's UTF-8 mode off (`-X utf8=0`, or `PYTHONUTF8=0` with `PYTHONCOERCECLOCALE=0`), the
+  script ends in a traceback with exit 1 at its `git cat-file` of a manifest path outside ASCII, such
+  as `café/Cargo.toml`, and the tool judges the tree; under the C locale as the interpreter starts by
+  default, and under a UTF-8 locale, both judge it.
 - A line opened by a character that Python's `\s` holds and that `[[:space:]]` of the script's
   `git grep` locale does not: U+001C to U+001F under every locale; in glibc's UTF-8 locales, U+0085,
   U+00A0, U+2007 and U+202F among others; and every space outside ASCII, such as U+3000, under
@@ -608,6 +666,56 @@ children take the environment as the caller hands it. Where the tool differs fro
   for a name of the commit that is no UTF-8, a line that names a work tree's top that cannot be
   entered, and a line that names the byte of a `git grep` record of no form Git writes. A write that
   fails exits 120, as the exits above say.
+- The manifests are parsed with `toml::de::DeTable::parse`, which reads TOML 1.1, where the script takes
+  the first of `tomllib`, `tomli` and pip's vendored `tomli` that imports. Where the script's reader
+  finds no TOML document, the tool judges the manifest on what it holds: under a TOML 1.0 reader, a line
+  break or a trailing comma in an inline table, `\e` or `\x41` in a string or a quoted key, and a time
+  without seconds; under every reader, a leading byte order mark, a second of 60, the year 0000, and the
+integers the parser keeps as unchecked text (`0x`, `1_a`, 4,301 digits); under the oldest reader
+alone, a lowercase `t` or `z` in a datetime; under the later readers alone, a dotted key that extends
+an array of tables (`[[a.arr]]`, `[a]`, `arr.inner.value = 1`). Where the script judges, the tool
+gives exit 2: arrays and inline tables nested 81 deep together, and a dotted key or a table header of
+81 parts; under the oldest reader alone, a lone carriage return in a multi-line string, a dotted
+key that extends a header's table, and the short form of a dotted key that extends an array of tables
+(`[[a.arr]]`, `[a]`, `arr.value = 1`). Where the script ends in a
+traceback with exit 1, the tool gives exit 2: 1,100
+nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
+deep or more, a value that a repeated key replaces counted and a `NaN` or an infinity counted one
+level below its container; 993 is the depth at which the script,
+run by Python 3.9.25 as the self-test runs it, ends in a traceback. Each `\r\n` of a manifest reads as `\n` in
+both; a carriage return that stands after that fold, as in `\r\r\n`, gives exit 2, as the later readers
+give; pip's `tomli` 1.0.3 judges one inside a multi-line basic string. The script with no TOML reader gives no
+verdict on a tree with a manifest, and the tool judges it. With `PYTHONINTMAXSTRDIGITS` lowered in the
+environment of both, as to 640, the script gives no verdict on an admissions file whose integer passes
+that limit, such as `{"admitted": <641 digits>, "admitted": []}`, and the tool, which reads no such
+variable, judges it; under the interpreter's default limit both give exit 2 at 4,301 digits.
+- A file refused by `bench-line` alone credits no entry that covers it where each of its attribute
+  lines has a character outside ASCII white space ahead of the `#`, or one outside ASCII ahead of its
+  `bench` or `feature`; where nothing else credits the entry, it is refused as `stale-admission`.
+  Under a UTF-8 locale whose `[[:space:]]` holds U+3000, the script's `git grep` selects such a line
+  opened by U+3000, uses the entry and passes. Under C and UTF-8 locales the script credits `#[`,
+  U+2002, `bench]` and passes, where the tool refuses the entry, on the strict side: under GB18030 the
+  script's pattern reads the byte ahead of the `b` with it as one character, selects no line and
+  refuses the entry, a side read from the encoding's byte table and not run.
+- A tree whose listing names a manifest or the admissions file twice gives exit 2, where the script
+  reads the first record's blob for each.
+- Where `<commit>:<path>` of a manifest or the admissions file fails to resolve, both give exit 2.
+  Where it names another object than the listing's record, as `./Cargo.toml` of a subtree named `.`,
+  which the lookup resolves from the working directory, the script reads that object as a blob and
+  judges it where the read succeeds, and the tool gives exit 2.
+- On macOS with `core.precomposeUnicode` true in the repository's configuration, Git rewrites the
+  arguments of `cat-file` from the decomposed spelling to the composed one and leaves those of
+  `rev-parse` as they are. For a tree that holds one directory's name in both spellings, each with a
+  `Cargo.toml`, the script reads the composed spelling's manifest for both records, so it judges other
+  bytes than the decomposed record names and can refuse a bench target there that no entry admits;
+  the tool reads each record's own blob and judges it. Neither side was run: the ground is a read of
+  Git 2.50.1's `git.c`, `builtin/rev-parse.c` and `compat/precompose_utf8.c`.
+- The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
+  message or the scan's own `a carriage return stands outside a line break`, the JSON reader's reason
+  and byte offset or the scan's own `nesting deeper than 992 levels`, and Rust's UTF-8 error. A failed blob read names
+  the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the
+  line of a failed listing names `git ls-tree -r -z -l --full-tree`, and Git reads the size of every
+  blob of the tree, which in a partial clone can fetch blobs the clone lacks.
 
 ## The readiness word tables
 
