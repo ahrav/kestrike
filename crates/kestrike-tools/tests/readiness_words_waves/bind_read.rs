@@ -12,6 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
@@ -851,16 +852,29 @@ fn ring(file: &File) -> Result<OwnedFd, std::io::Error> {
     Ok(ring)
 }
 
-/// The kernel's own listings, read from the host's `/proc`. The test process holds `/dev/zero` by a
-/// descriptor while the tree read as sysfs gives the controller that node's device number. It has mapped
-/// a regular file named as the namespace and closed its descriptor, and it has registered that file with
-/// a ring and closed its descriptor, where the host allows a ring. The read prints each for the
-/// process's first thread and exits 1. No block device is opened, so this shows a holder of a character
-/// device by its number and holders of a regular file by its name, and no holder of a namespace. A run
-/// by another user than root also prints the errors of what that user may not read, so no case here
-/// shows a live read that exits 0.
-#[test]
-fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_by_mapping_alone_and_by_a_ring() {
+/// One read of the host's own `/proc`, and what the test process held while the read ran.
+struct Live {
+    headings: Vec<String>,
+    ran: Ran,
+    /// `/proc/PID/task/PID`, the directory of the test process's first thread.
+    first: String,
+    /// The number of the test process's descriptor on `/dev/zero`.
+    descriptor: i32,
+    /// The resolved path of the regular file named as the namespace.
+    named: String,
+    /// The number of the ring's descriptor, or the error where the host allows no ring.
+    ring: Result<i32, String>,
+}
+
+/// The kernel's own listings, read from the host's `/proc` once for the cases that read its lines. The
+/// test process holds `/dev/zero` by a descriptor while the tree read as sysfs gives the controller
+/// that node's device number. It has mapped a regular file named as the namespace and closed its
+/// descriptor, and it has registered that file with a ring and closed its descriptor, where the host
+/// allows a ring. No block device is opened, so the read shows a holder of a character device by its
+/// number and holders of a regular file by its name, and no holder of a namespace. A run by another
+/// user than root also prints the errors of what that user may not read, so no case here shows a live
+/// read that exits 0.
+static LIVE: LazyLock<Live> = LazyLock::new(|| {
     let scratch = Scratch::new();
     let (sys_root, _) = roots(&scratch);
     let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
@@ -869,13 +883,16 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_by_mapping_alone
         .expect("the scratch path resolves")
         .join("nvme7n1");
     fs::write(&named, [0u8; Mapped::LENGTH]).expect("the named file is written");
-    let named = named.to_str().expect("the scratch path is UTF-8");
+    let named = named
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
     let zero = File::open("/dev/zero").expect("/dev/zero opens");
     let open = || {
         OpenOptions::new()
             .read(true)
             .write(true)
-            .open(named)
+            .open(&named)
             .expect("the named file opens")
     };
     let mapped = {
@@ -888,15 +905,35 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_by_mapping_alone
     };
     let ran = bind_read(&scratch.0, &sys_root, "/proc", &["nvme7"], HOST);
     drop(mapped);
-    let lines = ran.lines();
-    assert_eq!(lines[..2], headings[..]);
-    assert_eq!((ran.code, ran.err.as_str()), (Some(1), ""));
     let pid = std::process::id();
-    let first = format!("/proc/{pid}/task/{pid}");
+    Live {
+        headings,
+        ran,
+        first: format!("/proc/{pid}/task/{pid}"),
+        descriptor: zero.as_raw_fd(),
+        ring: ring
+            .as_ref()
+            .map(AsRawFd::as_raw_fd)
+            .map_err(ToString::to_string),
+        named,
+    }
+});
+
+/// The read of the host's own `/proc` prints its two headings and exits 1 with nothing on standard
+/// error. It prints the test process's descriptor on `/dev/zero` once for the process's first thread,
+/// by that descriptor's own number, which holds beside the descriptors of other cases of the same
+/// process. It prints the mapping of the file named as the namespace once for that thread.
+#[test]
+fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_alone() {
+    let live = &*LIVE;
+    let lines = live.ran.lines();
+    assert_eq!(lines[..2], live.headings[..]);
+    assert_eq!((live.ran.code, live.ran.err.as_str()), (Some(1), ""));
     let descriptor = format!(
-        "character special file {} {first}/fd/{}",
+        "character special file {} {}/fd/{}",
         device("/dev/zero").0,
-        zero.as_raw_fd()
+        live.first,
+        live.descriptor
     );
     assert_eq!(
         lines.iter().filter(|line| **line == descriptor).count(),
@@ -904,22 +941,36 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_by_mapping_alone
         "{descriptor}"
     );
     let mapping = regex::Regex::new(&format!(
-        "^{first}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
-        regex::escape(named)
+        "^{}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
+        live.first,
+        regex::escape(&live.named)
     ))
     .expect("the pattern compiles");
     let mappings: Vec<&&str> = lines.iter().filter(|line| mapping.is_match(line)).collect();
     assert_eq!(mappings.len(), 1, "{mappings:?}");
-    let ring = match ring {
+}
+
+/// What the ring's case prints where the host allows no ring, ahead of the host's error.
+const SKIPPED_WITHOUT_A_RING: &str = "skipped: the line of a ring's registered file needs a host that allows a ring, and this host \
+     allows none";
+
+/// The read of the host's own `/proc` prints the file that the test process's ring holds registered,
+/// once for the process's first thread. Where the host allows no ring the case prints
+/// [`SKIPPED_WITHOUT_A_RING`] and reads no line.
+#[test]
+fn the_bind_read_prints_a_live_process_whose_ring_holds_a_file_registered() {
+    let live = &*LIVE;
+    let ring = match &live.ring {
         Ok(ring) => ring,
         Err(error) => {
-            eprintln!("this host allows no ring, so the ring's line is not read: {error}");
+            println!("{SKIPPED_WITHOUT_A_RING}: {error}");
             return;
         }
     };
+    let lines = live.ran.lines();
     let registered = regex::Regex::new(&format!(
-        "^{first}/fdinfo/{}: +0: (.*/)?nvme7n1$",
-        ring.as_raw_fd()
+        "^{}/fdinfo/{ring}: +0: (.*/)?nvme7n1$",
+        live.first
     ))
     .expect("the pattern compiles");
     let listed: Vec<&&str> = lines
