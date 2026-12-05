@@ -8,8 +8,8 @@ use kestrike_tools::text::Text;
 
 use super::planted::{entry, object, text};
 use super::scans::{
-    JOURNAL_LINE, WARM_UP_FLAG, equals, guides, journal_unread, member, still_counts, unheld,
-    unrouted, word,
+    JOURNAL_LINE, STORE_ALARM, WARM_UP_FLAG, equals, guides, journal_unread, member, still_counts,
+    unheld, unrouted, word,
 };
 use super::tree::{
     ALARMS, OVER_THE_INDEX, SEALED, STORE_RUNBOOK, ids, index_path, inputs, journal_judged, lists,
@@ -183,18 +183,88 @@ fn the_routed_rows_case_refuses_a_guide_whose_entry_names_no_file() {
     let unfiled = edited(
         &index,
         |entries| {
-            entries.push(object(vec![
-                ("id", text("RB-planted")),
-                ("file", Value::Null),
-                ("kind", text("investigation")),
-            ]));
+            for id in ["RB-planted-b", "RB-planted-a"] {
+                entries.push(object(vec![
+                    ("id", text(id)),
+                    ("file", Value::Null),
+                    ("kind", text("investigation")),
+                ]));
+            }
         },
         "entries",
     );
     assert_eq!(
         routed_rows(&replaced(&index, &unfiled)),
-        Err(format!("{index}: the guide RB-planted names no file"))
+        Err(format!("{index}: the guide RB-planted-a names no file"))
     );
+}
+
+/// With no path for any guide, a case passes only where it counts a row by the id of its guide:
+/// the scans find nothing, and each case still asks for a row of a guide.
+#[test]
+fn the_tree_cases_count_a_row_by_the_id_of_a_guide_that_names_no_file() {
+    let index = index_path();
+    let mut unfiled = 0_usize;
+    let pathless = edited(
+        &index,
+        |entries| {
+            for entry in entries.iter_mut() {
+                if equals(entry, "kind", "investigation") == Ok(true)
+                    && let Value::Object(entry) = entry
+                {
+                    entry.insert("file", Value::Null);
+                    unfiled += 1;
+                }
+            }
+        },
+        "entries",
+    );
+    assert!(unfiled > 0, "the index holds no guide");
+    let read = |path: &str| {
+        if guide(path) {
+            Err("a guide is read".to_owned())
+        } else if path == index {
+            Ok(pathless.clone())
+        } else {
+            document(path)
+        }
+    };
+    for counted in ["counter_rows", "journal_first", "warm_up_hold"] {
+        let (_, case) = OVER_THE_INDEX
+            .iter()
+            .find(|(name, _)| *name == counted)
+            .unwrap_or_else(|| panic!("no case {counted} reads the index"));
+        assert_eq!(case(&read), Ok(()), "{counted}");
+    }
+}
+
+#[test]
+fn journal_judged_counts_a_row_whose_runbook_is_the_id_of_a_guide_and_refuses_a_list() {
+    let entries = [object(vec![
+        ("id", text("g")),
+        ("kind", text("investigation")),
+        ("file", Value::Null),
+    ])];
+    let row = |id: &str, runbook: Value| {
+        object(vec![
+            ("id", text(id)),
+            ("runbook", runbook),
+            ("signal", text(STORE_ALARM)),
+        ])
+    };
+    let rows = [
+        row("a", text("g")),
+        row("b", text("h")),
+        row("c", Value::Null),
+        row("d", Value::Bool(true)),
+    ];
+    assert_eq!(
+        journal_judged(&rows, &entries),
+        Ok(BTreeSet::from(["a".to_owned()]))
+    );
+    let listed = [row("e", Value::Array(Vec::new()))];
+    let refusal = journal_judged(&listed, &entries).expect_err("a refusal");
+    assert!(refusal.contains("\"runbook\""), "{refusal}");
 }
 
 #[test]

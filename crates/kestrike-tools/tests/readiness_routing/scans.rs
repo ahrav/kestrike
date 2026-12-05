@@ -153,12 +153,11 @@ pub(super) fn equals(value: &Value, key: &str, word: &str) -> Result<bool, Strin
     Ok(matches!(member(value, key)?, Value::String(text) if *text == word))
 }
 
-/// `named_guide` looks the row's `runbook` up among the ids of `guides` and gives the guide's path:
-/// `Ok(None)` for an id of no guide and for a number, a boolean or null, `Ok(Some(None))` for a
-/// guide with no path, and `Err` for a list or an object.
-fn named_guide<'a>(guides: &Guides<'a>, row: &Value) -> Result<Option<Option<&'a str>>, String> {
+/// `slug_of` returns `Ok(Some(slug))` for a UTF-8 `runbook` string, `Ok(None)` for a non-UTF-8
+/// string, a number, a boolean or null, and `Err` for a list or an object.
+fn slug_of(row: &Value) -> Result<Option<&str>, String> {
     Ok(match member(row, "runbook")? {
-        Value::String(slug) => slug.to_str().and_then(|slug| guides.get(slug).copied()),
+        Value::String(slug) => slug.to_str(),
         Value::Array(_) | Value::Object(_) => {
             return Err(format!(
                 "the member \"runbook\" of {} is a list or an object",
@@ -170,15 +169,15 @@ fn named_guide<'a>(guides: &Guides<'a>, row: &Value) -> Result<Option<Option<&'a
 }
 
 /// `guide_of` gives the path of the guide whose id is the row's `runbook`: `Ok(None)` for a guide
-/// with no path and wherever [`named_guide`] finds no guide, and `Err` for a list or an object.
-pub(super) fn guide_of<'a>(guides: &Guides<'a>, row: &Value) -> Result<Option<&'a str>, String> {
-    Ok(named_guide(guides, row)?.flatten())
+/// with no path and wherever [`slug_of`] gives no id of a guide, and `Err` where [`slug_of`] does.
+fn guide_of<'a>(guides: &Guides<'a>, row: &Value) -> Result<Option<&'a str>, String> {
+    Ok(slug_of(row)?.and_then(|slug| guides.get(slug).copied().flatten()))
 }
 
 /// `names_guide` says whether the row's `runbook` is the id of a guide, with a path or with none,
-/// and gives `Err` for a list or an object.
+/// and gives `Err` where [`slug_of`] does.
 pub(super) fn names_guide(guides: &Guides, row: &Value) -> Result<bool, String> {
-    Ok(named_guide(guides, row)?.is_some())
+    Ok(slug_of(row)?.is_some_and(|slug| guides.contains_key(slug)))
 }
 
 pub(super) fn read_or_refuse(read: &Read, path: &str) -> Result<String, String> {

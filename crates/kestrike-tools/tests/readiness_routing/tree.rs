@@ -11,9 +11,9 @@ use kestrike_tools::readiness::{self, RUNBOOKS};
 use kestrike_tools::text::Text;
 
 use super::scans::{
-    Found, Guides, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides,
-    journal_unread, linked_files, member, names_guide, read_or_refuse, sealed_unmarked,
-    still_counts, unheld, unrouted, warm_up_guarded, word,
+    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides, journal_unread,
+    linked_files, member, names_guide, read_or_refuse, sealed_unmarked, still_counts, unheld,
+    unrouted, warm_up_guarded, word,
 };
 use crate::readiness_words::{
     Region, Table, cut, document, hand, hand_rows, links, table, table_lines, top,
@@ -135,11 +135,15 @@ pub(super) fn routed_rows(read: &Read) -> Result<(), String> {
             format!("{RUNBOOKS}RB-route-{route}.md"),
         );
     }
-    let mut indexed = HashMap::new();
-    for (id, file) in guides(entries)? {
-        let file = file.ok_or_else(|| format!("{}: the guide {id} names no file", index_path()))?;
-        indexed.insert(id.to_owned(), file.to_owned());
+    let guides = guides(entries)?;
+    let unfiled = guides.iter().filter(|(_, file)| file.is_none());
+    if let Some(id) = unfiled.map(|(id, _)| *id).min() {
+        return Err(format!("{}: the guide {id} names no file", index_path()));
     }
+    let indexed: HashMap<String, String> = guides
+        .iter()
+        .filter_map(|(id, file)| Some(((*id).to_owned(), (*file)?.to_owned())))
+        .collect();
     assert_eq!(indexed, routes);
     let shared = shared(entries, &routes)?;
     if !shared.is_empty() {
@@ -148,13 +152,9 @@ pub(super) fn routed_rows(read: &Read) -> Result<(), String> {
             index_path()
         ));
     }
-    let by_route: Guides = routes
-        .iter()
-        .map(|(id, file)| (id.as_str(), Some(file.as_str())))
-        .collect();
     let mut paged = false;
     for row in rows {
-        if equals(row, "severity", "page")? && names_guide(&by_route, row)? {
+        if equals(row, "severity", "page")? && names_guide(&guides, row)? {
             paged = true;
             break;
         }
