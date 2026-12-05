@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::acceptance;
 use crate::classes;
 use crate::gameday;
 use crate::hit_gate::{self, Refusal};
@@ -522,11 +523,7 @@ pub fn is_slug(text: &Text) -> bool {
 }
 
 pub fn need(condition: bool, message: impl FnOnce() -> Text, what: &str) -> Result<(), Refusal> {
-    if condition {
-        Ok(())
-    } else {
-        Err(Refusal::refused(text!("malformed ", what, ": ", message())))
-    }
+    acceptance::need(condition, message, what)
 }
 
 pub fn need_index(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
