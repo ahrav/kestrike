@@ -1854,9 +1854,16 @@ fn pair(tokens: &[&str], close: usize) -> Option<usize> {
     tokens[..=close].iter().rposition(matched)
 }
 
-fn headed(tokens: &[&str], at: usize, open: usize) -> bool {
+#[derive(Clone, Copy, PartialEq)]
+enum Bar {
+    Closure,
+    Operator,
+    Unsure,
+}
+
+fn headed(tokens: &[&str], at: usize, open: usize) -> Bar {
     let Some(start) = head_of(tokens, at) else {
-        return false;
+        return Bar::Operator;
     };
     let from = start + prefix(&tokens[start..open]);
     let named = |first: char| first.is_alphanumeric() || first == '_';
@@ -1868,13 +1875,16 @@ fn headed(tokens: &[&str], at: usize, open: usize) -> bool {
         [head, ..] => BLOCKS.contains(head),
     };
     let inner = start.checked_sub(1).filter(|close| tokens[*close] == "}");
-    let inner = inner.and_then(|close| pair(tokens, close));
-    block || inner.is_some_and(|inner| headed(tokens, inner, open))
+    match inner.and_then(|close| pair(tokens, close)) {
+        _ if block => Bar::Closure,
+        Some(inner) if headed(tokens, inner, open) != Bar::Operator => Bar::Unsure,
+        _ => Bar::Operator,
+    }
 }
 
 /// `close` must index a `}`.
-fn block_statement(tokens: &[&str], close: usize) -> bool {
-    pair(tokens, close).is_none_or(|open| headed(tokens, open, open))
+fn block_statement(tokens: &[&str], close: usize) -> Bar {
+    pair(tokens, close).map_or(Bar::Closure, |open| headed(tokens, open, open))
 }
 
 fn rest(tokens: &[&str], from: usize) -> usize {
@@ -1896,6 +1906,19 @@ fn rest(tokens: &[&str], from: usize) -> usize {
     end.map_or(tokens.len(), |end| from + end)
 }
 
+fn closing(list: &[&str]) -> Option<usize> {
+    let mut nested = 0_usize;
+    let closes = |token: &&str| {
+        match *token {
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" => nested = nested.saturating_sub(1),
+            _ => {}
+        }
+        nested == 0 && *token == "|"
+    };
+    list.iter().position(closes)
+}
+
 fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -1904,19 +1927,24 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
             at += 1;
             continue;
         }
-        let operand = at.checked_sub(1).is_some_and(|before| {
-            operand(tokens[before]) && !(tokens[before] == "}" && block_statement(tokens, before))
-        });
-        let list = &tokens[at + 1..rest(tokens, at + 1)];
-        let closed = list.iter().position(|token| *token == "|");
-        match (operand, closed) {
-            (false, Some(closed)) => {
+        let bar = match at.checked_sub(1).map(|before| tokens[before]) {
+            Some("}") => block_statement(tokens, at - 1),
+            Some(before) if operand(before) => Bar::Operator,
+            _ => Bar::Closure,
+        };
+        let end = rest(tokens, at + 1);
+        let closed = closing(&tokens[at + 1..end]);
+        if bar == Bar::Unsure || (bar == Bar::Closure && closed.is_none()) {
+            found.push((at + 1, end));
+        }
+        match (bar, closed) {
+            (Bar::Operator, Some(0)) => at += 2,
+            (Bar::Operator, _) | (_, None) => at += 1,
+            (_, Some(closed)) => {
                 let body = at + closed + 2;
                 found.push((body, closure_end(tokens, body)));
                 at = body;
             }
-            (true, Some(0)) => at += 2,
-            _ => at += 1,
         }
     }
     found
@@ -2083,7 +2111,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 112] = [
+    let planted: [(&str, Read); 118] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2588,6 +2616,30 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let g = spawn_quiet();\n    let ok = ready || low | c.status().code();\n}\n",
             &[(3, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if ready { y }\n    let n = if c { 1 } else { 2 } | keep(|a: u8, b: u8| c.status());\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce([u8; 3], u8) {\n    let g = spawn_quiet();\n    |_: [u8; { 1 | 2 }], _: u8| c.status()\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce(u8) {\n    let g = spawn_quiet();\n    if ready { y }\n    |x: u8| keep(|a: u8, b: u8| c.status())\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if ready { y }\n    || late;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if ready { y }\n    let n = if c { 1 } else { 2 } | |a: u8, b: u8| c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        | Mode::A => c.status(),\n    };\n}\n",
+            &[(4, ".status()", false)],
         ),
     ];
     for (text, expected) in planted {
