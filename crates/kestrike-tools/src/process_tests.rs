@@ -4153,8 +4153,8 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("", Some(b"/x")), [""]);
     // The kernel treats an entry's trailing slash as the separator before the program name.
     assert_eq!(
-        list("t", Some(b"/x:rel::/y/:/z//:/")),
-        ["/x/t", "rel/t", "t", "/y/t", "/z//t", "/t"]
+        list("t", Some(b"/x:a::/a/:/a//:/")),
+        ["/x/t", "a/t", "t", "/a/t", "/a//t", "/t"]
     );
     assert_eq!(list("t", Some(b"")), ["t"]);
     let name = "n".repeat(libc::NAME_MAX as usize);
