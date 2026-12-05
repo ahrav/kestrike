@@ -2,16 +2,19 @@
 //! every child it starts. The cases run `a_control_child` of this
 //! executable in a child, with the scenario its environment names.
 
+use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{
-    ExactChild, Outcome, credited, entered, enters, in_own_namespace, is_child, names_pid,
-    names_process, report, run, signals_sent,
+    ExactChild, FDINFO_LIMIT, Outcome, credited, entered, enters, in_own_namespace, is_child,
+    names_pid, names_process, record, report, run, signals_sent,
 };
 use crate::detaches::detaches;
 
@@ -262,7 +265,8 @@ fn refused_start() -> String {
 /// takes a process or thread ID, so the case's one signal, the `SIGKILL`
 /// that ends the child started before filter installation, goes through
 /// that child's process descriptor. The case runs alone in a child
-/// process, so its filters end with that process.
+/// process: its filters bind the case's thread and the children that
+/// thread spawns after filter installation.
 #[test]
 fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
     let id = "child::tests::a_start_owns_only_a_process_descriptor_of_its_own_child";
@@ -397,6 +401,55 @@ fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
 }
 
 static SPAWNS: AtomicUsize = AtomicUsize::new(0);
+
+/// A blocking read-open of `fifo` would wait for a writer past the
+/// 20-second deadline.
+#[test]
+fn a_record_is_a_regular_files_text_within_the_bound() {
+    let id = "child::tests::a_record_is_a_regular_files_text_within_the_bound";
+    run(id, Duration::from_secs(20), || {
+        let dir = std::env::temp_dir().join(format!("kept-threads-record-{}", std::process::id()));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("premise: the scratch directory is new");
+        let [fifo, long, full] = ["fifo", "long", "full"].map(|name| dir.join(name));
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives through the
+        // call.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        let refused_fifo = io::Error::last_os_error();
+        let matching = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t123\n";
+        let limit = usize::try_from(FDINFO_LIMIT).unwrap();
+        let padded = |length: usize| format!("{matching}{}", "x".repeat(length - matching.len()));
+        fs::write(&full, padded(limit)).unwrap();
+        fs::write(&long, padded(limit + 1)).unwrap();
+        let refused = [&fifo, &long].map(|path| {
+            record(path, FDINFO_LIMIT).map_err(|error| (error.kind(), error.to_string()))
+        });
+        let read = record(&full, FDINFO_LIMIT);
+        for path in [&fifo, &long, &full] {
+            let _ = fs::remove_file(path);
+        }
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
+        assert_eq!(
+            refused,
+            [
+                Err((
+                    io::ErrorKind::InvalidData,
+                    "the entry is no regular file".to_owned()
+                )),
+                Err((
+                    io::ErrorKind::InvalidData,
+                    format!("the entry is longer than {FDINFO_LIMIT} bytes")
+                )),
+            ]
+        );
+        assert!(names_pid(&padded(limit + 1), 123));
+        assert_eq!(read.unwrap(), padded(limit));
+    });
+}
 
 fn counted(command: &mut Command) -> io::Result<Child> {
     SPAWNS.fetch_add(1, Ordering::Relaxed);

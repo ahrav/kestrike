@@ -53,7 +53,9 @@ use std::fmt;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -536,6 +538,8 @@ fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
 /// table is a process descriptor for `pid`: in
 /// `/proc/thread-self/fdinfo/<fd>` the first line after the generic fields
 /// reads `Pid:\t{pid}`.
+/// [`record`] reads the entry, a regular file of at most [`FDINFO_LIMIT`]
+/// bytes.
 /// If the `Pid:` line retains the ID of a released process, a process
 /// descriptor of an earlier holder of `pid` also passes.
 ///
@@ -547,7 +551,8 @@ fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
 ///   lines, a single line that differs from `Pid:\t{pid}`, or a `Pid:` line
 ///   that follows another file-type-specific line.
 fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
-    let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}")).map_err(|error| {
+    let entry = format!("/proc/thread-self/fdinfo/{fd}");
+    let info = record(Path::new(&entry), FDINFO_LIMIT).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("`pidfd_open` returned {fd}, whose fdinfo is unread: {error}"),
@@ -569,6 +574,36 @@ fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
+const FDINFO_LIMIT: u64 = 4 << 10;
+const STATUS_LIMIT: u64 = 64 << 10;
+
+/// `record` opens `path` once, with `O_NONBLOCK` so that a FIFO opens
+/// without a writer, and returns the text of a regular file of at most
+/// `limit` bytes. It returns `InvalidData` for a file of another kind and
+/// for a longer text, which it reads `limit + 1` bytes of.
+fn record(path: &Path, limit: u64) -> io::Result<String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the entry is no regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut text)?;
+    if u64::try_from(text.len()).map_or(true, |read| read > limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the entry is longer than {limit} bytes"),
+        ));
+    }
+    Ok(text)
+}
+
 /// Linux places generic `fdinfo` fields before file-type-specific fields;
 /// `lock:` lines appear when the file has reportable locks.
 const GENERIC: [&str; 5] = ["pos:\t", "flags:\t", "mnt_id:\t", "ino:\t", "lock:\t"];
@@ -585,7 +620,7 @@ fn names_pid(info: &str, pid: libc::pid_t) -> bool {
 /// `proc_numbers_caller` checks that `/proc` uses the caller's PID
 /// namespace before the child starts.
 fn proc_numbers_caller() -> io::Result<()> {
-    let status = fs::read_to_string("/proc/thread-self/status").map_err(|error| {
+    let status = record(Path::new("/proc/thread-self/status"), STATUS_LIMIT).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("read the caller's status in `/proc`: {error}"),
