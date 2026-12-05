@@ -513,7 +513,12 @@ fn reap_through(pinned: &Pinned, wait: libc::c_int) {
             Some(libc::EINTR) => {}
             Some(libc::ECHILD) => return,
             _ => {
-                eprintln!("the wait for the child {} failed: {error}", pinned.pid);
+                use std::io::Write;
+                let pid = pinned.pid;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "the wait for the child {pid} failed: {error}"
+                );
                 return;
             }
         }
