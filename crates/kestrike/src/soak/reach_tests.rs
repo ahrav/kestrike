@@ -3212,34 +3212,100 @@ fn a_superseded_handle_whose_read_is_taken_as_naming_the_tenure_ends_the_step_la
 }
 
 #[test]
-fn a_second_format_during_the_reset_refuses_ahead_of_the_label_write() {
+fn a_format_retried_during_the_reset_and_at_loaded_refuses_ahead_of_the_label_write_and_the_roots_keep_the_pending_id()
+ {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-second-format");
-    let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
-        unformatted_under_an_open_window(scene);
-        let first = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
-        assert_eq!(first, Ok(()));
-        let id = scene.soak.volume.format_id().expect("the RESET's format");
-        let pending = Label {
-            id,
-            state: LabelState::Pending,
-        };
-        let (record, read) = (shard_now(lock), scene.records.enrolled().cloned());
-        assert_eq!(record.label, Some(pending), "premise: the pending label");
-        let second = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
-        let refused = SoakFailure::Metadata {
-            outcome: MetadataOutcome::Bootstrapping,
-        };
-        assert_eq!(second, Err(refused));
-        assert_eq!(shard_now(lock), record, "the record stands");
-        assert_eq!(scene.records.enrolled().cloned(), read, "the read stands");
-        assert_eq!(scene.soak.volume.format_id(), Some(id));
-    })
-    .unwrap();
-    drop(run);
-    drop(lock);
-    remove(&state);
+    use crate::storage::volume_fixture::root_formats;
+    for window_open in [true, false] {
+        let (state, mut lock) = scratch(&format!("reach-second-format-{window_open}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            unformatted_under_an_open_window(scene);
+            let first = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+            assert_eq!(first, Ok(()));
+            let id = scene.soak.volume.format_id().expect("the RESET's format");
+            let pending = Label {
+                id,
+                state: LabelState::Pending,
+            };
+            let (record, read) = (shard_now(lock), scene.records.enrolled().cloned());
+            assert_eq!(record.label, Some(pending), "premise: the pending label");
+            let second = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+            let refused = SoakFailure::Metadata {
+                outcome: MetadataOutcome::Bootstrapping,
+            };
+            assert_eq!(second, Err(refused));
+            assert_eq!(shard_now(lock), record, "the record stands");
+            assert_eq!(scene.records.enrolled().cloned(), read, "the read stands");
+            assert_eq!(scene.soak.volume.format_id(), Some(id));
+
+            let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
+            for _ in 0..400 {
+                if loaded(&scene.soak) {
+                    break;
+                }
+                let _ = scene.soak.step_with(None);
+            }
+            assert!(loaded(&scene.soak), "premise: the RESET's load completed");
+            assert_eq!(
+                shard_now(lock),
+                record,
+                "premise: no turn committed the pending label"
+            );
+            let control = scene.soak.device.clone().unwrap();
+            assert_eq!(write_tokens(&control).len(), 2, "premise: one RESET");
+            let roots = root_formats(&device, 4096);
+            assert_eq!(
+                roots,
+                [Some(id); 2],
+                "both persisted roots carry the pending label's ID"
+            );
+            if !window_open {
+                scene.now.set(WINDOW);
+            }
+            assert_eq!(scene.soak.volume.record_window_open(), window_open);
+            let commands = accepted_and_pending(&control);
+            label_write_armed();
+            let third = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+            let refused = SoakFailure::Metadata {
+                outcome: MetadataOutcome::Open,
+            };
+            assert_eq!(third, Err(refused), "window_open={window_open}");
+            assert!(
+                !label_write_reached(),
+                "window_open={window_open}: the retry reaches no label write"
+            );
+            assert_eq!(shard_now(lock), record, "the record stands at Loaded");
+            assert_eq!(scene.records.enrolled().cloned(), read, "the read stands");
+            assert_eq!(
+                accepted_and_pending(&control),
+                commands,
+                "window_open={window_open}: the retry submits no device command"
+            );
+            assert_eq!(write_tokens(&control).len(), 2, "no second RESET");
+            assert!(loaded(&scene.soak), "the volume stays Loaded");
+            assert_eq!(scene.soak.volume.format_id(), Some(id));
+            assert_eq!(root_formats(&device, 4096), roots, "the roots stand");
+            if !window_open {
+                return;
+            }
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live), "the run's replay follows");
+            let committed = Label {
+                id,
+                state: LabelState::Committed,
+            };
+            assert_eq!(
+                shard_now(lock).label,
+                Some(committed),
+                "the replay commits the label of the persisted roots"
+            );
+        })
+        .unwrap();
+        drop(run);
+        drop(lock);
+        remove(&state);
+    }
 }
 
 fn readings_of_one_window_sample(scene: &mut Scene<'_, '_, '_, '_>) -> u32 {
