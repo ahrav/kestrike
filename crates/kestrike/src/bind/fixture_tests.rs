@@ -231,17 +231,20 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let (calling, called) = mpsc::channel();
         let wait = move || {
             let expired = AtomicBool::new(false);
-            let count = *quiet_noting(QUIET, &expired, once(calling));
+            let count = *quiet_noting(QUIET, &expired, || {
+                let _ = calling.send(());
+            });
             (count, expired.into_inner())
         };
         let (other, waiter) = (thread::spawn(wait.clone()), thread::spawn(wait));
-        for _ in 0..2 {
-            called
-                .recv_timeout(LET_IN)
-                .expect("a waiter entered no wait within its limit");
-        }
+        let both = |missing| {
+            for _ in 0..2 {
+                called.recv_timeout(LET_IN).expect(missing);
+            }
+        };
+        both("a waiter entered no wait within its limit");
         drop(first);
-        thread::sleep(HELD);
+        both("a waiter saw no wake at a count of one within its limit");
         let waited = !waiter.is_finished() && !other.is_finished();
         let ended = Instant::now();
         drop(live);
