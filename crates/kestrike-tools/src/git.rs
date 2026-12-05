@@ -109,42 +109,50 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 
 /// A name no variable of this process holds, since the standard library's reading of the
 /// environment block ends a name at the first `=` behind its first byte. [`prepared`] removes it on
-/// a command whose program the standard library starts, and [`ready`] reads the removal as the
-/// mark of such a command. A caller that removes this name on a command with a cleared
-/// environment makes `ready` register no hook, and the library's own start of that command runs a
-/// file the kernel refuses by `/bin/sh`; a caller that sets it on a marked command makes `ready`
-/// refuse the command, since its environment is not cleared.
+/// a command whose program the standard library starts. The removal records a change, so the
+/// library builds the child's block, and [`ready`] reads it as the mark of such a command. A
+/// cleared command never holds the mark, since a removal on a cleared command records nothing, and
+/// `env_clear` on a marked command drops the mark, so `ready` then calls `exec_last`. A set of this
+/// name, by a variable of `environ` or by a caller, replaces the removal, and `ready` refuses the
+/// command for its illegal variable name.
 const LIBRARY_START: &str = "==";
 
 /// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
 /// of `environ`, each with its first value, the one [`crate::environ::get`] reads. For every command
 /// it returns, the child's environment block is built from the environment handed in, so a raw entry
-/// of this process's own block, such as one with an empty name, reaches no child.
+/// of this process's own block, such as one with an empty name, reaches no child. On a command the
+/// standard library starts, the block is this process's variables at the start with the changes
+/// `command` recorded against the variables it read, so it holds the names of `environ` while this
+/// process's environment stays as `command` read it.
 ///
 /// The caller adds arguments, streams, a working directory and `pre_exec` hooks of its own, then calls
-/// [`ready`] on the finished command and starts it. The start searches the child's `PATH` for a
-/// nonempty `program` without a `/`, in the child, behind the child's change of working directory:
-/// each candidate is an entry of that `PATH` joined with `program`, tried in the entries' order, and
-/// the kernel reads a relative or an empty entry against the child's working directory.
+/// [`ready`] on the finished command and starts it. The caller hands the child's `PATH` to `command`
+/// and sets no `arg0`: `ready` refuses a searched command whose `PATH` the caller changed, and
+/// `exec_last` refuses a command with an `arg0` of its own. The start searches the child's `PATH`
+/// for a nonempty `program` without a `/`, in the child, behind the child's change of working
+/// directory: each candidate is an entry of that `PATH` joined with `program`, tried in the entries'
+/// order, and the kernel reads a relative or an empty entry against the child's working directory.
 ///
 /// - If this process's environment holds `PATH` exactly once, with the child's value, or both
-///   environments omit `PATH`, the standard library searches and starts `program` through
-///   `posix_spawn`.
-/// - Otherwise the command's environment is cleared and holds the names of `environ`, and the hook
-///   [`ready`] registers makes the search along the child's own `PATH`.
+///   environments omit `PATH`, the standard library searches and starts `program`. That start stays
+///   eligible for `posix_spawn`, where a cleared command or a hook makes the library `fork`, and a
+///   `fork` costs by the memory this process holds.
+/// - Otherwise the command's environment is cleared and holds the names of `environ`, and on Linux
+///   the hook [`ready`] registers makes the search along the child's own `PATH`.
 ///
-/// In both, a candidate that is missing, is denied or is a script whose interpreter is missing passes
-/// the search on to the next entry, and the search ends at the first candidate the kernel refuses with
-/// `ENOEXEC`, as it refuses an executable text file with no `#!` line: the start fails with
-/// `Exec format error` and no shell runs the file. A `program` that is empty or holds a `/` is the
-/// one file the start attempts.
+/// On Linux with glibc, in both, a candidate that is missing, is denied or is a script whose
+/// interpreter is missing passes the search on to the next entry, and the search ends at the first
+/// candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!`
+/// line: the start fails with `Exec format error` and no shell runs the file. A `program` that is
+/// empty or holds a `/` is the one file the start attempts.
 ///
 /// The standard library reports `ENOEXEC` as `Exec format error` when it uses `posix_spawn`: on
 /// glibc 2.24 or later, and for a command with a working directory on glibc 2.29 or later, for a
 /// caller that adds arguments, standard streams, a process group and a working directory alone. A
 /// `pre_exec` hook, a user ID, a group ID, supplementary groups and a root directory each move the
 /// library's start to `execvp`, which in glibc hands a file the kernel refuses with `ENOEXEC` to
-/// `/bin/sh`.
+/// `/bin/sh`. On a target other than Linux the standard library starts both kinds of command, and
+/// the `posix_spawnp` and `execvp` of Apple's C library hand such a file to `/bin/sh`.
 pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
     let own: Environ = std::env::vars_os().collect();
     prepared(environ, program.as_ref(), &own)
@@ -191,26 +199,62 @@ fn prepared(environ: &Environ, program: &OsStr, own: &Environ) -> Command {
 }
 
 /// `ready` finishes a command of [`command`] for its start and returns it. On a command whose
-/// program the standard library searches for or starts by its path, `ready` changes nothing. On a
-/// command with a cleared environment it registers the hook of [`crate::process::exec_last`], which
-/// starts the program in the child behind every hook the caller registered before the call, each
-/// in its order, with the program as the caller named it for `argv[0]`.
+/// program the standard library searches for or starts by its path, `ready` registers nothing. On a
+/// command with a cleared environment, on Linux, it calls `process::exec_last`, whose hook starts
+/// the program in the child behind every hook the caller registered before the call, each in its
+/// order, with the program as the caller named it for `argv[0]`.
 ///
 /// The image that hook starts holds the program, the arguments and the environment the command held
 /// at the call, so the caller calls `ready` last. Behind the call a caller may set the command's
 /// streams, working directory and process group. A program, an argument or a variable set behind
 /// the call stays out of the image, and a hook registered behind the call never runs. Under musl
-/// `exec_last` registers no hook and the standard library's start searches the child's `PATH`.
+/// `exec_last` registers no hook and the standard library's start searches the child's `PATH`, or
+/// musl's default `/usr/local/bin:/bin:/usr/bin` for a child without one. On a target other than
+/// Linux the standard library starts the cleared command and searches the child's `PATH`.
 ///
 /// # Errors
 ///
-/// `ready` returns the errors of [`crate::process::exec_last`]. A caller reports them as it reports
-/// a failed start.
+/// `ready` returns `InvalidInput` for a variable the command sets whose name holds `=` behind its
+/// first byte, and for a marked command with a program without a `/` whose `PATH` the caller set
+/// or removed, which would move the library's start to `execvp`. On a cleared command, on Linux, it
+/// returns `InvalidInput` for a `PATH` that holds an entry of `PATH_MAX` bytes or more ahead of its
+/// last, for which the hook's search would try the program's bare name in the working directory;
+/// the refusal of a SIGCHLD disposition under which the kernel reaps each child, where the standard
+/// library's start behind a hook cannot read a failed start's child; and the errors of
+/// `process::exec_last`. A caller reports each as it reports a failed start.
 pub fn ready(command: &mut Command) -> io::Result<&mut Command> {
-    let library = command
-        .get_envs()
-        .any(|(name, value)| name == LIBRARY_START && value.is_none());
+    let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
+    let mut library = false;
+    let mut path = false;
+    let mut overlong = false;
+    for (name, value) in command.get_envs() {
+        match value {
+            None if name == LIBRARY_START => library = true,
+            Some(_) if name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') => {
+                return Err(refused("illegal environment variable name"));
+            }
+            _ => path |= name == "PATH",
+        }
+        if let (true, Some(value)) = (name == "PATH", value) {
+            let mut entries = value.as_bytes().rsplit(|&byte| byte == b':');
+            entries.next();
+            overlong = entries.any(|entry| entry.len() >= libc::PATH_MAX as usize);
+        }
+    }
+    let program = command.get_program().as_bytes();
+    if library && path && !program.is_empty() && !program.contains(&b'/') {
+        return Err(refused(
+            "the command's PATH was changed behind git::command, which takes the child's PATH",
+        ));
+    }
+    #[cfg(target_os = "linux")]
     if !library {
+        if overlong {
+            return Err(refused(
+                "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last",
+            ));
+        }
+        crate::process::refuse_ignored_sigchld().map_err(io::Error::other)?;
         crate::process::exec_last(command, crate::process::Environment::Cleared)?;
     }
     Ok(command)

@@ -1,20 +1,12 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder};
-use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::Command;
 
 use crate::environ::Environ;
-use crate::fixtures::tests::script;
 use crate::git::{
-    Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ, command,
-    git, label, merge_base, prepared, ready, replies, without_pathspec_modes,
+    Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ, git,
+    label, merge_base, prepared, replies, without_pathspec_modes,
 };
-use crate::paths::tests::Scratch;
-use crate::process::Interrupt;
 use crate::text::strip_str;
 
 fn specs(names: &[&str]) -> Vec<String> {
@@ -437,206 +429,373 @@ fn a_searched_command_is_the_hook_s_where_the_child_s_path_differs_from_the_proc
     }
 }
 
-const REFUSED: &str = "echo ran > \"${0%/*}/ran\"\n";
+/// The cases that start a child through [`ready`]. Each takes its branch from a modelled process
+/// environment handed to [`prepared`], or from a program named by a path, so the runner's own
+/// `PATH` decides none of them.
+#[cfg(target_os = "linux")]
+mod starts {
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{self, DirBuilder};
+    use std::io;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
+    use std::process::{Command, Output, Stdio};
+    use std::time::Duration;
 
-const LATER: &str = "#!/bin/sh\necho later\n";
+    use super::{changes, pairs};
+    use crate::environ::Environ;
+    use crate::fixtures::tests::script;
+    use crate::git::{command, prepared, ready};
+    use crate::paths::tests::Scratch;
+    use crate::process::{Interrupt, captured_within};
 
-/// `ran` passes `command` to [`ready`], starts it with its output captured and returns the output of a
-/// child that exits within a minute; it kills and reaps a child that exceeds the minute.
-fn ran(command: &mut Command) -> io::Result<Output> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = ready(command)?.spawn()?;
-    crate::process::captured_within(child, Duration::from_secs(60), &Interrupt::new())
-        .expect("the case records no signal")?
-        .ok_or_else(|| io::Error::other("the child outlived its minute"))
-}
+    const REFUSED: &str = "echo ran > \"${0%/*}/ran\"\n";
 
-fn private_dir(path: &Path) {
-    DirBuilder::new()
-        .mode(0o700)
-        .create(path)
-        .expect("the directory is new");
-}
+    const LATER: &str = "#!/bin/sh\necho later\n";
 
-fn searched(entries: &[&Path]) -> Environ {
-    let path = std::env::join_paths(entries).expect("the entries hold no colon");
-    vec![(OsString::from("PATH"), path)]
-}
+    /// `differing` prepares `program` for a process modelled to hold one `PATH` that no case gives
+    /// a child, so the command is cleared whatever `PATH` the runner holds.
+    fn differing(environ: &Environ, program: &str) -> Command {
+        let own = pairs(&[("PATH", "/kestrike-git-cases-own")]);
+        let command = prepared(environ, OsStr::new(program), &own);
+        let mark = ("==".to_owned(), None);
+        assert!(!changes(&command).contains(&mark), "the command is cleared");
+        command
+    }
 
-#[derive(Clone, Copy, Debug)]
-enum Ahead {
-    NoInterpreter,
-    Refused,
-    Plain,
-    Directory,
-}
+    /// `captured` returns the output of a started child that exits within a minute; it kills and
+    /// reaps a child that exceeds the minute.
+    fn captured(child: std::process::Child) -> io::Result<Output> {
+        captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")?
+            .ok_or_else(|| io::Error::other("the child outlived its minute"))
+    }
 
-/// Each row plants one candidate that cannot start in the first entry of the child's `PATH`, which
-/// differs from the test process's. With a program that starts in the second entry, that program
-/// runs behind a missing interpreter, a file without the execute bit and a directory, and the start
-/// fails with `ENOEXEC` behind a file the kernel refuses; with the second entry empty, the start
-/// fails with the first candidate's error. The refused file's text never runs.
-#[test]
-fn a_start_tries_each_candidate_of_the_child_s_path_in_the_child() {
-    let rows = [
-        (Ahead::NoInterpreter, libc::ENOENT, true),
-        (Ahead::Refused, libc::ENOEXEC, false),
-        (Ahead::Plain, libc::EACCES, true),
-        (Ahead::Directory, libc::EACCES, true),
-    ];
-    for (ahead, alone, passed) in rows {
-        for later in [true, false] {
-            let scratch = Scratch::new("git-candidates");
-            let (one, two) = (scratch.0.join("one"), scratch.0.join("two"));
-            private_dir(&one);
-            private_dir(&two);
-            match ahead {
-                Ahead::NoInterpreter => script(&one.join("tool"), "#!/nonexistent/interpreter\n"),
-                Ahead::Refused => script(&one.join("tool"), REFUSED),
-                Ahead::Plain => fs::write(one.join("tool"), LATER).expect("the file is written"),
-                Ahead::Directory => private_dir(&one.join("tool")),
-            }
-            if later {
-                script(&two.join("tool"), LATER);
-            }
-            let done = ran(&mut command(&searched(&[&one, &two]), "tool"));
-            let row = format!("{ahead:?}, a later program {later}: {done:?}");
-            match done {
-                Ok(output) => {
-                    assert!(later && passed, "{row}");
-                    assert!(output.status.success(), "{row}");
-                    assert_eq!(output.stdout, b"later\n", "{row}");
+    /// `ran` passes `command` to [`ready`], starts it with its output captured and returns the
+    /// output.
+    fn ran(command: &mut Command) -> io::Result<Output> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        captured(ready(command)?.spawn()?)
+    }
+
+    fn private_dir(path: &Path) {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .expect("the directory is new");
+    }
+
+    fn searched(entries: &[&Path]) -> Environ {
+        let path = std::env::join_paths(entries).expect("the entries hold no colon");
+        vec![(OsString::from("PATH"), path)]
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Ahead {
+        NoInterpreter,
+        Refused,
+        Plain,
+        Directory,
+    }
+
+    /// Each row plants one candidate that cannot start in the first entry of the child's `PATH`,
+    /// on a cleared command. With a program that starts in the second entry, that program runs
+    /// behind a missing interpreter, a file without the execute bit and a directory, and the start
+    /// fails with `ENOEXEC` behind a file the kernel refuses; with the second entry empty, the
+    /// start fails with the first candidate's error. The refused file's text never runs.
+    #[test]
+    fn a_start_tries_each_candidate_of_the_child_s_path_in_the_child() {
+        let rows = [
+            (Ahead::NoInterpreter, libc::ENOENT, true),
+            (Ahead::Refused, libc::ENOEXEC, false),
+            (Ahead::Plain, libc::EACCES, true),
+            (Ahead::Directory, libc::EACCES, true),
+        ];
+        for (ahead, alone, passed) in rows {
+            for later in [true, false] {
+                let scratch = Scratch::new("git-candidates");
+                let (one, two) = (scratch.0.join("one"), scratch.0.join("two"));
+                private_dir(&one);
+                private_dir(&two);
+                match ahead {
+                    Ahead::NoInterpreter => {
+                        script(&one.join("tool"), "#!/nonexistent/interpreter\n");
+                    }
+                    Ahead::Refused => script(&one.join("tool"), REFUSED),
+                    Ahead::Plain => fs::write(one.join("tool"), LATER).expect("written"),
+                    Ahead::Directory => private_dir(&one.join("tool")),
                 }
-                Err(error) => {
-                    assert!(!(later && passed), "{row}");
-                    assert_eq!(error.raw_os_error(), Some(alone), "{row}");
+                if later {
+                    script(&two.join("tool"), LATER);
                 }
+                let done = ran(&mut differing(&searched(&[&one, &two]), "tool"));
+                let row = format!("{ahead:?}, a later program {later}: {done:?}");
+                match done {
+                    Ok(output) => {
+                        assert!(later && passed, "{row}");
+                        assert!(output.status.success(), "{row}");
+                        assert_eq!(output.stdout, b"later\n", "{row}");
+                    }
+                    Err(error) => {
+                        assert!(!(later && passed), "{row}");
+                        assert_eq!(error.raw_os_error(), Some(alone), "{row}");
+                    }
+                }
+                let marker = one.join("ran").try_exists().expect("the entry reads");
+                assert!(!marker, "{row}");
             }
-            let marker = one
-                .join("ran")
-                .try_exists()
-                .expect("the marker's entry reads");
-            assert!(!marker, "{row}");
         }
     }
-}
 
-/// The control arm starts the same command with no working directory: the relative entry then names
-/// a directory under this process's own, which holds no `bin/tool`, and the start fails.
-#[test]
-fn a_relative_and_an_empty_path_entry_are_read_against_the_child_s_working_directory() {
-    let scratch = Scratch::new("git-relative");
-    let work = scratch.0.join("work");
-    private_dir(&work);
-    private_dir(&work.join("bin"));
-    script(&work.join("bin/tool"), "#!/bin/sh\necho relative\n");
-    script(&work.join("tool"), "#!/bin/sh\necho empty\n");
-    for (path, printed) in [
-        ("bin", "relative\n"),
-        ("", "empty\n"),
-        ("none::bin", "empty\n"),
-    ] {
-        let environ = pairs(&[("PATH", path)]);
-        let done = ran(command(&environ, "tool").current_dir(&work)).expect("the tool starts");
-        assert_eq!(String::from_utf8_lossy(&done.stdout), printed, "{path:?}");
-        let here = ran(&mut command(&environ, "tool")).expect_err("no tool stands under here");
-        assert_eq!(here.raw_os_error(), Some(libc::ENOENT), "{path:?}");
-    }
-}
-
-#[test]
-fn a_child_holds_the_first_value_of_each_given_name_and_no_other_variable() {
-    let environ = pairs(&[("A", "1"), ("B", "2"), ("A", "3"), ("PATH", "/nowhere")]);
-    for program in ["/usr/bin/env", "/bin/env"] {
-        if !Path::new(program).exists() {
-            continue;
+    /// The control arm starts the same command in an empty directory the case made, and the start
+    /// fails: the working directory is the one input that differs between the arms.
+    #[test]
+    fn a_relative_and_an_empty_path_entry_are_read_against_the_child_s_working_directory() {
+        let scratch = Scratch::new("git-relative");
+        let (work, empty) = (scratch.0.join("work"), scratch.0.join("empty"));
+        private_dir(&work);
+        private_dir(&empty);
+        private_dir(&work.join("bin"));
+        script(&work.join("bin/tool"), "#!/bin/sh\necho relative\n");
+        script(&work.join("tool"), "#!/bin/sh\necho empty\n");
+        for (path, printed) in [
+            ("bin", "relative\n"),
+            ("", "empty\n"),
+            ("none::bin", "empty\n"),
+        ] {
+            let environ = pairs(&[("PATH", path)]);
+            let done = ran(differing(&environ, "tool").current_dir(&work)).expect("it starts");
+            assert_eq!(String::from_utf8_lossy(&done.stdout), printed, "{path:?}");
+            let elsewhere = ran(differing(&environ, "tool").current_dir(&empty));
+            let missing = elsewhere.expect_err("the empty directory holds no tool");
+            assert_eq!(missing.raw_os_error(), Some(libc::ENOENT), "{path:?}");
         }
-        let done = ran(&mut command(&environ, program)).expect("env starts");
-        let mut entries: Vec<&str> = std::str::from_utf8(&done.stdout)
-            .expect("the entries are UTF-8")
+    }
+
+    /// `entries` are the sorted lines `env` printed.
+    fn entries(done: &Output) -> Vec<String> {
+        let mut entries: Vec<String> = String::from_utf8_lossy(&done.stdout)
             .lines()
+            .map(str::to_owned)
             .collect();
         entries.sort_unstable();
-        assert_eq!(entries, ["A=1", "B=2", "PATH=/nowhere"]);
-        return;
+        entries
     }
-    panic!("this host holds no env");
-}
 
-#[test]
-fn a_searched_program_keeps_its_name_as_the_child_s_first_argument() {
-    let environ = pairs(&[("PATH", "/nowhere:/bin:/usr/bin")]);
-    let mut shell = command(&environ, "sh");
-    shell.args(["-c", r#"printf '%s' "$0""#]);
-    let output = ran(&mut shell).expect("the shell starts");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "sh", "{output:?}");
-}
-
-#[cfg(not(target_env = "musl"))]
-fn failing(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: the hook builds an error from a constant and calls nothing.
-    unsafe {
-        command.pre_exec(|| Err(io::Error::from_raw_os_error(libc::EDOM)));
+    /// `env` named by its path is the standard library's to start, and `env` searched on a
+    /// cleared command is the hook's: each prints the first value of each given name and nothing
+    /// else.
+    #[test]
+    fn a_child_holds_the_first_value_of_each_given_name_and_no_other_variable() {
+        let Some(program) = ["/usr/bin/env", "/bin/env"]
+            .into_iter()
+            .find(|program| Path::new(program).exists())
+        else {
+            panic!("this host holds no env");
+        };
+        let environ = pairs(&[("A", "1"), ("B", "2"), ("A", "3"), ("PATH", "/nowhere")]);
+        let done = ran(&mut command(&environ, program)).expect("env starts");
+        assert_eq!(entries(&done), ["A=1", "B=2", "PATH=/nowhere"]);
+        let path = "/nowhere:/usr/bin:/bin";
+        let environ = pairs(&[("A", "1"), ("B", "2"), ("A", "3"), ("PATH", path)]);
+        let done = ran(&mut differing(&environ, "env")).expect("env starts");
+        assert_eq!(entries(&done), ["A=1", "B=2", &format!("PATH={path}")]);
     }
-}
 
-/// `started_behind` passes a shell command to [`ready`], registers behind the call a hook that
-/// fails with `EDOM`, starts the command and returns what the shell printed.
-#[cfg(not(target_env = "musl"))]
-fn started_behind(command: &mut Command) -> io::Result<String> {
-    command
-        .args(["-c", "echo started ${KESTRIKE_GIT_CASE-unset}"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    ready(command)?;
-    failing(command);
-    let child = command.spawn()?;
-    let done = crate::process::captured_within(child, Duration::from_secs(60), &Interrupt::new())
-        .expect("the case records no signal")?
-        .ok_or_else(|| io::Error::other("the child outlived its minute"))?;
-    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
-}
+    #[test]
+    fn a_searched_program_keeps_its_name_as_the_child_s_first_argument() {
+        let environ = pairs(&[("PATH", "/nowhere:/bin:/usr/bin")]);
+        let mut shell = differing(&environ, "sh");
+        shell.args(["-c", r#"printf '%s' "$0""#]);
+        let output = ran(&mut shell).expect("the shell starts");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "sh", "{output:?}");
+    }
 
-/// `ready` reads a command with a cleared environment as the hook's and a command that holds the
-/// removal of `==` as the standard library's. The hook replaces the child's image or fails the
-/// start, so the hook's command starts whatever hook stands behind `ready`: a child whose `PATH`
-/// differs from the process's, with and without a caller's removal of another name, and a child
-/// of a process that holds `PATH` twice. On the library's command, a child with the process's own
-/// `PATH`, `ready` registers nothing, so the hook behind it runs and fails the start. The control
-/// arm registers the failing hook ahead of `ready` on the hook's command. Under musl `ready`
-/// registers no hook.
-#[cfg(not(target_env = "musl"))]
-#[test]
-fn ready_registers_its_hook_last_on_a_cleared_command_and_nothing_on_the_library_s() {
-    let environ = pairs(&[
-        ("PATH", "/nowhere:/bin:/usr/bin"),
-        ("KESTRIKE_GIT_CASE", "given"),
-    ]);
-    let printed = started_behind(&mut command(&environ, "sh")).expect("the shell starts");
-    assert_eq!(printed, "started given\n");
-    let mut removing = command(&environ, "sh");
-    removing.env_remove("KESTRIKE_GIT_CASE");
-    let printed = started_behind(&mut removing).expect("the shell starts");
-    assert_eq!(printed, "started unset\n");
-    let mut own = crate::environ::first_of_each(std::env::vars_os().collect());
-    crate::environ::remove(&mut own, "KESTRIKE_GIT_CASE");
-    let library = started_behind(&mut prepared(&own, OsStr::new("sh"), &own));
-    let refused = library.expect_err("the hook behind ready fails the library's start");
-    assert_eq!(refused.raw_os_error(), Some(libc::EDOM));
-    let mut twice = own.clone();
-    twice.extend(pairs(&[("PATH", "/nowhere")]));
-    let printed = started_behind(&mut prepared(&own, OsStr::new("sh"), &twice));
-    assert_eq!(printed.expect("the shell starts"), "started unset\n");
-    let mut ahead = command(&environ, "sh");
-    ahead.args(["-c", "echo started"]);
-    failing(&mut ahead);
-    let refused = ran(&mut ahead).expect_err("the caller's hook fails the start");
-    assert_eq!(refused.raw_os_error(), Some(libc::EDOM));
+    #[cfg(not(target_env = "musl"))]
+    fn failing(command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the hook builds an error from a constant and calls nothing.
+        unsafe {
+            command.pre_exec(|| Err(io::Error::from_raw_os_error(libc::EDOM)));
+        }
+    }
+
+    /// `started_behind` passes a shell command to [`ready`], registers behind the call a hook that
+    /// fails with `EDOM`, starts the command and returns what the shell printed.
+    #[cfg(not(target_env = "musl"))]
+    fn started_behind(command: &mut Command) -> io::Result<String> {
+        command
+            .args(["-c", "echo started ${KESTRIKE_GIT_CASE-unset}"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ready(command)?;
+        failing(command);
+        let done = captured(command.spawn()?)?;
+        Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    }
+
+    /// `ready` reads a command with a cleared environment as the hook's and a command that holds
+    /// the removal of `==` as the standard library's. The hook replaces the child's image or fails
+    /// the start, so the hook's command starts whatever hook stands behind `ready`: a child whose
+    /// `PATH` differs from the modelled process's, with and without a caller's removal of another
+    /// name, and a child of a process modelled to hold the child's `PATH` twice. On the library's
+    /// command, a child with the process's own `PATH`, `ready` registers nothing, so the hook
+    /// behind it runs and fails the start. The control arm registers the failing hook ahead of
+    /// `ready` on the hook's command. Under musl `exec_last` registers no hook.
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn ready_registers_its_hook_last_on_a_cleared_command_and_nothing_on_the_library_s() {
+        let path = ("PATH", "/bin:/usr/bin");
+        let environ = pairs(&[path, ("KESTRIKE_GIT_CASE", "given")]);
+        let printed = started_behind(&mut differing(&environ, "sh")).expect("the shell starts");
+        assert_eq!(printed, "started given\n");
+        let mut removing = differing(&environ, "sh");
+        removing.env_remove("KESTRIKE_GIT_CASE");
+        let printed = started_behind(&mut removing).expect("the shell starts");
+        assert_eq!(printed, "started unset\n");
+        let twice = prepared(&pairs(&[path]), OsStr::new("sh"), &pairs(&[path, path]));
+        let mark = ("==".to_owned(), None);
+        assert!(!changes(&twice).contains(&mark), "a repeated PATH clears");
+        let mut twice = twice;
+        let printed = started_behind(&mut twice).expect("the shell starts");
+        assert_eq!(printed, "started unset\n");
+        let mut own = crate::environ::first_of_each(std::env::vars_os().collect());
+        crate::environ::remove(&mut own, "KESTRIKE_GIT_CASE");
+        let mut library = prepared(&own, OsStr::new("sh"), &own);
+        assert!(
+            changes(&library).contains(&mark),
+            "an equal PATH is the library's"
+        );
+        let refused = started_behind(&mut library).expect_err("the hook behind ready runs");
+        assert_eq!(refused.raw_os_error(), Some(libc::EDOM));
+        let mut ahead = differing(&environ, "sh");
+        ahead.args(["-c", "echo started"]);
+        failing(&mut ahead);
+        let refused = ran(&mut ahead).expect_err("the caller's hook fails the start");
+        assert_eq!(refused.raw_os_error(), Some(libc::EDOM));
+    }
+
+    /// A set or a removal of `PATH` behind `command` on a searched command of the library's would
+    /// move the library's start to `execvp`, which hands a refused file to a shell. `ready`
+    /// refuses both and the refused file's text never runs. The control names its program by a
+    /// path, where the library starts that one file whatever `PATH` holds.
+    #[test]
+    fn ready_refuses_a_path_changed_behind_command_on_a_searched_command_of_the_library_s() {
+        let scratch = Scratch::new("git-path-behind");
+        script(&scratch.0.join("tool"), REFUSED);
+        let own = crate::environ::first_of_each(std::env::vars_os().collect());
+        let words = "the command's PATH was changed behind git::command";
+        for removed in [false, true] {
+            let mut library = prepared(&own, OsStr::new("tool"), &own);
+            if removed {
+                library.env_remove("PATH");
+            } else {
+                library.env("PATH", &scratch.0);
+            }
+            let refused = ran(&mut library).expect_err("ready refuses the command");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{removed}");
+            assert!(
+                refused.to_string().starts_with(words),
+                "{removed}: {refused}"
+            );
+        }
+        let marker = scratch.0.join("ran").try_exists().expect("the entry reads");
+        assert!(!marker, "the refused text ran");
+        let mut named = prepared(&own, OsStr::new("/bin/sh"), &own);
+        named.env("PATH", &scratch.0).args(["-c", "echo named"]);
+        let done = ran(&mut named).expect("a program named by a path starts");
+        assert_eq!(done.stdout, b"named\n");
+    }
+
+    /// A variable whose name holds `=` behind its first byte is refused on a command of either
+    /// branch, the name `==` among them, which would stand in the mark's place. The control gives
+    /// a name that opens with `=`, which an environment entry can carry.
+    #[test]
+    fn ready_refuses_a_variable_name_with_an_equals_sign_behind_its_first_byte() {
+        let path = ("PATH", "/bin:/usr/bin");
+        for name in ["==", "PATH=/elsewhere", "A=B"] {
+            let environ = pairs(&[path, (name, "x")]);
+            let library = prepared(&environ, OsStr::new("sh"), &pairs(&[path]));
+            for mut command in [library, differing(&environ, "sh")] {
+                command.args(["-c", "echo started"]);
+                let refused = ran(&mut command).expect_err("ready refuses the name");
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{name}");
+                assert_eq!(refused.to_string(), "illegal environment variable name");
+            }
+        }
+        let mut leading = differing(&pairs(&[path, ("=A", "B")]), "sh");
+        leading.args(["-c", "echo started"]);
+        let done = ran(&mut leading).expect("the shell starts");
+        assert_eq!(done.stdout, b"started\n");
+    }
+
+    /// The hook's search reads an entry of `PATH_MAX` bytes or more as the program's bare name
+    /// where another entry follows it, so `ready` refuses such a `PATH` on a cleared command. The
+    /// control holds the long entry last, where the search adds no candidate for it.
+    #[test]
+    fn ready_refuses_an_overlong_path_entry_ahead_of_the_last_on_a_cleared_command() {
+        let long = "x".repeat(libc::PATH_MAX as usize);
+        let ahead = pairs(&[("PATH", &format!("{long}:/bin:/usr/bin"))]);
+        let mut refused = differing(&ahead, "sh");
+        refused.args(["-c", "echo started"]);
+        let error = ran(&mut refused).expect_err("ready refuses the entry");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let words = "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last";
+        assert_eq!(error.to_string(), words);
+        let last = pairs(&[("PATH", &format!("/bin:/usr/bin:{long}"))]);
+        let mut started = differing(&last, "sh");
+        started.args(["-c", "echo started"]);
+        let done = ran(&mut started).expect("the shell starts");
+        assert_eq!(done.stdout, b"started\n");
+    }
+
+    const PROBE: &str = "KESTRIKE_GIT_SIGCHLD_PROBE";
+
+    /// The probe of the case below: started alone, it writes what a start of a missing program on
+    /// a cleared command returns.
+    #[test]
+    fn sigchld_probe() {
+        let Some(directory) = std::env::var_os(PROBE) else {
+            return;
+        };
+        let environ = pairs(&[("PATH", "/nowhere")]);
+        let outcome = match ran(&mut differing(&environ, "tool")) {
+            Ok(_) => "started".to_owned(),
+            Err(error) => format!("{:?} {error}", error.raw_os_error()),
+        };
+        fs::write(Path::new(&directory).join("outcome"), outcome).expect("the outcome is written");
+    }
+
+    /// With SIGCHLD ignored, the standard library's start behind a hook cannot read the child of
+    /// a failed start, so `ready` refuses the cleared command ahead of the start. The control arm
+    /// runs the same probe with SIGCHLD at its default, and the start's own error comes back.
+    #[test]
+    fn a_cleared_command_is_refused_where_sigchld_is_ignored_and_fails_its_start_otherwise() {
+        let executable = std::env::current_exe().expect("the test executable is named");
+        let ignored = format!("None {}", crate::process::SIGCHLD_IGNORED);
+        let missing = "Some(2) No such file or directory (os error 2)".to_owned();
+        for (setup, expected) in [(":", missing), ("trap '' CHLD", ignored)] {
+            let scratch = Scratch::new("git-sigchld");
+            let mut probe = Command::new("/bin/sh");
+            probe
+                .args(["-c", &format!("{setup}\nexec \"$0\" \"$@\"")])
+                .arg(&executable)
+                .args(["--exact", "git::tests::starts::sigchld_probe"])
+                .arg("--test-threads=1")
+                .env(PROBE, &scratch.0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let done = captured(probe.spawn().expect("the probe starts")).expect("it ends");
+            assert!(done.status.success(), "{setup}: {done:?}");
+            let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+            assert_eq!(outcome, expected, "{setup}");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
