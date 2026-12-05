@@ -299,13 +299,13 @@ def subject_text(value):
 def harness_census(root, names):
     """The files of `names`, Git's bytes of tracked names, that end in `.rs` and whose text under `root` holds a line
     that fits `HARNESS_LINE`, each name decoded as UTF-8 with surrogate escapes. Each file is opened by its bytes
-    and read through the descriptor that open gives; a name the work tree lacks is no harness file, and an entry
-    that is no regular file is refused by name."""
+    and read through the descriptor that open gives; a name the work tree lacks, a name with a file at one of its
+    directories among them, is no harness file, and an entry that is no regular file is refused by name."""
     found = set()
     for name in (name for name in names if name.endswith(b".rs")):
         try:
             descriptor = os.open(os.path.join(os.fsencode(root), name), os.O_RDONLY | os.O_NONBLOCK)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
@@ -1314,7 +1314,7 @@ class JudgeKani(unittest.TestCase):
         for name, line in texts.items():
             with open(os.path.join(os.fsencode(base), name), "wb") as file:
                 file.write(line.encode("utf-8"))
-        tracked = [name for name in texts if name != b"untracked.rs"] + [b"gone.rs"]
+        tracked = [name for name in texts if name != b"untracked.rs"] + [b"gone.rs", b"e.txt/x.rs"]
         self.assertEqual(harness_census(base, tracked), {"a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "\u00e9\udcff.rs"})
         (base / "dir.rs").mkdir()
         self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
