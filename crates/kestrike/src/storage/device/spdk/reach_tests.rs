@@ -1917,7 +1917,8 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
         "premise: under the mapped entry the attach reaches the device lock the test holds"
     );
-    let rows: [FieldChange; 8] = [
+    let rows: [FieldChange; 9] = [
+        ("volume", |entry| entry.volume.push('x')),
         ("bdf", |entry| entry.bdf = "0000:5e:12.4".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),
@@ -1991,19 +1992,21 @@ fn fresh_crosses(
     let mut attach = |reach: Reach| {
         let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
         let before = calls().len();
-        let fresh = SpdkDisk::<Scripted>::attach_single_fresh(
+        let admitted = crate::bind::AttachAuthority::of(record, mapped.clone());
+        let fresh = super::connect::connect_single_fresh::<Scripted>(
             setup.host(),
             &setup.lock,
             &Placement,
             &mut registration,
-            CONFIG,
-            (
-                crate::bind::AttachAuthority::of(record, mapped.clone()),
-                reach,
-            ),
+            super::connect::FreshAdmission::of(admitted, CONFIG),
+            reach,
             limits(),
         )
-        .map(drop);
+        .map(drop)
+        .map_err(|refused| match refused {
+            super::connect::ConnectError::Attach(refusal) => refusal,
+            _ => panic!("{reach:?}: the connect attached a driver"),
+        });
         assert_eq!(
             calls()[before..].to_vec(),
             Vec::<Call>::new(),
@@ -2114,7 +2117,8 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         binding,
         "an unchanged admitted entry of attached reach under a record of instance reach"
     );
-    let rows: [FieldChange; 7] = [
+    let rows: [FieldChange; 8] = [
+        ("volume", |entry| entry.volume.push('x')),
         ("bdf", |entry| entry.bdf = "0000:5e:12.6".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),
@@ -2146,6 +2150,18 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         (0x1d0f, 0xcd01),
         "0000:5e:14.0",
         (Reach::Instance, Reach::Attached),
+    );
+    fresh_crosses(
+        DeviceKind::Hdd,
+        (0x1d0f, 0xcd02),
+        "0000:5e:14.1",
+        (Reach::Instance, Reach::Attached),
+    );
+    fresh_crosses(
+        DeviceKind::Hdd,
+        (0x1d0f, 0x8061),
+        "0000:5e:14.2",
+        (Reach::Attached, Reach::Instance),
     );
 }
 

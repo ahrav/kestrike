@@ -468,6 +468,11 @@ impl Case<'_> {
                     "the peer's open record and ledger are of two runs or cycles".to_owned(),
                 );
             }
+            if (peer.run.as_str(), peer.cycle) != (self.open.run.as_str(), self.open.cycle) {
+                return Err(
+                    "the peer's open record is of another run or cycle than this cell's".to_owned(),
+                );
+            }
             if !activated(theirs) {
                 return Err("a peer ledger line names a session no tenure activated".to_owned());
             }
