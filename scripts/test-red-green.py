@@ -1450,28 +1450,29 @@ class RedGreen(unittest.TestCase):
         self.assert_a_process_that_is_not_the_parent_gets_no_signal(self.head_worktree_signalled)
 
 
+def load_runner(runner):
+    """The module at `runner`, the exit code of its load (None when the load finishes) and its error output."""
+    spec = importlib.util.spec_from_file_location("plant_runner", runner)
+    assert spec is not None and spec.loader is not None
+    module, errors, code = importlib.util.module_from_spec(spec), io.StringIO(), None
+    # The patch restores the original `sys.dont_write_bytecode` value after the load, so later cases inherit it.
+    with mock.patch.object(sys, "dont_write_bytecode", sys.dont_write_bytecode), \
+            contextlib.redirect_stderr(errors):
+        try:
+            spec.loader.exec_module(module)
+        except SystemExit as stopped:
+            code = stopped.code
+    return module, code, errors.getvalue()
+
+
 class PlantRunnerLoad(unittest.TestCase):
     """`plant-runner.py` takes `OVERRIDES`, `foreign_toolchain_paths` and `make_private` from this script when it
     loads, so each of those names loads from here."""
 
     NAMES = ("foreign_toolchain_paths", "make_private")
 
-    def load(self, runner):
-        """The module at `runner`, the exit code of its load (None when the load finishes) and its error output."""
-        spec = importlib.util.spec_from_file_location("plant_runner", runner)
-        assert spec is not None and spec.loader is not None
-        module, errors, code = importlib.util.module_from_spec(spec), io.StringIO(), None
-        # The patch restores the original `sys.dont_write_bytecode` value after the load, so later cases inherit it.
-        with mock.patch.object(sys, "dont_write_bytecode", sys.dont_write_bytecode), \
-                contextlib.redirect_stderr(errors):
-            try:
-                spec.loader.exec_module(module)
-            except SystemExit as stopped:
-                code = stopped.code
-        return module, code, errors.getvalue()
-
     def test_the_plant_runner_loads_the_names_it_takes_from_this_script(self):
-        runner, code, errors = self.load(SCRIPT.with_name("plant-runner.py"))
+        runner, code, errors = load_runner(SCRIPT.with_name("plant-runner.py"))
         self.assertIsNone(code, f"scripts/plant-runner.py did not load: {errors}; run "
                                 "`python3 scripts/test-plant-runner.py` after the repair")
         spec = importlib.util.spec_from_file_location("red_green", SCRIPT)
@@ -1495,9 +1496,57 @@ class PlantRunnerLoad(unittest.TestCase):
             source = copy.read_text()
             self.assertIn("def make_private(", source)
             copy.write_text(source.replace("def make_private(", "def make_owned("))
-            _, code, errors = self.load(Path(scripts) / "plant-runner.py")
+            _, code, errors = load_runner(Path(scripts) / "plant-runner.py")
         self.assertEqual(code, 4, errors)
         self.assertIn("scripts/red-green.py cannot be loaded", errors)
+
+
+class StoredPlants(unittest.TestCase):
+    """The plant runner reruns a plant's proof only on a patch that applies, and gives any other `does not apply`
+    with no rerun. A change that rewrites a line a stored patch names as context leaves that proof unrun on its
+    fault until the patch is made anew, so each stored patch applies to the checkout's files."""
+
+    # A patch that drops the recheck after a write whose first line of context is `{context}`.
+    PATCH = "--- a/standby.rs\n+++ b/standby.rs\n@@ -1,4 +1,3 @@\n {context}\n write\n-recheck\n witness\n"
+
+    def refused(self, top):
+        """The plants of the store under `top` whose patch Git refuses on the files there, each with Git's first
+        error line, and the count of patches read. The check runs under the runner's Git settings, so a
+        configured whitespace rule changes no verdict, and without the Git variables the runner rejects."""
+        runner, code, errors = load_runner(SCRIPT.with_name("plant-runner.py"))
+        self.assertIsNone(code, f"scripts/plant-runner.py did not load: {errors}")
+        env = {name: value for name, value in os.environ.items() if name not in runner.OVERRIDES}
+        patches = sorted((top / runner.STORE).glob("*/plant.patch"))
+        refused = {}
+        for patch in patches:
+            checked = runner.git(top, "apply", "--check", str(patch), check=False, env=env)
+            if checked.returncode != 0:
+                lines = checked.stderr.strip().splitlines()
+                refused[patch.parent.name] = lines[0] if lines else f"`git apply --check` exited {checked.returncode}"
+        return refused, len(patches)
+
+    def test_each_stored_plant_applies_to_the_checkout_s_files(self):
+        refused, read = self.refused(ROOT)
+        self.assertGreater(read, 0, "verification/plants holds no plant.patch, so this case read no plant")
+        self.assertEqual(refused, {}, "a stored plant.patch does not apply to the checkout's files, so the plant "
+                                      "runner reruns no proof on it; make the patch anew from the planted file as "
+                                      "it stands (docs/agents/simulation.md, 'Score the planted defects')")
+
+    def test_a_patch_whose_context_a_change_rewrote_is_refused_beside_one_that_applies(self):
+        FIXTURES.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="kestrike-stored-plants-", dir=FIXTURES) as scratch:
+            top = Path(scratch).resolve()
+            # The fixture is a repository of its own, so Git reads each patched path from the fixture's top and
+            # names it so in its refusal. Without one, Git finds the enclosing checkout and names the path from
+            # that checkout's top.
+            subprocess.run(("git", "init", "-q", str(top)), check=True, capture_output=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            (top / "standby.rs").write_text("successor\nwrite\nrecheck\nwitness\n")
+            for name, context in (("applies", "successor"), ("rewritten", "clone")):
+                store = top / "verification" / "plants" / name
+                store.mkdir(parents=True)
+                (store / "plant.patch").write_text(self.PATCH.format(context=context))
+            self.assertEqual(self.refused(top), ({"rewritten": "error: patch failed: standby.rs:1"}, 2))
 
 
 if __name__ == "__main__":
