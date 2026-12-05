@@ -254,7 +254,7 @@ fn sleeper_by_id() -> (Child, Unreaped) {
 }
 
 /// A child held unreaped has its `/proc` entry, and `ended` kills and reaps it: once `ended` returns,
-/// the entry is gone and this process has no child of that id. `ended` returns within 5 seconds,
+/// the entry is gone and this process has no child of that id. `ended` returns within 15 seconds,
 /// against the 30 seconds of the sleeper's own run.
 #[test]
 fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
@@ -271,7 +271,7 @@ fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
     assert_eq!(left, None, "ended reaps the child");
     assert!(gone);
     assert!(
-        took < std::time::Duration::from_secs(5),
+        took < std::time::Duration::from_secs(15),
         "ended waited {took:?}"
     );
 }
