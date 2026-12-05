@@ -484,14 +484,15 @@ before any other input, and a record `check` refuses ends it with exit
 
 The record's form is one rule for each output of the build, the output,
 `: ` and every file the build read, then one line `<file>:` for each of
-those files, with a space in a file's name written `\ `, and lines
+those files, with a space in a source file's name written `\ `, and lines
 that start with `# ` or are `#` alone.
 `check` takes the files from the `<file>:` lines, so each name stands on
 its own line, and requires each output's rule to be the output, `: ` and
 those names joined by single spaces; it refuses a record whose lines
 disagree, as a name that holds a line feed makes them, a record whose
 output path itself holds a colon and a space, and a `<file>:` line whose
-name holds a space with no backslash ahead of it. `check` takes a
+name holds a space with no backslash ahead of it, as rustc's unstable binary
+dependency information writes an external code generator's path. `check` takes a
 record only where one output is named `libkestrike-<hex>.rlib`, the
 library as a build writes it: a test build links an executable and
 `cargo check` writes metadata alone, so the record of either is refused,
@@ -513,8 +514,10 @@ reads it through that one descriptor. A listed path is read from the
 checkout's top, where Cargo starts the compiler, and is taken by the
 place it leads to, each link followed; the reading of the record opens
 no listed file and reads names, link targets and file status. A path
-whose place is outside the place `crates/kestrike/src` leads to is
-skipped, a relative one and an absolute one alike. A path whose text
+whose text does not start with `crates/kestrike/src/` is not inspected
+where that text, each `..` taken by name from the top, leaves the
+checkout; inside it by its text, a path the kernel cannot give a regular
+file for makes the record stale. A path whose text
 starts with `crates/kestrike/src/` ends the check with exit 2 where it
 leaves the checkout, by `..` or through a link, where it ends in a link
 loop, and where a component of it cannot be inspected, as a name past
@@ -758,7 +761,9 @@ line that is neither empty, `#` alone, a line that starts with `# ` nor an
 output's rule, which holds `: `, over the
 files of the `<file>:` lines, holds no rule for
 `libkestrike-<hex>.rlib`, or lists
-no source under `crates/kestrike/src`. A path leaves the
+no source under `crates/kestrike/src`: no listed path leads strictly
+under the place that directory leads to, and the record is fresh or no
+listed path's text starts with `crates/kestrike/src/`. A path leaves the
 checkout, and its file is not read, where the declared kernel package is
 absolute, holds a `..` component or is a link out of the checkout; where
 an entry of that package, `crates/kestrike/src` or a directory above it, a

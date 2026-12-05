@@ -355,6 +355,7 @@ fn a_stale_record_is_named_and_not_used() {
 
 /// `check` exits 2 and prints a report of one member, `error`, for a record it cannot take: a
 /// missing file, an empty file, a file with malformed dependency syntax, a test build's record,
+/// a record whose one listed file is missing and is no crate source,
 /// and a record that lists a crate path that leaves the checkout by `..` or through a link. A
 /// missing record gives its error ahead of the error of a missing catalog. In the control the
 /// record lists only the leaf, and `check` refuses the leaf and exits 1.
@@ -389,6 +390,9 @@ fn a_record_the_check_cannot_take_exits_2_with_its_sentence() {
     let library = "holds no rule for libkestrike-<hex>.rlib, the output of a build of the kernel \
                    crate's library";
     refused("a test build's record", unreadable(library));
+    tree.build(&["gone.rs"]);
+    let unsourced = unreadable("lists no source under crates/kestrike/src");
+    refused("a missing file and no crate source", unsourced);
     let outside = tree.scratch.0.join("outside");
     written(&outside.join("out.rs"), "", built(0));
     symlink(&outside, tree.top.join(SOURCES).join("away")).expect("linked");

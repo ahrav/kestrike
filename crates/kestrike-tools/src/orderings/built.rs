@@ -3,9 +3,11 @@
 //!
 //! The record is the dependency file rustc writes for one unit: one rule for each output,
 //! `<output>: <file> <file> ...`, then one rule `<file>:` for each file the build read, and lines
-//! that start with `# `. rustc escapes spaces in the files' paths as `\ `, so a `<file>:` rule
+//! that start with `# `. rustc escapes spaces in the source files' paths as `\ `, so a `<file>:` rule
 //! holds no `: ` and an output's rule holds one. rustc writes paths relative to its
 //! starting directory. For a build of the workspace the starting directory is the checkout's top.
+//! Under its unstable options for binary dependency information and an external code generator,
+//! rustc writes that backend's path with its spaces as they are, and [`listed`] refuses that record.
 //!
 //! [`listed`] takes the record's files from the `<file>:` rules and reads `\ ` in a name as a space.
 //! It requires each output's rule to be the output, `: ` and those names joined by single spaces,
@@ -22,19 +24,21 @@
 //! descriptor names a regular file, and reads up to `BOUND + 1` bytes through that descriptor to
 //! detect records larger than [`BOUND`]. [`Record::read`] resolves each listed path under the
 //! checkout using names and link targets, following links before processing subsequent `..`
-//! components, and reads the status of each path that leads into the checkout by the path as
+//! components, and reads the status of each path whose text stays under the checkout by the path as
 //! listed. A listed file that is newer than the record file, that is no regular file or whose status
 //! cannot be read makes the record stale, and a stale record lists no file. The time compared is the
 //! record file's own, so the caller supplies the file rustc wrote or a copy that keeps its time.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use super::sources::{CRATE, climbed};
 use crate::ownership::{Opened, open_regular};
-use crate::paths::{Outside, reached};
+use crate::paths::{Outside, normalize, reached};
 use crate::text::{Text, text};
 
 /// The most bytes of a record that [`Record::read`] accepts.
@@ -42,9 +46,9 @@ pub const BOUND: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// `Record::read` uses `Unreadable` for read and format errors and for a non-stale library
-    /// record that lists no source under `CRATE`: the sentence, which names the file as the caller
-    /// gave it.
+    /// `Record::read` uses `Unreadable` for read and format errors, for a record that names no
+    /// crate source, and for a fresh record that lists no source under `CRATE`. The `Unreadable`
+    /// message names the file as the caller gave it.
     Unreadable(Text),
     /// A listed path whose text starts with the crate's source directory leaves the checkout, or
     /// its walk cannot be followed to a place under the checkout.
@@ -59,7 +63,7 @@ enum Sources {
 }
 
 /// A build record with a rule for `libkestrike-<hex>.rlib`, as [`Record::read`] accepted it: its
-/// path as the caller gave it, and either the first listed file that makes the record stale or the
+/// path as the caller gave it, and either the first listed path that makes the record stale or the
 /// crate sources, each as a path relative to the checkout's top with every link followed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -74,15 +78,16 @@ impl Record {
     /// source directory resolves to. When a listed path leaves the checkout, ends in a link loop or
     /// has a walk that an inspection error stops, `Record::read` returns [`Refusal::Outside`] if
     /// the path's text starts with the crate's source directory. For every other listed path, a
-    /// proven checkout escape or a link loop makes `Record::read` skip the path, and a walk or a
-    /// status that an inspection error stops makes the record stale where the path's text stays
-    /// inside the checkout.
+    /// lexical normal form of `root.join(path)` outside `root` makes `Record::read` skip the path,
+    /// and inside `root` a status as listed that fails, is no regular file or is newer than the
+    /// record, and a walk that an inspection error stops, each make the record stale.
     ///
     /// # Errors
     ///
     /// `Record::read` returns [`Refusal::Unreadable`] for a path that names no regular file, a file
     /// that cannot be read, one past [`BOUND`] bytes, an empty one, one that is no UTF-8 or holds a
-    /// NUL, one that [`listed`] refuses, and one that lists no source under the crate's source
+    /// NUL, one that [`listed`] refuses, a fresh one with no listed path that resolves strictly under
+    /// the place of `CRATE`, a stale one with no such path and none whose text starts with that
     /// directory. `Record::read` returns [`Refusal::Outside`] for a listed path whose text starts
     /// with the crate's source directory and that leaves `root`, by its `..` components where its
     /// normal form climbs out and else through a link, or whose walk cannot be followed.
@@ -113,38 +118,40 @@ impl Record {
         let home = reached(root, &root.join(CRATE)).unwrap_or_else(|_| PathBuf::from(CRATE));
         let (spelled, unseen) = (format!("{CRATE}/"), Outside::textless(String::new()));
         let (mut sources, mut stale, mut crated) = (BTreeSet::new(), None, false);
+        let mut sourced = false;
         for path in listed {
             let at = root.join(&path);
+            let homed = path.starts_with(&spelled);
+            sourced |= homed;
+            if !homed && !topped(root, &at) {
+                continue;
+            }
             let refused = |walked: Outside| {
                 let named = text!(given, ": the listed path ", path).to_string();
                 Refusal::Outside(climbed(&path, walked).named(named))
             };
             let place = match reached(root, &at) {
-                Ok(place) => place,
-                Err(walked) if path.starts_with(&spelled) => return Err(refused(walked)),
+                Ok(place) => Some(place),
+                Err(walked) if homed => return Err(refused(walked)),
                 Err(walked) => {
-                    let hidden = walked.clone().named(String::new()) == unseen;
-                    if hidden && stale.is_none() && climbed(&path, walked.clone()) == walked {
+                    let hidden = walked.named(String::new()) == unseen;
+                    if hidden && stale.is_none() {
                         stale = Some(path.clone());
                     }
-                    continue;
+                    None
                 }
             };
             let status = fs::metadata(&at);
             let looped = |error: &io::Error| error.raw_os_error() == Some(libc::ELOOP);
-            if status.as_ref().is_err_and(looped) {
-                if path.starts_with(&spelled) {
-                    return Err(refused(Outside::textless(path.clone())));
-                }
-                if linked(root, &place) {
-                    continue;
-                }
+            if homed && status.as_ref().is_err_and(looped) {
+                return Err(refused(Outside::textless(path.clone())));
             }
             let status = status.ok().filter(fs::Metadata::is_file);
             let changed = status.and_then(|status| status.modified().ok());
             if stale.is_none() && changed.is_none_or(|changed| changed > written) {
-                stale = Some(place.to_string_lossy().into_owned());
+                stale = Some(path.clone());
             }
+            let Some(place) = place else { continue };
             let below = place.strip_prefix(&home);
             if below.is_ok_and(|below| below.components().next().is_some()) {
                 crated = true;
@@ -152,9 +159,9 @@ impl Record {
             }
         }
         let sources = match stale {
-            Some(stale) => Sources::Stale(stale),
+            Some(stale) if crated || sourced => Sources::Stale(stale),
             None if crated => Sources::Listed(sources),
-            None => return Err(refuse(&format!("lists no source under {CRATE}"))),
+            _ => return Err(refuse(&format!("lists no source under {CRATE}"))),
         };
         let given = Text::from_os(given.as_os_str());
         Ok(Self { given, sources })
@@ -229,14 +236,14 @@ fn listed(text: &str) -> Result<Vec<String>, String> {
     Ok(names.iter().map(|name| name.replace("\\ ", " ")).collect())
 }
 
-/// `linked` returns `true` if a component of `place` under `root` is a symbolic link. A full
-/// resolution by [`reached`] follows every such link.
-fn linked(root: &Path, place: &Path) -> bool {
-    let mut at = root.to_owned();
-    place.components().any(|part| {
-        at.push(part);
-        at.is_symlink()
-    })
+/// `topped` returns `true` if the lexical normal form of `at` lies under the lexical normal form
+/// of `root`, by path components. A relative path stands under the working directory.
+fn topped(root: &Path, at: &Path) -> bool {
+    let form = |path: &Path| {
+        let whole = std::path::absolute(path).ok()?.into_os_string().into_vec();
+        Some(PathBuf::from(OsString::from_vec(normalize(&whole))))
+    };
+    form(root).is_some_and(|top| form(at).is_some_and(|at| at.starts_with(top)))
 }
 
 fn is_library(output: &str) -> bool {

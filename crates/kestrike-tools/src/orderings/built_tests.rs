@@ -153,8 +153,10 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
 }
 
 /// `Record::read` refuses a record whose outputs name no `libkestrike-<hex>.rlib`: a test
-/// executable's, a check's and another crate's. It accepts the library's rule below an output
-/// directory whose name holds `: `, and refuses a file that joins the rules of two units.
+/// executable's, a check's and another crate's. `Record::read` rejects `: ` within an output
+/// name: in a directory component, behind a listed name that ends in a colon, and behind another
+/// output that lists a name like the library's. It refuses a file that joins the rules of two
+/// units.
 #[test]
 fn only_a_record_that_names_the_kernel_crates_library_is_read() {
     let (_scratch, top) = checkout("built-library", &["mod.rs", "unit_tests.rs"]);
@@ -209,7 +211,10 @@ fn only_a_record_that_names_the_kernel_crates_library_is_read() {
 }
 
 /// For an invalid record, `Record::read` reports the path and the defect. A file of exactly
-/// [`BOUND`] bytes passes the size check and one more byte fails it.
+/// [`BOUND`] bytes passes the size check and one more byte fails it. A record that names no crate
+/// source is refused where its one listed file is as old as the record, missing, newer than the
+/// record or the crate's source directory itself. `Record::read` rejects a fresh record when its
+/// only path starts under the source directory but resolves to a file outside it.
 #[test]
 fn a_file_that_is_no_record_is_refused_with_its_sentence() {
     let (scratch, top) = checkout("built-refused", &["mod.rs"]);
@@ -233,8 +238,10 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
     assert!(sentence.starts_with(&failed), "{sentence}");
     written(&top.join("Cargo.toml"), b"", built(0));
     let whole = text_for(&[&library()[1]], &[&source]);
+    written(&top.join("newer.rs"), b"", built(1));
+    let unsourced = "lists no source under crates/kestrike/src".to_owned();
     let unruled = |line: usize| format!("{UNRULED} {line} is no rule");
-    let rows: [(&[u8], String); 9] = [
+    let rows: [(&[u8], String); 14] = [
         (b"", "is empty".to_owned()),
         (
             b"out.rlib: a.rs\n\xff\n",
@@ -250,8 +257,30 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
         (b"out.d: a.rs\n\na.rs:\nb.rs:\n", unruled(1)),
         (b"out.d: a b.rs\n\na b.rs:\n", unruled(3)),
         (
+            b"/d/libkestrike-0f.rlib: crates/kestrike/src/mod.rs /opt/custom tools/backend.so\n\n\
+              crates/kestrike/src/mod.rs:\n/opt/custom tools/backend.so:\n",
+            unruled(4),
+        ),
+        (
             b"/d/libkestrike-0f.rlib: Cargo.toml\n\nCargo.toml:\n",
-            "lists no source under crates/kestrike/src".to_owned(),
+            unsourced.clone(),
+        ),
+        (
+            b"/d/libkestrike-0f.rlib: gone.rs\n\ngone.rs:\n",
+            unsourced.clone(),
+        ),
+        (
+            b"/d/libkestrike-0f.rlib: newer.rs\n\nnewer.rs:\n",
+            unsourced.clone(),
+        ),
+        (
+            b"/d/libkestrike-0f.rlib: crates/kestrike/src/../../../Cargo.toml\n\n\
+              crates/kestrike/src/../../../Cargo.toml:\n",
+            unsourced.clone(),
+        ),
+        (
+            b"/d/libkestrike-0f.rlib: crates/kestrike/src\n\ncrates/kestrike/src:\n",
+            unsourced,
         ),
     ];
     for (bytes, reason) in rows {
@@ -339,8 +368,8 @@ fn a_linked_source_directory_inside_the_checkout_keeps_its_record() {
 }
 
 /// A record is stale when a file it lists inside the checkout is newer than the record, is no
-/// regular file or has no status by its listed spelling, and its line names the first such file
-/// in the record's order. A stale record lists no file. A fresh record lists sources whose timestamps
+/// regular file or has no status by its listed spelling, and its line names the first such path
+/// as the record spells it. A stale record lists no file. A fresh record lists sources whose timestamps
 /// precede or equal its own.
 #[test]
 fn a_record_older_than_a_source_it_lists_is_stale() {
@@ -369,7 +398,7 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     let copied = Record::read(&top, &copy).expect("the copy reads");
     assert!(copied.lists(&a) && copied.lists(&b) && copied.lists(&c));
     written(&top.join(&c), b"", built(2));
-    assert_eq!(read().line().to_string(), stale(&c));
+    assert_eq!(read().line().to_string(), stale(&through));
     written(&top.join(&b), b"", built(0));
     written(&top.join(&c), b"", built(0));
     assert!(read().lists(&c));
@@ -377,7 +406,7 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     assert_eq!(read().line().to_string(), stale("Cargo.toml"));
     written(&top.join("Cargo.toml"), b"", built(0));
     fs::remove_dir_all(top.join(SOURCES).join("gone")).expect("removed");
-    assert_eq!(read().line().to_string(), stale(&c));
+    assert_eq!(read().line().to_string(), stale(&through));
     fs::create_dir_all(top.join(SOURCES).join("gone")).expect("made");
     assert!(read().lists(&c));
     fs::remove_file(top.join(&b)).expect("removed");
@@ -402,7 +431,7 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     assert!(read.lists(&a) && read.lists(&b));
     let path = record(&top, &[&b, &long]);
     let read = Record::read(&top, &path).expect("the record reads");
-    assert_eq!(read.line().to_string(), stale(&a));
+    assert_eq!(read.line().to_string(), stale(&long));
     let closed = top.join("closed");
     written(&closed.join("x.rs"), b"", built(1));
     let path = record(&top, &[&b, "closed/x.rs"]);
@@ -418,6 +447,13 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     if fs::metadata(closed.join("x.rs")).is_err() {
         let read = Record::read(&top, &path).expect("the record reads");
         assert_eq!(read.line().to_string(), stale("closed/x.rs"));
+        let path = record(&top, &[&b, &spelled(&closed.join("x.rs"))]);
+        let read = Record::read(&top, &path).expect("the record reads");
+        let absolute = closed.join("x.rs");
+        assert_eq!(
+            read.line().to_string(),
+            stale(absolute.to_str().expect("UTF-8"))
+        );
     } else {
         println!("this process searches a directory of mode 000: the row is skipped");
     }
@@ -425,14 +461,109 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     let unnamed = top.join(SOURCES).join(OsStr::from_bytes(b"\xff.rs"));
     written(&unnamed, b"", built(1));
     symlink(&unnamed, top.join(SOURCES).join("alias.rs")).expect("linked");
-    let path = record(&top, &[&a, &format!("{SOURCES}/alias.rs"), &b]);
+    let alias = format!("{SOURCES}/alias.rs");
+    let path = record(&top, &[&a, &alias, &b]);
     let read = Record::read(&top, &path).expect("the record reads");
-    let lossy = format!("{SOURCES}/\u{fffd}.rs");
-    assert_eq!(read.line().to_string(), stale(&lossy));
+    assert_eq!(read.line().to_string(), stale(&alias));
     let path = record(&top, &[&a, &gone, &c]);
     let read = Record::read(&top, &path).expect("the record reads");
     assert_eq!(read.line().to_string(), stale(&gone));
     assert!(!read.lists(&a));
+    symlink(&unnamed, top.join("side.rs")).expect("linked");
+    written(&top.join("Cargo.toml"), b"", built(1));
+    let above = format!("{SOURCES}/../../../Cargo.toml");
+    for listed in [alias.as_str(), "side.rs", above.as_str()] {
+        let path = record(&top, &[listed]);
+        let read = Record::read(&top, &path).expect("the record reads");
+        assert_eq!(read.line().to_string(), stale(listed));
+    }
+}
+
+/// For a listed path spelled outside the crate's source directory, `Record::read` skips the path
+/// if its lexical normal form, joined to the top, lies outside the top: a missing file there
+/// leaves the record fresh. `Record::read` checks each remaining path's status using its listed
+/// spelling, and the record's line names the listed path where that status fails: a missing
+/// file, a link loop, a chain of 5 or of 60 links to a name past the system's length limit, and
+/// a `..` behind a removed link. A link to a file outside the checkout keeps the record fresh
+/// until that file is newer than the record.
+#[test]
+fn a_path_outside_the_crate_s_spelling_is_skipped_by_its_text_or_read_by_its_status() {
+    let (scratch, top) = checkout("built-status", &["a.rs"]);
+    let a = format!("{SOURCES}/a.rs");
+    let file = top.with_file_name(format!("kestrike-{DIGITS}.d"));
+    let fresh = file.to_str().expect("UTF-8").to_owned();
+    let stale = |listed: &str| {
+        let listed = listed.replace("\\ ", " ");
+        format!(
+            "{fresh}: stale and not used, since {listed} is newer than the record or cannot be inspected"
+        )
+    };
+    let line = |listed: &str| {
+        let path = record(&top, &[&a, listed]);
+        let read = Record::read(&top, &path).expect("the record reads");
+        assert_eq!(read.lists(&a), read.line().to_string() == fresh, "{listed}");
+        read.line().to_string()
+    };
+    written(&top.join("closed/x.rs"), b"", built(0));
+    written(
+        &top.with_file_name("top-closed").join("x.rs"),
+        b"",
+        built(0),
+    );
+    let under = spelled(&top);
+    let directories = [
+        (format!("{under}/closed"), true),
+        (format!("{under}/../top/./closed"), true),
+        ("../top/closed".to_owned(), true),
+        ("crates/../../top/closed".to_owned(), true),
+        (format!("{under}-closed"), false),
+        (format!("{under}/../top-closed"), false),
+        ("../top-closed".to_owned(), false),
+    ];
+    for (directory, inside) in directories {
+        assert_eq!(line(&format!("{directory}/x.rs")), fresh, "{directory}");
+        let gone = format!("{directory}/gone.rs");
+        let expected = if inside { stale(&gone) } else { fresh.clone() };
+        assert_eq!(line(&gone), expected, "{directory}");
+    }
+    let chain = |name: &str, links: usize, end: &str| {
+        fs::create_dir(top.join(name)).expect("made");
+        symlink(end, top.join(name).join("l0")).expect("linked");
+        for at in 1..links {
+            symlink(
+                format!("l{}", at - 1),
+                top.join(name).join(format!("l{at}")),
+            )
+            .expect("linked");
+        }
+        format!("{name}/l{}", links - 1)
+    };
+    let long = "n".repeat(256);
+    assert_eq!(line(&chain("near", 5, "../closed/x.rs")), fresh);
+    for (name, links) in [("short", 5), ("far", 60)] {
+        let listed = chain(name, links, &long);
+        assert_eq!(line(&listed), stale(&listed));
+    }
+    symlink("loop.rs", top.join("loop.rs")).expect("linked");
+    assert_eq!(line("loop.rs"), stale("loop.rs"));
+    let outside = scratch.0.join("outside/out.rs");
+    written(&outside, b"", built(0));
+    written(&top.join("data/subdir/x.rs"), b"", built(0));
+    written(&top.join("data/payload"), b"", built(0));
+    fs::create_dir(top.join("cache")).expect("made");
+    symlink("../data/subdir", top.join("cache/into")).expect("linked");
+    symlink(&outside, top.join("cache/payload")).expect("linked");
+    let through = "cache/into/../payload";
+    assert_eq!(line(through), fresh);
+    written(&top.join("data/payload"), b"", built(1));
+    assert_eq!(line(through), stale(through));
+    written(&top.join("data/payload"), b"", built(0));
+    assert_eq!(line(through), fresh);
+    fs::remove_file(top.join("cache/into")).expect("removed");
+    assert_eq!(line(through), stale(through));
+    assert_eq!(line("cache/payload"), fresh);
+    written(&outside, b"", built(1));
+    assert_eq!(line("cache/payload"), stale("cache/payload"));
 }
 
 #[test]
