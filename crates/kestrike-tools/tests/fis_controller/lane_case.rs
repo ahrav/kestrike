@@ -1,5 +1,6 @@
-//! The real start of the lane's case over a stand-in named by its whole path: `/bin/sh` with a script
-//! the case writes, which records its words, the five variables, its `PATH` and the paths of its open
+//! The real start of the lane's case over a stand-in named by its whole path: `/bin/sh`, started
+//! through `env` with SIGTERM at its default and unblocked, with a script the case writes, which
+//! records its words, the five variables, its `PATH` and the paths of its open
 //! descriptors, writes to both streams, which go to the start's log, and waits for a signal for
 //! [`TURNS`] sleeps of 0.02 s, four times [`LIMIT`] at the least; a case that fails kills and reaps
 //! its stand-in as it drops what it started. The
@@ -34,6 +35,10 @@ const VARIABLES: [&str; 5] = [
     "KESTRIKE_FIS_ABANDONED",
     "KESTRIKE_FIS_DEADLINE_SECONDS",
 ];
+
+/// The `PATH` of the base a stand-in starts under, which names a directory no runner's `PATH`
+/// holds.
+const BASE_PATH: &str = "/usr/bin:/bin:/kestrike-lane-case-base";
 
 /// The sleeps of 0.02 s a stand-in makes before it ends by itself: four times [`LIMIT`], so a
 /// stand-in that stood outlives the waits of [`LIMIT`] a case makes for two later stand-ins, and one
@@ -156,7 +161,10 @@ fn started(
 }
 
 /// Starts the stand-in in `mode` under `scratch`: the start's result, the stand-in's state directory
-/// and the start's log.
+/// and the start's log. The launch's words start the stand-in's shell through `env`, which sets
+/// SIGTERM to its default and unblocks it and then becomes the shell, so the stand-in's trap runs
+/// whatever the test process's own disposition and mask of SIGTERM are. The launch's base holds
+/// [`BASE_PATH`] alone.
 fn begin(
     label: &str,
     mode: &str,
@@ -173,6 +181,8 @@ fn begin(
         .open(&log)
         .expect("the log opens");
     let words: Vec<OsString> = [
+        "/usr/bin/env".as_ref(),
+        "--default-signal=TERM".as_ref(),
         "/bin/sh".as_ref(),
         program.as_os_str(),
         state.as_os_str(),
@@ -187,7 +197,7 @@ fn begin(
         .enumerate()
         .map(|(at, name)| (OsString::from(name), OsString::from(format!("value {at}"))))
         .collect();
-    let base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let base = vec![(OsString::from("PATH"), OsString::from(BASE_PATH))];
     let launch = Launch {
         words: &words,
         base: &base,
@@ -240,9 +250,9 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
     assert_eq!(variables, expected);
     let path = fs::read_to_string(run.state.join("path")).expect("the path reads");
     assert_eq!(
-        path.trim_end_matches('\n'),
-        std::env::var("PATH").expect("the test process holds a PATH"),
-        "the case takes the caller's environment beside the five variables"
+        path,
+        format!("{BASE_PATH}\n"),
+        "the case takes the launch's base beside the five variables"
     );
     run.case.terminate().expect("SIGTERM is sent");
     let code = run.case.wait(&mut record, LIMIT).expect("the wait reads");
