@@ -602,7 +602,7 @@ and beside them one blob at a time: it reads the admissions file and each manife
 its listing record, parses and drops each on a thread with a stack of 64 MiB, and keeps of a manifest
 the targets, the crates and `autobenches`. Ahead of the first read one `git cat-file --batch-check -Z` resolves
 `<commit>:<path>` of those blobs from the caller's directory; where an answer differs from the
-listing's id or the command fails, the tool resolves each path again with `git rev-parse --verify
+listing's id or the command fails, as on a Git before 2.42, which has no `-Z` (more starts, the same verdicts; not run), the tool resolves each path again with `git rev-parse --verify
 --default` ahead of its read. Each Git child takes `--no-replace-objects`, as the script's do. The bound of
 1 MiB on those blobs is the tool's own and judges, without capping a read: a blob the listing gives
 above it is refused ahead of its read, and a blob whose bytes read pass it, as a tag's peeled blob in
