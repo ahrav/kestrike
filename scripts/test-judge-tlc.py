@@ -2172,7 +2172,9 @@ class LogReaders(unittest.TestCase):
         header behind a CR, an FF or U+2028 on the step's line, a header joined to the step's line with no
         separator, a space or a VT, a second header inside a string that opens in the arguments or behind the
         location, a string left open in the arguments, arguments that close twice, a header behind a CR or an FF
-        inside a string of the step or of a value line behind it, a header behind a letter, a header without the space after `State`, a later
+        inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
+        capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
+        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
         CRLF line endings, and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` is a bare string, holds an empty name or is a list, and a liveness case or a case of a temporal
@@ -2227,6 +2229,16 @@ class LogReaders(unittest.TestCase):
                               initial + exclude + f'/\\ x = "a{char}{ack[:-1]}"\n')
                              for name, char in (("CR", "\r"), ("FF", "\f"))),
                            ("a header behind a letter", initial + exclude + "x" + ack),
+                           ("a header behind a digit", initial + exclude + "1" + ack),
+                           ("a header behind a capital", initial + exclude + "M" + ack),
+                           ("a back edge behind a digit", initial + exclude + "1" + ack.replace("State 3", "Back to state 1")),
+                           ("a lower-case header joined to its number", initial + exclude + ack.replace("State 3", "state3")),
+                           ("a lower-case back edge", initial + exclude + ack.replace("State 3", "back to state 1")),
+                           ("a back edge with a doubled space", initial + exclude + ack.replace("State 3", "Back to  state 1")),
+                           ("a back edge with a tab", initial + exclude + ack.replace("State 3", "Back to\tstate 1")),
+                           ("a back edge joined behind a tab", initial + joined + "\tBack  to state 1: <Ack(1)>\n"),
+                           ("a damaged ordinal", initial + exclude + "State ?: <Ack(1)>\n"),
+                           ("a replaced ordinal", initial + exclude + "State \ufffd: <Ack(1)>\n"),
                            ("a header without the space after State", initial + exclude + ack.replace("State 3", "State3")),
                            ("a later step of another action", initial + exclude + ack),
                            ("a lasso's back edge with its action", initial + exclude + ack.replace("State 3", "Back to state 1")),

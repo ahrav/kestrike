@@ -237,17 +237,17 @@ STEP = re.compile(r"State \d+: <(\w+)(?:\((?P<arguments>.*)\))? line \d+, col \d
 # A step header ends with its sole source location.
 STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,
-# truncated headers, and headers joined to preceding text. In `oldState |-> 1` and `<UpdateState(1) line ...>`,
-# the `State` suffix belongs to a field or action name, respectively. Callers search the text `masked`
-# returns for a line with `STATE_HEADER`.
-STATE_HEADER = re.compile(r"State(?=\s*(?:[\d:]|$))|Back to state")
+# truncated headers, headers with a damaged ordinal, and headers joined to preceding text. In `oldState |-> 1`
+# and `<UpdateState(1) line ...>`, the `State` suffix belongs to a field or action name, respectively.
+STATE_HEADER = re.compile(r"(?i)back\s+to\s+state|state(?=\s*[\d:]|\s*$|\s+[^\w\s|=])")
 # Line boundaries keep a quote on one state line from masking a header on the next.
 LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*"')
 
 
 def masked(line):
     """`line` with each closed string literal replaced by `_`, so header text inside a quoted value is value data
-    and the text holds a double quote only where a string stays open."""
+    and the text holds a double quote only where a string stays open. `steps` and `ends_with` mask each line once
+    and match `STATE_HEADER` and `STEP` against this text."""
     return LOG_STRING.sub("_", line) if '"' in line else line
 
 
