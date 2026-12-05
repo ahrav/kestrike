@@ -351,12 +351,24 @@ fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
         archive.record().libraries.is_empty(),
         "the interpreter's empty listing gives an empty library set"
     );
+    let start = runs(&marker);
     let (first, full) = traced(|| archive.verify().map(drop));
     first.expect("it verifies");
     assert!(reads(&full) > 0, "the first verification reads the files");
+    let once = runs(&marker);
+    assert_eq!(
+        once,
+        start + 1,
+        "the first verification runs the interpreter once"
+    );
     let (second, again) = traced(|| archive.verify().map(drop));
     second.expect("it verifies");
     assert_full(&full, &again, "the second verification");
+    assert_eq!(
+        runs(&marker),
+        once + 1,
+        "the second verification runs the interpreter once"
+    );
     let rewrite = changed_under_stamp(
         &mut archive,
         &loader,
