@@ -115,6 +115,11 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
+- Before pushing a change to the tool `suite-with-selection`, its cases or a
+  file they read through the selection judge
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
+  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
+  pre-push hook runs those cases on the pushed tips that need them.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

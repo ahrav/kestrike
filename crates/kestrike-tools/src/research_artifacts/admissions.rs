@@ -69,8 +69,9 @@ fn shape() -> String {
     format!("{ADMISSIONS} is not an object whose one key `admitted` holds a list")
 }
 
-/// `admissions` rejects a document whose [`depth`] exceeds `DEPTH`. The count includes values that
-/// repeated keys replace.
+/// `admissions` rejects a document whose [`depth`] exceeds `DEPTH`, the deepest nesting that the
+/// `json` module of Python 3.9.25 decodes under its default recursion limit. The count includes values
+/// that repeated keys replace.
 const DEPTH: usize = 992;
 
 /// `depth` returns the most arrays and objects open at one byte of `text` outside JSON strings, with
