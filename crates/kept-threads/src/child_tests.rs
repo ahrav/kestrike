@@ -17,8 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::{
     DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, UNREAPED,
     Word, bounded, child_of, credited, entered, enters, in_own_namespace, in_proc, is_child,
-    names_pid, names_process, open_descriptor, opened, proc_numbers_caller, proc_root, raw, record,
-    regular, report, run, send, signals_sent, waits,
+    names_pid, names_process, open_descriptor, opened, proc_numbers_caller, proc_root, raw,
+    reap_unreaped, record, regular, report, run, send, signals_sent, waits,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -875,6 +875,21 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
             "a later start leaves child {pid} unreaped"
         );
         assert_eq!(unreaped(), 0);
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        let began = Instant::now();
+        drop(child);
+        let took = began.elapsed();
+        assert!(took >= GRACE && took < GRACE + slack, "{took:?}");
+        assert_eq!(unreaped(), 1);
+        drop(release);
+        exits(pid);
+        let no_child = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ECHILD).unwrap();
+        answered(&[libc::SYS_wait4, libc::SYS_waitid], no_child);
+        reap_unreaped(None);
+        assert_eq!(unreaped(), 1, "a failed wait drops a kept child");
+        assert_eq!(state_of(pid), Some('Z'));
     });
 }
 

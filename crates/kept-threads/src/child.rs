@@ -105,12 +105,10 @@ pub const GRACE: Duration = Duration::from_secs(5);
 /// exited.
 static UNREAPED: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 
-/// Each call reaps children in [`UNREAPED`] that have exited, including
-/// `kept` if it has exited. A child whose wait fails leaves the list.
 fn reap_unreaped(kept: Option<Child>) {
     let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
     unreaped.extend(kept);
-    unreaped.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    unreaped.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
 }
 
 thread_local! {
