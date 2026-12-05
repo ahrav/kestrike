@@ -601,7 +601,7 @@ fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
     chain.reverse();
     for dir in chain {
         let read = fs::symlink_metadata(dir)
-            .map_err(|error| format!("premise: {} is unread: {error}", dir.display()))?;
+            .map_err(|error| format!("premise: {dir:?} is unread: {error}"))?;
         let owner = read.uid();
         if !read.is_dir() || !keeps_entries(owner, caller, read.mode()) {
             let owner = if owner == caller {
@@ -612,9 +612,8 @@ fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
                 "another user"
             };
             return Err(format!(
-                "premise: {} stands on the way to the scratch root with mode {:o}, owned by \
+                "premise: {dir:?} stands on the way to the scratch root with mode {:o}, owned by \
                  {owner}",
-                dir.display(),
                 read.mode()
             ));
         }
@@ -668,23 +667,28 @@ impl Drop for Scratch {
     }
 }
 
-fn created(path: &Path, text: &str) {
-    let mut file = fs::OpenOptions::new()
+fn create_new(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .unwrap_or_else(|error| panic!("premise: {} is new: {error}", path.display()));
+}
+
+fn created(path: &Path, text: &str) {
+    let mut file =
+        create_new(path).unwrap_or_else(|error| panic!("premise: {path:?} is new: {error}"));
     file.write_all(text.as_bytes()).unwrap();
 }
 
 #[test]
-#[should_panic(expected = "is new: File exists")]
 fn a_scratch_file_that_already_stands_fails_its_creation() {
     let scratch = Scratch::new("taken", &["file"]);
     let file = scratch.dir.join("file");
     created(&file, "first");
-    created(&file, "second");
+    let second = create_new(&file).map(|_| ()).map_err(|error| error.kind());
+    assert_eq!(second, Err(io::ErrorKind::AlreadyExists));
+    assert_eq!(fs::read(&file).unwrap(), b"first");
 }
 
 #[test]
@@ -712,9 +716,8 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
     assert_eq!(
         kept_chain(&open.join("below"), caller),
         Err(format!(
-            "premise: {} stands on the way to the scratch root with mode 40777, owned by \
-             the case's user",
-            open.display()
+            "premise: {open:?} stands on the way to the scratch root with mode 40777, owned by \
+             the case's user"
         ))
     );
 }
@@ -737,8 +740,8 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
         let _scratch = Scratch::new("refused", &[]);
         return;
     }
-    let scratch = Scratch::new("root", &["open"]);
-    let open = scratch.dir.join("open");
+    let scratch = Scratch::new("root", &["open\nroot"]);
+    let open = scratch.dir.join("open\nroot");
     fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
     // An entry created in `open` or removed from it moves the time pinned
@@ -755,14 +758,10 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
         panic!("{outcome:?}");
     };
     let premise = format!(
-        "premise: {} stands on the way to the scratch root with mode 40777, owned by the case's \
-         user",
-        open.display()
+        "premise: {open:?} stands on the way to the scratch root with mode 40777, owned by the \
+         case's user"
     );
-    assert!(
-        stderr.iter().any(|line| line.starts_with(&premise)),
-        "{outcome:?}"
-    );
+    assert!(stderr.contains(&premise), "{outcome:?}");
     assert_eq!(
         held.metadata().unwrap().modified().unwrap(),
         pinned,
