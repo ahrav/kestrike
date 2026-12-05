@@ -280,8 +280,8 @@ when the step's test selection or the nightly pin changes.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs, on 2026-12-03 for the 47-harness ones on the
-  16-vCPU host and on 2026-12-05 for the 51-harness ones, the one
-  47-harness run on their host and the spread and gather proof; none is
+  16-vCPU host and on 2026-12-05 for the 51-harness ones and the one
+  47-harness run on their host; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
@@ -337,11 +337,11 @@ when the step's test selection or the nightly pin changes.
   and gather proof each run alone; no `scheduled` run has measured it. That
   proof,
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
-  stands in `scheduled` alone at weight 14: measured alone under the lane's
-  CBMC argument on a 32-vCPU Graviton4 share, its CBMC process peaked at
-  1.47 GiB resident and wrote 1.13 GB of JSON. A run of it alone that
-  built the crate took 85 seconds, and its verification took 46 to 50
-  seconds in three runs.
+  stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
+  under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
+  process peaked at 1.52 GiB resident and wrote 1.18 GB of JSON, and a run
+  of it alone that built the crate took 85 seconds, 50 of them in
+  verification.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
