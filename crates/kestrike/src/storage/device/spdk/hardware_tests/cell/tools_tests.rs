@@ -1828,6 +1828,18 @@ fn prefix(head: &[&str]) -> usize {
     }
 }
 
+fn arrow(head: &[&str]) -> bool {
+    let mut nested = 0_usize;
+    head.windows(2).any(|pair| {
+        match pair[0] {
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" => nested = nested.saturating_sub(1),
+            _ => {}
+        }
+        nested == 0 && pair == ["=", ">"]
+    })
+}
+
 /// `close` must index a `}`.
 fn block_statement(tokens: &[&str], close: usize) -> bool {
     let mut depth = 0_usize;
@@ -1850,7 +1862,7 @@ fn block_statement(tokens: &[&str], close: usize) -> bool {
     match &tokens[from..open] {
         [] => true,
         ["else", ..] if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
-        arm if arm.windows(2).any(|pair| pair == ["=", ">"]) => false,
+        arm if arrow(arm) => false,
         ["const", _, ":", ..] => false,
         ["union", name, ..] if !name.starts_with(named) => false,
         [head, ..] => BLOCKS.contains(head),
@@ -2043,7 +2055,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 98] = [
+    let planted: [(&str, Read); 99] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2488,6 +2500,10 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner<const N: usize = 4>() {}\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if n >= 4 { y }\n    || c.status()\n}\n",
             &[(4, ".status()", false), (9, ".status()", false)],
+        ),
+        (
+            "fn make(v: &[Mode]) -> impl FnOnce() {\n    let g = spawn_quiet();\n    if v.iter().any(|m| match m { Mode::A => true, _ => false }) { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
         ),
     ];
     for (text, expected) in planted {
