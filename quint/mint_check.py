@@ -4,9 +4,9 @@ from pathlib import Path
 
 CONSTANTS = {"BOUND": "22", "STARTS": "Set(0, 1)"}
 WITNESSES = tuple(re.findall(r"(?m)^  val (witness\w+) =", (Path(__file__).resolve().parent / "mint.qnt").read_text()))
-# The three-run history from the record of `E = 1`: the first restart stops with its bump pending, the store commits
-# that bump behind the second restart's read, the store refuses the second restart's bump, and the third restart
-# crosses under pre-bump 2, epoch 6.
+# From `E = 1`, the first restart stops with its bump pending, the store commits that bump behind the second
+# restart's read, the store refuses the second restart's bump, and the third restart crosses under pre-bump 2,
+# epoch 6. From `E = 0` the first two runs are fresh, and the third, a restart, crosses under pre-bump 1, epoch 4.
 RUNS = {
     "mint-run-three-runs": (
         ["read(1)", "ready(1)", "issue(1)", "stop(1)", "read(2)", "ready(2)", "decide(1)", "issue(2)", "decide(2)",
@@ -15,7 +15,19 @@ RUNS = {
         'st.rec == {e: 3, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 1), (3, 2)) and st.acks == Set((3, 2)) and st.mints == Set((3, 6)) and "
         "st.crossings == Set((3, 6))"),
+    "mint-run-three-runs-fresh": (
+        ["read(1)", "issue(1)", "stop(1)", "read(2)", "decide(1)", "issue(2)", "decide(2)", "deliver(2, 2)",
+         "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
+        {"STARTS": "Set(0)"},
+        'st.rec == {e: 2, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
+        "st.commits == Set((1, 0), (3, 1)) and st.acks == Set((3, 1)) and st.mints == Set((3, 4)) and "
+        "st.crossings == Set((3, 4))"),
 }
+# `after` is the step count of the history each mutant's violation follows. A restart that reads, becomes ready and
+# mints takes 3 steps. Two crossings under one session take 13: seven of the committing slot and six of the adopting
+# one (read, ready, issue, stop, mint, crossing). A restart that reads, becomes ready, issues and stops, whose bump
+# the store then commits and whose delivered reply it mints under, takes 7. A restart's run from its read to its
+# mint takes 6.
 MUTANTS = {
     "mint-mutant-mint-from-the-read-phase": {
         "invariant": "MintAfterBump", "after": 3,
@@ -26,6 +38,13 @@ MUTANTS = {
         "mutation": ('    {...i, phase: "ended", end: if (i.phase == "issued") "Unknown" else "Stopped"}',
                      '    if (i.phase == "issued" and s.rec.e > i.e) {...i, phase: "acknowledged", e: s.rec.e - 1} '
                      'else {...i, phase: "ended", end: if (i.phase == "issued") "Unknown" else "Stopped"}')},
+    "mint-mutant-late-reply-acknowledges": {
+        "invariant": "EndedMintsNothing", "after": 7,
+        "mutation": ('val accepted = target == slot and i.phase == "issued"',
+                     'val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown")')},
+    "mint-mutant-epoch-off-the-rule": {
+        "invariant": "InDomain", "after": 6,
+        "mutation": ("pure def epoch(n: int): int = 2 * n + 2", "pure def epoch(n: int): int = 2 * n + 3")},
 }
 
 
