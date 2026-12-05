@@ -2969,6 +2969,71 @@ fn an_nvme_target_export_under_another_configfs_mount_is_in_use() {
     );
 }
 
+/// A configfs subtree mount exposes only entries beneath its mount root, so `check_unused` answers
+/// `Unverifiable("configfs")` for a table whose top configfs mounts are subtrees.
+#[test]
+fn a_configfs_subtree_at_a_directory_does_not_show_configfs() {
+    let fixture = Fixture::new(4096);
+    let namespace = "config/nvmet/subsystems/nqn.2026-11.test:export/namespaces/1";
+    fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+    fixture.file(&format!("{namespace}/enable"), "1\n");
+    let checked = |parts: &[(&str, &str)]| {
+        fixture.rooted_mounts(parts);
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let root = ("/dev/nvme0n1p1 / xfs rw 0 0\n", "/");
+    let configfs = "configfs /config configfs rw 0 0\n";
+    assert_eq!(
+        checked(&[root, (configfs, "/")]),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "premise: a whole configfs at /config shows the export"
+    );
+    let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+    for subtree in ["/usb_gadget", "/x\\04"] {
+        assert_eq!(
+            checked(&[root, (configfs, subtree)]),
+            unverifiable,
+            "a configfs subtree {subtree} alone"
+        );
+        assert_eq!(
+            checked(&[root, (configfs, "/"), (configfs, subtree)]),
+            unverifiable,
+            "a configfs subtree {subtree} over a whole configfs"
+        );
+    }
+}
+
+/// A moved mount can precede configfs in mountinfo even when its parent link places it over configfs or inside it.
+#[test]
+fn a_mount_over_or_inside_configfs_is_placed_by_its_parent_link() {
+    let fixture = Fixture::new(4096);
+    let checked = |mounts: &str| {
+        let root =
+            "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+        fixture.file("proc/self/mountinfo", &format!("{root}{mounts}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let configfs = "31 20 0:61 / /config rw - configfs configfs rw\n";
+    assert_eq!(checked(configfs), Ok(()), "premise");
+    let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+    for moved in ["/config", "/config/nvmet"] {
+        let tmpfs = format!("30 31 0:60 / {moved} rw - tmpfs tmpfs rw\n");
+        assert_eq!(
+            checked(&format!("{tmpfs}{configfs}")),
+            unverifiable,
+            "{moved}"
+        );
+    }
+    let lower = "29 20 0:59 / /config rw - tmpfs tmpfs rw\n";
+    let stacked = "31 29 0:61 / /config rw - configfs configfs rw\n";
+    let inside = "32 29 0:60 / /config/nvmet rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        checked(&format!("{lower}{stacked}{inside}")),
+        Ok(()),
+        "a mount on the lower mount"
+    );
+}
+
 #[test]
 fn another_configfs_mount_is_read_as_the_conventional_one() {
     let mounted = |fixture: &Fixture, kind: &str| {
@@ -7413,6 +7478,52 @@ fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_li
     );
 }
 
+/// Path lookup follows the upper `/sys` mount in the stack.
+#[test]
+fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let stack = "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:25 / /sys rw - sysfs sysfs rw\n";
+    let resolve = |table: &str| {
+        fixture.file("proc/self/mountinfo", table);
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    let covered = Err(IdentityError::Unverifiable("controllers"));
+    for (parent, expected) in [(21, Err(IdentityError::NotFound)), (22, covered.clone())] {
+        let listing = format!("23 {parent} 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n");
+        let last = resolve(&format!("{root}{stack}{listing}"));
+        let first = resolve(&format!("{root}{listing}{stack}"));
+        assert_eq!(
+            (&last, &first),
+            (&expected, &expected),
+            "a listing mount on {parent}"
+        );
+    }
+    let over = "22 20 0:50 / / rw - tmpfs tmpfs rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+    assert_eq!(
+        resolve(&format!("{root}{over}")),
+        covered,
+        "a whole sysfs under a mount over the root"
+    );
+    let state = fixture.host.sys.join("kernel/debug/state");
+    let debug = |tmpfs: &str, debugfs: u32| {
+        let debugfs = format!("24 {debugfs} 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
+        fixture.file(
+            "proc/self/mountinfo",
+            &format!("{root}{stack}{tmpfs}{debugfs}"),
+        );
+        fixture.host.kernel_text(&state).is_some()
+    };
+    let tmpfs = "23 22 0:40 / /sys/kernel/debug rw - tmpfs tmpfs rw\n";
+    assert!(debug("", 22), "premise: a debugfs on the upper sysfs");
+    assert!(
+        !debug(tmpfs, 21),
+        "a tmpfs over a debugfs on the lower sysfs"
+    );
+}
+
 /// A parent ID that names no record, or the record's own ID, ends its links, as the root mount of a namespace does.
 /// A table whose links form a loop, or that lists one ID twice, is unreadable.
 #[test]
@@ -7485,13 +7596,48 @@ fn a_listing_s_path_names_the_opened_directory_until_it_moves() {
     let listing = fixture.host.sys.join("class/nvme");
     let path = std::ffi::CString::new(listing.as_os_str().as_bytes()).unwrap();
     let opened = Directory::open(libc::AT_FDCWD, &path).unwrap();
-    let at_open = opened.stat_of(c".").unwrap();
+    let at_open = opened.status().unwrap();
     assert!(Host::names_opened(&listing, &at_open), "premise");
     let away = fixture.host.sys.join("class/nvme-away");
     fs::rename(&listing, &away).unwrap();
     assert!(!Host::names_opened(&listing, &at_open), "a moved listing");
     fs::create_dir(&listing).unwrap();
     assert!(!Host::names_opened(&listing, &at_open), "another directory");
+}
+
+/// When mode `0o400` permits listing `class/nvme` but denies entry lookup, `Host::resolve` returns
+/// `IdentityError::NotFound` for an empty listing and `IdentityError::Attribute("serial")` for a listed controller.
+#[test]
+fn a_listing_that_reads_and_denies_a_search_inside_it_answers_by_its_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root can bypass the directory search permission that the test relies on.
+    // SAFETY: `geteuid` has no caller-side preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let listing = fixture.host.sys.join("class/nvme");
+    let mode = |bits: u32| fs::set_permissions(&listing, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o400);
+    let path = std::ffi::CString::new(listing.as_os_str().as_bytes()).unwrap();
+    let opened = Directory::open(libc::AT_FDCWD, &path);
+    assert!(opened.is_ok(), "premise: the listing opens");
+    assert_eq!(
+        fs::metadata(listing.join("."))
+            .map_err(|error| error.kind())
+            .err(),
+        Some(io::ErrorKind::PermissionDenied),
+        "premise: a search inside the listing is denied"
+    );
+    let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    mode(0o755);
+    assert_eq!(found.err(), Some(IdentityError::Attribute("serial")));
+    fs::remove_dir_all(&listing).unwrap();
+    fs::create_dir(&listing).unwrap();
+    mode(0o400);
+    let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    mode(0o755);
+    assert_eq!(found, Err(IdentityError::NotFound), "an empty listing");
 }
 
 /// The scan answers a match or not found only behind a read of every entry: an entry that fails to read, behind a

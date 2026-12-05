@@ -397,8 +397,7 @@ impl Host {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(absent()),
             Err(_) => return Err(IdentityError::Unverifiable("controllers")),
         };
-        let at_open =
-            (controllers.stat_of(c".")).map_err(|_| IdentityError::Unverifiable("controllers"))?;
+        let at_open = controllers.status();
         let mut listed = Vec::new();
         let mut records = vec![0; RECORDS];
         let read = controllers.rest(&mut records, |name| {
@@ -408,11 +407,13 @@ impl Host {
         let controller = match Self::serial_match(listed, &serial, identity) {
             // A listing removed after its open reads as an empty listing.
             Err(IdentityError::NotFound) => {
-                return Err(if Self::names_opened(&class, &at_open) {
-                    absent()
-                } else {
-                    IdentityError::Unverifiable("controllers")
-                });
+                return Err(
+                    if at_open.is_ok_and(|at_open| Self::names_opened(&class, &at_open)) {
+                        absent()
+                    } else {
+                        IdentityError::Unverifiable("controllers")
+                    },
+                );
             }
             found => found?,
         };
@@ -1661,26 +1662,39 @@ impl Host {
             }
         };
         // `inside` is a directory relative to the root, as the mount table names it.
-        let mounted_inside = |from: usize, inside: &Path| {
-            records(mounts).skip(from).any(|record| {
-                record.is_none_or(|mount| {
-                    unescaped(mount.at).is_some_and(|later| {
-                        let later = later.strip_prefix("/").unwrap_or(&later);
-                        later.starts_with(inside) && later != inside
+        let (table, links) =
+            linked_records(mounts).ok_or(IdentityError::Unverifiable("configfs"))?;
+        let mounted_inside = |over: Option<usize>, inside: &Path| {
+            (0..table.len()).any(|index| {
+                let strictly = unescaped(table[index].at).is_some_and(|later| {
+                    let later = later.strip_prefix("/").unwrap_or(&later);
+                    later.starts_with(inside) && later != inside
+                });
+                strictly
+                    && over.is_none_or(|over| {
+                        let on_path = (0..table.len())
+                            .filter(|&other| {
+                                Path::new(table[index].at).starts_with(table[other].at)
+                            })
+                            .collect::<Vec<_>>();
+                        let hidden = hidden(&table, &links, &on_path);
+                        let reached = (on_path.iter().zip(&hidden))
+                            .any(|(&other, &hidden)| other == index && !hidden);
+                        let pair = [over.min(index), over.max(index)];
+                        reached && on_top(&table, &links, &pair) == Some(index)
                     })
-                })
             })
         };
         let conventional = self.sys.join("kernel/config");
         let hidden = conventional
             .strip_prefix(&self.root)
-            .is_ok_and(|inside| mounted_inside(0, inside))
+            .is_ok_and(|inside| mounted_inside(None, inside))
             || listed
                 .iter()
                 .filter(|&&(_, _, covered)| !covered)
                 .any(|&(line, at, _)| {
                     unescaped(at).is_some_and(|at| {
-                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(&at))
+                        mounted_inside(Some(line), at.strip_prefix("/").unwrap_or(&at))
                     })
                 });
         if shown && !hidden {
@@ -1846,7 +1860,9 @@ impl Host {
             return false;
         };
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
-        let mut candidates = Vec::new();
+        // `on_path` stores indices of mount records whose mount points prefix a
+        // looked-up path, with `Some(at_base)` for a candidate at or below `base`.
+        let mut on_path = Vec::new();
         for (index, mount) in table.iter().enumerate() {
             let at = mount.at;
             // A literal initial byte survives mount-table decoding and path
@@ -1862,12 +1878,25 @@ impl Host {
             let Some(at) = unescaped(at) else {
                 continue;
             };
-            if let Ok(below) = at.strip_prefix("/").unwrap_or(&at).strip_prefix(named)
-                && (inside.starts_with(below)
-                    || lookups.iter().any(|lookup| lookup.starts_with(below)))
-            {
-                candidates.push((index, below.as_os_str().is_empty()));
+            let at = at.strip_prefix("/").unwrap_or(&at);
+            if let Ok(below) = at.strip_prefix(named) {
+                if inside.starts_with(below)
+                    || lookups.iter().any(|lookup| lookup.starts_with(below))
+                {
+                    on_path.push((index, Some(below.as_os_str().is_empty())));
+                }
+            } else if named.starts_with(at) {
+                on_path.push((index, None));
             }
+        }
+        let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
+        let hidden = hidden(&table, &links, &indices);
+        let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
+            .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
+            .collect();
+        if candidates.is_empty() {
+            // With every candidate hidden, path lookup reaches a mount above `base`.
+            return on_path.iter().any(|&(_, at_base)| at_base.is_some());
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
         on_top(&table, &links, &indices).is_some_and(|top| {
@@ -1888,9 +1917,17 @@ impl Host {
         let Some((table, links)) = linked_records(mounts) else {
             return false;
         };
-        let at: Vec<usize> = (table.iter().enumerate())
-            .filter(|(_, mount)| at_base(mount.at))
+        let on_path: Vec<usize> = (table.iter().enumerate())
+            .filter(|(_, mount)| {
+                unescaped(mount.at)
+                    .is_some_and(|at| named.starts_with(at.strip_prefix("/").unwrap_or(&at)))
+            })
             .map(|(index, _)| index)
+            .collect();
+        let hidden = hidden(&table, &links, &on_path);
+        let at: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(&index, &hidden)| !hidden && at_base(table[index].at))
+            .map(|(&index, _)| index)
             .collect();
         on_top(&table, &links, &at).is_some_and(|top| table[top].whole(own))
     }
@@ -2431,14 +2468,19 @@ fn character_names(namespace: &str) -> Option<(String, String)> {
 /// later at the directory or above it was made over the configfs mount, and a
 /// path through the directory reaches that mount instead.
 fn configfs_mounts(mounts: &str) -> Option<Vec<(usize, &str, bool)>> {
-    let records: Vec<Mount<'_>> = records(mounts).collect::<Option<_>>()?;
-    let configfs = records.iter().enumerate();
+    let (table, links) = linked_records(mounts)?;
+    let configfs = table.iter().enumerate();
     let configfs = configfs.filter(|(_, mount)| mount.kind == "configfs");
     let listed = configfs.map(|(at, mount)| {
-        let later = &records[at + 1..];
-        let covered = later
-            .iter()
-            .any(|later| Path::new(mount.at).starts_with(later.at));
+        let on_path = (0..table.len())
+            .filter(|&other| Path::new(mount.at).starts_with(table[other].at))
+            .collect::<Vec<_>>();
+        let hidden = hidden(&table, &links, &on_path);
+        let shown: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        let covered = !mount.whole("configfs") || on_top(&table, &links, &shown) != Some(at);
         (at, mount.at, covered)
     });
     Some(listed.collect())
@@ -2558,7 +2600,7 @@ impl Mount<'_> {
 /// share an ID, or a parent cycle spans multiple records. Parent traversal
 /// ends when the parent ID equals the mount's own ID or falls outside the
 /// table.
-fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
+pub(super) fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
     let table: Vec<Mount<'_>> = records(mounts).collect::<Option<_>>()?;
     let mut links: Vec<(u64, usize)> = table.iter().map(|mount| mount.id).zip(0..).collect();
     links.sort_unstable();
@@ -2567,13 +2609,6 @@ fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
         .all(|pair| pair[0].0 != pair[1].0)
         .then_some(())?;
     let links = Links(links);
-    let parent = |index: usize| {
-        let mount = &table[index];
-        links
-            .get(&mount.parent)
-            .copied()
-            .filter(|_| mount.parent != mount.id)
-    };
     let (mut walked, mut done) = (vec![false; table.len()], vec![false; table.len()]);
     let mut path = Vec::new();
     for start in 0..table.len() {
@@ -2584,19 +2619,28 @@ fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
             }
             walked[index] = true;
             path.push(index);
-            at = parent(index);
+            at = links.parent(&table, index);
         }
         path.drain(..).for_each(|index| done[index] = true);
     }
     Some((table, links))
 }
 
-struct Links(Vec<(u64, usize)>);
+pub(super) struct Links(Vec<(u64, usize)>);
 
 impl Links {
     fn get(&self, id: &u64) -> Option<&usize> {
         let found = self.0.binary_search_by_key(id, |link| link.0).ok()?;
         Some(&self.0[found].1)
+    }
+
+    /// `parent` returns the parent mount's index in `table`, or `None` if the
+    /// parent ID equals `table[index].id` or falls outside the table.
+    fn parent(&self, table: &[Mount<'_>], index: usize) -> Option<usize> {
+        let mount = &table[index];
+        (mount.parent != mount.id)
+            .then(|| self.get(&mount.parent).copied())
+            .flatten()
     }
 }
 
@@ -2605,25 +2649,61 @@ impl Links {
 /// last unmarked candidate, so list order breaks a tie between candidates
 /// the links leave unordered.
 fn on_top(table: &[Mount<'_>], links: &Links, candidates: &[usize]) -> Option<usize> {
-    let parent = |index: usize| {
-        let mount = &table[index];
-        links
-            .get(&mount.parent)
-            .copied()
-            .filter(|_| mount.parent != mount.id)
-    };
     let mut under = vec![false; candidates.len()];
+    let mut position: Vec<(usize, usize)> = candidates.iter().copied().zip(0..).collect();
+    position.sort_unstable();
+    let find = |index: usize| {
+        let found = position
+            .binary_search_by_key(&index, |&(index, _)| index)
+            .ok()?;
+        Some(position[found].1)
+    };
     for &candidate in candidates {
-        let mut at = parent(candidate);
+        let mut at = links.parent(table, candidate);
         while let Some(index) = at {
-            if let Some(found) = candidates.iter().position(|&other| other == index) {
+            if let Some(found) = find(index) {
+                // A marked candidate already has every candidate ancestor marked.
+                if under[found] {
+                    break;
+                }
                 under[found] = true;
             }
-            at = parent(index);
+            at = links.parent(table, index);
         }
     }
     let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
     tops.next_back().map(|(&candidate, _)| candidate)
+}
+
+/// `hidden` flags each mount of `on_path` that path lookup cannot reach: a
+/// mount attached to the same parent at a strictly higher mount point hides
+/// that mount and every mount attached below it. `on_path` holds every
+/// mount whose mount point is a prefix of the lookup path.
+fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
+    let shadowed: Vec<bool> = (on_path.iter())
+        .map(|&mount| {
+            let parent = links.parent(table, mount);
+            let at = Path::new(table[mount].at);
+            parent.is_some()
+                && on_path.iter().any(|&other| {
+                    let above = Path::new(table[other].at);
+                    links.parent(table, other) == parent && at.starts_with(above) && at != above
+                })
+        })
+        .collect();
+    (on_path.iter())
+        .map(|&mount| {
+            let mut at = Some(mount);
+            while let Some(index) = at {
+                let member = on_path.iter().position(|&other| other == index);
+                if member.is_some_and(|member| shadowed[member]) {
+                    return true;
+                }
+                at = links.parent(table, index);
+            }
+            false
+        })
+        .collect()
 }
 
 /// `records` yields one item per line of `mounts`, a `mountinfo` table, in
