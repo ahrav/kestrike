@@ -10,9 +10,9 @@ use super::{
     CLOSER_BYTES, CLOSER_SEARCHES, COMMENT_SEARCHES, Citations, DEFINED, EXTENSION, LOCAL,
     MARKS_READ, OPENED, PARTS_WALKED, PATH_BYTES, PATHS_TAKEN, QUOTING, QUOTING_AT, READINGS, RUN,
     Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED, STARTS_BUILT,
-    STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails, cited_sources,
-    decoded, hidden, line_ends, linked_source, matched, named, named_sources, production,
-    source_citations, source_files, sourced, strip_str, untagged, urlsplit,
+    STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails, cited_readings,
+    cited_sources, decoded, hidden, line_ends, linked_source, matched, named, named_sources,
+    production, source_citations, source_files, sourced, strip_str, untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
@@ -1963,10 +1963,11 @@ fn a_tag_over_a_line_end_is_read_by_its_own_text() {
     }
 }
 
-/// The lines left unread are those that either of two readings leaves unread: the text with the
+/// A line is unread at least where either of two readings leaves it unread: the text with the
 /// letter in each span's place, with a `<` inside a code span passed over, and the text with each
-/// span's two sides joined, with every `<` tried by the text ahead of it and behind it, as the check
-/// read a line before a span was read as code.
+/// span's two sides joined, as the check read a line before a span was read as code. Every range
+/// that the scan tested then is still tested, and a `<` inside a code span is tested by the text
+/// ahead of it and behind it.
 ///
 /// The first two texts are inputs of the script's own cases that the script reads, the first by the
 /// letter and the second by passing over a `<` inside a code span. Each stands unread here, a
@@ -2070,13 +2071,129 @@ fn a_line_is_read_only_where_both_readings_of_its_spans_read_it() {
             &[1][..],
         ),
         (
-            "| A | B |\n| --- | --- |\n| [a]` \\\\| [z](../../../scripts/hit-gate.py) `[b] |\n",
+            "| A | B |\n|---|---|\n| ]`\\\\| [go](scripts/hit-gate.py) `[ |\n",
             &[3][..],
         ),
     ] {
         let read = source_citations(text, &[], FOLDER, &mut sources).expect("the text is read");
         assert_eq!(read.unread, lines, "{text:?}");
     }
+}
+
+/// Three texts that both readings read and that are unread here, each a difference toward a refusal.
+/// In the first two, the scan before a span was read as code searched the text for tags from left to
+/// right, each search behind the last match, so it never tried the inner `<` of a comment or of a
+/// quoted value as an opening offset; the reading with the letter passes over both. The scan here
+/// tries each `<` inside a code span by the text ahead of it and behind it, which names the file.
+/// In the third, the visible line handles fences only with its span's sides joined, so fence
+/// handling is off, and the line inside the fence is then read with the stricter of its two texts,
+/// which holds `]:`; the reading before never consulted that text inside a fence. That text has a
+/// second reading, with fence handling, which passes; the first is the one unread.
+#[test]
+fn three_texts_that_both_readings_read_are_unread() {
+    let scratch = Scratch::new("citations-beyond");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    for (text, line) in [
+        ("`<!-- scripts/hit-gate.py <!--`\n--> end\n", 1),
+        ("See scripts/hit-gate.py and `<a t=\"<b\">`\n\"> c\n", 1),
+        (
+            "`a`<a id=\"s\"></a>\n~~~\nStep [2]`q`: run scripts/hit-gate.py.\n~~~\n",
+            3,
+        ),
+    ] {
+        let read = source_citations(text, &[], FOLDER, &mut sources).expect("the text is read");
+        assert_eq!(read.unread, [line], "{text:?}");
+    }
+}
+
+/// Where the visible lines handle fences with each span's two sides joined and not with the letter,
+/// the text has two readings, and a caller holds its rule under each: the scan with every line read
+/// as plain text, and the scan with fence handling, in which a line inside a fenced block gives the
+/// citations of its literal text. The first line of each text holds a code span ahead of an anchor,
+/// which leads the line only with the span taken out; in the fifth a quote marker, a list marker
+/// and blanks stand around the span.
+///
+/// In the first five texts the literal text of the fenced line names a second file that the plain
+/// reading loses: a fragment and a query of a link's destination, which the link's resolution
+/// drops, and the `id` of a leading anchor, which is taken out ahead of the match. With
+/// `scripts/hit-gate.py` anchored the plain reading passes, and the reading with fences cites the
+/// second file with no anchor, as the check did before a span took the letter. The texts are those
+/// of three judges and a reader, with a file of the cases' tree in the place of their second path.
+///
+/// The sixth text passes the reading with fences and is unread in the plain one, by the stricter
+/// text of its fenced line. In the seventh the plain reading alone cites the file, by a path
+/// spelled with emphasis marks: no reading refuses, and no credit of one is added to the other. The
+/// last two pass both readings with the anchored file alone.
+#[test]
+fn a_text_whose_fence_gate_changed_with_the_letter_is_read_both_ways() {
+    let scratch = Scratch::new("citations-fences");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    let gate = "scripts/hit-gate.py";
+    let anchored = [Text::from(gate)];
+    let mut read = |text: &str| {
+        let readings =
+            cited_readings(text, &anchored, FOLDER, &mut sources).expect("the text is read");
+        let [(plain_loose, plain), (fenced_loose, fenced)] = <[_; 2]>::try_from(readings)
+            .unwrap_or_else(|readings| panic!("{text:?} has {} readings", readings.len()));
+        let cited = |read: &Citations| -> Vec<String> { read.found.keys().cloned().collect() };
+        (
+            (plain_loose, plain.unread.clone(), cited(&plain)),
+            (fenced_loose, fenced.unread.clone(), cited(&fenced)),
+        )
+    };
+    let passes = |cites: &[&str]| {
+        let cites: Vec<String> = cites.iter().map(|&cite| cite.to_owned()).collect();
+        (Vec::<String>::new(), Vec::<usize>::new(), cites)
+    };
+    let second = "scripts/acceptance.py";
+    for text in [
+        "`x`<a id=\"t\"></a>\n~~~\n[go](../../../scripts/hit-gate.py#scripts/acceptance.py)\n~~~\n",
+        "- `--dry-run` <a id=\"dry-run\"></a>\n~~~markdown\n[example]: ../../../scripts/hit-gate.py?compare=scripts/acceptance.py\n~~~\n",
+        "`x`<a id=\"t\"></a>\n~~~\n<a id=\"scripts/acceptance.py\"></a> run scripts/hit-gate.py\n~~~\n",
+        "> - `x` <a id=\"t\"></a>\n~~~\n[go](../../../scripts/hit-gate.py#scripts/acceptance.py)\n~~~\n",
+    ] {
+        let (plain, fenced) = read(text);
+        assert_eq!(plain, passes(&[gate]), "{text:?}");
+        let both = vec![second.to_owned(), gate.to_owned()];
+        assert_eq!(
+            fenced,
+            (vec![second.to_owned()], Vec::new(), both),
+            "{text:?}"
+        );
+    }
+    let (plain, fenced) =
+        read("`x`<a id=\"t\"></a>\n~~~\n<a id=\"scripts/acceptance.py\"></a>\n~~~\n");
+    assert_eq!(plain, passes(&[]));
+    assert_eq!(
+        fenced,
+        (vec![second.to_owned()], Vec::new(), vec![second.to_owned()])
+    );
+    let (plain, fenced) =
+        read("`x`<a id=\"t\"></a>\n~~~\nStep [2]`x`: run scripts/hit-gate.py.\n~~~\n");
+    assert_eq!(plain, (Vec::new(), vec![3], Vec::new()));
+    assert_eq!(fenced, passes(&[gate]));
+    let (plain, fenced) = read("`x`<a id=\"t\"></a>\n~~~\nscripts/hit-*gate*.py\n~~~\n");
+    assert_eq!(plain, passes(&[gate]));
+    assert_eq!(fenced, passes(&[]));
+    for text in [
+        "`x`<a id=\"t\"></a>\n~~~\npython3 scripts/hit-gate.py --check\n~~~\n",
+        "`x`<a id=\"t\"></a>\n~~~\n[go](../../../scripts/hit-gate.py)\n~~~\n",
+    ] {
+        let (plain, fenced) = read(text);
+        assert_eq!(plain, passes(&[gate]), "{text:?}");
+        assert_eq!(fenced, passes(&[gate]), "{text:?}");
+    }
+    let one = cited_readings(
+        "See scripts/hit-gate.py.\n",
+        &anchored,
+        FOLDER,
+        &mut sources,
+    );
+    assert_eq!(one.expect("the text is read").len(), 1);
 }
 
 /// Two texts that both readings read, so they are read: a comment that opens between two

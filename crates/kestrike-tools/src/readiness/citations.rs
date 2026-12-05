@@ -12,7 +12,8 @@ use regex::Regex;
 
 use super::decode::{decoded, unescape, unquote, unseen};
 use super::marks::{
-    DESTINATION, bare, inset, spans, tagged, unled, unlinked, unspanned, unspanned_beside,
+    DESTINATION, bare, inset, joined_tagged, spans, tagged, unled, unlinked, unspanned,
+    unspanned_beside,
 };
 use super::scan::{line_ends, lines, visible};
 use crate::classes::{self, NONSPACE};
@@ -1023,24 +1024,94 @@ pub fn source_citations(
     folder: &str,
     sources: &mut Sources,
 ) -> Result<Citations, Refusal> {
+    let (reading, _) = source_readings(content, anchored, folder, sources)?;
+    Ok(reading)
+}
+
+/// `source_readings` returns the citations of `content` as [`source_citations`] reads them, and a
+/// second reading where the fence gate changed with the letter: the visible lines handle fences
+/// with each span's two sides joined ([`joined_tagged`]) and fence handling is off with the letter
+/// in each span's place. The second reading handles fences, so a line that [`visible`] leaves out
+/// gives the citations of its literal text, as it did before a span took the letter. A caller
+/// holds its rule under both readings: a document passes where it passes under each.
+///
+/// # Errors
+///
+/// `source_readings` propagates each refusal and fault of [`source_citations`].
+pub fn source_readings(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<(Citations, Option<Citations>), Refusal> {
     let lines = lines(content);
-    let mut fenced = (content.contains("```") || content.contains("~~~"))
+    let gate = (content.contains("```") || content.contains("~~~"))
         && !content.contains("<!--")
         && !lines.iter().any(|line| inset(line));
-    let shown = if fenced { visible(content) } else { Vec::new() };
-    let mut rest = unspanned(shown.iter().copied());
-    fenced = fenced
+    let shown = if gate { visible(content) } else { Vec::new() };
+    let rest = unspanned(shown.iter().copied());
+    let joined = gate && joined_tagged(shown.iter().copied(), &rest);
+    let fenced = gate
         && shown.iter().all(|&(at, line)| {
             !line.contains('<') || rest.get(&at).and_then(Option::as_deref).is_some_and(tagged)
         });
-    let outside: Option<BTreeSet<usize>> =
-        fenced.then(|| shown.iter().map(|&(at, _)| at).collect());
-    if !fenced {
-        let runs: BTreeSet<usize> = (0..lines.len())
-            .filter(|&at| RUN.is_match(lines[at]))
-            .collect();
-        rest = unspanned_beside(lines.iter().copied().enumerate(), &runs);
+    let fences = (shown.iter().map(|&(at, _)| at).collect(), rest);
+    if fenced {
+        let reading = reading(content, &lines, Some(fences), anchored, folder, sources)?;
+        return Ok((reading, None));
     }
+    let first = reading(content, &lines, None, anchored, folder, sources)?;
+    let second = match joined {
+        true => Some(reading(
+            content,
+            &lines,
+            Some(fences),
+            anchored,
+            folder,
+            sources,
+        )?),
+        false => None,
+    };
+    Ok((first, second))
+}
+
+/// `second_reading` returns the second reading of [`source_readings`], where `content` has one.
+///
+/// # Errors
+///
+/// `second_reading` propagates each refusal and fault of [`source_readings`].
+pub fn second_reading(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Option<Citations>, Refusal> {
+    Ok(source_readings(content, anchored, folder, sources)?.1)
+}
+
+/// The numbers of the visible lines of a text that handles fences, with their plain-form texts.
+type Fences<'a> = (BTreeSet<usize>, BTreeMap<usize, Option<Cow<'a, str>>>);
+
+/// One reading of `content`, whose lines are `lines`: with fence handling where `fences` holds the
+/// visible lines, and else with every line read as plain text and the tag scan of [`hidden`].
+fn reading<'a>(
+    content: &'a str,
+    lines: &[&'a str],
+    fences: Option<Fences<'a>>,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Citations, Refusal> {
+    let (outside, rest) = match fences {
+        Some((visible, rest)) => (Some(visible), rest),
+        None => {
+            let runs: BTreeSet<usize> = (0..lines.len())
+                .filter(|&at| RUN.is_match(lines[at]))
+                .collect();
+            let rest = unspanned_beside(lines.iter().copied().enumerate(), &runs);
+            (None, rest)
+        }
+    };
     let listing = source_files(sources)?;
     let mut unread = BTreeSet::new();
     if outside.is_none() && content.contains('<') {
@@ -1184,6 +1255,30 @@ pub fn cited_sources(
         .map(|(cite, _)| cite.clone())
         .collect();
     Ok((loose, citations))
+}
+
+/// `cited_readings` returns, for each reading of [`source_readings`], what [`cited_sources`]
+/// returns for the first: the citations whose paths are absent from `anchored`, and the reading.
+///
+/// # Errors
+///
+/// `cited_readings` propagates each refusal and fault of [`source_readings`].
+pub fn cited_readings(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Vec<(Vec<String>, Citations)>, Refusal> {
+    let (first, second) = source_readings(content, anchored, folder, sources)?;
+    let loose = |citations: &Citations| -> Vec<String> {
+        let unanchored = |(_, (path, _)): &(&String, &(Text, Vec<usize>))| !anchored.contains(path);
+        let cites = citations.found.iter().filter(unanchored);
+        cites.map(|(cite, _)| cite.clone()).collect()
+    };
+    let readings = std::iter::once(first).chain(second);
+    Ok(readings
+        .map(|citations| (loose(&citations), citations))
+        .collect())
 }
 
 #[cfg(test)]
