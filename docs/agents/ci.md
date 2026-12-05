@@ -1132,7 +1132,13 @@ A gate without open items stays open while it reads `lifted: false`: lift it
 in a diff of the record, in a pull request that states the evidence for the
 lift and lands only after a completed review by a reader other than its
 author has read that evidence. CI runs `python3 scripts/test-readiness.py`
-and `check`. `check` runs the
+and `check`. The first runs the cases of every file of
+`scripts/readiness_tests/`, where they stand by subject beside the
+`support.py` they share. Put a new case into the file of its subject, and
+name a new file in `PARTS` of `scripts/test-readiness.py`. That file's own
+cases fail on a `.py` file of the directory that gives the run no case, and
+on a file of the self-test that holds more than half of the bytes `check`
+reads of a source: cut such a file in two by subject. `check` runs the
 acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
 Only `scripts/readiness.py`, its tests and the game-day judge's self-test
 read the record, and the header of `scripts/readiness.py` states the rules.
