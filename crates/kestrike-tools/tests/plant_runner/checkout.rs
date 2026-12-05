@@ -1,16 +1,21 @@
-//! The cases of the checkout a run judges: it stays as it was but for the score, the score's file is
-//! written through a staging file beside it, each worktree goes, and a signal stops the running child,
+//! The run preserves the checkout's Git state except for the score, which the
+//! run writes through a staging file beside it in `target/plants`, a directory the run makes with
+//! `target` when both directories are missing. The run removes its worktrees. A signal stops the running child,
 //! removes the worktrees and exits 128 plus the signal with no score.
 
 use std::time::Duration;
 
-use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for};
+use super::fixture::{
+    APART, Fixture, PLANTS, extras, mode_bits, names_in, shown, text_of, wait_for,
+};
 use crate::pre_push_checks::file_size::started;
 use crate::scratch_support::{
     FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
 };
 
-/// A run of every plant but those that need a signal leaves the checkout as it was but for the score.
+/// A run of every plant but those that need a signal leaves the checkout's Git state as it was but for
+/// the score. The run creates `target/plants` and its parent. Only `target/plants/score.json` remains
+/// in `target/plants`.
 #[test]
 fn the_starting_checkout_stays_unchanged_but_for_the_score() {
     let mut fx = Fixture::new();
@@ -26,6 +31,7 @@ fn the_starting_checkout_stays_unchanged_but_for_the_score() {
     let done = fx.run(&names, &[]);
     assert_eq!(done.code, 1, "{}", done.stderr);
     fx.verdict("p-lock", "missed", "each expected profile reached 300 runs");
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
     std::fs::remove_file(&fx.score).expect("the score is removed");
     assert_eq!(fx.state(), before);
 }
@@ -42,15 +48,17 @@ fn a_run_of_the_whole_store_selects_no_plant_in_its_settings() {
     assert_eq!(shown(settings.get("plants")), "null");
 }
 
-/// A file or a link at a staging name beside the score stays as it was, and the score takes mode 0666
-/// less the umask.
+/// A file `score.json.tmp` and a link `.score.json.link` beside the score stay as they were, and the
+/// score has mode `0o640` under umask `0o027`.
 #[test]
 fn a_staging_file_or_link_beside_the_score_stays_as_it_was() {
     let mut fx = Fixture::new();
-    let (sentinel, target) = (fx.store.join("score.json.tmp"), fx.scratch.join("target"));
+    let beside = fx.score_dir().to_path_buf();
+    std::fs::create_dir_all(&beside).expect("made");
+    let (sentinel, target) = (beside.join("score.json.tmp"), fx.scratch.join("target"));
     std::fs::write(&sentinel, "a sentinel\n").expect("written");
     std::fs::write(&target, "a target\n").expect("written");
-    let link = fx.store.join(".score.json.link");
+    let link = beside.join(".score.json.link");
     std::os::unix::fs::symlink(&target, &link).expect("linked");
     let (code, err) = fx
         .spawn(
@@ -82,6 +90,10 @@ fn a_staging_file_or_link_beside_the_score_stays_as_it_was() {
             .is_symlink()
     );
     assert_eq!(mode_bits(&fx.score), 0o640);
+    assert_eq!(
+        names_in(&beside),
+        [".score.json.link", "score.json", "score.json.tmp"]
+    );
 }
 
 /// A score that is a link is replaced, and its target stays.
@@ -90,6 +102,7 @@ fn a_score_that_is_a_link_is_replaced_and_its_target_stays() {
     let mut fx = Fixture::new();
     let target = fx.scratch.join("elsewhere.json");
     std::fs::write(&target, "another file\n").expect("written");
+    std::fs::create_dir_all(fx.score_dir()).expect("made");
     std::os::unix::fs::symlink(&target, &fx.score).expect("linked");
     let done = fx.run(&["p-noprofile"], &[]);
     assert_eq!(done.code, 0, "{}", done.stderr);
@@ -108,11 +121,10 @@ fn a_score_that_is_a_link_is_replaced_and_its_target_stays() {
     assert_eq!(text_of(written.get("commit").expect("a commit")), fx.head);
 }
 
-/// A tracked file of the store staged under the score's name passes the checks, and the run writes its
-/// score over that path: the tool exits with the run's own code, and the file's bytes are gone from the
-/// working tree with no word of it.
+/// A tracked file of the store staged under the name `score.json` makes the store differ from `HEAD`:
+/// the refusal names the rename as `git status` prints it, and the renamed file keeps its bytes.
 #[test]
-fn a_store_file_renamed_to_the_score_is_written_over_by_the_run() {
+fn a_store_file_staged_as_a_rename_to_score_json_is_rejected() {
     let mut fx = Fixture::new();
     std::fs::write(fx.store.join("notes.txt"), "notes\n").expect("written");
     fx.commit("a note in the store");
@@ -122,10 +134,15 @@ fn a_store_file_renamed_to_the_score_is_written_over_by_the_run() {
         "verification/plants/score.json",
     ]);
     let done = fx.run(&["p-miss"], &[]);
-    assert_eq!(done.code, 0, "{}", done.stderr);
-    let (written, _) = fx.results();
-    assert_eq!(text_of(written.get("commit").expect("a commit")), fx.head);
-    assert!(!done.stderr.contains("notes"), "{}", done.stderr);
+    fx.rejected(
+        &done,
+        "the plant store differs from HEAD at verification/plants/notes.txt -> \
+         verification/plants/score.json; commit the plants first",
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.store.join("score.json")).expect("reads"),
+        "notes\n"
+    );
 }
 
 /// A run leaves an index whose plant entry is stale as it was.
@@ -289,6 +306,10 @@ fn signal_run(
         std::fs::read_to_string(fx.scratch.join("terminated")).expect("the stand-in ended");
     assert_eq!(terminated, libc::SIGTERM.to_string());
     assert!(!fx.score.exists());
+    assert!(
+        fx.repo.join("target").symlink_metadata().is_err(),
+        "a run that a signal ends makes no target"
+    );
     assert_eq!(fx.state(), before);
     ended
 }
@@ -643,18 +664,7 @@ fn a_score_past_the_file_size_limit_exits_4_and_keeps_the_earlier_score() {
         std::fs::read_to_string(&fx.score).expect("reads"),
         "earlier\n"
     );
-    let staged = std::fs::read_dir(&fx.store)
-        .expect("lists")
-        .filter(|entry| {
-            entry.as_ref().is_ok_and(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".score.json.")
-            })
-        })
-        .count();
-    assert_eq!(staged, 0);
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
 }
 
 /// `git_first` writes `text` to `fx.bin/git` and returns two variables for the run: `PATH` with

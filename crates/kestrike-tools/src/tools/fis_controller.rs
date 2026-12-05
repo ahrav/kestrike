@@ -3,6 +3,7 @@ pub const NAME: &str = "fis-controller";
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io::{self, Write};
+    use std::os::fd::AsFd;
 
     use crate::environ::Environ;
     use crate::fis_controller::entry;
@@ -21,7 +22,9 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return 2;
     }
     let environ: Environ = std::env::vars_os().collect();
-    let (mut out, mut err) = (io::stdout(), io::stderr());
+    // A write through the descriptor returns `EBADF` for a descriptor 2 opened for reading alone.
+    let (mut out, stderr) = (io::stdout(), io::stderr());
+    let mut err = crate::stream::Unbuffered(stderr.as_fd());
     std::panic::set_hook(Box::new(|_| {}));
     reported(
         || entry(top, args, &environ, &mut out, &mut err, &DELIVERED),

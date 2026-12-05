@@ -42,6 +42,8 @@
 mod cell;
 mod warm_cycle;
 
+pub(crate) use cell::owner::cpus_of;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

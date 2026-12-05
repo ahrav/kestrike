@@ -1,6 +1,6 @@
 //! The marks that the scans of a runbook, a guide and the README share: link destinations and the
 //! markup a page hides, code spans, a leading explicit anchor, a comment, and fence runs inside a line.
-//! Each `LazyLock` compiles its pattern on first access, and every function accepts any `&str`.
+//! Each `LazyLock` compiles its pattern on first access.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -83,6 +83,9 @@ pub fn tagged(text: &str) -> bool {
     TAGGED.is_match(text)
 }
 
+/// Whether `text`, behind the leading anchor [`unled`] removes where one stands, holds no `<`, each
+/// `](` of it opens a [`DESTINATION`] match followed by `)`, and it holds no `][` and no `![` outside
+/// those matches.
 pub fn bare(text: &str) -> bool {
     BARE.is_match(text)
 }
