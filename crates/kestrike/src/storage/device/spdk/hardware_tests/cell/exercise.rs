@@ -81,7 +81,9 @@ and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
-or cold open with no pattern record, which it reads ahead of the end record. stop exits 0 in three cases, each with the device released before the limit:
+or cold open with no pattern record, which it reads ahead of the end record. fill and check exit 2 too where the
+pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
+stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
@@ -100,7 +102,8 @@ nothing. stop exits 1 otherwise. At a stop the owner drains its operations in fl
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
-stop ended no unit now and the last start's end record claims no clean stop, stop reads every listed open record.
+stop ended no unit now and the last start's end record claims no clean stop, stop reads every listed open record
+and refuses one that its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm

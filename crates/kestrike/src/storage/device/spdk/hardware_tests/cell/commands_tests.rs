@@ -3858,13 +3858,17 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
 /// An end record makes check and fill exit 1 before socket access.
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
-    for ledger in ["absent", "torn"] {
+    for ledger in ["absent", "torn", "of one act"] {
         let cell = Cell::new(Opened::Warm);
         let base = &cell.exercise.base;
         let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
         state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
         if ledger == "torn" {
             torn_ledger(&cell);
+        }
+        if ledger == "of one act" {
+            let mut book = Book::create(cell.dir(), &cell.exercise.header()).unwrap();
+            book.append(Op::Fill, 0, 1, OWN).unwrap();
         }
         let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
             panic!("a command connected behind an ended owner")
@@ -3893,7 +3897,32 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
             assert_eq!(filled(&cell.exercise, refused), 1, "{what}");
             assert_eq!(tree(cell.dir()), before, "{what}: fill");
         }
+        if ledger == "of one act" {
+            std::fs::remove_file(cell.dir().join(record_name("end", 1))).unwrap();
+            assert_eq!(filled(&cell.exercise, refused), 2, "no end record");
+        }
     }
+}
+
+#[test]
+fn fill_and_check_behind_a_refused_open_exit_1_and_leave_a_torn_ledger_as_it_stood() {
+    let cell = Cell::new(Opened::Refused);
+    cell.pattern_published();
+    torn_ledger(&cell);
+    let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a command connected behind a refused open")
+    };
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let before = tree(cell.dir());
+    assert_eq!(filled(&cell.exercise, dial), 1);
+    assert_eq!(tree(cell.dir()), before, "fill");
+    std::fs::write(cell.dir().join(record_name("end", 1)), "{").unwrap();
+    let before = tree(cell.dir());
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    assert_eq!((exit, out.as_slice()), (1, &b""[..]));
+    assert_eq!(tree(cell.dir()), before, "check");
 }
 
 /// On a refused open, a pending ready record for another workload makes fill and check exit 2. Both commands leave

@@ -996,6 +996,8 @@ impl Units for Listed {
 /// `stop_exit` answers a clean claim from the open record it validated, and counts each ready record's open record
 /// toward exit 1. The validated status determines the claim's result; `opened` keeps the ready loop's observation
 /// across the later scan.
+/// If a listed open record is removed before the last scan reads it, `stop_exit_by` returns an error that names the
+/// record.
 #[test]
 fn stop_exit_answers_from_the_open_records_it_read() {
     let scratch = Scratch::new();
@@ -1063,6 +1065,34 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         (read, reads),
         (Err("the second open record".to_owned()), 2),
         "the last scan reads the open record behind one that parses"
+    );
+
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for listed in [1, 2] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        for ordinal in 1..=listed {
+            let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+            publish(dir, "start", ordinal, &start);
+            let open = open_record(&base, ordinal, &record(Opened::Cold));
+            publish(dir, "open", ordinal, &open);
+        }
+        let (mut reads, mut gone) = (0, 0);
+        let mut last_gone = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+            reads += 1;
+            if reads == listed {
+                gone = ordinal;
+                std::fs::remove_file(dir.join(record_name("open", ordinal))).unwrap();
+            }
+            opening(dir, ordinal, base)
+        };
+        got.push((stop_exit_by(dir, &base, false, &mut last_gone), reads));
+        let named = format!("cell-open.{gone} was listed and its read found no record");
+        want.push((Err(named), listed));
+    }
+    assert_eq!(
+        got, want,
+        "of one and of two listed open records, the last is removed ahead of its read"
     );
 
     for (valid, torn) in [(1, 2), (2, 1)] {

@@ -822,7 +822,10 @@ pub(crate) fn stop_exit_by(
         return Ok(1);
     }
     for ordinal in ordinals(dir, "open").map_err(unread)? {
-        opened |= opening(dir, ordinal, base)?.is_some();
+        if opening(dir, ordinal, base)?.is_none() {
+            return Err(record_name("open", ordinal) + " was listed and its read found no record");
+        }
+        opened = true;
     }
     Ok(i32::from(opened))
 }
