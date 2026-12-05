@@ -15133,22 +15133,23 @@ enum Cut {
     /// A run with no reconciler, which holds no settled row: the named witness, which reads the cut row, is
     /// unreached.
     Unrun(&'static str),
-    /// A run with no reconciler whose scenario names no witness that reads the cut row: no rule reads the cut.
-    Pass,
+    /// An unknown-reply run, which has no reconciler and names no witness that reads the cut row. Its fault is the
+    /// duty shard's, so the host rules fail the cut by its shard rows ahead of crediting the fault.
+    Faulted,
 }
 
 /// A report cut to fewer shards and as many shard rows holds its shape's rows (`oracles::listed`), so the host
-/// rules build its witnesses ahead of the dependency-fault judgment, with no rule in front of them. A witness
-/// that reads a shard's row finds none at a place the cut removed, and reads as unreached: the restart and the
-/// warm restart of the stalled shard in the two impairment scenarios, s2's takeover of the quorum loss, the
-/// reclaimed attach of the closed attach's cell, the spare's service of the earlier format's s3, the rerun of
-/// the duty cell in the two regression scenarios and the namespace scenario, and the recovery of the handed
-/// shard in the handoffs, the planned ones and a withdrawn transfer's included. Each case holds its witness
-/// unreached as the host rules' verdict (`Cut`). An unknown-reply cell names no witness that reads the duty
-/// cell's row, and its cut reads as the cut to five rows reads, which keeps that row: no rule holds the shape of
-/// a run with no reconciler to its scenario's layout. The earlier format's, the planned handoffs' and the
-/// withdrawn transfer's cuts also drop the histories of the cut shards: with those histories the checkpoint rule
-/// fails the report ahead of the witnesses.
+/// rules build its witnesses ahead of the dependency-fault judgment, with one rule of the cut in front of them,
+/// the unknown-reply cell's below. A witness that reads a shard's row finds none at a place the cut removed, and
+/// reads as unreached: the restart and the warm restart of the stalled shard in the two impairment scenarios,
+/// s2's takeover of the quorum loss, the reclaimed attach of the closed attach's cell, the spare's service of
+/// the earlier format's s3, the rerun of the duty cell in the two regression scenarios and the namespace
+/// scenario, and the recovery of the handed shard in the handoffs, the planned ones and a withdrawn transfer's
+/// included. Each case holds its witness unreached as the host rules' verdict (`Cut`). An unknown-reply cell's
+/// witnesses read the duties and the hosts' log, and its fault is the duty shard's: cut below that shard's row
+/// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
+/// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
+/// shards: with those histories the checkpoint rule fails the report ahead of the witnesses.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {
     use super::handoff_faults::HandoffFault;
@@ -15242,7 +15243,7 @@ fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreac
     let unknown = hosts::Unknown::all().into_iter();
     cells.extend(unknown.map(|cell| {
         let config = Config::store_unknown(1, cell);
-        (config, false, hosts::DUTY_CELL, Cut::Pass)
+        (config, false, hosts::DUTY_CELL, Cut::Faulted)
     }));
     for (config, unrecorded, absent, cut) in cells {
         let report = run_shared(&config).expect("a run inside the limits");
@@ -15269,9 +15270,25 @@ fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreac
                     Verdict::Unrun(witness)
                 }
                 Cut::Unrun(witness) => Verdict::Unrun(witness),
-                Cut::Pass => Verdict::Pass,
+                Cut::Faulted => {
+                    let at = format!("missing duty shard {}", hosts::DUTY_SHARD);
+                    Verdict::Fail(oracles::SHARD_ROWS, at)
+                }
             };
             assert_eq!(hosts::expected(&short), expected, "{id:?} {keep}");
+        }
+        // The cut that keeps the duty shard's row and drops the rows above it.
+        if matches!(cut, Cut::Faulted) {
+            let keep = absent + 1;
+            let mut kept = report.clone();
+            kept.config.shape.shards = keep as u32;
+            kept.shards.truncate(keep);
+            assert!(
+                report.shards.len() > keep,
+                "{id:?}: no row above the duty shard's"
+            );
+            assert!(oracles::listed(&kept), "{id:?} {keep}");
+            assert_eq!(hosts::expected(&kept), Verdict::Pass, "{id:?} {keep}");
         }
     }
 }
