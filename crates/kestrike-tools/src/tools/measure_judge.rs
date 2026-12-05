@@ -181,7 +181,9 @@ under its 16 MiB bound through the descriptor of its create; and writes the rece
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
 paths, and --device, --fio, --job and --output are UTF-8. The mount list is read once, ahead of
 the creates: a procfs mounted behind that read is not seen, nor a name that names another file in
-fio through a file system of another type. A failed start, a status other than 0,
+fio through a file system of another type. The guard reads the list the kernel gives at
+/proc/self/mountinfo, and a file that a process with the right to mount puts over that name on the
+same procfs is read as the list. A failed start, a status other than 0,
 an end by a signal or a refused step leaves no receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
 .part name unless the check before the link finds that it names another file, which stays, so a
@@ -200,8 +202,9 @@ nothing else uses it until fio exits, and keeps the directories of --job, --outp
 writable by the operator alone during the run: fio opens --job and --output by name, and fio-run
 links and removes the receipt's names by name. A process running as the operator can write,
 replace or remove the job file, the output, the .part name and the receipt at any time, and
-neither their mode nor a comparison of fio-run stops it: the operator runs no such process until
-fio-run exits. The receipt is one JSON object of form 1 with the
+neither their mode nor a comparison of fio-run stops it: until fio-run exits, the operator's other
+processes leave these files, their contents and their names alone. The receipt is one JSON
+object of form 1 with the
 members form (1), workload_sha256 (the workload file's SHA-256), job_sha256 (the fio-job text's),
 arguments (the argument vector, --fio first), device, output_sha256 (the output's SHA-256) and
 status (fio's exit status, 0). device holds path (the path given), word (DEVICE), dev and ino (the

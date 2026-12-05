@@ -3021,6 +3021,22 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         "{refusal}"
     );
     assert!(refusal.contains(&absent), "{refusal}");
+    let (path, part, staged) = stage("replaced.receipt");
+    let linked = published(&path, &part, staged, bytes, replacing_link, plain_sync);
+    assert_eq!(linked, Ok(()));
+    assert_eq!(read(&path), bytes);
+    assert_eq!(
+        read(&part),
+        FOREIGN,
+        "the replacement at the staging name stands"
+    );
+}
+
+/// `replacing_link` simulates another writer replacing the staging entry after publication.
+fn replacing_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)?;
+    fs::write(from, FOREIGN)
 }
 
 fn plain_sync(dir: &Path) -> std::io::Result<()> {
