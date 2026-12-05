@@ -187,6 +187,17 @@ fn forwarded(
     forward(group, signal)
 }
 
+/// `unreaped` returns `child` while its pin reads the leader as unreaped, so the leader's id still
+/// names it. Once the pin reads reaped, the kernel may give the id to another process: `unreaped`
+/// then forgets the guard, whose drop polls, signals and waits by that id, and panics.
+fn unreaped(child: Held, pinned: &Pinned, name: &str) -> Held {
+    if pinned.reaped() {
+        std::mem::forget(child);
+        panic!("{name}: the leader the case started is reaped");
+    }
+    child
+}
+
 /// `forwarded` calls its sender once for the group of a leader held unreaped, an ended one included.
 /// It returns `EPERM` with zero calls for another group and for the leader's id once the case has
 /// reaped the leader. The sender records each `(group, signal)` pair.
@@ -3016,7 +3027,7 @@ fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
             "the kernel holds an ended child at its id",
         ),
     ] {
-        let mut left = stopped_on_a_planted_record(other, 0, late, ended);
+        let left = stopped_on_a_planted_record(other, 0, late, ended);
         let words = format!("the leader's state reads as reaped while {found}");
         assert_eq!(
             (left.error.kind(), left.error.to_string()),
@@ -3028,13 +3039,13 @@ fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
             (signals, 0, 0),
             "{name}"
         );
-        assert!(!left.reaped, "{name}: the leader is unreaped");
-        let held = waitable(pid_of(&left.child), false);
+        let mut child = unreaped(left.child, &left.pinned, name);
+        let held = waitable(pid_of(&child), false);
         assert_eq!(held, Some(ended), "{name}: the kernel holds the child");
         if !ended {
-            left.child.kill().expect("the case kills its child");
+            child.kill().expect("the case kills its child");
         }
-        let status = left.child.wait().expect("the case reaps its child");
+        let status = child.wait().expect("the case reaps its child");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
         left.pinned.released();
     }
@@ -3312,7 +3323,7 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
     assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
     assert_eq!(kills, 1, "ahead of the reap alone");
-    assert!(!pinned.reaped(), "the leader the case started is unreaped");
+    let mut child = unreaped(child, &pinned, "unfound");
     assert_eq!(
         waitable(pid_of(&child), false),
         Some(false),
@@ -3341,7 +3352,7 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     let stopped = stopped.expect("the stop returns while the kernel holds the ended leader");
     let error = stopped.expect_err("a child the kernel holds behind ESRCH is a fault");
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
-    assert!(!pinned.reaped(), "the ended leader keeps its status");
+    let mut child = unreaped(child, &pinned, "ended");
     assert_eq!(waitable(pid_of(&child), false), Some(true));
     let status = child.wait().expect("the case reaps its child");
     assert_eq!(status.signal(), Some(libc::SIGKILL));

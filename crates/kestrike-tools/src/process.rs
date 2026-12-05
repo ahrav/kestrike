@@ -871,9 +871,10 @@ enum Signalled {
 /// ignored nor set with `SA_NOCLDWAIT`. An exited leader held unreaped meets that. If a signal finds the
 /// group empty, `stop_group` proceeds to the reap. The stop detects a wait elsewhere only after that wait
 /// has reaped the leader. A leader that reads as [`Leader::Reaped`] stops the signals, and the stop
-/// asks the kernel through [`held`], which leaves a status with its waiter. When the kernel holds no
-/// child at the id, `child.try_wait()` returns the status the handle already holds or `ECHILD`,
-/// which is [`GroupStopped::ReapedElsewhere`], as `ECHILD` from the reap is. When the kernel still
+/// asks the kernel through [`held`], which leaves a status with its waiter. When [`held`] reports
+/// [`Held::Gone`], `stop_group` returns [`GroupStopped::ReapedElsewhere`] immediately; a caller that
+/// reaped `child` through its own handle ahead of the stop gets that result too, with the status in
+/// its handle. `ECHILD` from the reap is also [`GroupStopped::ReapedElsewhere`]. When the kernel still
 /// holds the leader but procfs hides its
 /// state file, `stop_group` signals the group that `child.id()` names. `stop_group` checks that the
 /// child leads that group when it can read the leader's record. A state file whose read is denied
@@ -908,8 +909,7 @@ enum Signalled {
 /// `stop_group` returns immediately on either of these errors:
 ///
 /// - the leader reads as [`Leader::Reaped`] and [`held`] then finds a child at its id, running or
-///   ended, or the `child.try_wait()` after it finds one running; `stop_group` returns an error of
-///   kind `InvalidData`;
+///   ended; `stop_group` returns an error of kind `InvalidData`;
 /// - with no bound on the reap, the SIGKILL that [`reap_signalled`] sends to the leader's own id
 ///   after the group's signals returns `ESRCH` and [`held`] then finds a child at that id, running
 ///   or ended; `stop_group` returns the signal's `ESRCH`.
@@ -928,8 +928,9 @@ enum Signalled {
 /// range of the monotonic clock, which the stop checks ahead of its first signal; a read of the
 /// leader's state fails; a signal to the group fails other than at an empty group; a
 /// `child.try_wait()` fails other than with `ECHILD`; the SIGKILL that follows the group's signals
-/// fails other than with `ESRCH`, or the read through [`held`] after its `ESRCH` fails; or the reap
-/// fails. The cleanup reads the leader's state. A leader that reads as [`Leader::Reaped`] ends the
+/// fails other than with `ESRCH`; the read through [`held`] after a [`Leader::Reaped`] read or after
+/// that `ESRCH` fails; or the reap fails. The cleanup reads the leader's state. A leader that reads as
+/// [`Leader::Reaped`] ends the
 /// cleanup immediately. For a leader that reads running or exited, or whose read fails, the cleanup
 /// requests SIGKILL for its group before any wait that can reap it, since the sole-waiter
 /// precondition holds it unreaped. It then calls `child.try_wait()` and sends SIGKILL to the id of a
@@ -993,10 +994,7 @@ fn stop_with(
     let ended = signalled.and_then(|signalled| match signalled {
         Signalled::Reap => reap_signalled(child, stop, kill),
         Signalled::Gone => match held(pid)? {
-            Held::Gone => match reaped(child.try_wait())? {
-                GroupStopped::Running => Err(unvouched("its wait finds the child running")),
-                ended => Ok(ended),
-            },
+            Held::Gone => Ok(GroupStopped::ReapedElsewhere),
             Held::Running => Err(unvouched("its wait finds the child running")),
             Held::Ended(_) => Err(unvouched("the kernel holds an ended child at its id")),
         },
