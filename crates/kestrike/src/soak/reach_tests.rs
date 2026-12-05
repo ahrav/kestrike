@@ -2916,6 +2916,112 @@ fn a_store_bumped_behind_a_handle_s_first_match_starts_no_format_and_no_replay()
     remove(&state);
 }
 
+#[test]
+fn a_handle_whose_store_holds_another_active_volume_at_the_enrolled_version_ends_label_at_each_boundary()
+ {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use crate::failover::records::VolumeId;
+    use crate::host::renewal::Own;
+    use crate::storage::store::Key;
+    let (state, mut lock) = scratch("reach-same-version-other-volume");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        unformatted_under_an_open_window(scene);
+        let session = scene.soak.volume.tenure();
+        let (shard, target) = (session.shard(), session.target());
+        let naming = ShardRecord {
+            shard,
+            generation: target.generation,
+            owner: target.owner,
+            attempts: target.attempts,
+            active: session.active(),
+            ..crate::storage::store_tests::record()
+        };
+        let other = ShardRecord {
+            active: VolumeId::new("vol-0fedcba9876543210").unwrap(),
+            ..naming
+        };
+        assert_ne!(other.active, naming.active, "premise: two volumes");
+        let stores = [(); 3].map(|()| crate::storage::store::sim::Shared::new());
+        let mut clients = stores.each_ref().map(crate::storage::store_tests::client);
+        let [enrolling, holding, bumped] = clients.each_mut();
+        let read = enrolling.create_shard(naming).unwrap();
+        let held = holding.create_shard(other).unwrap();
+        assert_eq!(read.version(), held.version(), "premise: one version");
+        assert!(read.names_tenure(session) && !held.names_tenure(session));
+        let first = bumped.create_shard(other).unwrap();
+        bumped.bump(&first).unwrap();
+        let later = bumped.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        assert!(later.version() > read.version() && !later.names_tenure(session));
+        let mut control_handle = Renewal::new(bumped);
+        control_handle.enroll(Some(crate::host::recover::Enrollment::planted(
+            read.clone(),
+        )));
+        assert_eq!(
+            control_handle.enrolled_own(session),
+            Ok(Own::Superseded),
+            "control: another store's record at a later version reads as a later tenure"
+        );
+        let mut handle = Renewal::new(holding);
+        handle.enroll(Some(crate::host::recover::Enrollment::planted(
+            read.clone(),
+        )));
+
+        let control = scene.soak.device.clone().unwrap();
+        let unformatted =
+            |soak: &SimSoak<'_, '_>| soak.volume.metadata_outcome() == MetadataOutcome::Unformatted;
+        let (commands, calls) = (accepted_and_pending(&control), control.driver_calls());
+        let label = shard_now(lock).label;
+        let formatted = super::open::format(&mut scene.soak.volume, Some(&mut handle));
+        assert_eq!(formatted, Err(SoakFailure::Label), "the format's boundary");
+        assert!(unformatted(&scene.soak), "the volume starts no RESET");
+        assert_eq!(
+            (accepted_and_pending(&control), control.driver_calls()),
+            (commands, calls),
+            "the refused format reaches no device command"
+        );
+
+        let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
+        scene.step();
+        assert!(
+            !unformatted(&scene.soak),
+            "premise: the run's own handle formats"
+        );
+        for _ in 0..400 {
+            if loaded(&scene.soak) {
+                break;
+            }
+            let _ = scene.soak.step_with(None);
+        }
+        assert!(loaded(&scene.soak), "premise: loaded");
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        let (commands, calls) = (accepted_and_pending(&control), control.driver_calls());
+        let pending = shard_now(lock).label;
+        assert_ne!(pending, label, "premise: the run's own pending label");
+        let replayed = super::open::begin_replay(&mut scene.soak.volume, Some(&mut handle));
+        assert_eq!(replayed, Err(SoakFailure::Label), "the replay's boundary");
+        assert!(loaded(&scene.soak), "the volume starts no replay");
+        let stepped = super::open::read_step(&mut scene.soak.volume, &mut handle);
+        assert_eq!(stepped, Err(SoakFailure::Label), "the read step");
+        assert_eq!(
+            (accepted_and_pending(&control), control.driver_calls()),
+            (commands, calls),
+            "the refused replay and read step reach no device command"
+        );
+        assert_eq!(shard_now(lock).label, pending, "the run's label stands");
+        let stored = |store| {
+            let mut reader = crate::storage::store_tests::client(store);
+            reader.read::<ShardRecord>(Key::Shard(shard)).unwrap()
+        };
+        assert_eq!(stored(&stores[0]), read, "the enrolled read's store");
+        assert_eq!(stored(&stores[1]), held, "the handle's store");
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
 fn unformatted_under_an_open_window(scene: &mut Scene<'_, '_, '_, '_>) {
     let unformatted =
         |soak: &SimSoak<'_, '_>| soak.volume.metadata_outcome() == MetadataOutcome::Unformatted;

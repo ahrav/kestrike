@@ -175,7 +175,7 @@ impl<'c> Renewal<'c> {
         self.own = current == *read;
         Ok(if self.own {
             Own::Matched
-        } else if current.names_tenure(session) {
+        } else if current.names_tenure(session) || current.version() == read.version() {
             Own::Foreign
         } else {
             Own::Superseded
