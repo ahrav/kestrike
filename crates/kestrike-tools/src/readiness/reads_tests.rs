@@ -24,6 +24,7 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::readiness::INPUT_LIMIT;
+use crate::readiness::sources::tests::respelled;
 use crate::recovery_packages::repeat_support::object;
 
 const RECORDED: &str = include_str!("reads_recorded.json");
@@ -270,6 +271,26 @@ fn replaced(value: &Value, from: &Text, to: &Text) -> Value {
                 replaced_object.insert(key.clone(), replaced(item, from, to));
             }
             Value::Object(replaced_object)
+        }
+        other => other.clone(),
+    }
+}
+
+/// `unrooted` writes `{root}` for `root` in every string value through [`respelled`], which rewrites
+/// a path literal using `{root}`. When `root` contains an apostrophe, [`respelled`] chooses the quote
+/// marks for the substituted path.
+fn unrooted(value: &Value, root: &Text) -> Value {
+    match value {
+        Value::String(string) => Value::String(respelled(string, root, &Text::from("{root}"))),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| unrooted(item, root)).collect())
+        }
+        Value::Object(object) => {
+            let mut unrooted_object = Object::new();
+            for (key, item) in object.iter() {
+                unrooted_object.insert(key.clone(), unrooted(item, root));
+            }
+            Value::Object(unrooted_object)
         }
         other => other.clone(),
     }
@@ -582,11 +603,7 @@ fn found_and_expected(row: &'static Object) -> (Value, Value) {
     let found = if row.get("cwd").is_some() {
         found
     } else {
-        replaced(
-            &found,
-            &Text::from_os(root.as_os_str()),
-            &Text::from("{root}"),
-        )
+        unrooted(&found, &Text::from_os(root.as_os_str()))
     };
     let mut expected = recorded.clone();
     for pair in row.get("spelled").map_or(&[][..], items) {
