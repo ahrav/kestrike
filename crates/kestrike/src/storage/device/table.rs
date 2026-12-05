@@ -1221,7 +1221,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
-    /// Returns `true` when admission is `Lost` or when admission is `Open` and the driver reports device loss.
+    /// `lost()` returns `true` when `self.gone` is set, admission is `Lost`, or admission is `Open` and the driver reports device loss.
     pub fn lost(&self) -> bool {
         let latched = custody::admits_submit(self.admission) && self.disk.lost();
         self.gone || custody::relayed(self.admission, latched) == Admission::Lost

@@ -334,7 +334,7 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
-    /// `lost()` returns `true` from the call that latches device loss until the driver stops.
+    /// `lost()` returns `true` while the driver runs with a latched device loss.
     fn lost(&self) -> bool {
         false
     }
