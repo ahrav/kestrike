@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 
 use crate::environ::{self, Environ};
-use crate::git::{command, drained};
+use crate::git::{self, drained};
 use crate::hardware_host::{RevisionError, git_revision};
 use crate::hit_gate::Refusal;
 use crate::paths::pure_bytes;
@@ -141,7 +141,7 @@ fn printed(
 ) -> Result<Vec<u8>, Refusal> {
     let unreadable =
         |reason: Text| Refusal::refused(text!("the checkout's state cannot be read: ", reason));
-    let mut git = command(environ, "git");
+    let mut git = git::command(environ, "git");
     git.arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
@@ -149,7 +149,8 @@ fn printed(
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = git.spawn().map_err(|error| {
+    let spawned = git::ready(&mut git).and_then(|git| git.spawn());
+    let mut child = spawned.map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_none() {
             Refusal::fault(text!(error.to_string()))
         } else {
