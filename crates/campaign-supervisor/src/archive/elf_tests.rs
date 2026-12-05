@@ -338,8 +338,19 @@ fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
     let _processes = processes();
     let case = Case::new();
     let marker = case.root.join("ran");
-    let (loader, output) = library_archive(&case, &count(&marker));
+    let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&marker));
+    let (loader, worker) = scripted_worker(&case, &script);
+    let output = case.root.join("archive");
+    publish(&output, &built_from(&worker)).expect("it publishes");
     let mut archive = Archive::load(&output).expect("it loads");
+    assert!(
+        archive.record().loader.is_some(),
+        "the archive records the interpreter"
+    );
+    assert!(
+        archive.record().libraries.is_empty(),
+        "the interpreter's empty listing gives an empty library set"
+    );
     let (first, full) = traced(|| archive.verify().map(drop));
     first.expect("it verifies");
     assert!(reads(&full) > 0, "the first verification reads the files");
