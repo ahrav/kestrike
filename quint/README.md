@@ -8144,3 +8144,166 @@ model's abstraction allows; the replay writes no torn slot. Together the
 traces reach `init` and every choice of `step` with each way the log
 records. The replay covers these traces; it is evidence for them and for no
 other schedule.
+
+## Single-reach tenure model
+
+[mint.qnt](mint.qnt) models the tenure of one shard on a device that one
+host alone reaches, the reach the `nvme` and `hdd` device kinds take: the
+bound bump of the shard record, the mint of the fencing value and the
+crossing of the fencing boundary. It restates two clauses of the module
+documentation of `crates/kestrike/src/failover/single_reach.rs` as its two
+properties. The obligation record `b-mint-after-acknowledged-bump` holds
+the Rust tests of the same clauses, one sequence at a time; this model
+adds a bounded search over overlapping incarnations. Its steps stand for
+the restart and fresh sequences of that module and the store client's
+bound bump. The model is a design model and claims no mapping to them.
+
+| Property | Source clause | Guarantee |
+|---|---|---|
+| `NoEpochReuse` | "the next start runs the fresh sequence at `E = 0` and the restart sequence at `E > 0`, which mints the next session's fencing value after its own bump is acknowledged" | No two incarnations cross the fencing boundary under one session. |
+| `MintAfterBump` | "each sequence mints its fencing value from the driver's live statement after its own bump is acknowledged" | Each fencing value is minted behind the same incarnation's acknowledged bound bump. |
+
+### The instance
+
+The instance has one shard, one generation, one record of `E`, version
+and binding, and three incarnation slots, 1 to 3, that may overlap. An
+incarnation is its shard, generation and slot; a session is its
+generation and activated epoch, so with one generation a session is its
+epoch. The search starts from two records:
+
+| Initial record | Runs | Pre-bump `n` | Committed `n + 1` | Session `2n + 2` | Version | Binding |
+|---|---|---|---|---|---|---|
+| `E = 0` | the first bump is a fresh run's, the later ones are restarts' | 0, 1, 2 | 1, 2, 3 | 2, 4, 6 | 0 to 4 | no incarnation, then the slot, 1 to 3, of the last committed bump |
+| `E = 1`, already bumped | three restarts | 1, 2, 3 | 2, 3, 4 | 4, 6, 8 | 0 to 4 | an earlier holder, then the slot, 1 to 3, of the last committed bump |
+
+The version starts at 0 and rises by one at each committed bump and at
+the one outside write. The record of `E = 1` carries the three-run case of
+`single_reach_tests.rs`, translated: that case starts at `n = 3` and
+crosses at pre-bump 4, epoch 10; its `n` is the model's 1 and its
+crossing the model's pre-bump 2, epoch 6.
+
+An incarnation passes the phases idle, read, issued, acknowledged, minted,
+crossed and ended. It reads once and issues one bound bump. One that reads
+`E = 0` runs the fresh order, in which the ready follows the acknowledged
+bump; one that reads a higher `E` runs the restart order, in which the
+ready precedes the bump. Each action is one step:
+
+- `read`: the slot reads the record as it stands, also behind a late
+  commit, and keeps its `E` and version.
+- `ready`: the device's ready flag for the slot. It stands for the
+  driver's single-reach statement, which the model trusts.
+- `issue`: the slot's one bump leaves it: `E + 1` and the slot's binding
+  at the version it read.
+- `decide`: the store decides the bump once, also after its sender
+  stopped. It commits where the record holds the version the sender read
+  and refuses the condition otherwise. A bump the store never decides is a
+  lost request, and a duplicated request is one decision.
+- `deliver`: one delivery of a decided bump's reply to any slot. A reply
+  is delivered at most twice; one never delivered is a lost reply. The
+  sender accepts a reply once, while its bump is in flight: a commit
+  acknowledges the bump and a refusal ends the run. A delivery behind the
+  sender's stop, a second delivery and a delivery to another slot change
+  nothing but the reply's delivery count.
+- `mint`, `crossing`: the acknowledged and ready slot mints the fencing
+  value of epoch `2n + 2` and crosses the fencing boundary under it.
+- `stop`: the slot ends between any two steps; its pending bump and
+  reply stay. A slot stopped with its bump in flight ends with the
+  outcome unknown and mints nothing, also where the write committed.
+- `write`: the one outside write moves the record's version and keeps
+  its value.
+
+The model has no clock: order is the interleaving of steps. Five ghost
+sets record the store's commits, the acknowledgments their own sender
+accepted, the mints, the crossings and the slots whose run ended ahead of
+its mint. No guard reads them. The two properties read the first four
+alone. Three further invariants stand beside them in `safety`:
+`EndedMintsNothing` says that a slot whose run ended ahead of its mint,
+by a stop, an unknown outcome or a refusal, mints nothing, also where a
+reply lands behind the end; `CrossBehindMint` says that a slot crosses
+under the session it minted; `InDomain` holds the version, the binding and
+each minted or crossed session to the ranges of the table above. A second
+delivery and a delivery to another slot change nothing by the delivery
+rule itself, and no invariant reads that rule. No invariant reads the
+ready flag either, and the phases alone keep a slot to one mint.
+
+### The step bound
+
+`BOUND` is 22 steps, and every action above counts one step. A slot's
+longest life is nine steps (read, ready, issue, decide, two deliveries,
+mint, crossing, stop), so three whole lives and the outside write take
+28. The named histories fit:
+
+| History | Steps |
+|---|---|
+| Both crossings from `E = 0`: a fresh run (read, issue, decide, deliver, ready, mint, crossing) and a restart (read, ready, issue, decide, deliver, mint, crossing) | 14 |
+| The same with a stop of each slot and the outside write | 17 |
+| A stale refusal: two reads of one version, one commit, the other bump refused and its refusal delivered | 7 |
+| A delayed commit: a restart issues and stops, a second restart reads, the store commits the first bump | 6 |
+| The three-run history: a lost bump, its commit behind the rerun's read, the rerun refused, and the final restart's crossing | 17 |
+| The three-run history with a stop of the third run and the outside write | 19 |
+| The three-run history from `E = 0`, whose first two runs are fresh | 15 |
+
+The case `mint-bound` tests the premise that 22 steps cut no history: the
+invariant `BoundCutsNoHistory` says that no state at step 22 has a step
+enabled, read on the step relation with the step counter's guard left
+out. The case passes on a violation, a state at step 22 in which a step
+is enabled. The premise fails, so the bound is a cutoff and the
+label of the check is "exhaustive within the instance and `BOUND` 22".
+
+### The cases
+
+[mint_check.py](mint_check.py) declares seventeen cases. `mint-typecheck`
+runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
+
+- `mint-safety` checks `safety`, the conjunction of the two properties
+  and the three further invariants, from both records under the free
+  scheduler, and must reach depth 23. Its
+  completed search holds 1,409,447 distinct states.
+- `mint-bound` decides the label, as above.
+- Five witnesses are checked as the inverted invariant `not(witness)`:
+  from `E = 0` a fresh crossing under epoch 2 beside a restart's under
+  epoch 4 (`witnessFreshThenRestart`), from `E = 1` two restarts'
+  crossings under epochs 4 and 6 (`witnessTwoRestarts`), three crossings,
+  the last under the third session of its record
+  (`witnessThreeCrossings`), the losing race,
+  a stale-version bump
+  refused with no mint (`witnessStaleRefused`), and a lost bump that
+  commits behind a restart's read and mints nothing (`witnessLostCommit`).
+  That witness places the restart's read ahead of the commit and leaves
+  the place of the sender's stop open; the directed runs fix it.
+- `mint-run-three-runs` steps the three-run history from `E = 1` as a
+  directed run of 17 actions and requires its last state: the record at
+  `E = 3`, version 2, bound to slot 3, slot 1 ended unknown, slot 2
+  refused, and one mint and one crossing, slot 3's under epoch 6.
+  `mint-run-three-runs-reached` shows that the run reaches that state.
+  `mint-run-three-runs-fresh` and its `-reached` case step the same
+  history from `E = 0` in 15 actions: the first two runs are fresh, and
+  the third, a restart, crosses under pre-bump 1, epoch 4.
+- Five mutations each change one line of the model's copy.
+  `mint-mutant-mint-from-the-read-phase` admits `mint` from the read
+  phase, the model's form of the plant `MintWithoutBump`, and violates
+  `MintAfterBump`. `mint-mutant-lost-reply-adopts-the-record` lets a slot
+  whose reply is lost adopt the record's higher `E` as its own
+  acknowledgment, and violates `NoEpochReuse`: two overlapping slots read
+  one `E`, the first commits and crosses, and the second adopts and
+  crosses under the same session. Each of these two also breaks the
+  other property on another trace, and the second breaks
+  `EndedMintsNothing` as well. `mint-mutant-late-reply-acknowledges`
+  lets a slot stopped with its outcome unknown accept its reply behind
+  the stop, and violates `EndedMintsNothing`.
+  `mint-mutant-epoch-off-the-rule` mints under `2n + 3` and violates
+  `InDomain`. `mint-mutant-crossing-ahead-of-the-mint` admits the
+  crossing from the acknowledged phase and violates `CrossBehindMint`.
+
+### Trusted base
+
+The check holds for the model alone. It rests on: the store as a
+linearizable whole record with exact-version writes and truthful
+acknowledgments; the driver's truthful single-reach statement, abstracted
+as the ready flag; Quint 0.33.0, Apalache 0.62.1 with the TLC it bundles,
+JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
+`verification/quint/expected.json` pins; `check.py`, which gives each
+command 1,100 seconds; and `scripts/judge-quint.py`. The model holds no
+kernel lock, since the incarnations overlap. Conformance to the code, a
+replay against the sequences and a run on a real device are outside this
+check.
