@@ -101,8 +101,8 @@ fn agreed(run: &Output, root: &Path, label: &str) -> u8 {
 /// preserves the listing of the scratch directory, which holds the exported tree and the command's
 /// working directory, and gives the code and the report of the library's check for that tree. The
 /// working tree's binary can refuse the data of `HEAD` with code 1; code 2 fails the case, since the
-/// tree then lacks an input. In the control the case makes one empty file in the tree, and the listing
-/// gains that file.
+/// tree then lacks an input. In the control the case makes one empty file in the tree, and the two
+/// listings differ at that file alone, the tree's directory aside.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
@@ -125,9 +125,10 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let made = tree.join("made");
     fs::File::create_new(&made).expect("made");
     let planted = listing(&scratch.0);
-    let added = planted.difference(&ahead).map(|(path, _)| path.as_path());
-    let added: Vec<&Path> = added.filter(|path| *path != tree).collect();
-    assert_eq!(added, [made.as_path()]);
+    let differing = planted.symmetric_difference(&ahead);
+    let differing = differing.map(|(path, _)| path.as_path());
+    let differing: BTreeSet<&Path> = differing.filter(|path| *path != tree).collect();
+    assert_eq!(differing, BTreeSet::from([made.as_path()]));
 }
 
 /// A tree that holds none of the check's inputs exits 2 with the report of one member, `error`, naming
