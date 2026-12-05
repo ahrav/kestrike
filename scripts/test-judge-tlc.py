@@ -534,6 +534,8 @@ class JudgeTlc(unittest.TestCase):
         self.assertTrue(CHECK.ends_with(initial + exclude, ("Exclude",)))
         for label, log, actions in (("the initial state alone", initial, ("Exclude",)),
                                     ("a header without its location", initial + exclude + "State 3: <Ack(1)>\n", ("Exclude",)),
+                                    ("a header cut after its colon", initial + exclude + "State 3:\n", ("Exclude",)),
+                                    ("a header cut after its number", initial + exclude + "State 3\n", ("Exclude",)),
                                     ("a later step of another action",
                                      initial + exclude + exclude.replace("State 2: <Exclude", "State 3: <Ack"), ("Exclude",)),
                                     ("CRLF line endings", (initial + exclude).replace("\n", "\r\n"), ("Exclude",)),

@@ -228,7 +228,7 @@ def state_counts(tlc_log):
 
 STEP = re.compile(r"State \d+: <(\w+)(?:\(.*\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # A numbered header marks a counterexample state, including one whose text `STEP` does not match.
-STATE_HEADER = re.compile(r"State \d+: ")
+STATE_HEADER = re.compile(r"State \d+")
 
 
 def steps(tlc_log):
