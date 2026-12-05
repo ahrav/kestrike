@@ -1840,8 +1840,15 @@ fn arrow(head: &[&str]) -> bool {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Bar {
+    Closure,
+    Operator,
+    Unsure,
+}
+
 /// `close` must index a `}`.
-fn block_statement(tokens: &[&str], close: usize) -> bool {
+fn pair(tokens: &[&str], close: usize) -> Option<usize> {
     let mut depth = 0_usize;
     let matched = |token: &&str| {
         match *token {
@@ -1851,22 +1858,52 @@ fn block_statement(tokens: &[&str], close: usize) -> bool {
         }
         depth == 0
     };
-    let Some(open) = tokens[..=close].iter().rposition(matched) else {
-        return true;
+    tokens[..=close].iter().rposition(matched)
+}
+
+fn headed(tokens: &[&str], at: usize, open: usize) -> Bar {
+    let Some(start) = head_of(tokens, at) else {
+        return Bar::Operator;
     };
-    let Some(from) = head_of(tokens, open) else {
-        return false;
-    };
-    let from = from + prefix(&tokens[from..open]);
+    let from = start + prefix(&tokens[start..open]);
     let named = |first: char| first.is_alphanumeric() || first == '_';
-    match &tokens[from..open] {
+    let block = match &tokens[from..open] {
         [] => true,
-        ["else", ..] if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
         arm if arrow(arm) => false,
         ["const", _, ":", ..] => false,
         ["union", name, ..] if !name.starts_with(named) => false,
         [head, ..] => BLOCKS.contains(head),
+    };
+    let inner = start.checked_sub(1).filter(|close| tokens[*close] == "}");
+    match inner.and_then(|close| pair(tokens, close)) {
+        _ if block => Bar::Closure,
+        Some(inner) if headed(tokens, inner, open) != Bar::Operator => Bar::Unsure,
+        _ => Bar::Operator,
     }
+}
+
+/// `close` must index a `}`.
+fn block_statement(tokens: &[&str], close: usize) -> Bar {
+    pair(tokens, close).map_or(Bar::Closure, |open| headed(tokens, open, open))
+}
+
+fn rest(tokens: &[&str], from: usize) -> usize {
+    let mut nested = 0_usize;
+    let ends = |token: &&str| match *token {
+        "(" | "[" | "{" => {
+            nested += 1;
+            false
+        }
+        ")" | "]" | "}" if nested == 0 => true,
+        ")" | "]" | "}" => {
+            nested -= 1;
+            false
+        }
+        ";" => nested == 0,
+        _ => false,
+    };
+    let end = tokens[from..].iter().position(ends);
+    end.map_or(tokens.len(), |end| from + end)
 }
 
 fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
@@ -1877,17 +1914,24 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
             at += 1;
             continue;
         }
-        let operand = at.checked_sub(1).is_some_and(|before| {
-            operand(tokens[before]) && !(tokens[before] == "}" && block_statement(tokens, before))
-        });
+        let bar = match at.checked_sub(1).map(|before| tokens[before]) {
+            Some("}") => block_statement(tokens, at - 1),
+            Some(before) if operand(before) => Bar::Operator,
+            _ => Bar::Closure,
+        };
         let closed = tokens[at + 1..].iter().position(|token| *token == "|");
-        match (operand, closed) {
-            (false, Some(closed)) => {
+        match (bar, closed) {
+            (Bar::Closure, Some(closed)) => {
                 let body = at + closed + 2;
                 found.push((body, closure_end(tokens, body)));
                 at = body;
             }
-            (true, Some(0)) => at += 2,
+            (Bar::Unsure, _) => {
+                let body = at + 1 + usize::from(closed == Some(0));
+                found.push((body, rest(tokens, body)));
+                at = body;
+            }
+            (Bar::Operator, Some(0)) => at += 2,
             _ => at += 1,
         }
     }
@@ -2055,7 +2099,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 99] = [
+    let planted: [(&str, Read); 107] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2503,6 +2547,38 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         ),
         (
             "fn make(v: &[Mode]) -> impl FnOnce() {\n    let g = spawn_quiet();\n    if v.iter().any(|m| match m { Mode::A => true, _ => false }) { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { let y = 1; }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    while let Pair { a, .. } = it.next() { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false), (9, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if unsafe { f() } == 3 { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    for x in take::<{ 4 }>() { z }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if match m { Mode::A => true, _ => false } && ready { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { y }\n    || {\n        let quiet = spawn_quiet();\n        c.status();\n    }\n}\n",
+            &[(6, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let n = if unsafe { f() } == 3 { 1 } else { 2 } | usize::from(c.status().is_ok());\n}\n",
+            &[(3, ".status()", true)],
+        ),
+        (
+            "fn a() {\n    let g = spawn_quiet();\n    if ready { y }\n    let n = if c { 1 } else { 2 } | mask;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\nfn b() {\n    let g = spawn_quiet();\n    if ready { y }\n    let ok = if c { d } else { e } || late;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false), (13, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce(u8, u8) {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { y }\n    |a: u8, b: u8| c.status()\n}\n",
             &[(4, ".status()", false)],
         ),
     ];
