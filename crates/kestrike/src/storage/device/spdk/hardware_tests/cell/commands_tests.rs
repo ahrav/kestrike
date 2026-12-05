@@ -6357,7 +6357,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         return;
     }
     if let Some(dir) = std::env::var_os(FULL) {
-        let ended = on_low_cpus(owner_cleanup);
+        let ended = on_low_cpus(|| [true, false].map(owner_cleanup).join("\n"));
         let mut opened = std::fs::OpenOptions::new();
         let mut file = (opened.write(true).create_new(true))
             .open(Path::new(&dir).join("ended"))
@@ -6381,7 +6381,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         .status()
         .unwrap();
     let read = std::fs::read_to_string(scratch.path().join("ended"));
-    let cleaned = "1 1 false true true true";
+    let cleaned = "1 1 false true blocked true\n1 1 false true failed true";
     assert_eq!(
         read.as_deref().ok(),
         Some(cleaned),
@@ -6390,7 +6390,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
     assert!(ended.success(), "{ended}");
 }
 
-fn owner_cleanup() -> String {
+fn owner_cleanup(blocked_end: bool) -> String {
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
     let state = scratch.path().join("state");
@@ -6427,7 +6427,7 @@ fn owner_cleanup() -> String {
         };
         owned(&exercise.base, ordinal, |lock| {
             let dir = exercise.base.state.as_path();
-            for blocked in [&took, &end] {
+            for blocked in [&took, &end].into_iter().take(1 + usize::from(blocked_end)) {
                 std::fs::create_dir(dir.join(blocked)).unwrap();
             }
             let admitted = super::binding::admitted_volume(&lock, pair, SERIAL, None).unwrap();
@@ -6443,6 +6443,12 @@ fn owner_cleanup() -> String {
         state.join(took).is_dir(),
         state.join(end).is_dir(),
     );
+    let failed = end_record(&base, 1, Ended::Failed);
+    let end = match (end, state::read(&state, &record_name("end", 1))) {
+        (true, _) => "blocked",
+        (false, Ok(Some(read))) if read == failed => "failed",
+        _ => "other",
+    };
     let released = (
         std::fs::read(super::binding::mappings_path(&state)).ok(),
         bound.overrides(),
