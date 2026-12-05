@@ -37,7 +37,8 @@ fn staged_gone(dir: &std::path::Path, unterminated: &str) {
 
 /// `thread_reads` returns the bytes the kernel credits to the calling thread's `rchar` counter, including reads served from cache.
 pub(crate) fn thread_reads() -> u64 {
-    let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+    let io = std::fs::read_to_string("/proc/thread-self/io")
+        .expect("the kernel's per-thread I/O accounting, which the read-volume cases observe");
     let rchar = io.lines().find_map(|line| line.strip_prefix("rchar: "));
     rchar.unwrap().parse().unwrap()
 }
