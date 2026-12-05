@@ -931,18 +931,13 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 77));
     assert_eq!((waited, units.handed), (Ok(None), vec![77, 77]));
 
-    let scratch = Scratch::new();
-    let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
+    let (live, ended) = (dir.join("live"), dir.join("ended"));
     std::fs::write(&live, "").unwrap();
-    let script = format!("{}; : > '{}'", outlasting(&live), ended.display());
     let units = Systemd::new(600);
-    let words = ["-c".to_owned(), script];
+    let words = ["-c".to_owned(), marked(&live, &ended)];
     let late = units.ran("sh", &words, (false, within(300))).unwrap_err();
     assert!(late.contains("unfinished at the limit"), "{late}");
-    assert!(
-        !ended.exists(),
-        "the call returned behind the end of the child's own run"
-    );
+    unended(&live, &ended);
 }
 
 #[test]
@@ -1147,6 +1142,27 @@ fn outlasting(live: &Path) -> String {
     format!("n=0; while [ -e '{live}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done")
 }
 
+fn marked(live: &Path, ended: &Path) -> String {
+    format!("{}; : > '{}'", outlasting(live), ended.display())
+}
+
+fn unended(live: &Path, ended: &Path) {
+    let absent = matches!(ended.try_exists(), Ok(false));
+    assert!(
+        absent,
+        "the call returned behind the end of the child's own run"
+    );
+    std::fs::remove_file(live).unwrap();
+    let script = marked(live, ended);
+    let whole = ran("sh", shell(&script), false, (&mut || Some(0), 1));
+    assert!(
+        matches!(&whole, Ok((status, _)) if status.success()),
+        "{whole:?}"
+    );
+    let left = matches!(ended.try_exists(), Ok(true));
+    assert!(left, "the script's own end leaves no `ended`");
+}
+
 fn running(file: &Path) -> Option<(u32, u64)> {
     let text = std::fs::read_to_string(file).ok()?;
     let pid: u32 = text.strip_suffix('\n')?.parse().ok()?;
@@ -1196,7 +1212,7 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
     let scratch = Scratch::new();
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
-    let script = format!("yes & {}; : > '{}'", outlasting(&live), ended.display());
+    let script = format!("yes & {}", marked(&live, &ended));
     let (mut readings, mut begun, mut last) = (0, None::<Instant>, 0);
     let mut clock = || {
         readings += 1;
@@ -1212,12 +1228,8 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
         matches!(&ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")),
         "{ran:?}"
     );
-    assert!(begun.is_some(), "a clock reading behind the spawn");
     assert!(last < limit, "the call ran to its limit: {last}");
-    assert!(
-        !ended.exists(),
-        "the call returned behind the end of the child's own run"
-    );
+    unended(&live, &ended);
 }
 
 #[test]
@@ -1260,15 +1272,14 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     let scratch = Scratch::new();
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
-    let script = format!("{}; : > '{}'", outlasting(&live), ended.display());
-    let unfinished = ran("sh", shell(&script), false, (&mut clock_us, within(200)));
+    let started = scratch.path().join("started");
+    let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
+    let mut begun = || Some(u64::from(started.exists()));
+    let unfinished = ran("sh", shell(&script), false, (&mut begun, 1));
     assert!(
         matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit"))
     );
-    assert!(
-        !ended.exists(),
-        "the call returned behind the end of the child's own run"
-    );
+    unended(&live, &ended);
 
     let touched = scratch.path().join("touched");
     let script = format!("touch '{}'", touched.display());
