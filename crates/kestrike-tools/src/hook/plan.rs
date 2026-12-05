@@ -18,6 +18,7 @@ use super::reads::{
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
+    suite_input, suite_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -313,8 +314,8 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 
 /// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
 /// `Reconcile`. It includes `Links` when `registry` is true, which says the tip holds `LINKS_REGISTRY`,
-/// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday` and
-/// `HostStop` when `holds_check` returns true for that check. When `holds_check` returns true for
+/// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday`,
+/// `HostStop` and `Suite` when `holds_check` returns true for that check. When `holds_check` returns true for
 /// `Contract`, `unbased_checks` includes `Contract` followed immediately by `Replay`.
 fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
     let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
@@ -327,7 +328,7 @@ fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<
     if holds_check(reads, local, Check::Contract)? {
         checks.extend([Check::Contract, Check::Replay]);
     }
-    for check in [Check::Judges, Check::Gameday, Check::HostStop] {
+    for check in [Check::Judges, Check::Gameday, Check::HostStop, Check::Suite] {
         if holds_check(reads, local, check)? {
             checks.push(check);
         }
@@ -355,6 +356,7 @@ fn based_checks(
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,
+        suite: !any(suite_own) && any(suite_input) && holds_check(reads, local, Check::Suite)?,
     };
     Ok(checks_for(
         paths,
