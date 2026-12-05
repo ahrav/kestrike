@@ -669,7 +669,7 @@
   {"case": "a_committed_rollback_rehearsal_ends_by_its_restoration_on_every_outcome_but_the_refusal",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2", "field": "Deviation"}],
-   "in": ["the drill ends there by the abort of its restoration, which accounts for each command the drill sent and each restart delivered before anything is sent again (the rehearsal). In the drill the same end holds for every other decision than `Refused` with `incompatible` and for a decision that cannot be read"]},
+   "in": ["the drill ends there by the abort of its restoration, which accounts for each command the drill sent and each restart delivered before anything is sent again (the rehearsal). For the drill's first artifact the same end holds for every other decision than `Refused` with `incompatible` and for a decision that cannot be read"]},
   {"case": "a_committed_rollback_rehearsal_submits_its_first_artifact_only_behind_a_showing_of_a_fresh_report",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"after": "## Rehearsal (game day GD-13)"}, {"flat": true}],

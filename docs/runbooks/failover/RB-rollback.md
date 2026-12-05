@@ -249,8 +249,8 @@ generations only rise across it.
   build fails the comparison and installed the release. Do not go on to step 3: stop the installed wave by
   [RB-emergency-stop](RB-emergency-stop.md);
   the drill ends there by the abort of its restoration, which accounts for each command the drill sent and each
-  restart delivered before anything is sent again (the rehearsal). In the drill the same end holds for every
-  other decision than `Refused` with `incompatible` and for a decision that cannot be read.
+  restart delivered before anything is sent again (the rehearsal). For the drill's first artifact the same end
+  holds for every other decision than `Refused` with `incompatible` and for a decision that cannot be read.
   `Accepted` with `Held` or `Halted`: the gate
   admits no restart while the hold or the halt
   stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A `Held` with
