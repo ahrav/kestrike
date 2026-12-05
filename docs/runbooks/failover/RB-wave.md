@@ -366,7 +366,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   step 1 and apply both of its stops to the earlier artifact (its step 3). Where a list cannot be read or a stop
   holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads neither
   list, and while the wave stood halted a build that declares writes of volume format 4 can have run against the
-  store, or one that declares writes of recovery block version `0x8005` attached a device of the zone. A `Resume` behind
+  store, or one that declares writes of recovery block version `0x8005` attached a device of the zone.
+  The latched halt admits nothing and sends no further copy of a request (`Gate::deliverable`), and it recalls no
+  copy already sent: a request in transit for an unreleased action can still restart its host toward the target.
+  With the halt left latched, stop the installed wave by [RB-emergency-stop](RB-emergency-stop.md), whose step 2
+  abandons each unreleased action and whose step 4 accounts for it, and record each host the wave restarted
+  toward the target. Send no `Resume` either while an abandoned restart of the installed wave holds none of that
+  step 4's proofs.
+  A `Resume` behind
   a halt with no wave installed takes no such read: no installed release has a target to read the lists against. The send: `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through
   `ZoneLoop::command`.
 - **Expected invariant:** the next admission runs the gate's checks again on the tick's fresh reports and reads

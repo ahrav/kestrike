@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
-| Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). |
+| Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). A halted wave whose `Resume` is withheld at the read of the two history lists ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3) is stopped here with its halt left latched. |
 | Entry conditions | A wave in flight in `{zone_name}` and a color. |
 | Global abort | A step would restart hosts cold, create a volume, or roll back without the gate. |
 | Required access | As [RB-wave](RB-wave.md); control of the controller `{deploy_controller}` and its stop command `{controller_stop}`: `TBD - BLOCKS EXECUTION` (O-12). The control that closes a zone and color to writable traffic, which step 3 needs: `TBD - BLOCKS EXECUTION`. |

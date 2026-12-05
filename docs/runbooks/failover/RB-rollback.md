@@ -303,7 +303,13 @@ generations only rise across it.
   states. Ahead of a `Resume` of this wave,
   alone or in a batch, read both lists of step 1 again and apply both of its stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
-  the halt latched and escalate to `{escalation_owner}`. A host of the color that owns no shard takes no restart
+  the halt latched and escalate to `{escalation_owner}`.
+  The latched halt recalls no request already sent: a copy in transit for an unreleased action can still restart
+  its host toward the earlier artifact. With the halt left latched, stop the wave by
+  [RB-emergency-stop](RB-emergency-stop.md), whose step 2 abandons each unreleased action and whose step 4
+  accounts for it, and record each host the wave restarted toward the earlier artifact. Send no `Resume` either
+  while an abandoned restart of the wave holds none of that step 4's proofs.
+  A host of the color that owns no shard takes no restart
   of the wave: its move to the earlier artifact is the controller's act outside the gate
   (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
   again and apply both of its stops to the earlier artifact, with the hold of step 2's action standing from
