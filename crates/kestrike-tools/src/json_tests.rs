@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use crate::heap::{asked, limited};
 use crate::json::{
-    INDEXED, Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, Unfit, UniqueError, Value, dump,
-    indented, indented_by_nonfinite, indented_in_order, indented_in_order_by, indented_unescaped,
-    line, line_sorted, member_spans, parse, parse_members, parse_unique, text, text_sorted,
-    try_indented_by_nonfinite, try_indented_in_order_by, try_parse, try_parse_unique,
+    INDEXED, Integer, Layout, MAX_DEPTH, MAX_INTEGER_DIGITS, Object, Text, Unfit, UniqueError,
+    Unwritten, Value, dump, indented, indented_by_nonfinite, indented_in_order,
+    indented_in_order_by, indented_unescaped, line, line_sorted, member_spans, parse,
+    parse_members, parse_unique, text, text_sorted, try_indented_by_nonfinite,
+    try_indented_in_order_by, try_parse, try_parse_unique, write,
 };
 
 fn round_trip(text: &str) -> String {
@@ -1426,9 +1427,8 @@ fn the_first_index_of_an_objects_keys_reports_the_room_of_every_member() {
     let refused = limited(limit, || try_parse(&text).map(|read| read.is_ok()));
     let index = INDEXED * size_of::<(Text, usize)>();
     assert_eq!(refused.map_err(Unfit::bytes), Err(index));
-    let under = limited(limit, || {
-        try_parse(&keyed(INDEXED)).map(|read| read.is_ok())
-    });
+    let unindexed = keyed(INDEXED);
+    let under = limited(limit, || try_parse(&unindexed).map(|read| read.is_ok()));
     assert_eq!(under, Ok(true), "an object of no index fits");
     assert_eq!(try_parse(&text).map(|read| read.is_ok()), Ok(true));
 }
@@ -1533,13 +1533,15 @@ fn a_written_escape_reserves_the_bytes_of_its_form() {
 
 /// Each token of `folded` exceeds 64 bytes to exercise the reader's folded-text reservation. The
 /// reader folds the 65-byte token `over` to `1.0e0` (5 bytes) and parses the 64-byte token `at`
-/// directly with a zero-byte reservation cost.
+/// directly with a zero-byte reservation cost. The first reader wraps its syntax error in
+/// `UniqueError::Syntax`, which allocates nothing.
 #[test]
 fn a_long_float_token_returns_a_refused_reservation_of_its_folded_text() {
-    type Read = fn(&str) -> Result<Result<Value, crate::json::Error>, Unfit>;
-    let readers: [Read; 2] = [try_parse, |text| {
-        try_parse_unique(text).map(|read| read.map_err(|_| unreachable!("no repeat")))
-    }];
+    type Read = fn(&str) -> Result<Result<Value, UniqueError>, Unfit>;
+    let readers: [Read; 2] = [
+        |text| try_parse(text).map(|read| read.map_err(UniqueError::Syntax)),
+        try_parse_unique,
+    ];
     let zeros = |count: usize| "0".repeat(count);
     let long = format!("1.{}", zeros(200_000));
     let short = format!("-12.{}e3", "5".repeat(100));
@@ -1708,5 +1710,199 @@ fn a_string_writes_each_code_point_in_its_form_whatever_stands_beside_it() {
                 "{codes:x?}"
             );
         }
+    }
+}
+
+/// `Unfit(n)` records the requested reservation size in bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ended {
+    Written,
+    Unfit(usize),
+    NonFinite(f64),
+}
+
+/// The text `write` appends to a buffer with room for `room` more bytes, and how the call ends.
+/// The buffer holds more than `scratch` bytes before the call, so the thread's limit of `scratch`
+/// bytes refuses each growth of the buffer and admits a list of members of up to `scratch` bytes.
+fn written_into(room: usize, scratch: usize, value: &Value, layout: Layout) -> (String, Ended) {
+    let mut out = String::with_capacity(scratch + room + 1);
+    let held = out.capacity() - room;
+    out.push_str(&"#".repeat(held));
+    let ended = limited(scratch, || match write(value, &mut out, layout) {
+        Ok(()) => Ended::Written,
+        Err(Unwritten::Unfit(unfit)) => Ended::Unfit(unfit.bytes()),
+        Err(Unwritten::NonFinite(float)) => Ended::NonFinite(float.value()),
+    });
+    (out.split_off(held), ended)
+}
+
+/// Asserts that `write` appends `pieces` in order, each behind a reservation of its own bytes. For
+/// every room short of the whole text the buffer gains each piece that fits whole and the call
+/// returns the byte count of the next piece; with room for every piece the call ends as `end`.
+fn assert_pieces(value: &Value, layout: Layout, scratch: usize, pieces: &[&str], end: Ended) {
+    let whole = pieces.concat();
+    for room in 0..=whole.len() {
+        let mut held = 0;
+        let fits = |piece: &&&str| {
+            held += piece.len();
+            held <= room
+        };
+        let fitting = pieces.iter().take_while(fits).count();
+        let ended = pieces
+            .get(fitting)
+            .map_or(end, |piece| Ended::Unfit(piece.len()));
+        assert_eq!(
+            written_into(room, scratch, value, layout),
+            (pieces[..fitting].concat(), ended),
+            "room for {room} bytes"
+        );
+    }
+}
+
+#[test]
+fn each_layout_reserves_its_pieces_in_the_order_of_the_text() {
+    let value = parse(r#"{"b":[1,-2,[]],"a":{"k\t":null},"c":"\u00e9x"}"#).expect("parses");
+    let scratch = 3 * size_of::<&(Text, Value)>();
+    #[rustfmt::skip]
+    let sorted = [
+        "{", "\n", "  ", "\"", "a", "\"", ": ",
+        "{", "\n", "    ", "\"", "k", "\\t", "\"", ": ", "null", "\n", "  ", "}",
+        ",", "\n", "  ", "\"", "b", "\"", ": ",
+        "[", "\n", "    ", "1", ",", "\n", "    ", "-", "2", ",", "\n", "    ", "[", "]",
+        "\n", "  ", "]",
+        ",", "\n", "  ", "\"", "c", "\"", ": ", "\"", "\\u00e9", "x", "\"",
+        "\n", "}",
+    ];
+    assert_eq!(indented(&value), Ok(sorted.concat()));
+    assert_pieces(&value, Layout::SORTED, scratch, &sorted, Ended::Written);
+    #[rustfmt::skip]
+    let in_order = [
+        "{", "\n", "  ", "\"", "b", "\"", ": ",
+        "[", "\n", "    ", "1", ",", "\n", "    ", "-", "2", ",", "\n", "    ", "[", "]",
+        "\n", "  ", "]",
+        ",", "\n", "  ", "\"", "a", "\"", ": ",
+        "{", "\n", "    ", "\"", "k", "\\t", "\"", ": ", "null", "\n", "  ", "}",
+        ",", "\n", "  ", "\"", "c", "\"", ": ", "\"", "\\u00e9", "x", "\"",
+        "\n", "}",
+    ];
+    assert_eq!(indented_in_order(&value), in_order.concat());
+    assert_pieces(&value, Layout::IN_ORDER, 0, &in_order, Ended::Written);
+    #[rustfmt::skip]
+    let spaced = [
+        "{", "\"", "b", "\"", ": ", "[", "1", ", ", "-", "2", ", ", "[", "]", "]",
+        ", ", "\"", "a", "\"", ": ", "{", "\"", "k", "\\t", "\"", ": ", "null", "}",
+        ", ", "\"", "c", "\"", ": ", "\"", "\\u00e9", "x", "\"", "}",
+    ];
+    assert_eq!(line(&value), spaced.concat());
+    assert_pieces(&value, Layout::LINE, 0, &spaced, Ended::Written);
+    #[rustfmt::skip]
+    let compact = [
+        "{", "\"", "a", "\"", ":", "{", "\"", "k", "\\t", "\"", ":", "null", "}",
+        ",", "\"", "b", "\"", ":", "[", "1", ",", "-", "2", ",", "[", "]", "]",
+        ",", "\"", "c", "\"", ":", "\"", "\\u00e9", "x", "\"", "}",
+    ];
+    assert_eq!(text_sorted(&value), compact.concat());
+    assert_pieces(
+        &value,
+        Layout::COMPACT_SORTED,
+        scratch,
+        &compact,
+        Ended::Written,
+    );
+}
+
+#[test]
+fn the_list_in_key_order_is_reserved_ahead_of_the_brace_and_a_nested_list_behind_its_key() {
+    let value = parse(r#"{"b":0,"a":{"z":1,"y":2,"x":3}}"#).expect("parses");
+    let reference = size_of::<&(Text, Value)>();
+    let whole = indented_by_nonfinite(&value, 2).len();
+    let no_list = written_into(0, 0, &value, Layout::SORTED_NONFINITE);
+    assert_eq!(no_list, (String::new(), Ended::Unfit(2 * reference)));
+    let no_brace = written_into(0, 0, &value, Layout::IN_ORDER);
+    assert_eq!(no_brace, (String::new(), Ended::Unfit(1)));
+    let ahead = "{\n  \"a\": ".to_owned();
+    for room in [ahead.len(), whole] {
+        let outer_alone = written_into(room, 2 * reference, &value, Layout::SORTED_NONFINITE);
+        assert_eq!(outer_alone, (ahead.clone(), Ended::Unfit(3 * reference)));
+    }
+    let both = written_into(whole, 3 * reference, &value, Layout::SORTED_NONFINITE);
+    assert_eq!(both, (indented_by_nonfinite(&value, 2), Ended::Written));
+    let in_order = written_into(whole, 0, &value, Layout::IN_ORDER);
+    assert_eq!(in_order, (indented_in_order(&value), Ended::Written));
+}
+
+#[test]
+fn a_non_finite_float_is_refused_in_the_layout_s_order_behind_each_reservation_ahead_of_it() {
+    let value = parse(r#"{"b":Infinity,"a":-Infinity,"c":NaN}"#).expect("parses");
+    let scratch = 3 * size_of::<&(Text, Value)>();
+    let ahead_sorted = ["{", "\n", "  ", "\"", "a", "\"", ": "];
+    let first_by_key = Ended::NonFinite(f64::NEG_INFINITY);
+    assert_pieces(&value, Layout::SORTED, scratch, &ahead_sorted, first_by_key);
+    let strict_in_order = Layout {
+        sort_keys: false,
+        ..Layout::SORTED
+    };
+    let ahead_in_order = ["{", "\n", "  ", "\"", "b", "\"", ": "];
+    let first_in_document = Ended::NonFinite(f64::INFINITY);
+    assert_pieces(
+        &value,
+        strict_in_order,
+        0,
+        &ahead_in_order,
+        first_in_document,
+    );
+    #[rustfmt::skip]
+    let written = [
+        "{", "\n", "  ", "\"", "a", "\"", ": ", "-Infinity",
+        ",", "\n", "  ", "\"", "b", "\"", ": ", "Infinity",
+        ",", "\n", "  ", "\"", "c", "\"", ": ", "NaN",
+        "\n", "}",
+    ];
+    assert_eq!(indented_by_nonfinite(&value, 2), written.concat());
+    assert_pieces(
+        &value,
+        Layout::SORTED_NONFINITE,
+        scratch,
+        &written,
+        Ended::Written,
+    );
+}
+
+/// Under a limit of 0 bytes, which refuses every request of the allocator, `write` appends each
+/// finite float whole where the buffer has room for it and returns the float's byte count where it
+/// has less. The fallible writers return the longest float's text under a limit of its 24 bytes
+/// and that count under a limit of 23.
+#[test]
+fn a_finite_float_is_written_behind_the_one_reservation_of_its_text() {
+    let floats = "[1.5,-0.0001,1e+16,-1.7976931348623157e+308,5e-324,123456789012345.67,100.0,53.0,0.0,-0.0]";
+    let value = parse(floats).expect("parses");
+    #[rustfmt::skip]
+    let pieces = [
+        "[", "\n", "  ", "1.5",
+        ",", "\n", "  ", "-0.0001",
+        ",", "\n", "  ", "1e+16",
+        ",", "\n", "  ", "-1.7976931348623157e+308",
+        ",", "\n", "  ", "5e-324",
+        ",", "\n", "  ", "123456789012345.67",
+        ",", "\n", "  ", "100.0",
+        ",", "\n", "  ", "53.0",
+        ",", "\n", "  ", "0.0",
+        ",", "\n", "  ", "-0.0",
+        "\n", "]",
+    ];
+    assert_eq!(indented_in_order(&value), pieces.concat());
+    assert_pieces(&value, Layout::IN_ORDER, 0, &pieces, Ended::Written);
+    let longest = Value::Float(f64::MIN);
+    let text = "-1.7976931348623157e+308";
+    assert_eq!(text.len(), 24);
+    type Writer = fn(&Value, u8) -> Result<String, Unfit>;
+    for writer in [
+        try_indented_by_nonfinite as Writer,
+        try_indented_in_order_by,
+    ] {
+        let written = limited(24, || writer(&longest, 2));
+        assert_eq!(written.as_deref(), Ok(text));
+        let refused = limited(23, || writer(&longest, 2));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(24));
     }
 }

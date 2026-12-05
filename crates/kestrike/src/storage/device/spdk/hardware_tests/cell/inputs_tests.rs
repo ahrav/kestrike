@@ -8,7 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::binding::without_eni;
-use super::inputs::{Inputs, Workload};
+use super::inputs::{Inputs, Reader, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
@@ -33,7 +33,10 @@ pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     whole
 }
 
-fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
+pub(crate) fn given(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+) -> HashMap<String, String> {
     let mut changed = whole.clone();
     for (name, value) in changes {
         changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
@@ -213,6 +216,34 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
             && !source.contains("std::env::var("),
         "the measure command reads the process environment through `var_os` alone"
     );
+}
+
+#[test]
+fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_other() {
+    let (longest, past) = ("r".repeat(64), "r".repeat(65));
+    let inside = ["made-run-1", "A.z_0-9", "r", longest.as_str()];
+    let outside = [
+        "",
+        past.as_str(),
+        "made run",
+        "made/run",
+        "m\u{e4}de",
+        "made:run",
+        "made@run",
+        "made[run",
+        "made\\run",
+        "made^run",
+        "made`run",
+        "made{run",
+    ];
+    for run in inside.into_iter().chain(outside) {
+        let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(run));
+        let named = super::ledger::named(run);
+        assert_eq!(named, inside.contains(&run), "the ledger's form: {run:?}");
+        let read = named.then(|| run.to_owned());
+        let refused = "KESTRIKE_CELL_RUN".to_owned();
+        assert_eq!(Reader(&var).run(), read.ok_or(refused), "{run:?}");
+    }
 }
 
 fn changed(from: &str, to: &str) -> String {

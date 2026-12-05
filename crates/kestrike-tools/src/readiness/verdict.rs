@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use super::record::listed;
 use super::{
     CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, REAL_PATH, RESOLVED, acceptance_cell,
     acceptance_stop, dated, dated_source, filled, same_person, worst,
@@ -75,12 +76,6 @@ fn is(value: &Value, expected: &str) -> bool {
 
 fn resolved(grade: &Value) -> bool {
     RESOLVED.iter().any(|name| is(grade, name))
-}
-
-fn listed<'a>(texts: impl IntoIterator<Item = &'a Text>) -> String {
-    python::repr(&Value::Array(
-        texts.into_iter().cloned().map(Value::String).collect(),
-    ))
 }
 
 fn iterated<'a>(value: &'a Value, what: &str) -> Result<std::borrow::Cow<'a, [Value]>, Refusal> {
