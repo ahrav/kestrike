@@ -6329,10 +6329,23 @@ fn options(units: &Recording<'_>) -> Vec<String> {
 }
 
 /// A launch whose wait ends with an empty listing and an absent open record submits one unit with the kind's two
-/// variables and the ordinal once each, and its unwind stops that unit.
+/// variables and the ordinal once each, and its unwind stops that unit. The starter forwards
+/// `KESTRIKE_ALLOW_NO_IOMMU` to the unit exactly once if and only if its value is `1`.
 #[test]
 fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit() {
+    const NO_IOMMU: &str = "KESTRIKE_CELL_CASE_NO_IOMMU_LAUNCH";
     let _quiet = super::binding::spawn_quiet();
+    if let Some(dir) = std::env::var_os(NO_IOMMU) {
+        let bound = Bound::on("nvme");
+        let now = std::cell::Cell::new(0);
+        let (_, units) = launched_on(&bound, &Steps::default(), &|| Ok(()), &|| stepped(&now));
+        let mut opened = std::fs::OpenOptions::new();
+        let mut file = (opened.write(true).create_new(true))
+            .open(Path::new(&dir).join("options"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, options(&units).join("\n").as_bytes()).unwrap();
+        return;
+    }
     let bound = Bound::on("nvme");
     let steps = Steps::default();
     let launch = || Ok(());
@@ -6399,6 +6412,34 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
         bound.record().is_some(),
         "an unreadable clock releases nothing"
     );
+
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit",
+    );
+    for (allowed, entries) in [(None, 0), (Some("0"), 0), (Some("1"), 1)] {
+        let scratch = Scratch::new();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
+        child.env(NO_IOMMU, scratch.path());
+        child.env_remove("KESTRIKE_ALLOW_NO_IOMMU");
+        if let Some(value) = allowed {
+            child.env("KESTRIKE_ALLOW_NO_IOMMU", value);
+        }
+        let ended = child.stdin(std::process::Stdio::null()).output().unwrap();
+        let read = std::fs::read_to_string(scratch.path().join("options"));
+        let ahead = read.unwrap_or_else(|error| panic!("{allowed:?}: {error}: {ended:?}"));
+        let count = |entry: &str| ahead.lines().filter(|word| word.starts_with(entry)).count();
+        let whole = ahead
+            .lines()
+            .filter(|word| *word == "--setenv=KESTRIKE_ALLOW_NO_IOMMU=1");
+        assert_eq!(whole.count(), entries, "{allowed:?}: {ahead}");
+        let named = count("--setenv=KESTRIKE_ALLOW_NO_IOMMU=");
+        assert_eq!(named, entries, "{allowed:?}: {ahead}");
+        assert_eq!(count("--unit="), 1, "{allowed:?}: {ahead}");
+        assert!(ended.status.success(), "{allowed:?}: {ended:?}");
+    }
 }
 
 #[test]

@@ -296,10 +296,12 @@ fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_show
     let source = include_str!("units.rs");
     let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let runner = &source[source.find("\nimpl Runner for Systemd {").unwrap()..];
-    let body = |name: &str| {
+    let raw = |name: &str| {
         let from = &runner[runner.find(name).unwrap()..];
-        tokens(&from[..from.find("\n    }\n").unwrap()])
+        &from[..from.find("\n    }\n").unwrap()]
     };
+    let body = |name: &str| tokens(raw(name));
+    let literals = |name: &str| -> Vec<&str> { raw(name).split('"').skip(1).step_by(2).collect() };
     let run = concat!(
         "fnrun(&mutself,words:&[String])->Result<(),Unlaunched>{",
         "letlimit_us=self.deadline().map_err(Unlaunched::Unstarted)?;",
@@ -308,6 +310,7 @@ fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_show
         "launched(ran(\"\",command,false,(&mutclock_us,limit_us),))",
     );
     assert_eq!(body("\n    fn run("), run);
+    assert_eq!(literals("\n    fn run("), ["systemd-run", "systemd-run"]);
     let shows = concat!(
         "fnshows(&mutself,unit:&str,state:&Path,ordinal:u64)->Result<bool,String>{",
         "matchself.ran(\"\",&show_words(unit),(true,u64::MAX))?{",
@@ -315,6 +318,8 @@ fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_show
         "(status,_)=>Err(format!(\"\")),}",
     );
     assert_eq!(body("\n    fn shows("), shows);
+    let shown = ["systemctl", "systemctl show {unit}: {status}"];
+    assert_eq!(literals("\n    fn shows("), shown);
     let unmade = Systemd::new(u64::MAX).run(&[]);
     assert!(
         matches!(&unmade, Err(Unlaunched::Unstarted(why)) if why == "the clock"),

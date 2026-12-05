@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted};
+use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted, stated};
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
@@ -2187,17 +2187,29 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
         let replacement = changed(&sample.approved_on(&cell.host), |nvme| {
             nvme.bdf = OTHER_BDF.to_owned();
         });
+        let other = cell.host.sys().join("bus/pci/devices").join(OTHER_BDF);
         let stood = || {
-            let attribute = std::fs::read_to_string(&attribute).unwrap();
-            (cell.record(), cell.driver(), attribute)
+            let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+            let overrides = (read(attribute.clone()), read(other.join("driver_override")));
+            let moved = std::fs::read_link(other.join("driver")).ok();
+            (cell.record(), cell.driver(), moved, overrides)
         };
-        let planted = std::cell::RefCell::new(None);
+        let written = std::cell::RefCell::new(None);
         let replace = || {
+            planted(
+                &cell.host,
+                "nvme2",
+                OTHER_BDF,
+                LOCAL_SERIAL,
+                INSTANCE_STORAGE,
+            );
+            on_driver(&cell.host, OTHER_BDF, "nvme");
+            stated(&cell.host, "nvme1", SPARE_SERIAL);
             replacement.write(&cell.state);
-            planted.replace(Some(stood()));
+            written.replace(Some(stood()));
             standing(&local)
         };
-        let stands = || assert_eq!(Some(stood()), planted.take(), "the replacement stands");
+        let stands = || assert_eq!(Some(stood()), written.take(), "the replacement stands");
         return unrecorded_start(&local, &base, (arm, &replace), &stands, ended);
     }
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
@@ -2220,12 +2232,11 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let told = String::from_utf8_lossy(&ran.stderr);
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
             let handed = |given: &str| format!("[\"handed {given}\", \"release {at}\"]");
-            let kept = kind == "local";
             let (started, stopped) = match arm {
-                "misbound" => (format!("Some(1) {}", handed(at)), format!("[] {kept}")),
+                "misbound" => (format!("Some(1) {}", handed(at)), "[] false".to_owned()),
                 _ => (
                     "Some(1) []".to_owned(),
-                    format!("{} {kept}", handed("no record")),
+                    format!("{} false", handed("no record")),
                 ),
             };
             assert_eq!(read("started"), Some(started), "{row}: {told}");
