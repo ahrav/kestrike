@@ -14,8 +14,9 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    ExactChild, FDINFO_LIMIT, Outcome, credited, entered, enters, in_own_namespace, is_child,
-    names_pid, names_process, proc_numbers_caller, record, report, run, send, signals_sent,
+    ExactChild, FDINFO_LIMIT, Outcome, bounded, credited, entered, enters, in_own_namespace,
+    is_child, names_pid, names_process, opened, proc_numbers_caller, record, report, run, send,
+    signals_sent,
 };
 use crate::detaches::detaches;
 
@@ -587,7 +588,7 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         created(&full, &padded(limit));
         created(&long, &padded(limit + 1));
         symlink(&full, &link).unwrap();
-        let read = |path: &Path| record(path, FDINFO_LIMIT);
+        let read = |path: &Path| opened(path).and_then(|file| bounded(file, FDINFO_LIMIT));
         let refused = [&fifo, &long]
             .map(|path| read(path).map_err(|error| (error.kind(), error.to_string())));
         let followed = read(&link).map_err(|error| error.raw_os_error());
@@ -642,6 +643,32 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     );
     let released = send(kept.as_raw_fd(), 0).unwrap_err();
     assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
+}
+
+#[test]
+fn a_record_outside_the_process_file_system_is_refused() {
+    let scratch = Scratch::new("proc", &["fdinfo"]);
+    let child = control("stall");
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    let matching = format!("pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t{pid}\n");
+    assert!(
+        names_pid(&matching, pid),
+        "premise: the fixture names the child"
+    );
+    let elsewhere = scratch.dir.join("fdinfo");
+    created(&elsewhere, &matching);
+    let refused =
+        record(&elsewhere, FDINFO_LIMIT).map_err(|error| (error.kind(), error.to_string()));
+    assert_eq!(
+        refused,
+        Err((
+            io::ErrorKind::InvalidData,
+            "the entry stands outside the process file system".to_owned()
+        ))
+    );
+    let genuine = format!("/proc/thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
+    let (read, _) = record(Path::new(&genuine), FDINFO_LIMIT).unwrap();
+    assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
 }
 
 fn unspawned(_: &mut Command) -> io::Result<Child> {

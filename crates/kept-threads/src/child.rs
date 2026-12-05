@@ -20,7 +20,10 @@
 //! before spawning a child.
 //! `start` opens a process descriptor for the child with `pidfd_open` and
 //! owns the value that call returns once `/proc` shows it as a process
-//! descriptor of the child, so a start needs `/proc` mounted. It then calls
+//! descriptor of the child, so a start needs `/proc` mounted. A start reads
+//! two `/proc` records, the caller's status and the descriptor's `fdinfo`,
+//! and fails unless `fstatfs` reports the process file system for each
+//! opened record. It then calls
 //! `try_wait` once. `signal` sends each `SIGKILL` through that descriptor
 //! with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has
 //! released fails with `ESRCH`. If the open, that check or that `try_wait`
@@ -50,8 +53,9 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
@@ -595,14 +599,50 @@ const FDINFO_LIMIT: u64 = 4 << 10;
 const STATUS_LIMIT: u64 = 1 << 20;
 
 /// `record` opens `path` once, with `O_NONBLOCK` so that a FIFO opens
-/// without a writer, and returns the text of a regular file of at most
-/// `limit` bytes. It returns `InvalidData` for a file of another kind and
-/// for a longer text, which it reads `limit + 1` bytes of.
+/// without a writer, and returns the bytes and the device of a regular file
+/// on the process file system, provided the file contains at most `limit`
+/// bytes. It returns `InvalidData` if the opened file belongs to another
+/// file system, for a file of another kind, or if the read reaches
+/// `limit + 1` bytes.
 fn record(path: &Path, limit: u64) -> io::Result<(Vec<u8>, u64)> {
-    let file = fs::OpenOptions::new()
+    let file = opened(path)?;
+    in_proc(&file)?;
+    bounded(file, limit)
+}
+
+fn opened(path: &Path) -> io::Result<File> {
+    fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
-        .open(path)?;
+        .open(path)
+}
+
+/// `in_proc` returns `InvalidData` unless `fstatfs` reports
+/// `PROC_SUPER_MAGIC` as the file-system type of the open `file`. If
+/// `fstatfs` fails, `in_proc` returns `io::Error::last_os_error()`.
+fn in_proc(file: &File) -> io::Result<()> {
+    let mut found = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `file` keeps its descriptor open across the call, and `found`
+    // is writable storage for one `statfs`.
+    let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a `fstatfs` that returned 0 wrote the whole `statfs`.
+    let found = unsafe { found.assume_init() };
+    if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the entry stands outside the process file system",
+        ));
+    }
+    Ok(())
+}
+
+/// `bounded` returns the bytes and the device of `file`, a regular file of
+/// at most `limit` bytes. It returns `InvalidData` for a file of another
+/// kind or if the read reaches `limit + 1` bytes.
+fn bounded(file: File, limit: u64) -> io::Result<(Vec<u8>, u64)> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
