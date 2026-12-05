@@ -3,17 +3,17 @@
 use super::case::{Case, Settings, mutation, pairs, violation, with};
 
 #[rustfmt::skip]
-pub const PUT_ACTIONS: &[&str] = &["CBegin", "CAuthority", "CPrepare", "CReady", "CSupply", "CSend", "CNicReturn",
+pub(super) const PUT_ACTIONS: &[&str] = &["CBegin", "CAuthority", "CPrepare", "CReady", "CSupply", "CSend", "CNicReturn",
                "CAck", "CResult", "CClose", "OBegin", "OPrepare", "OData", "OSubmit", "OPublish",
                "DTerminal", "Done"];
 #[rustfmt::skip]
-pub const ENDING_ACTIONS: &[&str] = &["CCancel", "CExpire", "CError", "CAbandon", "OFail", "OTimeout", "ODrain"];
+pub(super) const ENDING_ACTIONS: &[&str] = &["CCancel", "CExpire", "CError", "CAbandon", "OFail", "OTimeout", "ODrain"];
 #[rustfmt::skip]
-pub const READ_ACTIONS: &[&str] = &["RAdmit", "RIssue", "RTerminal", "RChunk", "RDone"];
+pub(super) const READ_ACTIONS: &[&str] = &["RAdmit", "RIssue", "RTerminal", "RChunk", "RDone"];
 
 /// `lifecycle` appends `also` to `coverage`. For `None`, it appends `also` after [`PUT_ACTIONS`] and
 /// [`ENDING_ACTIONS`], in that order.
-pub fn lifecycle(
+pub(super) fn lifecycle(
     name: &str,
     settings: &[(String, String)],
     also: &[&str],
@@ -35,7 +35,7 @@ pub fn lifecycle(
 }
 
 #[rustfmt::skip]
-pub fn cases() -> Vec<Case> {
+pub(super) fn cases() -> Vec<Case> {
     let none = Settings::new();
     let three = pairs(&[("Ranges", "{0, 1, 2}"), ("Cover", "EachRange"), ("Conflicts", "TRUE")]);
     let zero = pairs(&[("Frags", "{}"), ("Ranges", "{0}"), ("Get", "TRUE")]);

@@ -15,7 +15,7 @@ pub const PROFILES: [(&str, &[&str]); 2] = [("pr", &["pr"]), ("scheduled", &["pr
 
 pub const COMPLETED: &str = "Model checking completed. No error has been found.";
 
-/// Each setting's name with its value text, in the order a case writes them.
+/// Each setting's name with its value text, in the order a case writes them; a name stands once.
 pub type Settings = Vec<(String, String)>;
 
 /// One TLC run and the one outcome that passes it.

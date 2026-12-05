@@ -9,8 +9,10 @@ use crate::classes;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
-use crate::text::Text;
-use crate::tla_check::recorded_support::{self, Raised, Row, SCRIPT, fields, named, replay, top};
+use crate::tla_check::recorded_support::{
+    self, Raised, Row, SCRIPT, case_of, fields, member, named, object_of, replay, text_of, top,
+    value, values,
+};
 use crate::tla_check::{device, identity, lifecycle, recovery};
 
 const NAME: &str = "case_recorded.json";
@@ -18,34 +20,6 @@ const DOCUMENT: &str = include_str!("case_recorded.json");
 
 fn recorded() -> Vec<Row> {
     recorded_support::rows(NAME, DOCUMENT)
-}
-
-fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
-fn strings(items: &[&str]) -> Value {
-    Value::Array(items.iter().map(|item| string(item)).collect())
-}
-
-fn text(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
-        other => panic!("a text, not {}", json::line(other)),
-    }
-}
-
-fn as_object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {}", json::line(other)),
-    }
-}
-
-fn member<'v>(object: &'v Object, key: &str) -> &'v Value {
-    object
-        .get(key)
-        .unwrap_or_else(|| panic!("the object lacks {key}"))
 }
 
 fn integer(value: u8) -> Value {
@@ -137,9 +111,9 @@ fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
 #[test]
 fn exit_status_gives_each_recorded_status() {
     let count = replay(&recorded(), "exit_status", as_recorded, |arguments| {
-        exit_status(text(&arguments[0])).map(integer)
+        exit_status(text_of(&arguments[0])).map(integer)
     });
-    assert_eq!(count, 125);
+    assert_eq!(count, 126);
 }
 
 #[test]
@@ -147,7 +121,7 @@ fn completes_gives_each_recorded_answer() {
     let count = replay(&recorded(), "completes", as_recorded, |arguments| {
         completes(&named(arguments)).map(Value::Bool)
     });
-    assert_eq!(count, 180);
+    assert_eq!(count, 181);
 }
 
 /// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
@@ -170,15 +144,15 @@ fn as_written(row: &Row) -> Result<Value, Raised> {
 #[test]
 fn killing_gives_each_recorded_property_or_sentence() {
     let count = replay(&recorded(), "killing", as_written, |arguments| {
-        killing(&named(arguments)).map(|found| found.map_or(Value::Null, |name| string(&name)))
+        killing(&named(arguments)).map(|found| found.map_or(Value::Null, |name| value(&name)))
     });
-    assert_eq!(count, 180);
+    assert_eq!(count, 181);
 }
 
 #[test]
 fn violation_gives_the_recorded_outcome() {
     let count = replay(&recorded(), "violation", as_recorded, |arguments| {
-        Ok(string(&violation(text(&arguments[0]))))
+        Ok(value(&violation(text_of(&arguments[0]))))
     });
     assert_eq!(count, 1);
 }
@@ -187,22 +161,22 @@ fn violation_gives_the_recorded_outcome() {
 fn each_table_holds_its_recorded_value() {
     let mut profiles = Object::new();
     for (name, tiers) in PROFILES {
-        profiles.insert(name, strings(tiers));
+        profiles.insert(name, values(tiers));
     }
     let statuses = EXIT_STATUS
         .iter()
-        .map(|&(prefix, status)| Value::Array(vec![string(prefix), integer(status)]))
+        .map(|&(prefix, status)| Value::Array(vec![value(prefix), integer(status)]))
         .collect();
     let tables = [
         ("PROFILES", Value::Object(profiles)),
         ("EXIT_STATUS", Value::Array(statuses)),
-        ("PUT_ACTIONS", strings(lifecycle::PUT_ACTIONS)),
-        ("ENDING_ACTIONS", strings(lifecycle::ENDING_ACTIONS)),
-        ("READ_ACTIONS", strings(lifecycle::READ_ACTIONS)),
-        ("IDENTITY_ACTIONS", strings(identity::IDENTITY_ACTIONS)),
-        ("RECOVERY_ACTIONS", strings(recovery::RECOVERY_ACTIONS)),
-        ("DEVICE_ACTIONS", strings(device::DEVICE_ACTIONS)),
-        ("DEVICE_PARTS", string(device::DEVICE_PARTS)),
+        ("PUT_ACTIONS", values(lifecycle::PUT_ACTIONS)),
+        ("ENDING_ACTIONS", values(lifecycle::ENDING_ACTIONS)),
+        ("READ_ACTIONS", values(lifecycle::READ_ACTIONS)),
+        ("IDENTITY_ACTIONS", values(identity::IDENTITY_ACTIONS)),
+        ("RECOVERY_ACTIONS", values(recovery::RECOVERY_ACTIONS)),
+        ("DEVICE_ACTIONS", values(device::DEVICE_ACTIONS)),
+        ("DEVICE_PARTS", value(device::DEVICE_PARTS)),
     ];
     let rows = recorded();
     for (name, value) in tables {
@@ -221,16 +195,16 @@ fn the_declaration_lists_every_runner_case_in_one_profile() {
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let declaration =
         json::parse_unique(&read).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let declaration = as_object(&declaration);
+    let declaration = object_of(&declaration);
     let declared = cases();
     let mut names: Vec<&str> = declared.iter().map(|case| case.name.as_str()).collect();
     names.sort_unstable();
     let mut listed: Vec<&str> = Vec::new();
-    for (_, tier) in as_object(member(declaration, "profiles")).iter() {
+    for (_, tier) in object_of(member(declaration, "profiles")).iter() {
         let Value::Array(tier) = tier else {
             panic!("a profile is no list: {}", json::line(tier));
         };
-        listed.extend(tier.iter().map(text));
+        listed.extend(tier.iter().map(text_of));
     }
     listed.sort_unstable();
     assert_eq!(names, listed);
@@ -239,7 +213,7 @@ fn the_declaration_lists_every_runner_case_in_one_profile() {
         names.len(),
         "a name stands twice"
     );
-    let entries = as_object(member(declaration, "cases"));
+    let entries = object_of(member(declaration, "cases"));
     let mut keys: Vec<&str> = entries
         .iter()
         .map(|(key, _)| key.to_str().expect("a case name is UTF-8"))
@@ -247,9 +221,9 @@ fn the_declaration_lists_every_runner_case_in_one_profile() {
     keys.sort_unstable();
     assert_eq!(names, keys);
     for case in &declared {
-        let entry = as_object(member(entries, &case.name));
+        let entry = object_of(member(entries, &case.name));
         assert_eq!(
-            text(member(entry, "outcome")),
+            text_of(member(entry, "outcome")),
             case.expected,
             "{}: the outcome differs",
             case.name
@@ -306,8 +280,8 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
 
 fn recorded_blob() -> String {
     let document = json::parse_unique(DOCUMENT).expect("the recorded document is JSON");
-    text(member(
-        as_object(member(as_object(&document), "recorded")),
+    text_of(member(
+        object_of(member(object_of(&document), "recorded")),
         "blob",
     ))
     .to_owned()
@@ -330,7 +304,7 @@ fn refusal(text: &str, top: &Path) -> String {
 fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
     let rows = recorded_support::read(NAME, DOCUMENT, &top())
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 656);
+    assert_eq!(rows.len(), 659);
 }
 
 #[test]
@@ -420,6 +394,16 @@ fn the_reader_refuses_each_made_document_of_another_form() {
         (inputs(&format!("\"{declared}\": \"{wrong}\"")), format!("{declared} was recorded as {wrong}, and the tree holds {declared_id}")),
         (inputs(&format!("\"tla/absent.json\": \"{wrong}\"")), format!("tla/absent.json was recorded as {wrong}, and its read fails: ")),
         (format!("{{\"recorded\": {{{good}}}, \"rows\": {{}}}}"), "rows is no array".to_owned()),
+        ("{\"recorded\": [], \"rows\": []}".to_owned(), "recorded is no object".to_owned()),
+        (head(&good.replace(&format!("\"script\": \"{SCRIPT}\""), "\"script\": 1")), "script is no text".to_owned()),
+        (head(&good.replace(&format!("\"blob\": \"{blob}\""), "\"blob\": null")), "blob is no text".to_owned()),
+        (head(&good.replace("\"command\": \"\"", "\"command\": []")), "command is no text".to_owned()),
+        (inputs("\"/x\": \"0\""), "the path /x is no relative path under the top".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"sentence\": \"s\", \"raised\": \"E\"}}]}}"),
+         "row 0 is no row: ".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"returned\": 1}}]}}"), "row 0 is no row: ".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": 1, \"arguments\": [], \"returned\": 1}}]}}"),
+         "row 0 is no row: ".to_owned()),
         (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"returned\": 1, \"raised\": \"E\"}}]}}"),
          "row 0 is no row: ".to_owned()),
     ];
@@ -435,4 +419,30 @@ fn the_reader_refuses_each_made_document_of_another_form() {
             .unwrap_or_else(|refusal| panic!("{refusal}"));
         assert!(rows.is_empty());
     }
+}
+
+#[test]
+fn each_case_rebuilds_from_its_fields() {
+    for case in cases() {
+        assert_eq!(case_of(&fields(&case)), case, "{}", case.name);
+    }
+}
+
+#[test]
+fn the_reader_reads_a_scratch_top_that_holds_the_script_s_recorded_bytes() {
+    let scratch = Scratch::new("tla-check-copy");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.0.join("tla"))
+        .expect("the scratch tla directory is made");
+    let bytes = fs::read(top().join(SCRIPT)).expect("the script reads");
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(scratch.0.join(SCRIPT))
+        .expect("the copy is made");
+    copy.write_all(&bytes).expect("the copy is written");
+    let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(rows.len(), 659);
 }

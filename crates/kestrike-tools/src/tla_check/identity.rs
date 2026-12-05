@@ -3,11 +3,15 @@
 use super::case::{Case, Settings, mutation, pairs, violation, with};
 
 #[rustfmt::skip]
-pub const IDENTITY_ACTIONS: &[&str] = &["Admit", "Refuse", "End", "Unbind", "Release", "WrongOp", "Replay", "UnknownAnswer", "Tick",
+pub(super) const IDENTITY_ACTIONS: &[&str] = &["Admit", "Refuse", "End", "Unbind", "Release", "WrongOp", "Replay", "UnknownAnswer", "Tick",
                     "Replace", "UBegin", "URetry", "UReply", "UExpire", "UAbandon", "Stray",
                     "CAdmit", "CHand", "CReturn", "CReturnStale", "CClose", "CAttach"];
 
-pub fn identity(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
+pub(super) fn identity(
+    name: &str,
+    settings: &[(String, String)],
+    coverage: Option<&[&str]>,
+) -> Case {
     Case {
         settings: settings.to_vec(),
         ..Case::new(
@@ -22,7 +26,7 @@ pub fn identity(name: &str, settings: &[(String, String)], coverage: Option<&[&s
 
 /// Owner identity cases set `Leases` to `0`; board cases set `Epochs` to `{1}` and `Upload` to `FALSE`.
 #[rustfmt::skip]
-pub fn cases() -> Vec<Case> {
+pub(super) fn cases() -> Vec<Case> {
     let owner = pairs(&[("Leases", "0"), ("Cores", "{1}")]);
     let board = pairs(&[("Upload", "FALSE"), ("Epochs", "{1}"), ("Gens", "{1, 2, 3, 4}"), ("Linger", "0"), ("Table", "2")]);
     let one = with(&owner, &[("Epochs", "{1}")]);

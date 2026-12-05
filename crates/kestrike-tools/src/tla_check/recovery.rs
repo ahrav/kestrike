@@ -4,11 +4,15 @@
 use super::case::{Case, Settings, mutation, pairs, violation};
 
 #[rustfmt::skip]
-pub const RECOVERY_ACTIONS: &[&str] = &["Fill", "Exhaust", "Land", "Publish", "RequestExclude", "Exclude", "Ack",
+pub(super) const RECOVERY_ACTIONS: &[&str] = &["Fill", "Exhaust", "Land", "Publish", "RequestExclude", "Exclude", "Ack",
                     "Observe", "Lose", "Unprotect", "LiveInvalidate", "FreshAck", "Crash",
                     "OldLand", "OldDrop", "Replay", "Recover", "Reuse", "Finished"];
 
-pub fn recovery(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
+pub(super) fn recovery(
+    name: &str,
+    settings: &[(String, String)],
+    coverage: Option<&[&str]>,
+) -> Case {
     Case {
         settings: settings.to_vec(),
         ..Case::new(
@@ -24,7 +28,7 @@ pub fn recovery(name: &str, settings: &[(String, String)], coverage: Option<&[&s
 /// `cases` returns positive cases for each configuration, witnesses for terminal states and for states
 /// the invariants constrain, and the mutation cases.
 #[rustfmt::skip]
-pub fn cases() -> Vec<Case> {
+pub(super) fn cases() -> Vec<Case> {
     let none = Settings::new();
     let replacement = pairs(&[("Replacement", "TRUE")]);
     let mut all = vec![

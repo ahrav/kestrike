@@ -47,42 +47,40 @@ fn keys(object: &Object) -> Vec<&str> {
 }
 
 pub(super) fn read(name: &str, text: &str, top: &Path) -> Result<Vec<Row>, String> {
-    let refuse = |reason: String| format!("the recorded document {name}: {reason}");
+    let refuse = |reason: &str| format!("the recorded document {name}: {reason}");
     let document = match json::parse_unique(text) {
         Ok(Value::Object(document)) => document,
-        Ok(_) => return Err(refuse("the text is no JSON object".to_owned())),
-        Err(error) => return Err(refuse(format!("the text is no JSON: {error}"))),
+        Ok(_) => return Err(refuse("the text is no JSON object")),
+        Err(error) => return Err(refuse(&format!("the text is no JSON: {error}"))),
     };
     let members = keys(&document);
     if members != ["recorded", "rows"] {
-        return Err(refuse(format!(
+        return Err(refuse(&format!(
             "its members are {members:?}, not recorded and rows"
         )));
     }
-    let head = object(document.get("recorded"))
-        .ok_or_else(|| refuse("recorded is no object".to_owned()))?;
+    let head =
+        object_in(document.get("recorded")).ok_or_else(|| refuse("recorded is no object"))?;
     let held = keys(head);
     if held != HEAD {
-        return Err(refuse(format!("recorded holds {held:?}, not {HEAD:?}")));
+        return Err(refuse(&format!("recorded holds {held:?}, not {HEAD:?}")));
     }
-    let script =
-        string(head.get("script")).ok_or_else(|| refuse("script is no text".to_owned()))?;
+    let script = text_in(head.get("script")).ok_or_else(|| refuse("script is no text"))?;
     if script != SCRIPT {
-        return Err(refuse(format!("the script {script} is not {SCRIPT}")));
+        return Err(refuse(&format!("the script {script} is not {SCRIPT}")));
     }
     for member in ["python", "command"] {
-        string(head.get(member)).ok_or_else(|| refuse(format!("{member} is no text")))?;
+        text_in(head.get(member)).ok_or_else(|| refuse(&format!("{member} is no text")))?;
     }
-    let blob = string(head.get("blob")).ok_or_else(|| refuse("blob is no text".to_owned()))?;
+    let blob = text_in(head.get("blob")).ok_or_else(|| refuse("blob is no text"))?;
     let mut tracked = vec![(script, blob)];
-    let inputs =
-        object(head.get("inputs")).ok_or_else(|| refuse("inputs is no object".to_owned()))?;
+    let inputs = object_in(head.get("inputs")).ok_or_else(|| refuse("inputs is no object"))?;
     for (path, id) in inputs.iter() {
         let path = path
             .to_str()
-            .ok_or_else(|| refuse(format!("the input {path:?} is no UTF-8")))?;
-        let id = string(Some(id))
-            .ok_or_else(|| refuse(format!("the id of the input {path} is no text")))?;
+            .ok_or_else(|| refuse(&format!("the input {path:?} is no UTF-8")))?;
+        let id = text_in(Some(id))
+            .ok_or_else(|| refuse(&format!("the id of the input {path} is no text")))?;
         tracked.push((path, id));
     }
     for (path, recorded) in tracked {
@@ -90,42 +88,43 @@ pub(super) fn read(name: &str, text: &str, top: &Path) -> Result<Vec<Row>, Strin
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
         {
-            return Err(refuse(format!(
+            return Err(refuse(&format!(
                 "the path {path} is no relative path under the top"
             )));
         }
         let bytes = fs::read(top.join(path)).map_err(|error| {
-            refuse(format!(
+            refuse(&format!(
                 "{path} was recorded as {recorded}, and its read fails: {error}"
             ))
         })?;
         let found = blob_id::<sha1::Sha1>(&bytes);
         if found != recorded {
-            return Err(refuse(format!(
+            return Err(refuse(&format!(
                 "{path} was recorded as {recorded}, and the tree holds {found}"
             )));
         }
     }
     let Some(Value::Array(listed)) = document.get("rows") else {
-        return Err(refuse("rows is no array".to_owned()));
+        return Err(refuse("rows is no array"));
     };
     listed
         .iter()
         .enumerate()
         .map(|(at, row)| {
-            self::row(row).ok_or_else(|| refuse(format!("row {at} is no row: {}", json::line(row))))
+            self::row(row)
+                .ok_or_else(|| refuse(&format!("row {at} is no row: {}", json::line(row))))
         })
         .collect()
 }
 
-fn object(value: Option<&Value>) -> Option<&Object> {
+fn object_in(value: Option<&Value>) -> Option<&Object> {
     match value {
         Some(Value::Object(object)) => Some(object),
         _ => None,
     }
 }
 
-fn string(value: Option<&Value>) -> Option<&str> {
+fn text_in(value: Option<&Value>) -> Option<&str> {
     match value {
         Some(Value::String(text)) => text.to_str(),
         _ => None,
@@ -134,20 +133,20 @@ fn string(value: Option<&Value>) -> Option<&str> {
 
 /// A row holds `function` and `arguments`, then `returned`, or `raised` with an optional `sentence`.
 fn row(value: &Value) -> Option<Row> {
-    let row = object(Some(value))?;
-    let function = string(row.get("function"))?.to_owned();
+    let row = object_in(Some(value))?;
+    let function = text_in(row.get("function"))?.to_owned();
     let Some(Value::Array(arguments)) = row.get("arguments") else {
         return None;
     };
     let result = match keys(row)[..] {
         ["function", "arguments", "returned"] => Ok(row.get("returned")?.clone()),
         ["function", "arguments", "raised"] => Err(Raised {
-            class: string(row.get("raised"))?.to_owned(),
+            class: text_in(row.get("raised"))?.to_owned(),
             sentence: None,
         }),
         ["function", "arguments", "raised", "sentence"] => Err(Raised {
-            class: string(row.get("raised"))?.to_owned(),
-            sentence: Some(string(row.get("sentence"))?.to_owned()),
+            class: text_in(row.get("raised"))?.to_owned(),
+            sentence: Some(text_in(row.get("sentence"))?.to_owned()),
         }),
         _ => return None,
     };
@@ -159,7 +158,8 @@ fn row(value: &Value) -> Option<Row> {
 }
 
 /// `raised` returns the recorder's class name for each [`Error`] variant and includes the sentence for
-/// `Error::Refused`.
+/// `Error::Refused`. A recorder writes the name of the class its `except` clause catches: `ValueError`,
+/// `OSError`, `TypeError`, `StopIteration` or `error`.
 pub(super) fn raised(error: &Error) -> Raised {
     let (class, sentence) = match error {
         Error::Refused(sentence) => ("ValueError", Some(sentence.to_string())),
@@ -193,61 +193,68 @@ pub(super) fn replay(
         );
         count += 1;
     }
+    assert!(count > 0, "no row records {function}");
     count
 }
 
-fn text(value: &str) -> Value {
-    Value::String(Text::from(value))
+pub(super) fn value(text: &str) -> Value {
+    Value::String(Text::from(text))
 }
 
-fn texts(items: &[String]) -> Value {
-    Value::Array(items.iter().map(|item| text(item)).collect())
+pub(super) fn values<S: AsRef<str>>(items: &[S]) -> Value {
+    Value::Array(items.iter().map(|item| value(item.as_ref())).collect())
 }
 
 pub(super) fn fields(case: &Case) -> Object {
     let mut settings = Object::new();
-    for (name, value) in &case.settings {
-        settings.insert(name.as_str(), text(value));
+    for (name, setting) in &case.settings {
+        settings.insert(name.as_str(), value(setting));
     }
     let mut fields = Object::new();
-    fields.insert("name", text(&case.name));
-    fields.insert("base", text(&case.base));
-    fields.insert("module", text(&case.module));
-    fields.insert("target", text(&case.target));
-    fields.insert("coverage", texts(&case.coverage));
+    fields.insert("name", value(&case.name));
+    fields.insert("base", value(&case.base));
+    fields.insert("module", value(&case.module));
+    fields.insert("target", value(&case.target));
+    fields.insert("coverage", values(&case.coverage));
     fields.insert("settings", Value::Object(settings));
-    fields.insert("spec", text(&case.spec));
+    fields.insert("spec", value(&case.spec));
     fields.insert(
         "invariant",
-        case.invariant.as_deref().map_or(Value::Null, text),
+        case.invariant.as_deref().map_or(Value::Null, value),
     );
-    fields.insert("extra", text(&case.extra));
+    fields.insert("extra", value(&case.extra));
     fields.insert("symmetry", Value::Bool(case.symmetry));
-    fields.insert("expected", text(&case.expected));
+    fields.insert("expected", value(&case.expected));
     fields.insert(
         "mutation",
         case.mutation
             .as_ref()
             .map_or(Value::Null, |(anchor, replacement)| {
-                Value::Array(vec![text(anchor), text(replacement)])
+                Value::Array(vec![value(anchor), value(replacement)])
             }),
     );
-    fields.insert("ends", texts(&case.ends));
+    fields.insert("ends", values(&case.ends));
     fields.insert("liveness", Value::Bool(case.liveness));
-    fields.insert("tier", text(&case.tier));
+    fields.insert("tier", value(&case.tier));
     fields
 }
 
-fn field<'v>(fields: &'v Object, name: &str) -> &'v Value {
-    fields
-        .get(name)
-        .unwrap_or_else(|| panic!("the fields lack {name}"))
+pub(super) fn member<'v>(object: &'v Object, key: &str) -> &'v Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the object lacks {key}"))
+}
+
+pub(super) fn text_of(value: &Value) -> &str {
+    text_in(Some(value)).unwrap_or_else(|| panic!("{} is no text", json::line(value)))
+}
+
+pub(super) fn object_of(value: &Value) -> &Object {
+    object_in(Some(value)).unwrap_or_else(|| panic!("{} is no object", json::line(value)))
 }
 
 fn owned(value: &Value) -> String {
-    string(Some(value))
-        .unwrap_or_else(|| panic!("{} is no text", json::line(value)))
-        .to_owned()
+    text_of(value).to_owned()
 }
 
 fn list(value: &Value) -> Vec<String> {
@@ -266,8 +273,7 @@ fn flag(value: &Value) -> bool {
 
 /// `case_of` reconstructs a `Case` from the object returned by [`fields`].
 pub(super) fn case_of(fields: &Object) -> Case {
-    let settings = object(Some(field(fields, "settings")))
-        .unwrap_or_else(|| panic!("the settings are no object"))
+    let settings = object_of(member(fields, "settings"))
         .iter()
         .map(|(name, value)| {
             (
@@ -276,30 +282,30 @@ pub(super) fn case_of(fields: &Object) -> Case {
             )
         })
         .collect();
-    let mutation = match field(fields, "mutation") {
+    let mutation = match member(fields, "mutation") {
         Value::Null => None,
         Value::Array(pair) if pair.len() == 2 => Some((owned(&pair[0]), owned(&pair[1]))),
         other => panic!("the mutation {} is no pair", json::line(other)),
     };
     Case {
-        name: owned(field(fields, "name")),
-        base: owned(field(fields, "base")),
-        module: owned(field(fields, "module")),
-        target: owned(field(fields, "target")),
-        coverage: list(field(fields, "coverage")),
+        name: owned(member(fields, "name")),
+        base: owned(member(fields, "base")),
+        module: owned(member(fields, "module")),
+        target: owned(member(fields, "target")),
+        coverage: list(member(fields, "coverage")),
         settings,
-        spec: owned(field(fields, "spec")),
-        invariant: match field(fields, "invariant") {
+        spec: owned(member(fields, "spec")),
+        invariant: match member(fields, "invariant") {
             Value::Null => None,
             value => Some(owned(value)),
         },
-        extra: owned(field(fields, "extra")),
-        symmetry: flag(field(fields, "symmetry")),
-        expected: owned(field(fields, "expected")),
+        extra: owned(member(fields, "extra")),
+        symmetry: flag(member(fields, "symmetry")),
+        expected: owned(member(fields, "expected")),
         mutation,
-        ends: list(field(fields, "ends")),
-        liveness: flag(field(fields, "liveness")),
-        tier: owned(field(fields, "tier")),
+        ends: list(member(fields, "ends")),
+        liveness: flag(member(fields, "liveness")),
+        tier: owned(member(fields, "tier")),
     }
 }
 

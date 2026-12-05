@@ -4,14 +4,14 @@
 use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
 #[rustfmt::skip]
-pub const DEVICE_ACTIONS: &[&str] = &["Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
+pub(super) const DEVICE_ACTIONS: &[&str] = &["Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
                   "Save", "Serve", "Stop", "OldFormat", "OldSave", "Substitute", "Return",
                   "Decide", "Succeed", "Lose", "Done"];
 #[rustfmt::skip]
-pub const DEVICE_PARTS: &str = concat!("INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\n",
+pub(super) const DEVICE_PARTS: &str = concat!("INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\n",
                 "PROPERTY CommitAfterBothRoots\n");
 
-pub fn device(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
+pub(super) fn device(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
     Case {
         settings: settings.to_vec(),
         ..Case::new(
@@ -28,7 +28,7 @@ pub fn device(name: &str, settings: &[(String, String)], coverage: Option<&[&str
 /// label and the dropped version condition each run twice, against two invariants their mutant
 /// violates by different traces.
 #[rustfmt::skip]
-pub fn cases() -> Vec<Case> {
+pub(super) fn cases() -> Vec<Case> {
     let none = Settings::new();
     let mut all = vec![
         Case { extra: DEVICE_PARTS.to_owned(), ..device("device", &none, None) },
