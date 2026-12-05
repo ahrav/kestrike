@@ -590,6 +590,18 @@ fn a_file_touched_during_a_verification_or_a_use_is_refused_as_changed() {
             "{row}, during a use: {refused:?}"
         );
     }
+    let case = Case::new();
+    let armed = case.root.join("armed");
+    let line = format!("[ ! -e {armed:?} ] || touch -m -d @1 \"$d/liba.so.1\"");
+    let (_, output) = library_archive(&case, &line);
+    let mut archive = Archive::load(&output).expect("it loads");
+    archive.verify().map(drop).expect("it verifies");
+    fs::write(&armed, "").expect("it is written");
+    let refused = archive.verify().map(drop);
+    assert!(
+        matches!(refused, Err(Invalid::Changed)),
+        "first library, during the listing: {refused:?}"
+    );
 }
 
 /// An interpreter whose listing exits 0 but writes a diagnostic, such as a
