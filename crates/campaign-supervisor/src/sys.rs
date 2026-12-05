@@ -421,7 +421,7 @@ pub(crate) fn child_subreaper() -> io::Result<()> {
 ///
 /// A failed signal set construction, before `command` changes.
 pub(crate) fn contain(command: &mut Command, directory: &std::path::Path) -> io::Result<()> {
-    contain_parent(command, std::process::id(), Some(0o077), Hook::Forked)?;
+    contain_parent(command, std::process::id(), Some(0o077))?;
     command.current_dir(directory);
     Ok(())
 }
@@ -437,14 +437,15 @@ pub(crate) fn lead(command: &mut Command) {
 }
 
 fn lead_parent(command: &mut Command, parent: u32) {
+    let armed_by = std::process::id();
     command.process_group(0);
     // SAFETY: the hook runs in the forked child before exec, where only
-    // async-signal-safe calls are sound. `Hook::arm` calls `prctl`,
-    // `getppid` and `_exit`, each a system call that takes no lock and
-    // allocates nothing, and builds its error from `errno` as a value that
-    // owns no heap memory. The closure captures one integer by value.
+    // async-signal-safe calls are sound. `before_exec` calls `prctl`,
+    // `getppid`, `getpid` and `_exit`. These calls are lock-free and
+    // allocation-free, and each `io::Error` stores its error number inline.
+    // The closure captures two integers by value.
     unsafe {
-        command.pre_exec(move || Hook::Forked.arm(parent));
+        command.pre_exec(move || before_exec(armed_by, parent, || Ok(())));
     }
 }
 
@@ -460,7 +461,7 @@ pub(crate) fn interrupted(status: std::process::ExitStatus) -> bool {
 }
 
 /// Sets up `command` for the gate to run in place by `exec`: the gate leads
-/// a new process group, with an empty signal mask and a umask of 0o077, and
+/// its own process group, with an empty signal mask and a umask of 0o077, and
 /// receives SIGKILL when the thread that spawned the gate exits. The hook
 /// runs in the gate itself, so where the gate's parent is another process
 /// than the one this call reads, `exec` returns `ESRCH` to the gate.
@@ -471,7 +472,7 @@ pub(crate) fn interrupted(status: std::process::ExitStatus) -> bool {
 pub(crate) fn gate_setup(command: &mut Command) -> io::Result<()> {
     // SAFETY: getppid takes no pointers and returns this process's parent identity.
     let parent = unsafe { libc::getppid() }.cast_unsigned();
-    contain_parent(command, parent, Some(0o077), Hook::InPlace)
+    contain_parent(command, parent, Some(0o077))
 }
 
 /// Sets up `command` as [`contain`] does, with the umask of the process
@@ -482,7 +483,7 @@ pub(crate) fn gate_setup(command: &mut Command) -> io::Result<()> {
 ///
 /// A failed signal set construction, before `command` changes.
 pub(crate) fn hardware_setup(command: &mut Command, directory: &std::path::Path) -> io::Result<()> {
-    contain_parent(command, std::process::id(), None, Hook::Forked)?;
+    contain_parent(command, std::process::id(), None)?;
     command.current_dir(directory);
     Ok(())
 }
@@ -491,7 +492,6 @@ fn contain_parent(
     command: &mut Command,
     parent: u32,
     umask: Option<libc::mode_t>,
-    hook: Hook,
 ) -> io::Result<()> {
     let mut unblocked = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: the writable set outlives the call and is initialized by it.
@@ -499,22 +499,25 @@ fn contain_parent(
         result(libc::sigemptyset(unblocked.as_mut_ptr()))?;
         unblocked.assume_init()
     };
+    let armed_by = std::process::id();
     command.process_group(0);
-    // SAFETY: the hook runs before exec, in the forked child for
-    // `Hook::Forked` and in the calling process for `Hook::InPlace`; in the
-    // child only async-signal-safe calls are sound. It calls
-    // `pthread_sigmask` on a signal set the closure owns, `umask`, and
-    // through `Hook::arm` `prctl`, `getppid` and, for `Hook::Forked` alone,
-    // `_exit`. Each takes no lock and allocates nothing, and each error is
-    // built from an error number as a value that owns no heap memory. The
-    // closure captures the set, two integers and `hook` by value.
+    // SAFETY: the hook runs before exec, in the forked child of a `spawn`
+    // and in the calling process of an `exec` in place; in the child only
+    // async-signal-safe calls are sound. The setup calls `pthread_sigmask`
+    // on a signal set the closure owns and `umask`, and `before_exec` calls
+    // `prctl`, `getppid`, `getpid` and `_exit`. These calls are lock-free
+    // and allocation-free, and each `io::Error` stores its error number
+    // inline. The closure captures the set, the optional umask and two
+    // process IDs by value.
     unsafe {
         command.pre_exec(move || {
-            mask(libc::SIG_SETMASK, &unblocked)?;
-            if let Some(umask) = umask {
-                libc::umask(umask);
-            }
-            hook.arm(parent)
+            before_exec(armed_by, parent, || {
+                mask(libc::SIG_SETMASK, &unblocked)?;
+                if let Some(umask) = umask {
+                    libc::umask(umask);
+                }
+                Ok(())
+            })
         });
     }
     Ok(())
@@ -849,19 +852,24 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
 /// exits. The caller starts `command` by `spawn`: a forked child whose
 /// parent died before the request took effect exits with [`ORPHANED`]
 /// before its `exec`.
+///
+/// # Errors
+///
+/// `InvalidInput` for a `cpu_seconds` of `u64::MAX`, before `command`
+/// changes: the hard limit is `cpu_seconds + 1`.
 pub(crate) fn gate_parent(
     command: &mut Command,
     directory: &std::path::Path,
     file_bytes: u64,
     cpu_seconds: u64,
-) {
+) -> io::Result<()> {
     gate_parent_of(
         command,
         directory,
         file_bytes,
         cpu_seconds,
         std::process::id(),
-    );
+    )
 }
 
 fn gate_parent_of(
@@ -870,30 +878,35 @@ fn gate_parent_of(
     file_bytes: u64,
     cpu_seconds: u64,
     parent: u32,
-) {
+) -> io::Result<()> {
+    let cpu_hard = cpu_seconds
+        .checked_add(1)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let armed_by = std::process::id();
     command.current_dir(directory);
     // SAFETY: the hook runs in the forked child before exec, where only
-    // async-signal-safe calls are sound. It calls `setrlimit` on limits
-    // that live on the hook's stack, and through `Hook::arm` `prctl`,
-    // `getppid` and `_exit`. Each is a system call that takes no lock and
-    // allocates nothing, and each error is built from `errno` as a value
-    // that owns no heap memory. The closure captures three integers by
-    // value.
+    // async-signal-safe calls are sound. The setup calls `setrlimit` on
+    // limits that live on the hook's stack, and `before_exec` calls
+    // `prctl`, `getppid`, `getpid` and `_exit`. These calls are lock-free
+    // and allocation-free, and each `io::Error` stores its error number
+    // inline. The closure captures five integers by value.
     unsafe {
         command.pre_exec(move || {
-            let limit = libc::rlimit {
-                rlim_cur: file_bytes,
-                rlim_max: file_bytes,
-            };
-            result(libc::setrlimit(libc::RLIMIT_FSIZE, &limit))?;
-            let cpu = libc::rlimit {
-                rlim_cur: cpu_seconds,
-                rlim_max: cpu_seconds + 1,
-            };
-            result(libc::setrlimit(libc::RLIMIT_CPU, &cpu))?;
-            Hook::Forked.arm(parent)
+            before_exec(armed_by, parent, || {
+                let limit = libc::rlimit {
+                    rlim_cur: file_bytes,
+                    rlim_max: file_bytes,
+                };
+                result(libc::setrlimit(libc::RLIMIT_FSIZE, &limit))?;
+                let cpu = libc::rlimit {
+                    rlim_cur: cpu_seconds,
+                    rlim_max: cpu_hard,
+                };
+                result(libc::setrlimit(libc::RLIMIT_CPU, &cpu))
+            })
         });
     }
+    Ok(())
 }
 
 pub(crate) fn clear_parent_death() -> io::Result<()> {
@@ -919,69 +932,29 @@ pub(crate) fn terminate_child(child: &mut std::process::Child) -> io::Result<boo
 /// process that adopts the orphan reaps it and discards the status.
 const ORPHANED: libc::c_int = 127;
 
-/// What [`parent_death`] reads of the calling process's parent once the
-/// death signal is armed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Parent {
-    /// The parent is the process the command was armed for.
-    Alive,
-    /// The parent is another process: the one the command was armed for
-    /// died before the death signal was armed, so its death sends no signal.
-    Gone,
-}
-
-/// Where the hook of an armed command runs, which the way its caller starts
-/// the command decides, and with it what the hook does for [`Parent::Gone`].
-#[derive(Clone, Copy)]
-enum Hook {
-    /// The caller starts the command by `spawn`, so the hook runs in the
-    /// forked child. An orphaned child exits with [`ORPHANED`], which closes
-    /// every descriptor it shares with its parent.
-    Forked,
-    /// The caller runs the command in place by `exec`, so the hook runs in
-    /// the calling process, and `exec` returns `ESRCH` to it.
-    InPlace,
-}
-
-impl Hook {
-    /// Arms the death signal of `parent` as [`parent_death`] does. For
-    /// [`Parent::Gone`], [`Hook::Forked`] exits with [`ORPHANED`] and
-    /// [`Hook::InPlace`] returns `ESRCH`.
-    ///
-    /// # Errors
-    ///
-    /// The error of a failed `prctl` in both forms, and `ESRCH` for
-    /// [`Parent::Gone`] in [`Hook::InPlace`].
-    fn arm(self, parent: u32) -> io::Result<()> {
-        match (parent_death(parent)?, self) {
-            (Parent::Alive, _) => Ok(()),
-            // SAFETY: `Hook::Forked` runs in a forked child, which shares no
-            // memory with its parent. `_exit` takes an integer, closes the
-            // child's descriptors and ends it at once, and runs no
-            // destructor or exit handler of the parent's image. A returned
-            // error is reported to the parent; with the parent gone that
-            // report fails and the standard library aborts the child, and
-            // the abort's core dump holds the child's descriptors, the
-            // locks of the state directories and of the cgroup root among
-            // them, until the dump is written.
-            (Parent::Gone, Self::Forked) => unsafe { libc::_exit(ORPHANED) },
-            (Parent::Gone, Self::InPlace) => Err(io::Error::from_raw_os_error(libc::ESRCH)),
-        }
-    }
-}
-
 /// Asks the kernel to send the calling process SIGKILL when the thread that
-/// is its parent exits, and then reads whether `parent` is still its
-/// parent. It calls `prctl` and `getppid` alone, so a hook between fork and
-/// exec may call it.
+/// is its parent exits, runs `setup` if `prctl` succeeds, and then compares
+/// `getppid()` with `parent`, the process the command was armed for.
+///
+/// With `parent` still the parent, `before_exec` returns the result of the
+/// calls. With another parent, a forked child, whose process ID differs
+/// from `armed_by`, exits with [`ORPHANED`] whatever the calls returned.
+/// The process `armed_by` runs the hook itself for an `exec` in place and
+/// receives the error.
 ///
 /// # Errors
 ///
-/// The error of a failed `prctl`; the parent is not read.
-fn parent_death(parent: u32) -> io::Result<Parent> {
+/// The error of the first failed call: `prctl`, then `setup`. `ESRCH` when
+/// every call succeeded and the process `armed_by` reads another parent
+/// than `parent`.
+fn before_exec(
+    armed_by: u32,
+    parent: u32,
+    setup: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: this prctl option takes integer arguments and touches kernel process state.
-    result(unsafe {
+    let armed = result(unsafe {
         libc::prctl(
             libc::PR_SET_PDEATHSIG,
             libc::SIGKILL as libc::c_ulong,
@@ -989,13 +962,22 @@ fn parent_death(parent: u32) -> io::Result<Parent> {
             none,
             none,
         )
-    })?;
+    });
+    let ready = armed.and_then(|()| setup());
     // SAFETY: getppid takes no pointers and returns the current parent identity.
     if unsafe { libc::getppid() }.cast_unsigned() == parent {
-        Ok(Parent::Alive)
-    } else {
-        Ok(Parent::Gone)
+        return ready;
     }
+    // SAFETY: getpid takes no pointers and returns the calling process's identity.
+    if unsafe { libc::getpid() }.cast_unsigned() == armed_by {
+        return ready.and(Err(io::Error::from_raw_os_error(libc::ESRCH)));
+    }
+    // SAFETY: the calling process is a forked child of the process that
+    // armed the command, and its parent PID differs from `parent`. `_exit`
+    // terminates the child directly in the kernel, bypassing the parent
+    // image's destructors and exit handlers, and closes the child's
+    // descriptors. The standard library reports hook errors to the parent.
+    unsafe { libc::_exit(ORPHANED) }
 }
 
 /// Checks that the descriptor lies on the unified cgroup filesystem.
@@ -1090,13 +1072,37 @@ mod tests {
         let case = crate::store::fixture::Case::new();
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", "ulimit -t; ulimit -H -t"]);
-        super::gate_parent(&mut command, &case.root, 1 << 20, 5);
+        super::gate_parent(&mut command, &case.root, 1 << 20, 5).unwrap();
         let output = command.output().unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"5\n6\n");
     }
 
     const ABOVE_EVERY_PID: u32 = u32::MAX;
+
+    fn ran_in_a_child(case: &str, marker: &str) -> bool {
+        let test = std::process::Command::new(std::env::current_exe().unwrap());
+        ran_in(test, case, marker)
+    }
+
+    fn ran_in(mut test: std::process::Command, case: &str, marker: &str) -> bool {
+        if std::env::var_os(marker).is_some() {
+            return false;
+        }
+        // The child's libtest lines stay in the captured output, so the parent run reports
+        // one summary per target.
+        let output = test
+            .args(["--exact", case, "--nocapture"])
+            .env(marker, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        true
+    }
 
     fn spawned(command: &mut std::process::Command) -> Option<i32> {
         use std::process::Stdio;
@@ -1113,13 +1119,7 @@ mod tests {
     fn a_contained_child_that_reads_another_parent_exits_before_its_exec() {
         let _processes = crate::store::fixture::processes();
         let mut command = std::process::Command::new("/bin/true");
-        super::contain_parent(
-            &mut command,
-            ABOVE_EVERY_PID,
-            Some(0o077),
-            super::Hook::Forked,
-        )
-        .unwrap();
+        super::contain_parent(&mut command, ABOVE_EVERY_PID, Some(0o077)).unwrap();
         assert_eq!(spawned(&mut command), Some(127), "`true` exits 0");
     }
 
@@ -1134,47 +1134,78 @@ mod tests {
     #[test]
     fn a_gated_child_that_reads_another_parent_exits_before_its_exec() {
         let _processes = crate::store::fixture::processes();
-        let case = crate::store::fixture::Case::new();
         let mut command = std::process::Command::new("/bin/true");
-        super::gate_parent_of(&mut command, &case.root, 1 << 20, 5, ABOVE_EVERY_PID);
+        let root = std::path::Path::new("/");
+        super::gate_parent_of(&mut command, root, 1 << 20, 5, ABOVE_EVERY_PID).unwrap();
         assert_eq!(spawned(&mut command), Some(127), "`true` exits 0");
     }
 
     #[test]
     fn a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent() {
-        const CHILD: &str = "CAMPAIGN_IN_PLACE_CHILD";
         let _processes = crate::store::fixture::processes();
-        if std::env::var_os(CHILD).is_none() {
-            // The hook changes the process group, the signal mask, the umask
-            // and the death signal of the process that calls `exec`, so a
-            // child process of this test makes the call.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "sys::tests::a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-                "{output:?}"
-            );
+        // The hook changes the process group, the signal mask, the umask
+        // and the death signal of the process that calls `exec`, so a
+        // child process of this test makes the call.
+        if ran_in_a_child(
+            "sys::tests::a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent",
+            "CAMPAIGN_IN_PLACE_CHILD",
+        ) {
             return;
         }
         use std::os::unix::process::CommandExt;
         let mut command = std::process::Command::new("/bin/true");
-        super::contain_parent(
-            &mut command,
-            ABOVE_EVERY_PID,
-            Some(0o077),
-            super::Hook::InPlace,
-        )
-        .unwrap();
+        super::contain_parent(&mut command, ABOVE_EVERY_PID, Some(0o077)).unwrap();
         // `exec` returns only on failure.
         assert_eq!(command.exec().raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    fn a_command_armed_for_a_spawn_and_run_in_place_returns_esrch_to_its_living_caller() {
+        let _processes = crate::store::fixture::processes();
+        if ran_in_a_child(
+            "sys::tests::a_command_armed_for_a_spawn_and_run_in_place_returns_esrch_to_its_living_caller",
+            "CAMPAIGN_LED_IN_PLACE_CHILD",
+        ) {
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("/bin/true");
+        super::lead(&mut command);
+        assert_eq!(command.exec().raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    fn an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error() {
+        let _processes = crate::store::fixture::processes();
+        let mut limited = std::process::Command::new("/bin/sh");
+        limited
+            .args(["-c", "ulimit -f 1 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap());
+        if ran_in(
+            limited,
+            "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error",
+            "CAMPAIGN_FAILED_SETUP_CHILD",
+        ) {
+            return;
+        }
+        let root = std::path::Path::new("/");
+        let mut orphan = std::process::Command::new("/bin/true");
+        super::gate_parent_of(&mut orphan, root, 1 << 20, 5, ABOVE_EVERY_PID).unwrap();
+        assert_eq!(spawned(&mut orphan), Some(127));
+        let mut child = std::process::Command::new("/bin/true");
+        super::gate_parent_of(&mut child, root, 1 << 20, 5, std::process::id()).unwrap();
+        let refused = child.spawn().unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[test]
+    fn a_cpu_limit_of_u64_max_is_refused_before_the_command_changes() {
+        let mut command = std::process::Command::new("/bin/true");
+        let root = std::path::Path::new("/");
+        let refused = super::gate_parent(&mut command, root, 1 << 20, u64::MAX).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(command.get_current_dir(), None);
+        super::gate_parent(&mut command, root, 1 << 20, u64::MAX - 1).unwrap();
     }
 
     use std::fs::File;
@@ -1184,28 +1215,14 @@ mod tests {
     #[test]
     fn signals_keep_the_mask_and_queued_interruptions_after_drop() {
         let _processes = crate::store::fixture::processes();
-        if std::env::var_os("CAMPAIGN_SIGNAL_MASK_CHILD").is_none() {
-            // The child's libtest lines stay in the captured output, so the parent run reports
-            // one summary per target.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "sys::tests::signals_keep_the_mask_and_queued_interruptions_after_drop",
-                    "--nocapture",
-                ])
-                .env("CAMPAIGN_SIGNAL_MASK_CHILD", "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-                "{output:?}"
-            );
+        if ran_in_a_child(
+            "sys::tests::signals_keep_the_mask_and_queued_interruptions_after_drop",
+            "CAMPAIGN_SIGNAL_MASK_CHILD",
+        ) {
             return;
         }
         assert_eq!(
-            super::Hook::InPlace
-                .arm(ABOVE_EVERY_PID)
+            super::before_exec(std::process::id(), ABOVE_EVERY_PID, || Ok(()))
                 .unwrap_err()
                 .raw_os_error(),
             Some(libc::ESRCH)

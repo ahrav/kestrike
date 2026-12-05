@@ -292,7 +292,7 @@ impl Custody {
             &launch.directory,
             launch.limits.file_bytes,
             launch.limits.cpu_seconds,
-        );
+        )?;
         let mut child = step::call(Step::Spawn, || command.spawn())?;
         let process = sys::Process::open(&child)?;
         point(Step::Spawned)?;
