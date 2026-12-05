@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
     DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, UNREAPED,
-    Word, bounded, child_of, credited, entered, enters, in_own_namespace, in_proc, is_child,
+    Word, bounded, child_of, credited, entered, enters, in_own_namespace, in_proc, is_child, kind,
     names_pid, names_process, open_descriptor, opened, proc_numbers_caller, proc_root, raw,
     reap_unreaped, record, regular, report, run, send, signals_sent, waits,
 };
@@ -701,6 +701,7 @@ fn a_refused_open_leaves_its_descriptor_open() {
             read
         };
         let (of_record, of_root) = (pipe(b"record"), pipe(b"root"));
+        let of_namespace = pipe(b"namespace");
         let refused = |told: &str| {
             let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
             let Err(error) = started else {
@@ -742,6 +743,19 @@ fn a_refused_open_leaves_its_descriptor_open() {
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(named),
             "a start refused at a record's text closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
+
+        placed_at_zero(of_namespace.as_raw_fd());
+        let unread = user_namespace();
+        assert!(
+            unread.is_err(),
+            "the fixture reads a link through the descriptor a filter answered: {unread:?}"
+        );
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(b"namespace".to_vec()),
+            "a refused open of the namespace directory closes the descriptor a filter answered"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -1188,11 +1202,14 @@ fn user_namespace() -> Result<u64, String> {
         return Err(unread(io::Error::last_os_error()));
     }
     let held = RawFd::try_from(held).map_err(|error| unread(io::Error::other(error)))?;
+    if kind(held).map_err(unread)?.0 != libc::S_IFDIR {
+        return Err(unread(io::Error::other("the entry is no directory")));
+    }
+    in_proc(held).map_err(unread)?;
     // SAFETY: `held` is the new descriptor that the `openat2` above
     // returned. The caller transfers sole ownership of `held` to the
     // `OwnedFd`.
     let held = unsafe { OwnedFd::from_raw_fd(held) };
-    in_proc(held.as_raw_fd()).map_err(unread)?;
     let mut link = [0_u8; 64];
     // SAFETY: `readlinkat` reads the NUL-terminated name and writes at most
     // 64 bytes to `link`. `held` keeps its descriptor open across the call.

@@ -52,7 +52,6 @@ use std::ffi::CString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
@@ -940,14 +939,45 @@ fn regular(fd: RawFd) -> io::Result<u64> {
 /// `bounded` returns `InvalidData` if the read of the file at `fd` reaches
 /// `limit + 1` bytes. The read leaves `fd` open.
 fn bounded(fd: RawFd, limit: u64) -> io::Result<Vec<u8>> {
-    // SAFETY: The caller must keep `fd` open for the entire read. The
-    // `File` stays inside `ManuallyDrop`, so `fd` stays open when the read
-    // ends.
-    let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+    let most = usize::try_from(limit.saturating_add(1)).map_err(io::Error::other)?;
     let mut bytes = Vec::new();
-    (&*file)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let mut block = [0_u8; 4096];
+    while bytes.len() < most {
+        let room = block.len().min(most - bytes.len());
+        // SAFETY: `read` writes at most `room` bytes to `block`, which
+        // holds that many. The caller must keep `fd` open throughout
+        // `bounded` so every `read` uses the same file.
+        let read = unsafe {
+            raw(
+                libc::SYS_read,
+                [
+                    Word::from(fd),
+                    block.as_mut_ptr() as usize as Word,
+                    Word::try_from(room).map_err(io::Error::other)?,
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        let Ok(read) = usize::try_from(read) else {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        };
+        if read == 0 {
+            break;
+        }
+        let taken = block.get(..read).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a read of {room} bytes returned {read}"),
+            )
+        })?;
+        bytes.extend_from_slice(taken);
+    }
     if u64::try_from(bytes.len()).map_or(true, |read| read > limit) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
