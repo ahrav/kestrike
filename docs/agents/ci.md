@@ -2298,11 +2298,18 @@ in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
 on a host whose lanes run under a umask of 002, run
 `chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
-The cases of the tools crate's library tests that count the opens of a
-scratch directory's files take `Opens::own` of
-`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
-the opens of the test process, so a program of the host that opens each new
-file once adds none. They need a host that gives a process without
+Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
+`crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
+start of a program and the one of
+`crates/kestrike-tools/src/readiness/rerun_tests.rs` that reads the opens and
+closes of a new file, each of which keeps a watch of every process's opens,
+the cases of the tools crate's library tests that count or name the opens of
+a scratch directory's files take `Opens::own` of
+`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which tells
+the test process's opens from every other process's, so a program of the
+host that opens each new file once adds no name to `Opens::present`, and the
+doc comment of `Opens::opened` states where a count or an order can still
+differ under such a program. They need a host that gives a process without
 `CAP_SYS_ADMIN` an fanotify group that reports a directory's handle and a
 name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
 `fanotify_init`), a free group under the user's
@@ -3053,11 +3060,15 @@ child's directory, the tip's worktree for a check. These statements were
 measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
 They hold where the standard library starts the child through `posix_spawn`.
 The `cargo` of a row that builds into `target/tools` starts otherwise: the
-tool starts it behind a hook between `fork` and `exec`, so the standard
-library starts it through `execvp`, and glibc's `execvp` hands a file the
-kernel refuses with `ENOEXEC` to `/bin/sh`, for a bare name and for a resolved
-path alike (read in `crates/kestrike-tools/src/tools/pre_push_checks/lock.rs`
-and in glibc's source, not run). The scan started alone starts Git by the same rule,
+tool starts it behind a hook between `fork` and `exec` that passes the lock's
+descriptor, and a last hook calls `execve` on each candidate along the first
+`PATH` of the push's environment, with `PATH` once or twice alike. A relative
+entry is read in the tip's worktree, a candidate that is missing, denied or a
+script with a missing interpreter passes the search on to the next entry, and
+a file the kernel refuses with `ENOEXEC` ends the push with
+`pre-push-checks: cargo: Exec format error (os error 8)` and exit 1, with no
+shell started (measured on Linux with glibc 2.34). The scan started alone starts Git as the tool starts
+Git, by the lookup along the `PATH` its child receives that this section's first sentences state,
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a

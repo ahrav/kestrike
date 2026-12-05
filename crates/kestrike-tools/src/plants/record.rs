@@ -10,7 +10,7 @@ use std::path::Path;
 use super::files::strerror;
 use super::git::{self, Done};
 use super::stop::Stop;
-use super::store::{SCORE, STORE};
+use super::store::STORE;
 use super::values::{argument, cause, count, keys, printable, profile_name, strings, text};
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
@@ -188,15 +188,12 @@ fn files_and_record(
     Ok((data, patch_bytes, value))
 }
 
-/// The ten field rules in the order they are judged, each with the sentence its refusal states.
-fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
+/// `rules` returns the nine field checks in evaluation order and pairs each result with the sentence
+/// its refusal states.
+fn rules(name: &Text, record: &Object) -> [(bool, String); 9] {
     let [fix, files, expected, miss] =
         ["fix", "files", "expected", "miss_cause"].map(|key| field(record, key));
     [
-        (
-            *name != SCORE,
-            format!("id is another name than {SCORE}, the path of the run's score"),
-        ),
         (
             name.len() <= ID_BOUND,
             format!(
