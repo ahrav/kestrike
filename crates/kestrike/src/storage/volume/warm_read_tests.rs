@@ -2924,7 +2924,7 @@ fn a_cold_root_read_the_device_turns_away_returns_its_charge_to_the_recovery_io_
     });
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cut {
     Close,
     Gone,
@@ -3028,6 +3028,97 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
         Vec::new(),
         "each cut ends with no refusal as its outcome and no cold answer"
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Confirmed {
+    Whole,
+    Failed,
+    Short,
+    Stalled,
+    Latched,
+    Cut(Cut),
+}
+
+fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool) {
+    use super::super::super::device::sim::Fault;
+    use super::super::super::device::{BlockWrite, DeviceStatus};
+    use super::super::super::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, session, _) = checkpointed(3);
+    let damaged = damaged_suffix(&store, &layout, session);
+    let source = naming(named, layout, vec![damaged]);
+    relaunch_sourced(&store, 1, source, |_, volume, control| {
+        for _ in 0..512 {
+            let reads = root_reads(control).len();
+            if reads == 8 {
+                break;
+            }
+            if reads == 7 && ending == Confirmed::Latched {
+                control.latch_gone_at_accept();
+            }
+            super::tests::tick(volume, control);
+        }
+        let reads = submitted(control, Operation::Read);
+        let &(token, start) = reads.last().expect("a read");
+        assert_eq!(
+            (root_reads(control).len(), start, control.pending()),
+            (8, 0, 1),
+            "premise: {ending:?}: the device holds the confirming read of slot A's first block"
+        );
+        assert_eq!(
+            volume.is_lost(),
+            ending == Confirmed::Latched,
+            "{ending:?}: a loss latched at the accepted submit is read ahead of any pick"
+        );
+        match ending {
+            Confirmed::Whole | Confirmed::Latched => {}
+            Confirmed::Failed => control.fault(token, Fault::Status(DeviceStatus::Kernel(-5))),
+            Confirmed::Short => control.fault(token, Fault::Status(DeviceStatus::Kernel(2048))),
+            Confirmed::Stalled => control.hold(token),
+            Confirmed::Cut(Cut::Close) => _ = volume.close(),
+            Confirmed::Cut(Cut::Gone) => control.set_gone(),
+            Confirmed::Cut(Cut::Withdraw) => {
+                use crate::failover::serving::{Cause, Event};
+                let _ = volume.authority_event(Event::Withdraw(Cause::Planned));
+            }
+            Confirmed::Cut(Cut::Health) => _ = volume.storage.withdraw(),
+        }
+        for _ in 0..32 {
+            super::tests::tick(volume, control);
+        }
+        assert_eq!(
+            (root_reads(control).len(), writes(control)),
+            (8, 0),
+            "{ending:?}: the confirming read is the last root command and nothing is written"
+        );
+        (
+            volume.metadata_outcome(),
+            volume.recovery_report().warm.cold_root,
+            volume.is_lost(),
+        )
+    })
+}
+
+#[test]
+fn the_cold_answer_permits_only_behind_the_confirming_reads_whole_completion() {
+    let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    let unanswered = MetadataOutcome::Bootstrapping;
+    let rows = [
+        (Confirmed::Whole, (refused, true, false)),
+        (Confirmed::Failed, (refused, false, false)),
+        (Confirmed::Short, (refused, false, false)),
+        (Confirmed::Stalled, (unanswered, false, false)),
+        (Confirmed::Latched, (unanswered, false, true)),
+        (Confirmed::Cut(Cut::Gone), (unanswered, false, true)),
+        (Confirmed::Cut(Cut::Close), (unanswered, false, false)),
+        (Confirmed::Cut(Cut::Withdraw), (unanswered, false, false)),
+        (Confirmed::Cut(Cut::Health), (unanswered, false, false)),
+    ];
+    let ended: Vec<_> = (rows.iter())
+        .map(|&(ending, _)| (ending, confirming_read_ends(ending)))
+        .collect();
+    assert_eq!(ended, rows.to_vec(), "(outcome, cold answer, volume lost)");
 }
 
 #[test]

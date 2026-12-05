@@ -1713,6 +1713,8 @@ fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps
         (Cut::Health, last, 1),
         (Cut::Gone, 0, 2),
         (Cut::Health, 0, 2),
+        (Cut::Gone, 0, 3),
+        (Cut::Health, 0, 3),
     ] {
         let row = format!("{cut:?} with read {nth} of unit {unit} in flight");
         let (store, media) = sealed_damaged_volume(false);

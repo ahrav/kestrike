@@ -573,6 +573,10 @@ unsafe impl Disk for Reserving {
         self.inner.single_reach()
     }
 
+    fn lost(&self) -> bool {
+        self.inner.lost()
+    }
+
     fn check_reservation_report(
         &self,
         bytes: &[u8],
