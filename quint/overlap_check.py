@@ -29,10 +29,11 @@ MUTANTS = {
     "anyRecord": (RENEWAL, 'val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)'),
     "answerTime": (RENEWAL, 'val stepped = if (r.result == "naming") refresh(m, st.clock)'),
 }
-MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"),
-                ("L", "answerTime", "H4", "ok"), ("L", "anyRecord", "H2", "ok"), ("L", "anyRecord", "H3", "ok"),
-                ("L", "anyRecord", "H4", "ok"),
+MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end", "violation"),
+                ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"), ("L", "answerTime", "H4", "ok"),
+                ("L", "anyRecord", "H2", "ok"), ("L", "anyRecord", "H3", "ok"), ("L", "anyRecord", "H4", "ok"),
                 ("D", "answerTime", "H1", "violation"), ("D", "anyRecord", "H2", "violation"),
+                ("D", "anyRecord", "end", "violation"),
                 ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"))
 LOCK_OUTCOME = {"L": "ok", "D": "ok", "U": "violation"}
 BOUND_OUTCOME = "ok"
@@ -71,8 +72,10 @@ def cases(Case):
         yield Case(f"overlap-{config}-bound", invariant="withinBound", expected=BOUND_OUTCOME, family="overlap",
                    settings=settings(config, "every", str(int(CONSTANTS["BOUND"]) + 1)))
     for config, mutant, target, expected in MUTANT_CASES:
-        yield Case(f"overlap-{config}-mutant-{mutant}-{target}", invariant=f"no{target}", expected=expected,
-                   family="overlap", settings=settings(config, target), mutations=[MUTANTS[mutant]])
+        end = target == "end"
+        yield Case(f"overlap-{config}-mutant-{mutant}-{target}", invariant="endBounded" if end else f"no{target}",
+                   expected=expected, family="overlap", settings=settings(config, "H1" if end else target),
+                   mutations=[MUTANTS[mutant]])
 
 
 def inputs(case, source):

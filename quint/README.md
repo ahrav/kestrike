@@ -8148,97 +8148,79 @@ other schedule.
 ## Former-owner overlap hunt
 
 [overlap.qnt](overlap.qnt) is a hunt, and it states no property of the
-cache. Its family in [check.py](check.py) is `overlap`. It models the code as
+cache; its family in [check.py](check.py) is `overlap`. It models the code as
 it stands at revision `9b0ef14ed2`, with no intended guard written in: one
 shard record; F, the former owner at `E = n` on a single-reach device (`nvme`
 or `hdd`), with a record-basis serving machine; and N, the next execution on
 the same host, whose restart connects to the device ahead of its bump
-(`failover::single_reach`). One shard, and no checkpoint, hold, label or
-coverage fence. Each step is one act of F, of N, of the store or of the clock:
+(`failover::single_reach`). No checkpoint, hold, label or coverage fence. Each
+step is one act of F, of N, of the store or of the shared tick counter:
 
-- `advance`: the tick counter F and N share moves one tick, also while F
-  stalls and while its reads fail.
-- `fSend`: the view of F's host duties (`host::duties`) samples `sent_at` and
-  sends one read of the shard record, one a period, while F's machine serves.
+- `advance`: one tick, also while F stalls and while its reads fail.
+- `fSend`: the view of F's host duties (`host::duties`) sends one read of the
+  shard record a period, sampling `sent_at`, while F's machine serves.
 - `answer`: the store replies with the record as it stood at one point between
-  the send and this step, or with no value: a reply naming F's tenure needs a
-  send while the record named F, and one naming another record needs N's
-  commit before this step. A running F steps its machine at the read's
-  `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply renews the
-  window by the later start and the later end unless it was sent at or before
-  the last close, another record withdraws the machine (`Cause::Flipped`, which
-  `OwnershipView::observe` chooses and `Owner::observe_shard_view` steps), and a
-  failed read closes the window at its send when it follows the window's start.
-  No step closes a record window when it lapses: the window's end alone stops
+  the send and this step, or with no value. A running F steps its machine at
+  the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply
+  renews by the later start and the later end unless sent at or before the last
+  close; another record withdraws (`Cause::Flipped`, from
+  `OwnershipView::observe`); a failed read sent after the window's start closes
+  it at its send. No step closes a lapsed window: its end alone stops
   admission. A stalled F holds the reply until it resumes (`deliver`); after
   F's end the reply lands and steps nothing.
 - `fHit`: one admission by `admit`, which gates `Get`, `Read`, `Fill` and
-  `Reply` on one token-and-window check; the model's hit stands for any of the
-  four. Its guard is `canAdmit`, the same predicate the oracle reads at N's
-  acknowledgment, beside the stall: F's process runs, its machine is
-  `Serving`, the clock lies in `[start, end)`, and in `L` its driver is
-  attached. An open window counts only on a serving machine, so a window a
-  withdrawal or an end dropped admits nothing.
+  `Reply` on one token-and-window check, so the hit stands for any of the four.
+  Its guard is `canAdmit`, which H3's oracle also reads, beside the stall: F's
+  process runs, its machine is `Serving`, the clock lies in `[start, end)`, and
+  in `L` its driver is attached. A withdrawal or an end drops the window, so
+  an open window means able to admit.
 - `fStall`, `fResume`: F stalls once with a read in flight and resumes.
 - `fDetach`, `fRelease`, `fEnd`: the detach of F's stopped driver, the release
-  of the device lock that the detach makes, and the end of F's process, which
-  frees a lock F still held. They are separate states. A detached F in `D`
-  keeps sending and renewing; in `L` its machine admits nothing and reads as
-  gone, which also ends its sends there.
-- `nConnect`: N's connect and, behind it in one step, the store's commit of
-  N's bump. A held lock refuses the connect in `L` and `D`.
-- `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump and its crossing
-  into `Recovering` with no window, kept apart from the commit; two reads of
-  N's bring-up (`host::renewal`), each sent and answered at its tick; N's
-  readiness, which moves its machine to `Serving` once a naming read opened its
-  window; and N's acknowledgment of an invalidation while its machine serves
-  (`Owner::cover_open`, `cover_end`).
+  of the device lock the detach makes, and the end of F's process, which frees
+  a lock F still held, as separate states. A detached F in `D` keeps renewing;
+  in `L` its machine reads as gone.
+- `nConnect`: N's connect and, in the same step, the store's commit of N's
+  bump; a held lock refuses the connect in `L` and `D`.
+- `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, apart from the
+  commit, crossing into `Recovering`; two bring-up reads (`host::renewal`),
+  each sent and answered at its tick; readiness to `Serving` once a naming read
+  opened N's window, since the bring-up issues no medium command before it
+  (record `single-reach-window-renews-on-the-record-read`); and N's
+  acknowledgment of an invalidation while it serves (`Owner::cover_open`,
+  `cover_end`).
 
-The model's state stands for the code's as follows: `m` is F's serving
-machine (`Machine`: its state, `window_start`, `window_end` and
-`expired_at`), where `Gone` stands for `Withdrawn` and for no machine after
-F's end; `out` holds the reads F sent whose replies have not stepped its
-machine, each `pending` or holding the reply a stall kept; `recE` is the
-shard record's `E`; `lock` is the device lock, held, released by the detach
-or freed by the end; `driver` is F's driver, attached (running or stopped)
-or detached; `ended` is F's process; `nPhase` and `nm` are N's restart and
-machine; `clock` is the one serving clock; `lastSend` stands for the view's
-next due time (`view_at`). `sent`, `stalled`, `stalls`, `handed`, `nReads`
-and `turn` are the counts that bound the steps, and `g` is ghost.
+State: `m` is F's `Machine` (`Gone` for `Withdrawn` and after F's end); `out`
+holds F's reads whose replies have not stepped it; `recE` is the record's `E`;
+`lock` is held, released by the detach or freed by the end; `lastSend` is the
+view's `view_at`; `nPhase` and `nm` are N's restart and machine; `sent`,
+`stalls`, `handed`, `nReads` and `turn` count steps; `g` is ghost.
 
-The model widens the code in these places, each read at the revision and
-none able to remove a reach: F's three reads stand at once with their replies
-in any order, where the duties' view keeps one in flight; F stays alive after
-a withdrawal, where the code ends the incarnation on that turn; N's two reads
-may fall on one tick, where `Renewal::due` spaces them by a period; N's
-connect and commit are one step, and a lock once free stays free, so an
-earlier connect changes nothing the step leaves; and a reply to a running F
-steps its machine at its reply step, which holds every later hand-over, since
-the machine steps at the read's send and no step closes a lapsed window.
-Three inputs of the code are left out, each of which only lowers a window's
-end or raises its last close and so opens no admission: duplicated replies (a
-reply consumes its read, and each machine step at one send repeats as a no-op
-or the same step), a detected clock fault or suspend (`Event::Expire`), and the
-read errors other than an unavailable store (`Event::Expire` at the send, and
-the client's `Regression`, which withdraws as another record does).
+The model widens the code, read at the revision, where no widening can remove a
+reach: F's three reads stand at once, replies in any order, where the view
+keeps one in flight; F lives on after a withdrawal; N's two reads may share a
+tick; N's connect and commit are one step, a free lock staying free; a reply to
+a running F steps it at the reply, which holds every later hand-over. It
+leaves out inputs that only lower an end or raise a last close: duplicated
+replies, a clock fault or suspend (`Event::Expire`), and the read errors other
+than an unavailable store (`Event::Expire` at the send, and `Regression`, which
+withdraws as another record does).
 
-The oracle takes its deadlines from ghost fields: the send of F's last read
-whose reply named F's tenure, and the tick of N's commit. No renewal under
-test writes them, and a guard reads a ghost field only to skip a step that
-would change nothing but the step count. The four targets are hypotheses,
-marked inferred, and no property:
+The oracle takes its deadlines from ghost fields, the send of F's last read
+whose reply named F's tenure and the tick of N's commit, which no renewal under
+test writes; a guard reads a ghost field only to skip a step that would change
+nothing else. The targets are hypotheses, marked inferred, and no property:
 
 | Target | The oracle reaches it when |
 |---|---|
 | H1 | F admits a hit at or after its last genuine naming send plus `DELTA`. |
 | H2 | F admits a hit at or after N's commit plus `DELTA`; a hit after the commit alone does not reach it. |
-| H3 | N acknowledges an invalidation while F is alive and can still admit: `canAdmit` holds at the acknowledgment. |
+| H3 | N acknowledges an invalidation while `canAdmit` holds for F. |
 | H4 | F admits a hit after N's acknowledgment in event order. |
 
-H1, H2 and H4 are admissions and H3 an acknowledgment; none is the return of
-a hit admitted earlier. The span between a hit's admission and its reply is
-omitted: an admitted device read runs to completion, and a bound on that span
-goes to the maintainers as a candidate statement.
+None is the return of a hit admitted earlier. The span between a hit's
+admission and its reply is omitted: an admitted device read runs to
+completion, and a bound on that span goes to the maintainers as a candidate
+statement.
 
 ### Premises, configurations and bounds
 
@@ -8246,7 +8228,7 @@ The premises stand apart from every verdict: one tick counter shared by F and
 N, the same-instance premise, which says nothing of two hosts' clocks and
 never steps back; a read returns the record as it stood at one point between
 its send and its reply (`storage::store::contract`); and in `L` the two
-premises below. The configurations are a constant, `CONFIG`:
+premises below. The configurations are the constant `CONFIG`:
 
 - `L`: F's lock is free only after a successful detach of its driver or the
   end of its process, and F admits no hit once its driver is detached.
@@ -8263,84 +8245,61 @@ device removal inside SPDK/DPDK, or controller-loss events that keep the lock
 held.
 
 `DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
-(`P + 2 * DELTA`); F sends three reads and N two, replies come in any order,
-and `BOUND` is 32 steps. Below 5 ticks no state lies past a window's end;
-below two reads by F no reply straddles the commit. F starts `Serving` with
-the window `[0, 3)` of a naming read sent at tick 0, and its next read is due
-at tick 1.
+(`P + 2 * DELTA`); F sends three reads and N two, and `BOUND` is 32 steps.
+Below 5 ticks no state lies past a window's end; below two reads by F no reply
+straddles the commit. F starts `Serving` with the window `[0, 3)` of a naming
+read sent at tick 0, its next read due at tick 1.
 
-### Cases and reductions
+### Cases
 
-[overlap_check.py](overlap_check.py) declares 59 cases. Each target case
-checks the target's negation (`noH1` to `noH4`) as an invariant, so a
-completed check reads "not reached" and a violation "reached"; a reached
-target case also pins its trace's length. Each control case checks
-`not(witness)` and must reach its witness:
+[overlap_check.py](overlap_check.py) declares 61 cases, each with `WATCH` set
+to the one target or control it searches. A target case checks the target's
+negation as an invariant (`noH1` to `noH4`): a completed check reads "not
+reached", a violation "reached", with its trace's length pinned. A control
+case must reach its witness: in every configuration a hit at or past `DELTA`
+(`witnessHitInWindow`), an open window closed by a failed read, a reply to a
+read sent before N's commit that reaches F or lands after it, a landing after
+F's end, a reply a stall held handed late to a serving F, and a live F past
+its last naming send after tick 0, or past N's commit, plus `DELTA`; in `L`
+and `D` N's acknowledgment after F's release and the held lock refusing N
+while a live F stalls with a read in flight; in `D` and `U` a naming reply
+sent before N's commit that renews a serving F after it, the history the H2
+searches turn on; in `U` N's acknowledgment and the live stall.
 
-- In every configuration: F's hit inside a renewed window, at or past `DELTA`
-  (`witnessHitInWindow`); F's window, open at the reply, closed by a failed
-  read (`witnessClosedByFailedRead`); a reply to a read sent while the record
-  named F that reaches F or lands after N's commit
-  (`witnessAnswerAfterCommit`); a reply that lands after F's end
-  (`witnessLandedAfterEnd`); a reply a stall held, handed to a live F at or
-  past its send plus `DELTA` (`witnessLateDelivery`); and the two deadline
-  controls, a live, serving F at or past its last naming send plus `DELTA`,
-  that send after tick 0 (`witnessPastNaming`), and a live F at or past N's
-  commit plus `DELTA` (`witnessPastCommit`).
-- In `L` and `D`: N's acknowledged invalidation after F's lock was released
-  (`witnessAckAfterRelease`), and a held lock refusing N's connect while a
-  live F stalls with a read in flight (`witnessLockBarsN`).
-- In `D` and `U`: a naming reply to a read sent before N's commit that renews
-  a serving F after it (`witnessNamingAfterCommit`), the history the H2
-  searches turn on.
-- In `U`: N's acknowledgment (`witnessAck`) and the live stall with a read in
-  flight (`witnessLiveStall`).
+Each configuration's `lock` case checks that N commits only while F holds no
+lock (`lockExcludes`), which holds in `L` and `D` and `U` breaks. Its `end`
+case checks that a serving F's window ends at or below its last genuine naming
+send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
+send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
+guard of `answer`), and the two facts hold H1 and H2 unreached.
 
-Each configuration's `lock` case checks `lockExcludes`, that N commits only
-while F holds no lock: it holds in `L` and `D`, and `U` breaks it. Each
-configuration's `end` case checks `endBounded`, that a serving F's window ends
-at or below its last genuine naming send plus `DELTA`: a window's end rises
-only by a naming reply, to that reply's send plus `DELTA`, and every other step
-leaves it or lowers it. With a naming send at or before N's commit, that fact
-holds H1 and H2 unreached; the target searches confirm it for every hit.
-
-Two mutants weaken the renewal: `anyRecord` renews from a reply that names any
-record, and `answerTime` renews from the reply's tick in place of the read's
-send. `answerTime` must reach H1 in each configuration, and `anyRecord` must
-reach H2 in `D` and `U`. In `L` both must leave H2, H3 and H4 unreached: there
+Two mutants weaken the renewal: `anyRecord` renews from a reply naming any
+record, `answerTime` from the reply's tick. `answerTime` reaches H1 in each
+configuration and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
+and `U` and breaks `endBounded` in `D`. In `L` both leave H2 to H4 unreached:
 a reply naming another record follows N's commit, which follows F's detach or
-end, after which F's machine admits nothing, so the mutated branch steps no
-machine that admits, and these cases search H2 to H4 under the premise. `D`'s
-`anyRecord` reach of H2 shows the premise is what excludes it. A reached
-control is no defect.
+end, so the mutated branch steps no machine that admits. A reached control is
+no defect.
 
-Each configuration's `bound` case searches with `BOUND` 33 for a state past 32
-steps, the step relation with the counter's own guard moved one step out,
-under `WATCH` `every`. A case takes at most one hit and one refusal, and
-`every` allows one of each wherever its guards hold and takes N's crossing, so
-every history of a case is a history of `every` with as many steps; a mutant
-changes a value and no count. The case finds no such state, so no history is
-cut at 32 steps, and every completed search is labelled exhaustive within the
-instance.
-
-Each case sets `WATCH` to the one target or control it searches, and the model
-leaves out what no step of that case reads: the oracle records the watched
-ghost field alone; a hit is taken only where it records the watched field, and
-N's refused connect only for `witnessLockBarsN`; N's crossing, reads,
-readiness and acknowledgment, which step nothing F reads, only where the case
-watches an acknowledgment; in `U` neither the detach nor the release, which no
-step of `U` reads. A field that no later step reads takes one value, and every
-step adds one to a count the state keeps.
+Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
+`WATCH` `every`, which allows the one hit and the one refusal a case takes at
+most wherever their guards hold, and N's crossing, so every history of a case
+is a history of `every` with as many steps; a mutant changes a value and no
+count. It finds none, so no history is cut, and every completed search is
+exhaustive within the instance. The model leaves out of a case what no step
+of it reads: unwatched ghost fields, hits and refusals that record nothing,
+N's steps after its commit where no acknowledgment is watched, and in `U` the
+detach and the release; a field no later step reads takes one value.
 
 ### Verdicts
 
-The verdicts of the run at revision `9b0ef14ed2`, with the files read at that
-revision named in the pull request that added the family. Each search of `L`
-and `D` covers F's held lock, a detached driver, a released lock and an ended
-process, a stall with a read in flight, a reply a stall held and handed over
-late, and one that lands after F's end; `U` covers the same states but the
-detach and the release. A verdict is named by its target, configuration and
-revision, and is not carried to another revision.
+The verdicts at revision `9b0ef14ed2`; the pull request that added the family
+names the files read there. Each search of `L` and `D` covers F's held lock,
+a detached driver, a released lock and an ended process, a stall with a read
+in flight, a reply a stall held and handed over late, and one that lands after
+F's end; `U` covers the same states but the detach and the release. A verdict
+is named by its target, configuration and revision, and is not carried to
+another revision.
 
 | Target | L | D | U |
 |---|---|---|---|
@@ -8350,21 +8309,21 @@ revision, and is not carried to another revision.
 | H4 | excluded by the premise | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) | reached (`overlap-U-H4`, 7 states) |
 
 Each "not reached" is a completed search, exhaustive within the instance, with
-its distinct states; each "reached" names its case and the length of its
-trace, which the case pins. The trace found in configuration D, by the
-maintainers' ruling of 5 December: it is a reach of the model under a dropped
-premise and names no defect of the code; each reached cell of `D` is kept with
-its witness, the reach case itself. `L`'s cells for H2 to H4 read excluded by
-the premise within the model's bounds, with these assumptions: the first
-premise holds for an attached former owner that could have served, with
-cooperating users of one lock entry for one device address, a stable lock
-entry and ordinary descriptor custody until the process ends; the second
-premise was read, not checked, at the revision named, on the explicit detach
-and lock boundary (`connect::stop` through the soak's drive and through an
-inspected disk's stop, the table's stop, which has no caller outside tests,
-and the native detach on a refused configuration); removal of a device inside
-the native libraries was not read; a controller-loss event that keeps the lock
-held is outside the premise; no replay of the trace against the code has run.
+its distinct states; each "reached" names its case and its trace's length. The
+trace found in configuration D, by the maintainers' ruling of 5 December: it is
+a reach of the model under a dropped premise and names no defect of the code;
+each reached cell of `D` is kept with its witness, the reach case itself. `L`'s
+cells for H2 to H4 read excluded by the premise within the model's bounds,
+with these assumptions: the first premise holds for an attached former owner
+that could have served, with cooperating users of one lock entry for one
+device address, a stable lock entry and ordinary descriptor custody until the
+process ends; the second premise was read, not checked, at the revision named,
+on the explicit detach and lock boundary (`connect::stop` through the soak's
+drive and through an inspected disk's stop, the table's stop, which has no
+caller outside tests, and the native detach on a refused configuration);
+removal of a device inside the native libraries was not read; a
+controller-loss event that keeps the lock held is outside the premise; no
+replay of the trace against the code has run.
 
 A target not reached lands as a passing target case, the hunt's safety case,
 which pins the hunt and states no property of the cache; a reached one lands

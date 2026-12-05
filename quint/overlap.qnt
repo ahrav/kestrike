@@ -13,8 +13,8 @@
 /// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, an answered read
 /// leaves F's outstanding set, and N's machine holds no bound once it acknowledged. Every step adds one to a count
 /// the state keeps (the clock, the sends, the replies, the replies handed over after a stall, the stall and its end,
-/// the detach, the release, the end, N's phase and reads, and the one ghost field a case watches), so in a case
-/// that watches one field two histories that reach one state take the same number of steps.
+/// the detach, the release, the end, N's phase, reads and readiness, and the one ghost field a case watches), so in
+/// a case that watches one field two histories that reach one state take the same number of steps.
 module overlap {
   const BOUND: int
   const CONFIG: str
@@ -154,7 +154,7 @@ module overlap {
   action deliver(r: Read): bool = {
     val rest = {...s, out: s.out.exclude(Set(r)), handed: s.handed + 1}
     val late = {...rest, g: {...rest.g,
-      late: rest.g.late or (rec("witnessLateDelivery") and s.clock >= r.sentAt + DELTA)}}
+      late: rest.g.late or (rec("witnessLateDelivery") and s.m.state == "Serving" and s.clock >= r.sentAt + DELTA)}}
     all {s.out.contains(r), r.result != "pending", s.ended or not(s.stalled),
       moved(if (s.ended) landed(rest, r) else delivered(late, r))}
   }
@@ -199,7 +199,8 @@ module overlap {
   /// One read of N in its bring-up (`host::renewal`), sent and answered at its tick: it names N's tenure or fails.
   action nRead(ok: bool): bool = all {s.nPhase == "crossed", s.nReads < N_READS,
     moved({...s, nReads: s.nReads + 1, nm: if (ok) refresh(s.nm, s.clock) else readFailed(s.nm, s.clock)})}
-  /// N's readiness moves its machine to `Serving` (`Event::Readiness`) once a naming read opened its window.
+  /// N's readiness moves its machine to `Serving` (`Event::Readiness`) once a naming read opened its window: the
+  /// bring-up issues no medium command before that read (record `single-reach-window-renews-on-the-record-read`).
   action nReady = all {s.nPhase == "crossed", s.nm.state == "Recovering", inWindow(s.nm.start, s.nm.end, s.clock),
     moved({...s, nm: {...s.nm, state: "Serving"}})}
   /// N acknowledges an invalidation while its machine serves (`Owner::cover_open`, `cover_end`); the oracle records
