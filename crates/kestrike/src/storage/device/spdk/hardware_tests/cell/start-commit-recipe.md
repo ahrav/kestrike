@@ -71,13 +71,14 @@ the output holds another count of result lines than one.
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
 block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
-own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first command that fails, a
-command that feeds a pipeline included, and nothing of the block runs behind a refusal: a `cargo tree`
-that fails ends its block ahead of the listing's hash and comparison, and the one inside `depends` ends it
-ahead of the filters. That holds for a block run as a command of its own. As the condition of an `if`,
-or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and the block runs past a
-refusal, and bash's manual names a command behind `!` beside them: a block is run in none of those
-places. Each block sets every name it uses, `kind`
+own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
+does not handle, a command that feeds a pipeline included, and nothing of the block runs behind such a
+refusal: a `cargo tree` that fails ends its block ahead of the listing's hash and comparison, and the one
+inside `depends` ends it ahead of the filters. A block handles some failures itself, in an `if` or with
+`||`, where its text names the next step. That holds for a block run as a command of its own. As the
+condition of an `if`, or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and the
+block runs past a refusal, and bash's manual names a command behind `!` beside them: a block is run in
+none of those places. Each block sets every name it uses, `kind`
 included, so the later block needs nothing of the first block's shell. A
 block that ends at a failed command while a staged file of its own stands in `$kind` removes that file as
 it ends.
@@ -498,12 +499,13 @@ cp "$kind/$measure" "$kind/$binder" "$into/" && (cd "$into" && sha256sum --stric
 
 The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
 and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
-copies: it ends, with a message, while a block of this recipe holds that lock, and a block ends while a
-reader holds it. It reads the pair file once. It ends where the lock file or the pair file is missing, and
-where the pair file holds anything but two rows, the measure copy's final name and then the binder's, each
-behind a SHA-256 value and two spaces. It copies both files into `$into` and takes the SHA-256 of each
-copy there: it ends, with both copies removed, where a copy fails or either digest is not the value the
-pair file names. Behind a pass the reader uses the two files in `$into`.
+copies: it ends, with a message, while a publishing block, the first block or a later build, holds that
+lock, and a publishing block ends while a reader holds it. Two readers do not refuse each other. It reads
+the pair file once. It ends where the lock file or the pair file is missing, and where the pair file holds
+anything but two rows, the measure copy's final name and then the binder's, each behind a SHA-256 value
+and two spaces; empty lines behind the second row are not read and end nothing. It copies both files into
+`$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
+either digest is not the value the pair file names. Behind a pass the reader uses the two files in `$into`.
 
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
 pair file, for as long as those files stand unchanged. It does not say which build a copy came from. It
@@ -528,8 +530,10 @@ nothing of a run's staged files, which a later run or a caller may remove.
   unit fresh by its sources' modification times, so in a directory that another tree's build filled, a tree
   whose files are older than that build takes the other tree's executable for its own. On the same line the
   block exports `CARGO_RESOLVER_LOCKFILE_PATH` as the path of `Cargo.lock` at the root of the tree it builds,
-  ahead of its first Cargo command, so a lock path in the caller's environment or in a Cargo configuration
-  moves no read or write of the lock. Ahead of its first Cargo command it ends, with a message, where
+  ahead of its first Cargo command. In one run of `cargo metadata` under Cargo 1.99.0, with `--locked` and
+  without it, that export put the read and the write of the lock at the tree's file over a lock path in
+  the caller's environment; no other Cargo command and no lock path set in a configuration file was run.
+  Ahead of its first Cargo command it ends, with a message, where
   `target` in the tree it builds is a symbolic link.
 - Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
   the binder's included, and ahead of the copy's rename, so no Cargo command stands behind the second read.
@@ -646,9 +650,10 @@ nothing of a run's staged files, which a later run or a caller may remove.
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
-  is a package as `cargo tree` prints it: its name and version and, for a package from a path or a Git
-  revision, its source in parentheses; a package from crates.io prints none. The block compares those rows
-  with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
+  is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
+  version and, for a package from a path or a Git revision, its source in parentheses; a package from
+  crates.io printed none, and no run was made with a package from another registry. The block compares
+  those rows with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
   `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
   block ends where either crate resolves with another row, a package of an allowed name at another version
@@ -697,10 +702,13 @@ nothing of a run's staged files, which a later run or a caller may remove.
   on, since its renames replace the pair.
 - A signal outside that list that ends the shell between the first rename and the pair file's rename can
   leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
-  file of an earlier pair. For `ILL`, `TRAP`, `ABRT`, `BUS`, `FPE`, `SEGV` and `SYS` bash runs the `EXIT`
-  trap while a rename's child still runs, so that rename can land behind the trap's put-back. `KILL`, and a
-  signal whose default action ends the shell with no trap, such as `STKFLT`, `IO`, `PWR` and the real-time
-  signals, put nothing back and remove nothing, and a rename's child that runs then still finishes. A loss
+  file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux
+  host under bash 5.2.15, with the signal sent to the shell alone while a rename's child waited. There,
+  for `ILL`, `TRAP`, `ABRT`, `BUS`, `FPE`, `SEGV` and `SYS` bash ran the `EXIT`
+  trap while the rename's child still ran, so that rename can land behind the trap's put-back. `KILL`, and a
+  signal whose default action ends the shell with no trap, there `STKFLT`, `IO`, `PWR` and the real-time
+  signals, put nothing back and removed nothing, and the rename's child finished. A signal that reaches a
+  child as well can end that child or fail its command. A loss
   of power can do the same and can lose a rename that had returned: the block syncs neither the files nor
   `$kind`. The block's commands promise no state of `$kind` behind such an end; a reader relies on the
   check of the section "Reading a pair" alone.

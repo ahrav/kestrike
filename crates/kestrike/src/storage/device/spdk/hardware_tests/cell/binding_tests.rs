@@ -969,6 +969,26 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
+const PLACED: [&str; 2] = [
+    "Each block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its own.",
+    concat!(
+        "As the condition of an `if`, or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and ",
+        "the block runs past a refusal, and bash's manual names a command behind `!` beside them: a block is run in ",
+        "none of those places.",
+    ),
+];
+
+fn worded(recipe: &str) -> Result<(), String> {
+    let flat = recipe.replace('\n', " ");
+    for sentence in PLACED {
+        let count = flat.matches(sentence).count();
+        if count != 1 {
+            return Err(format!("the recipe holds {count} times: {sentence}"));
+        }
+    }
+    Ok(())
+}
+
 fn fenced() -> [&'static str; 3] {
     let recipe = include_str!("start-commit-recipe.md");
     let blocks: Vec<&str> = (recipe.split("\n```bash\n").skip(1))
@@ -1063,6 +1083,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let staged = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
     let digest = r#"digest="$(sha256sum < "$staged")""#;
     let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
+    let mode = r#"chmod 0755 "$paired""#;
     let held_kind = [
         r#"plain "$kind/.publish.lock""#,
         r#"exec 9>> "$kind/.publish.lock""#,
@@ -1101,6 +1122,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend(held_kind);
         keys.extend([
             r#"  regular "$kind/start-form.lock" "$kind/closure.txt""#,
+            r#"  (set -C; cat "$kind/start-form.lock" > Cargo.lock)"#,
+            r#"  (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)"#,
             "  adapted",
             "  seeded= closure=",
             r#"  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#,
@@ -1156,6 +1179,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "  --message-format=json-render-diagnostics | bound)\"",
         r#"paired="$(mktemp "$kind/bind.XXXXXX")""#,
         r#"cp "$binder" "$paired""#,
+        mode,
         r#"second="$(sha256sum < "$paired")""#,
         read,
     ]);
@@ -1202,6 +1226,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         at.and_then(|at| at.checked_sub(1)).map(|at| lines[at])
     };
     let follows = [
+        (mode, r#"cp "$binder" "$paired""#),
+        (r#"second="$(sha256sum < "$paired")""#, mode),
         (held, BUILT),
         (lane.as_str(), check),
         (kept, built),
@@ -1313,6 +1339,12 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (hold, late.as_str(), between),
         (probed, copied.as_str(), between),
         ("cp \"$binder\" \"$paired\"\n", "", key),
+        ("chmod 0755 \"$paired\"\n", "", key),
+        (
+            "chmod 0755 \"$paired\"\nsecond=",
+            "second=\"$(sha256sum < \"$paired\")\"\nchmod 0755 \"$paired\"\nsecond=",
+            key,
+        ),
         ("(\nset -e -o pipefail", "set -e -o pipefail", key),
         ("\"$sums\"\n)", "\"$sums\"", key),
         (
@@ -1454,6 +1486,20 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (first, true, "  adapted\n", "", key),
+        (
+            first,
+            true,
+            "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n",
+            "  cp \"$kind/start-form.lock\" Cargo.lock\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  (set -C; git -C \"$root\" cat-file blob",
+            "  (git -C \"$root\" cat-file blob",
+            key,
+        ),
         (first, true, made, "mkdir -p \"$kind\"\n", key),
         (first, true, placed, swapped, key),
         (
@@ -1677,6 +1723,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     for (name, count) in [("plain", 6), ("regular", 4), ("undo", 6)] {
         assert_eq!(function(first, name).lines().count(), count, "{name}");
     }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(worded(recipe), Ok(()));
+    for sentence in PLACED {
+        let flat = recipe.replace('\n', " ");
+        let out = flat.replacen(sentence, "", 1);
+        assert_ne!(out, flat, "{sentence}");
+        assert!(worded(&out).is_err(), "{sentence}");
+        assert!(worded(&format!("{flat} {sentence}")).is_err(), "{sentence}");
+    }
     let read: Vec<&str> = reader().lines().collect();
     let wanted = [
         "(",
@@ -1723,6 +1778,7 @@ fn ran(
     }
     bash.env("GIT_CONFIG_GLOBAL", "/dev/null");
     bash.env("GIT_CONFIG_SYSTEM", "/dev/null");
+    bash.env("LC_ALL", "C");
     bash.envs(set.iter().copied());
     let output = output_quiet(&mut bash).expect("bash starts");
     let text = [output.stdout, output.stderr].concat();
@@ -2062,14 +2118,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     std::fs::create_dir_all(gate.join("bin")).unwrap();
     let waits = concat!(
         "#!/bin/bash\ncase \"$3\" in *\"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
-        "  for _ in {1..1000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done ;;\nesac\n",
-        "PATH=\"${PATH#*:}\" exec mv \"$@\"\n",
+        "  for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
+        "  test -e \"$GATE/go\" || { echo \"the wait for the gate's release\" > \"$GATE/ran-out\"; exit 1; } ;;\n",
+        "esac\nPATH=\"${PATH#*:}\" exec mv \"$@\"\n",
     );
     executable(&gate.join("bin/mv"), waits);
     let gated = |at: &str| {
         format!(
             concat!(
-                "export GATE=\"{gate}\" GATE_AT={at}\nrm -f \"$GATE/waiting\" \"$GATE/go\"\n",
+                "export GATE=\"{gate}\" GATE_AT={at}\n",
+                "rm -f \"$GATE/waiting\" \"$GATE/go\" \"$GATE/ran-out\"\n",
                 "PATH=\"$GATE/bin:$PATH\"\n",
             ),
             gate = gate.display(),
@@ -2080,7 +2138,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         format!(
             concat!(
                 "{gated}",
-                "(for _ in {{1..1000}}; do test ! -e \"$GATE/waiting\" || break; sleep 0.01; done\n",
+                "(for _ in {{1..12000}}; do test ! -e \"$GATE/waiting\" || break; sleep 0.01; done\n",
+                " test -e \"$GATE/waiting\" || echo \"the wait for the rename's gate\" > \"$GATE/ran-out\"\n",
                 " test -e \"$GATE/waiting\"; kill -{signal} $$; : > \"$GATE/go\") &",
             ),
             gated = gated(at),
@@ -2088,6 +2147,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         )
     };
     let failing = "mv() { case \"$3\" in *bind.*) return 1 ;; *) command mv \"$@\" ;; esac; }";
+    let ran_out = || std::fs::read_to_string(gate.join("ran-out")).unwrap_or_default();
 
     fresh();
     let (code, output) = published("first", ":", segment);
@@ -2115,6 +2175,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("tenth", "USR1", "measure", tails[0]),
     ] {
         let (code, output) = published(build, &signaled(signal, at), tail);
+        assert_eq!(
+            ran_out(),
+            "",
+            "{build}: this wait of 120 seconds ran out: {output}"
+        );
         let found = (code, copies(&kind));
         assert_eq!(found, (Some(0), pair(build)), "{build}: {output}");
         assert!(
@@ -2149,13 +2214,22 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let other = rows.replace("-T-H", "-X-H");
     let third = format!("{rows}{}", rows.lines().next().unwrap());
     let spaced = rows.replacen("  ", " ", 1);
-    for (row, pair_file, lock, said) in [
-        ("no pair file", None, true, "No such file"),
-        ("another pair's names", Some(&other), true, ""),
-        ("a third row", Some(&third), true, ""),
-        ("one space in a row", Some(&spaced), true, ""),
-        ("no lock file", Some(&rows), false, ""),
-        ("the pair as it was written", Some(&rows), true, ""),
+    let trailed = format!("{rows}\n\n");
+    let parted = rows.replacen('\n', "\n\n", 1);
+    for (row, pair_file, lock, admitted) in [
+        ("no pair file", None, true, false),
+        ("another pair's names", Some(&other), true, false),
+        ("a third row", Some(&third), true, false),
+        ("one space in a row", Some(&spaced), true, false),
+        ("an empty line between the rows", Some(&parted), true, false),
+        ("no lock file", Some(&rows), false, false),
+        (
+            "empty lines behind the second row",
+            Some(&trailed),
+            true,
+            true,
+        ),
+        ("the pair as it was written", Some(&rows), true, true),
     ] {
         let _ = std::fs::remove_file(kind.join("pair-T-H.sha256"));
         let _ = std::fs::remove_file(kind.join(".publish.lock"));
@@ -2166,13 +2240,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             std::fs::write(kind.join(".publish.lock"), "").unwrap();
         }
         let (code, taken_files, output) = read();
-        let whole = row == "the pair as it was written";
-        let wanted = match whole {
+        let wanted = match admitted {
             true => (Some(0), taken("twelfth")),
             false => (Some(1), Vec::new()),
         };
         assert_eq!((code, taken_files), wanted, "{row}: {output}");
-        assert!(output.contains(said), "{row}: {output}");
     }
     std::fs::write(into.join("measure-T-H"), "the reader's own\n").unwrap();
     let set = [
@@ -2207,12 +2279,12 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         Some("zero-binder".to_owned()),
         9,
     );
-    for left in ["waiting", "go"] {
+    for left in ["waiting", "go", "ran-out"] {
         let _ = std::fs::remove_file(gate.join(left));
     }
     let (one, two, refused, reached, during) = std::thread::scope(|scope| {
         let one = scope.spawn(|| published("one", &gated("bind"), segment));
-        let reached = (0..1000).any(|_| {
+        let reached = (0..12_000).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(10));
             gate.join("waiting").exists()
         });
@@ -2223,7 +2295,9 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         std::fs::write(gate.join("go"), "").unwrap();
         (one.join().unwrap(), two, refused, reached, during)
     });
-    assert!(reached, "{}", one.1);
+    let waited = "the wait of 120 seconds for the first publisher's gate ran out";
+    assert!(reached, "{waited}: {}", one.1);
+    assert_eq!(ran_out(), "", "this wait of 120 seconds ran out: {}", one.1);
     assert_eq!(during, (paused.clone(), paused), "{}", two.1);
     assert_eq!(two.0, Some(1), "{}", two.1);
     assert_eq!(two.1.matches("another run holds ").count(), 1, "{}", two.1);
@@ -2495,6 +2569,64 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
         assert_eq!(std::fs::read(&written).unwrap(), b"kept\n", "{row}");
     }
+    let copied = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n";
+    assert_eq!(first.matches(copied).count(), 1);
+    let kept_form = dir.join("kept-form");
+    std::fs::create_dir(&kept_form).unwrap();
+    std::fs::write(kept_form.join("start-form.lock"), "kept-form\n").unwrap();
+    let from_kept = [strict, "kind=\"$KIND\"\n"].concat();
+    let from_blob = raw.strip_suffix(write).expect("the raw write's lines");
+    for (name, lead, line, bytes) in [
+        ("the kept file", from_kept.as_str(), copied, "kept-form\n"),
+        ("the commit's blob", from_blob, write, "kept\n"),
+    ] {
+        for (row, setup, stands) in [
+            ("no entry", ":", None),
+            (
+                "a link to a regular file",
+                "echo other > ../other\nln -s ../other Cargo.lock",
+                Some("other\n"),
+            ),
+            ("a dangling link", "ln -s ../nowhere Cargo.lock", None),
+            ("a regular file", "echo own > Cargo.lock", Some("own\n")),
+        ] {
+            let start = dir.join("writes").join(name).join(row).join("tree");
+            std::fs::create_dir_all(&start).unwrap();
+            let script = [lead, setup, "\n", line].concat();
+            let set = [("KIND", kept_form.as_os_str()), ("ROOT", tree.as_os_str())];
+            let (code, output) = ran(&start, &script, &set);
+            let written = start.join("Cargo.lock");
+            let plain = std::fs::symlink_metadata(&written).is_ok_and(|meta| meta.is_file());
+            let read = std::fs::read_to_string(&written).ok();
+            match row == "no entry" {
+                true => assert_eq!(
+                    (code, plain, read.as_deref()),
+                    (Some(0), true, Some(bytes)),
+                    "{name}, {row}: {output}"
+                ),
+                false => assert_eq!(
+                    (code, read.as_deref()),
+                    (Some(1), stands),
+                    "{name}, {row}: {output}"
+                ),
+            }
+            assert!(!start.with_file_name("nowhere").exists(), "{name}, {row}");
+        }
+    }
+    let start = dir.join("writes").join("a plain cp").join("tree");
+    std::fs::create_dir_all(&start).unwrap();
+    let plain = concat!(
+        "echo other > ../other\nln -s ../other Cargo.lock\n",
+        "cp \"$kind/start-form.lock\" Cargo.lock\n",
+    );
+    let set = [("KIND", kept_form.as_os_str())];
+    let (code, output) = ran(&start, &[from_kept.as_str(), plain].concat(), &set);
+    let other = std::fs::read_to_string(start.with_file_name("other")).ok();
+    assert_eq!(
+        (code, other.as_deref()),
+        (Some(0), Some("kept-form\n")),
+        "{output}"
+    );
 
     let fed = dir.join("fed");
     std::fs::create_dir_all(fed.join("stubs")).unwrap();

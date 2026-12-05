@@ -1941,20 +1941,21 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(misattributed(swapped), sorted((cfg, case) for case in pair for cfg in ("miri", "ordinary")))
 
     def test_the_measure_tick_variable_is_named_by_the_seam_the_rig_and_the_probe_s_rows_alone(self):
+        """The scan reads each tracked regular file that `git ls-files` names, so the case needs `git` on the path."""
         name = "KESTRIKE_MEASURE_" + "INSTALL_RUN"
         cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/"
-        places = (".cargo", ".githooks", ".github", "AGENTS.md", "Cargo.toml", "crates", "docs/agents", "scripts")
+        plain = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        plain.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+        def git(root, *arguments):
+            return subprocess.run(["git", "-C", str(root), *arguments], check=True, capture_output=True, env=plain).stdout
 
         def holders(root):
-            found = set()
-            for place in places:
-                files = [root / place]
-                for folder, folders, names in os.walk(root / place):
-                    folders[:] = [inner for inner in folders if inner not in ("target", "__pycache__")]
-                    files += [Path(folder) / file for file in names]
-                found |= {file.relative_to(root).as_posix() for file in files
-                          if file.is_file() and name.encode() in file.read_bytes()}
-            return found
+            tracked = [os.fsdecode(path) for path in git(root, "ls-files", "-z").split(b"\0") if path]
+            self.assertTrue(tracked)
+            files = [(path, root / path) for path in tracked]
+            return {path for path, file in files
+                    if file.is_file() and not file.is_symlink() and name.encode() in file.read_bytes()}
 
         def outside(found):
             seam = {"crates/kestrike/src/storage/volume/warm.rs", "scripts/test-registry.json"}
@@ -1967,15 +1968,20 @@ class SelectTests(unittest.TestCase):
         rows = [row["id"] for row in REGISTRY["rows"] if name in json.dumps(row)]
         self.assertEqual(rows, [probe, probe])
         with tempfile.TemporaryDirectory(prefix="kestrike-select-") as temp:
-            planted = {"scripts/rust-lane.sh": f"export {name}=shipped\n", ".cargo/config.toml": f'[env]\n{name} = "shipped"\n',
+            tracked = {"scripts/rust-lane.sh": f"export {name}=shipped\n", ".cargo/config.toml": f'[env]\n{name} = "shipped"\n',
                        ".github/workflows/ci.yml": f"env:\n  {name}: shipped\n", cell + "measure.rs": name,
-                       "crates/kestrike/target/debug/out.d": name, "crates/kestrike/Cargo.toml": name,
-                       "scripts/__pycache__/test-select-tests.cpython-39.pyc": name}
-            for path, text in planted.items():
+                       "crates/kestrike/Cargo.toml": name, "crates/kestrike/target/kept.rs": name, "chaos/x.md": name,
+                       "docs/unnamed.md": "no name\n"}
+            untracked = {"crates/kestrike/target/debug/out.d": name,
+                         "scripts/__pycache__/test-select-tests.cpython-39.pyc": name}
+            for path, text in {**tracked, **untracked}.items():
                 (Path(temp) / path).parent.mkdir(parents=True, exist_ok=True)
                 (Path(temp) / path).write_text(text)
+            git(temp, "init", "-q")
+            git(temp, "add", "-f", "--", *tracked)
             self.assertEqual(outside(holders(Path(temp))),
-                             [".cargo/config.toml", ".github/workflows/ci.yml", "crates/kestrike/Cargo.toml", "scripts/rust-lane.sh"])
+                             [".cargo/config.toml", ".github/workflows/ci.yml", "chaos/x.md", "crates/kestrike/Cargo.toml",
+                              "crates/kestrike/target/kept.rs", "scripts/rust-lane.sh"])
 
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
