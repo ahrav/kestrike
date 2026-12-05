@@ -10,7 +10,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
@@ -882,11 +882,31 @@ fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
         return;
     }
     let unshared = ["--user", "--map-root-user", "--pid", "--kill-child"];
+    let probe = Command::new("timeout")
+        .args(["15s", "unshare"])
+        .args(unshared)
+        .arg("true")
+        .stdin(Stdio::null())
+        .output()
+        .expect("premise: `timeout` starts");
+    let refusal = String::from_utf8_lossy(&probe.stderr);
+    match probe.status.code() {
+        Some(0) => {}
+        Some(1 | 127) => {
+            eprintln!(
+                "not run: `unshare` makes no user and PID namespace on this host: {}",
+                refusal.trim()
+            );
+            return;
+        }
+        _ => panic!(
+            "premise: the probe of `unshare` exits with 0, 1 or 127: {}: {}",
+            probe.status,
+            refusal.trim()
+        ),
+    }
     let outcome = ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
         .expect("premise: `unshare` starts")
         .finish(Instant::now() + DEADLINE);
-    assert!(
-        credited(id, &outcome),
-        "premise: `unshare` makes a user and a PID namespace: {outcome:?}"
-    );
+    assert!(credited(id, &outcome), "{outcome:?}");
 }
