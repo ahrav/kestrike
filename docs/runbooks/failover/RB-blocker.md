@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator knows which device the record's label binds and has escalated, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` on a host report with no alarm ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -622,9 +622,10 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   serving machine still admits a checkpoint-root command, and the bootstrap's own step withholds the storage's
   readiness. A confirming read that fails or completes short, one that completes whole while the serving machine
   denies that command, a pair that decision refuses, a whole root at a candidate and a failed read of one each
-  hold. An owner that observed its device's loss behind a verdict of drop holds at the fallback's store call; the
-  owner observes a loss its driver latched at its next poll. A slot the gate's own read left unread holds with no
-  further root read.
+  hold. An owner whose driver latched its device's loss behind a verdict of drop holds at the fallback's store
+  call, which reads the driver's report itself; the owner also reads it at the start of each tick, behind each
+  submit the driver accepted and behind the driver's service. A slot the gate's own read left unread holds with
+  no further root read.
 
 The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
 from (`Client::drop_checkpoint`): it clears checkpoint, cut and ancestry together, keeps `(g, owner, E)` and every
@@ -882,13 +883,15 @@ The code tells a volume of another format from a damaged one by the root pair:
   confirming read that fails or completes short stores a refusing answer, a failure that also withdraws the
   authority included. Before the answer is stored, a close or a device loss the volume observes stops the attach
   with no outcome and no answer; a confirming read that never completes leaves the attach without an outcome
-  until one of those ends it. Behind that point a withdrawal or a close leaves the outcome and the answer as they
-  stand. The volume observes a device loss by a submit the driver refuses for it, or by the driver's report of a
-  loss it latched, which the command table reads behind each submit the driver accepted and behind each pick; the
-  volume samples the table behind each pick, ahead of any terminal, and behind its own submits of a tick, ahead
-  of the tick's further work. An observed loss clears a stored answer when the volume reads it. A loss the driver
-  has not latched is not observed, and a later report or command can meet a loss that the confirming read's pick
-  did not. The attach writes nothing.
+  until one of those ends it, and a withdrawal of the readiness, or of a record-basis tenure's authority, ends
+  the host's bring-up while that read is still in the device. Behind the readiness move a withdrawal or a close
+  leaves the outcome and the answer as they stand, a withdrawal that lands between the move and the store
+  included. The volume observes a device loss by a submit the driver refuses for it, or by the driver's report of
+  a loss it latched. It reads that report with no pick and no room in its output needed: at the start of each
+  tick, behind each pick, behind each submit the driver accepted, behind the driver's service and at the
+  fallback's store call. An observed loss stops a running attach, clears a stored answer and withdraws the
+  readiness. A loss the driver has not latched is not observed, and a later report or command can meet a loss
+  that the confirming read's pick did not. The attach writes nothing.
   On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at the longer unit
   its header records, where it records one, as the cold attach does, and then each slot B candidate of the cold
   attach's scan: a whole root of a longer unit ends the

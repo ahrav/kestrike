@@ -57,7 +57,7 @@ pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
 /// owner draining `bytes / owners` per `interval` ticks from a bucket of at most that many bytes. While the host runs
 /// at most `owners` owners, none attaching again within one interval of its previous attach's last charge, the
 /// owners' charges in any span of one interval sum to at most `bytes` plus the owners' bucket capacities, at most
-/// `2 * bytes`. Root probes and root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
+/// `2 * bytes`. The gate's two nominal root probes and the root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
 /// the share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostShare {
