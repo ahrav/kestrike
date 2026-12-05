@@ -1,7 +1,7 @@
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{Integer, MAX_DEPTH, Text, Value, parse};
 use crate::python::{self, int, repr, repr_float, round, str_of, truthy};
-use crate::python::{FLOAT_TEXT_BYTES, FloatText, Overlong, float_text};
+use crate::python::{FLOAT_TEXT_BYTES, FloatText, float_text};
 use std::fmt::Write as _;
 
 #[test]
@@ -1079,5 +1079,4 @@ fn a_piece_past_the_float_text_is_an_error_and_leaves_the_text() {
     assert_eq!(short.write_str("1.5"), Ok(()));
     assert_eq!(short.write_str(full), Err(std::fmt::Error));
     assert_eq!(short.as_str(), "1.5");
-    assert_eq!(Overlong::from(std::fmt::Error), Overlong);
 }

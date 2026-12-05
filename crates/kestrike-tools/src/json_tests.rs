@@ -1873,7 +1873,7 @@ fn a_non_finite_float_is_refused_in_the_layout_s_order_behind_each_reservation_a
 /// and that count under a limit of 23.
 #[test]
 fn a_finite_float_is_written_behind_the_one_reservation_of_its_text() {
-    let floats = "[1.5,-0.0001,1e+16,-1.7976931348623157e+308,5e-324,123456789012345.67]";
+    let floats = "[1.5,-0.0001,1e+16,-1.7976931348623157e+308,5e-324,123456789012345.67,100.0,53.0,0.0,-0.0]";
     let value = parse(floats).expect("parses");
     #[rustfmt::skip]
     let pieces = [
@@ -1883,6 +1883,10 @@ fn a_finite_float_is_written_behind_the_one_reservation_of_its_text() {
         ",", "\n", "  ", "-1.7976931348623157e+308",
         ",", "\n", "  ", "5e-324",
         ",", "\n", "  ", "123456789012345.67",
+        ",", "\n", "  ", "100.0",
+        ",", "\n", "  ", "53.0",
+        ",", "\n", "  ", "0.0",
+        ",", "\n", "  ", "-0.0",
         "\n", "]",
     ];
     assert_eq!(indented_in_order(&value), pieces.concat());

@@ -214,21 +214,20 @@ fn float_text(value: f64) -> Result<FloatText, Overlong> {
         .split_once('e')
         .expect("`{:e}` writes an exponent");
     let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    // `{:e}` writes one digit ahead of the point.
-    let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if value.is_sign_negative() {
         out.write_str("-")?;
     }
     if !(-4..16).contains(&exponent) {
-        out.write_str(first)?;
-        if !rest.is_empty() {
-            out.write_str(".")?;
-            out.write_str(rest)?;
-        }
         let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        write!(out, "e{exponent_sign}{:02}", exponent.unsigned_abs())?;
+        write!(
+            out,
+            "{mantissa}e{exponent_sign}{:02}",
+            exponent.unsigned_abs()
+        )?;
         return Ok(out);
     }
+    // `{:e}` writes one digit ahead of the point.
+    let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let Ok(whole) = usize::try_from(exponent) else {
         out.write_str("0.")?;
         for _ in exponent + 1..0 {
