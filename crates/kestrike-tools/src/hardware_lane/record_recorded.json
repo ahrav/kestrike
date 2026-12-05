@@ -333,5 +333,6 @@
  {"function": "stray_untracked", "arguments": [["/x", "//x", "x"], "//"], "returned": ["/x", "x"]},
  {"function": "stray_untracked", "arguments": [["/../t/x", "/t/x"], "/../t/"], "returned": ["/t/x"]},
  {"function": "declared_inputs_differ", "arguments": [{"env": {"A": NaN}}, {"A": NaN}], "returned": {"A": NaN}},
- {"function": "platform_defect", "arguments": ["r", {"machine": "\\u0378", "supported": true}, {"platforms": {"r": "runs"}}, {"machine": "\u0378"}], "returned": "Inconclusive: platform row r names machine \\u0378, not the host's '\\u0378'"}
+ {"function": "platform_defect", "arguments": ["r", {"machine": "\\u0378", "supported": true}, {"platforms": {"r": "runs"}}, {"machine": "\u0378"}], "returned": "Inconclusive: platform row r names machine \\u0378, not the host's '\\u0378'"},
+ {"function": "mappings_path", "arguments": [{"KESTRIKE_MAPPINGS": "kernel '\\u0378\\udcff'"}], "returned": "kernel '\\u0378\\udcff'"}
 ]}

@@ -15,9 +15,9 @@
 //!
 //! The formatter of a chain entry's detail reads the role's recorded inputs: a doubled brace writes one
 //! brace, and a field `{NAME}` writes [`str_of`] of the input `NAME`. A field closes at its `}`: a `[`
-//! reads through the next `]`, a `!` takes one code point that `:` or `}` must follow, and a `:` reads
+//! in its name reads through the next `]`, a `!` takes one code point that `:` or `}` must follow, and a `:` reads
 //! to the `}` that balances the braces behind it. A field reads as a lone brace where the detail ends
-//! before it closes, where a `{` stands outside an index ahead of its `!` or `:`, or where another code
+//! before it closes, where a `{` stands in its name outside an index, or where another code
 //! point than `:` or `}` follows a conversion's code point. A closed field that holds `!`, `:`, `[` or
 //! `.` is a fault, whatever its name. Any other closed field ends the chain with a reason where it is
 //! empty, where its name is all decimal digits of Unicode 13.0 or opens with such digits whose value
@@ -578,17 +578,20 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
 ///
 /// # Errors
 ///
-/// `judge_order` returns `Err(Text)` for the first of these that it reads. While it reads the sections:
-/// `cases` or `observed` of a kind with no items, a case that is no object, an array or object `role` in
-/// a section with at least one case, and truthy `inputs` that are no object. While it checks the
-/// frontiers: a kept event that holds neither `after` nor `kind`; and, for a checked event with a kept
-/// event below its ordinal, that lower event without `role` or the checked event without `role`. While
-/// it reads the chains, each up to its first entry that fails: a `conjunction` or a chain of a kind
-/// with no items; an entry that is no string; a closed field of the entry's detail containing `!`, `:`,
-/// `[` or `.`, where no field or brace to its left ends the chain; and, on each kept event past the
-/// chain's position up to the first that matches the entry, an absent `role`, then where the role
-/// matches an absent `kind` beside a `name` that is absent or falsy, then where the name matches a
-/// `detail` that is null, a number or a boolean.
+/// `judge_order` returns `Err(Text)` for the first of these that it reads:
+///
+/// - While it reads the sections: `cases` or `observed` of a kind with no items, a case that is no
+///   object, an array or object `role` in a section with at least one case, and truthy `inputs` that
+///   are no object.
+/// - While it checks the frontiers: a kept event that holds neither `after` nor `kind`; and, for a
+///   checked event with a kept event below its ordinal, that lower event without `role` or the checked
+///   event without `role`.
+/// - While it reads the chains, each up to its first entry that fails: a `conjunction` or a chain of a
+///   kind with no items; an entry that is no string; and a closed field of the entry's detail
+///   containing `!`, `:`, `[` or `.`, where no field or brace to its left ends the chain.
+/// - While it seeks an entry among the kept events past the chain's position, up to the first that
+///   matches: an absent `role`; where the role matches, an absent `kind` beside a `name` that is
+///   absent or falsy; and where the name matches too, a `detail` that is null, a number or a boolean.
 pub fn judge_order(profile: &Object, sections: &[&Object]) -> Result<Vec<Text>, Text> {
     let mut reasons = Vec::new();
     let mut events = Events::default();

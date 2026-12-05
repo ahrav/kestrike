@@ -53,49 +53,56 @@ fn texts(items: Vec<Text>) -> Value {
 }
 
 /// Unicode 13.0 leaves U+0378 unassigned: Python's `repr` escapes it and [`Text::repr`] writes the
-/// code point. Each pair holds a part of one recorded value with that escape and the part as the rule
-/// writes it.
-const WRITTEN: [(&str, &str); 5] = [
-    (r"['a', '\u0378', '\udcff']", "['a', '\u{378}', '\\udcff']"),
-    (r"kernel '\u0378\udcff'", "kernel '\u{378}\\udcff'"),
+/// code point. Each entry holds a row's place among the recorded rows, a part of the row's recorded
+/// value with that escape, and the part as the rule writes it.
+const WRITTEN: [(usize, &str, &str); 5] = [
     (
+        176,
+        r"['a', '\u0378', '\udcff']",
+        "['a', '\u{378}', '\\udcff']",
+    ),
+    (197, r"kernel '\u0378\udcff'", "kernel '\u{378}\\udcff'"),
+    (
+        271,
         r"names machine aarch64, not the host's '\u0378'",
         "names machine aarch64, not the host's '\u{378}'",
     ),
     (
+        309,
         r"devices ['0000:00:1f.0', '\u0378', '\udcff']",
         "devices ['0000:00:1f.0', '\u{378}', '\\udcff']",
     ),
     (
+        331,
         r"names machine \u0378, not the host's '\u0378'",
         "names machine \\u0378, not the host's '\u{378}'",
     ),
 ];
 
-/// `written` returns `value` with the part of [`WRITTEN`] that a string of it holds replaced by the
-/// rule's part, and counts the pair in `used`.
-fn written(value: &Value, used: &mut [usize; 5]) -> Value {
+/// `written` returns `value` with `script` replaced by `ours` in each string at its root or in its
+/// arrays.
+fn written(value: &Value, script: &str, ours: &str) -> Value {
     match value {
-        Value::String(text) => {
-            let held = WRITTEN
+        Value::String(text) => Value::String(text.replace(&Text::from(script), &Text::from(ours))),
+        Value::Array(items) => Value::Array(
+            items
                 .iter()
-                .position(|(script, _)| text.contains(&Text::from(*script)));
-            held.map_or_else(
-                || value.clone(),
-                |at| {
-                    used[at] += 1;
-                    let (script, ours) = WRITTEN[at];
-                    Value::String(text.replace(&Text::from(script), &Text::from(ours)))
-                },
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(|item| written(item, used)).collect()),
+                .map(|item| written(item, script, ours))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
 
 /// An unknown rule name causes `call` to panic; a rule's fault is its `Err`.
 fn call(function: &str, arguments: &[Value]) -> Result<Value, Text> {
+    let taken = match function {
+        "declared_inputs_differ" | "stray_untracked" | "envelope_gaps" => 2,
+        "manifest_refusal" | "function_gap" => 3,
+        "platform_defect" => 4,
+        _ => 1,
+    };
+    assert_eq!(arguments.len(), taken, "{function} {arguments:?}");
     let at = |index: usize| &arguments[index];
     Ok(match function {
         "ordinal" => Value::Bool(ordinal(at(0))),
@@ -133,8 +140,8 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
         panic!("the recorded file holds its rows");
     };
     let (mut returning, mut raising) = (BTreeSet::new(), BTreeSet::new());
-    let mut used = [0; 5];
-    for row in rows {
+    let mut used = [0; WRITTEN.len()];
+    for (place, row) in rows.iter().enumerate() {
         let row = object(row);
         let function = text(row.get("function").expect("a row names its rule"));
         let Some(Value::Array(arguments)) = row.get("arguments") else {
@@ -143,7 +150,16 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
         let result = call(&function.to_string(), arguments);
         match (row.get("returned"), row.get("raised"), &result) {
             (Some(returned), None, Ok(value)) => {
-                let expected = written(returned, &mut used);
+                let expected = match WRITTEN.iter().position(|(at, _, _)| *at == place) {
+                    Some(entry) => {
+                        used[entry] += 1;
+                        let (_, script, ours) = WRITTEN[entry];
+                        let ours = written(returned, script, ours);
+                        assert_ne!(json::text(&ours), json::text(returned), "{place}");
+                        ours
+                    }
+                    None => returned.clone(),
+                };
                 assert_eq!(
                     json::text(value),
                     json::text(&expected),
@@ -171,7 +187,7 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
             _ => panic!("{function} {arguments:?} gives {result:?} against {row:?}"),
         }
     }
-    assert_eq!(used, [1; 5]);
+    assert_eq!(used, [1; WRITTEN.len()]);
     let every = [
         "acknowledged_exchange",
         "case_arguments",

@@ -449,12 +449,20 @@ fn a_sum_past_4300_digits_is_a_fault_where_the_script_holds_it() {
             "the passed count in kestrike sums past 4300 digits"
         )))
     );
-    for (name, key) in [
-        ("ignored sums past 4300 digits", "ignored"),
-        ("filtered sums past 4300 digits", "filtered"),
-        ("failed and filtered sum past 4300 digits", "failed"),
+    for (name, keys) in [
+        ("ignored sums past 4300 digits", &["ignored"][..]),
+        ("filtered sums past 4300 digits", &["filtered"]),
+        (
+            "failed and filtered sum past 4300 digits",
+            &["failed", "filtered"],
+        ),
     ] {
-        let sentence = format!("the {key} count in kestrike sums past 4300 digits");
+        for key in keys {
+            let held = at(script_summary(name, &Text::from("kestrike")), key);
+            assert_eq!(*text_of(at(held, "text")), sum.as_str(), "{name}");
+            assert_eq!(*at(held, "digits"), Value::Integer(count(4301)), "{name}");
+        }
+        let sentence = format!("the {} count in kestrike sums past 4300 digits", keys[0]);
         assert_eq!(
             parse_row(name),
             Err(Error::Fault(Text::from(sentence))),

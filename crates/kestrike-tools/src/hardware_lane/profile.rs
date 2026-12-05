@@ -8,7 +8,7 @@
 //! fault that names the member
 //! read and, for a value of the wrong kind, the kind found there; the faults of the rules it calls pass
 //! through whole. If the summary parser rejects a line before the line where Python raises, the
-//! role's first evidence defect is a reason. A value nested close to Python's recursion limit can make
+//! summary is no fault: it holds no passing line, which is an evidence defect of its case. A value nested close to Python's recursion limit can make
 //! Python's writer or comparison fail; the judgment handles both operations to the depth of
 //! [`json::MAX_DEPTH`].
 
@@ -344,7 +344,8 @@ fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
 /// The reasons come in this order:
 ///
 /// 1. One for each receipt outside the profile, in `receipts` order.
-/// 2. One for each undeclared role named by a section, in the order the roles first appear.
+/// 2. One for each undeclared role that a section holds, in the order the roles first appear. The
+///    sections without `role` and those with a null `role` are one role, written `None`.
 /// 3. For each declared role in profile order: its receipt count if the count differs from one;
 ///    otherwise one reason for an absent or unequal `manifest_sha256`, then one for the first
 ///    applicable defect: an uncredited section, other cases or counts than declared, a modified tree,
@@ -353,8 +354,9 @@ fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
 ///    in the order the roles first appear. Items 5 to 8 read the same sections.
 /// 5. Under a truthy `evidence`, one reason if there are no recorded cases or any recorded case lacks
 ///    a non-null evidence digest equal to the others'.
-/// 6. One reason each for more than one platform row, `episode` and `revision`, where an absent
-///    `episode` or `revision` reads as null.
+/// 6. One reason each for more than one platform row, `episode` and `revision`. A section's platform
+///    row is the string `row` of its object `platform`; the sections without one agree with each other
+///    and differ from every named row. An absent `episode` or `revision` reads as null.
 /// 7. With `revision` supplied and at least one section, one reason unless the sections' distinct
 ///    recorded revisions, an absent one as null, are `revision` alone.
 /// 8. One reason each for more than one toolchain, dependency list and build environment. Each of the
