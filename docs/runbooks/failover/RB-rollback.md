@@ -146,9 +146,10 @@ generations only rise across it.
   has compared nothing for the host with no fresh report: wait for that host's fresh report and compare its set by
   this step before the controller moves a host of the color outside the gate, and move it only behind step 3's
   read of both lists under the hold. A family fails in either direction: the procedure ends here with the current
-  artifact in place. The gate refuses that artifact `incompatible` only where the tick that takes the command
-  reads a failing digest from a fresh report and the release's entries for that digest and for the target hold
-  the sets their builds declare. A wave in
+  artifact in place. The gate refuses that artifact `incompatible` where the tick that takes the command reads,
+  from a fresh report, a digest whose entry in the release fails the comparison against the target's entry: its
+  refusal follows the release's entries, whether or not they equal the sets the builds declare. That the entries
+  equal those sets is what the rehearsal's showings establish ahead of its send. A wave in
   flight goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that
   refusal, behind the rehearsal's three showings.
