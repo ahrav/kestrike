@@ -1,46 +1,79 @@
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::orderings::check::check;
+use kestrike_tools::orderings::check::{CATALOG, check};
 use kestrike_tools::orderings::sites::EXTERNAL;
 
-use super::fixture::{Fixture, head_bytes, replace_entry};
+use super::fixture::{Fixture, head_bytes, own_git, replace_entry, sha256_of};
 use super::standins::scoped_files;
 use super::{Scratch, tool, top};
 
-fn status(top: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(["--no-optional-locks", "-C"])
-        .arg(top)
-        .args(["status", "--porcelain", "--untracked-files=all"])
-        .args(args)
-        .output()
-        .expect("git starts");
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).expect("UTF-8")
+/// The directories of the checkout that hold every file `check` reads: the crate's sources, and the
+/// catalog, the declarations and the kernel package.
+const READ: [&str; 2] = ["crates/kestrike/src", "verification"];
+
+/// `exported` makes the directory `tree` in `scratch`, writes into it what `HEAD` of the checkout `top`
+/// holds under [`READ`] and returns it. `git archive` reads the commit's objects and writes one file in
+/// `scratch`, which `tar` unpacks and this function removes.
+fn exported(top: &Path, scratch: &Path) -> PathBuf {
+    let (packed, tree) = (scratch.join("tree.tar"), scratch.join("tree"));
+    fs::create_dir(&tree).expect("made");
+    let mut archive = Command::new("git");
+    archive.arg("-C").arg(top);
+    archive.args(["archive", "--format=tar", "-o"]).arg(&packed);
+    archive.args(["HEAD", "--"]).args(READ);
+    let archived = own_git(&mut archive).output().expect("git starts");
+    assert!(archived.status.success(), "{archived:?}");
+    let mut unpack = Command::new("tar");
+    unpack.arg("-xf").arg(&packed).arg("-C").arg(&tree);
+    let unpacked = unpack.output().expect("tar starts");
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    fs::remove_file(&packed).expect("removed");
+    tree
 }
 
-fn snapshot(top: &Path) -> (String, String) {
-    (
-        status(top, &[]),
-        status(
-            top,
-            &["--ignored", "--", "scripts", "verification", "evidence"],
-        ),
-    )
+/// `listing` holds `root` and every entry under it, each with its path, its mode, which names its kind,
+/// and its modification time; a regular file also with its size and the SHA-256 digest of its bytes, and
+/// a link with its target text. `listing` treats each link as a leaf.
+fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let status = fs::symlink_metadata(&path).expect("stats");
+        let held = if status.is_dir() {
+            let entries = fs::read_dir(&path).expect("lists");
+            pending.extend(entries.map(|entry| entry.expect("lists").path()));
+            String::new()
+        } else if status.is_file() {
+            format!("{} bytes {}", status.len(), sha256_of(&path))
+        } else if status.is_symlink() {
+            format!("{:?}", fs::read_link(&path).expect("reads"))
+        } else {
+            String::new()
+        };
+        let (mode, seconds, nanos) = (status.mode(), status.mtime(), status.mtime_nsec());
+        found.insert((path, format!("{mode:o} {seconds}.{nanos:09} {held}")));
+    }
+    found
 }
 
-/// `check` on the checkout exits 0 and prints the report the library's check gives, and leaves the
-/// working directory it starts in empty and the checkout's status, ignored files included, as it was.
+/// `check` on the checkout exits 0, prints the report the library's check gives for the same tree and
+/// leaves its working directory empty. On a tree exported from `HEAD` under [`READ`], `check` exits 0
+/// and preserves the listing of the scratch directory, which holds the exported tree and the command's
+/// working directory. In the control the case makes one empty file in the tree, and the listing differs
+/// by that file and its parent directory.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
-    let before = snapshot(&top);
     let scratch = Scratch::new("check");
-    let run = tool(&top, &["check"], &scratch.0);
+    let start = scratch.0.join("start");
+    fs::create_dir(&start).expect("made");
+    let run = tool(&top, &["check"], &start);
     assert_eq!(
         run.status.code(),
         Some(0),
@@ -53,8 +86,29 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let printed = String::from_utf8(run.stdout).expect("UTF-8");
     assert_eq!(json::parse(&printed).expect("one JSON report"), expected);
     assert_eq!(printed, format!("{}\n", json::indented_in_order(&expected)));
-    assert_eq!(fs::read_dir(&scratch.0).expect("lists").count(), 0);
-    assert_eq!(snapshot(&top), before);
+    assert_eq!(fs::read_dir(&start).expect("lists").count(), 0);
+
+    let tree = exported(&top, &scratch.0);
+    let ahead = listing(&scratch.0);
+    let run = tool(&tree, &["check"], &start);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let behind = listing(&scratch.0);
+    let changed: Vec<_> = ahead.symmetric_difference(&behind).collect();
+    assert!(changed.is_empty(), "the run changed {changed:?}");
+    let made = tree.join(CATALOG).with_file_name("made");
+    fs::write(&made, "").expect("written");
+    let planted = listing(&scratch.0);
+    let changed: BTreeSet<&Path> = ahead
+        .symmetric_difference(&planted)
+        .map(|(path, _)| path.as_path())
+        .collect();
+    let holder = made.parent().expect("a parent");
+    assert_eq!(changed, BTreeSet::from([holder, made.as_path()]));
 }
 
 /// A tree that holds none of the check's inputs exits 2 with the report of one member, `error`, naming
