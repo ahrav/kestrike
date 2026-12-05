@@ -3075,11 +3075,15 @@ child's directory, the tip's worktree for a check. These statements were
 measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
 They hold where the standard library starts the child through `posix_spawn`.
 The `cargo` of a row that builds into `target/tools` starts otherwise: the
-tool starts it behind a hook between `fork` and `exec`, so the standard
-library starts it through `execvp`, and glibc's `execvp` hands a file the
-kernel refuses with `ENOEXEC` to `/bin/sh`, for a bare name and for a resolved
-path alike (read in `crates/kestrike-tools/src/tools/pre_push_checks/lock.rs`
-and in glibc's source, not run). The scan started alone starts Git by the same rule,
+tool starts it behind a hook between `fork` and `exec` that passes the lock's
+descriptor, and a last hook calls `execve` on each candidate along the first
+`PATH` of the push's environment, with `PATH` once or twice alike. A relative
+entry is read in the tip's worktree, a candidate that is missing, denied or a
+script with a missing interpreter passes the search on to the next entry, and
+a file the kernel refuses with `ENOEXEC` ends the push with
+`pre-push-checks: cargo: Exec format error (os error 8)` and exit 1, with no
+shell started (measured on Linux with glibc 2.34). The scan started alone starts Git as the tool starts
+Git, by the lookup along the `PATH` its child receives that this section's first sentences state,
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a
