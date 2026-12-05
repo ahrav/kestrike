@@ -518,6 +518,120 @@ pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
     ))
 }
 
+/// [`shows_every_process`] refuses a table larger than `MOUNT_TABLE` bytes and reads up to one
+/// byte more to detect it.
+const MOUNT_TABLE: u64 = 1 << 20;
+
+/// `proc_shows_every_process` checks every `proc` mount at `/proc` in the calling thread's own
+/// `/proc/thread-self/mountinfo`. It accepts the mounts if every `hidepid` value in their mount and
+/// super block options is `0` or `off`.
+///
+/// # Errors
+///
+/// `proc_shows_every_process` returns an error if it cannot read the table, the table exceeds
+/// [`MOUNT_TABLE`] bytes or holds a malformed line, no `proc` mount stands at `/proc`, or one of
+/// them has another `hidepid` value.
+pub(crate) fn proc_shows_every_process() -> io::Result<()> {
+    shows_every_process(Path::new("/proc/thread-self/mountinfo"), Path::new("/proc"))
+}
+
+/// `shows_every_process` opens `table` once and reads up to `MOUNT_TABLE + 1` bytes to detect an
+/// oversized table. It takes every line whose mount point, with its octal escapes decoded, is
+/// `root` and whose file system type is `proc`. It returns `Ok` when each option of those lines'
+/// mount or super block options that is `hidepid` or starts with `hidepid=` equals `hidepid=0` or
+/// `hidepid=off`.
+///
+/// # Errors
+///
+/// The open or the read fails, the table passes [`MOUNT_TABLE`] bytes, a line has no separator
+/// field `-` or too few fields, no `proc` mount stands at `root`, or that mount holds a `hidepid`
+/// with another value. Every error names `table`. The missing-mount and refused-option errors
+/// also name `root`; the refused-option error also names the value.
+fn shows_every_process(table: &Path, root: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let file = fs::File::open(table).map_err(|error| at(table, &error))?;
+    let mut bytes = Vec::new();
+    file.take(MOUNT_TABLE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| at(table, &error))?;
+    let invalid = |reason: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {reason}", table.display()),
+        )
+    };
+    if u64::try_from(bytes.len()).map_or(true, |length| length > MOUNT_TABLE) {
+        return Err(invalid(format!(
+            "the table holds more than {MOUNT_TABLE} bytes"
+        )));
+    }
+    let mut options = Vec::new();
+    for line in bytes
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let fields: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+        let separator = fields.iter().position(|field| *field == b"-");
+        let Some(separator) = separator.filter(|&at| at >= 6 && fields.len() >= at + 4) else {
+            return Err(invalid(String::from(
+                "a line has no separator or too few fields",
+            )));
+        };
+        if unescaped(fields[4]) == root.as_os_str().as_bytes() && fields[separator + 1] == b"proc" {
+            options.extend([fields[5], fields[separator + 3]]);
+        }
+    }
+    if options.is_empty() {
+        return Err(invalid(format!(
+            "no proc mount stands at {}",
+            root.display()
+        )));
+    }
+    for option in options
+        .iter()
+        .flat_map(|set| set.split(|&byte| byte == b','))
+    {
+        let value = match option {
+            b"hidepid" => &b""[..],
+            _ => match option.strip_prefix(b"hidepid=") {
+                Some(b"0" | b"off") | None => continue,
+                Some(value) => value,
+            },
+        };
+        return Err(invalid(format!(
+            "the proc mount at {} hides processes with hidepid={}",
+            root.display(),
+            String::from_utf8_lossy(value)
+        )));
+    }
+    Ok(())
+}
+
+/// `unescaped` decodes mount-table escapes from `\000` through `\377` and copies all other bytes
+/// unchanged.
+fn unescaped(field: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(field.len());
+    let mut at = 0;
+    while at < field.len() {
+        let digits = field.get(at + 1..at + 4).filter(|digits| {
+            field[at] == b'\\' && digits.iter().all(|digit| (b'0'..=b'7').contains(digit))
+        });
+        match digits
+            .and_then(|digits| u8::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok())
+        {
+            Some(byte) => {
+                decoded.push(byte);
+                at += 4;
+            }
+            None => {
+                decoded.push(field[at]);
+                at += 1;
+            }
+        }
+    }
+    decoded
+}
+
 /// `leader` reads the state of the group leader `pid`, a child of this process, from
 /// `/proc/<pid>/stat` after [`own_view`] confirms that `/proc` is this process's view. A missing state
 /// file, or a record that names another parent, is [`Leader::Reaped`].

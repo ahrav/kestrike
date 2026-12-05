@@ -2428,6 +2428,7 @@ fn ended_in_the_hold<'h>(
     target: &'h Cell<Option<u32>>,
     seen: &'h Cell<usize>,
     members: &'h Cell<usize>,
+    at: usize,
 ) -> Hooked<'h> {
     let mut clocks = Hooked::new();
     clocks.on_read = Box::new(move |_| {
@@ -2435,7 +2436,7 @@ fn ended_in_the_hold<'h>(
             return;
         };
         seen.set(seen.get() + 1);
-        if seen.get() == 2 {
+        if seen.get() == at {
             members.set(end_the_group(pid));
         }
     });
@@ -2448,7 +2449,7 @@ fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it(
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "wait");
     let (target, seen, members) = (Cell::new(None), Cell::new(0), Cell::new(0));
-    let clocks = ended_in_the_hold(&target, &seen, &members);
+    let clocks = ended_in_the_hold(&target, &seen, &members, 2);
     let mut lane = live(
         &place,
         &place.observer,
@@ -2499,7 +2500,7 @@ fn member_gone_under_a_subreaper() {
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "fork");
     let (target, seen, members) = (Cell::new(None), Cell::new(0), Cell::new(0));
-    let clocks = ended_in_the_hold(&target, &seen, &members);
+    let clocks = ended_in_the_hold(&target, &seen, &members, 3);
     let mut lane = live(
         &place,
         &place.observer,
@@ -2517,7 +2518,13 @@ fn member_gone_under_a_subreaper() {
     target.set(Some(reaped.0.pid()));
     let ending = lane.end(&mut reaped.0, &mut entry);
     assert!(ending.is_ok(), "{ending:?}");
-    assert!(seen.get() >= 2, "the hold read the clock");
+    assert!(seen.get() >= 3, "the hold read the clock");
+    let proved = Text::from("every member stopped before custody was reported");
+    assert_eq!(
+        entry.get("stopped"),
+        Some(&Value::String(proved)),
+        "the hold ran its stop proof"
+    );
     assert_eq!(members.get(), 1, "the hook reaped the member");
     assert!(reaped.gone(), "the ending step reaped the leader");
     assert!(lane.held().is_empty());
@@ -2578,7 +2585,10 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
     let signalled = ended_within(i32::try_from(LIMIT.as_millis()).expect("the limit fits"));
     assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(silent, 0, "the member runs on for a second behind the reap");
-    assert_ne!(standing, "T", "the member is not stopped");
+    assert_eq!(
+        standing, "T",
+        "the census stopped the member and the reap left it stopped"
+    );
     assert_eq!(
         signalled, 1,
         "the same wait sees the member end by a signal"

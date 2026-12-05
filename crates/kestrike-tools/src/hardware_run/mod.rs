@@ -22,10 +22,23 @@
 //!
 //! The module writes the custody markers, the observer log and the case's output files in the
 //! directories and paths its caller names, with the caller's authority, whoever owns them.
+//!
+//! The controller's reap behind its SIGKILL counts on the standard library's monotonic clock;
+//! every other wait of [`Lane::finish`] counts on the lane's `Clocks`. [`Lane::finish`] runs
+//! [`Lane::end`] behind the step the supervision's end calls for. [`ask`]
+//! starts the controller as a child that the calling thread alone waits for, and the lane's
+//! process may signal the controller's group: a refused SIGKILL to that group is an error that
+//! takes the place of the controller's answer.
 
+mod close;
+mod controller;
 mod held;
+mod kill;
 mod lane;
 mod supervise;
 
+pub use close::Closing;
+pub use controller::{Asked, Controller, ask};
+pub use kill::kill_verdict;
 pub use lane::{Case, Error, Host, Lane, Role};
 pub use supervise::{Ended, Start, Supervised};

@@ -1,7 +1,7 @@
 //! [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and walks the process table it is
-//! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
-//! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
-//! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
+//! given until no member runs or the limit has passed. Every signal this module sends is a
+//! [`GroupSignal`] that [`send`] sends to the process group recorded by [`Leader::new`]. The walks
+//! match the entries of that table against the IDs that `getpgid` and `killpg` give
 //! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
 //! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
 //! returns an unreadable one as an error where no member proved the group alive. A caller that stops a
@@ -47,13 +47,25 @@ impl<'a> Leader<'a> {
     /// # Errors
     ///
     /// [`StopError::Refused`] where SIGCHLD is ignored or carries `SA_NOCLDWAIT`, under which the
-    /// kernel reaps each child as it ends, where the child's process group cannot be read, and where
+    /// kernel reaps each child as it ends, where `waitid` with `WNOWAIT` reports `ECHILD` for the
+    /// child, which a wait has reaped, where the child's process group cannot be read, and where
     /// that group's ID differs from the child's PID.
     pub fn new(child: &'a Child) -> Result<Self, StopError> {
         crate::process::refuse_ignored_sigchld().map_err(StopError::Refused)?;
         let id = child.id();
         let pid = libc::pid_t::try_from(id)
             .map_err(|_| StopError::Refused(format!("the pid {id} is out of range")))?;
+        // SAFETY: all-zero bytes are a valid `siginfo_t`; `waitid` writes only `info`, which outlives
+        // the call, and `WNOWAIT` leaves the child waitable.
+        let probed = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, libc::id_t::from(id), &mut info, options)
+        };
+        if probed != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+            let reaped = format!("the child {id} is reaped, so its pid names no group of its own");
+            return Err(StopError::Refused(reaped));
+        }
         // SAFETY: `getpgid` takes `pid` by value and reads no memory of the caller.
         let group = unsafe { libc::getpgid(pid) };
         if group == pid {
@@ -79,8 +91,8 @@ impl<'a> Leader<'a> {
 pub enum StopError {
     /// `Leader::new` refuses the child with this sentence.
     Refused(String),
-    /// The kernel refused SIGSTOP with an error other than `ESRCH`.
-    Signal(io::Error),
+    /// The kernel refused the signal with an error other than `ESRCH`.
+    Signal(GroupSignal, io::Error),
     /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 or a
     /// malformed integer field.
     Processes(CustodyError),
@@ -98,7 +110,10 @@ impl fmt::Display for StopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(sentence) => write!(f, "{sentence}"),
-            Self::Signal(error) => write!(f, "SIGSTOP to the case's process group failed: {error}"),
+            Self::Signal(signal, error) => {
+                let name = signal.name();
+                write!(f, "{name} to the case's process group failed: {error}")
+            }
             Self::Processes(error) => write!(f, "{error}"),
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Interrupted(signal) => write!(f, "the stop proof's sleep ended by {signal}"),
@@ -391,7 +406,7 @@ impl Custody {
     ) -> Result<(), StopError> {
         let pgid = leader.pid();
         process_root(&self.proc).map_err(StopError::Processes)?;
-        stop(leader)?;
+        send(leader, GroupSignal::Stop)?;
         let limit = Duration::from_secs_f64(STOP_SECONDS);
         let running = stopped(pgid, limit, &self.proc, clocks)?;
         let pids = running.iter().cloned().map(Value::Integer).collect();
@@ -559,22 +574,54 @@ impl Custody {
     }
 }
 
-fn stop(leader: &Leader<'_>) -> Result<(), StopError> {
+/// The signals [`send`] delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupSignal {
+    Stop,
+    Terminate,
+    Kill,
+}
+
+impl GroupSignal {
+    fn number(self) -> libc::c_int {
+        match self {
+            Self::Stop => libc::SIGSTOP,
+            Self::Terminate => libc::SIGTERM,
+            Self::Kill => libc::SIGKILL,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stop => "SIGSTOP",
+            Self::Terminate => "SIGTERM",
+            Self::Kill => "SIGKILL",
+        }
+    }
+}
+
+/// `send` calls `killpg` with `signal` for the group of `leader` and returns `Ok` where the call
+/// succeeds or fails with `ESRCH`.
+///
+/// # Errors
+///
+/// [`StopError::Signal`] where `killpg` fails with another error.
+pub(crate) fn send(leader: &Leader<'_>, signal: GroupSignal) -> Result<(), StopError> {
     // SAFETY: `killpg` reads its two integer arguments alone. `leader.pgid` is the pid of the child
     // `leader` borrows, which `Leader::new` admitted as its group's leader. The caller, as the child's
     // one waiter, holds it unreaped while the borrow stands, so `leader.pgid` stays reserved and names
     // that group or, once every member ended, no group.
-    if unsafe { libc::killpg(leader.pgid, libc::SIGSTOP) } == 0 {
+    if unsafe { libc::killpg(leader.pgid, signal.number()) } == 0 {
         return Ok(());
     }
-    refused(io::Error::last_os_error())
+    refused(signal, io::Error::last_os_error())
 }
 
-fn refused(error: io::Error) -> Result<(), StopError> {
+fn refused(signal: GroupSignal, error: io::Error) -> Result<(), StopError> {
     if error.raw_os_error() == Some(libc::ESRCH) {
         Ok(())
     } else {
-        Err(StopError::Signal(error))
+        Err(StopError::Signal(signal, error))
     }
 }
 

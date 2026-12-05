@@ -19,8 +19,10 @@ use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, group_alive, read, unmark_sentinel, write_custody_marker,
+    Clocks, GroupSignal, Leader, Marked, POLL, group_alive, read, send, unmark_sentinel,
+    write_custody_marker,
 };
+use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths::pure_bytes;
@@ -59,12 +61,14 @@ pub enum Ended {
 #[must_use = "the case's group stays unheld until the ending step runs"]
 #[derive(Debug)]
 pub struct Supervised {
-    child: Child,
+    pub(super) child: Child,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
-    in_custody: bool,
+    pub(super) in_custody: bool,
     lane: u64,
+    pub(super) relayed: Vec<(PathBuf, u64)>,
+    pub(super) stepped: Option<Result<Option<i32>, Error>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +81,10 @@ enum Ending {
 impl Supervised {
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub(super) fn open_in(&self, lane: u64) -> bool {
+        self.lane == lane && self.ending == Ending::Open
     }
 
     /// Why the case ended, or the error that left it to the ending step.
@@ -168,9 +176,18 @@ impl<C: Clocks> Lane<'_, C> {
         };
         self.running = Some(child.id());
         self.guarded = Some(child.id());
+        let mut relayed = streams(start);
         let mut started = None;
         let after = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.mark_and_watch(case, entry, &child, start, &sentinel, &mut started)
+            self.mark_and_watch(
+                case,
+                entry,
+                &child,
+                start,
+                &sentinel,
+                &mut started,
+                &mut relayed,
+            )
         }));
         let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
@@ -180,9 +197,12 @@ impl<C: Clocks> Lane<'_, C> {
             ending: Ending::Open,
             in_custody: false,
             lane: self.id,
+            relayed,
+            stepped: None,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mark_and_watch(
         &mut self,
         case: &Case,
@@ -191,6 +211,7 @@ impl<C: Clocks> Lane<'_, C> {
         start: &Start<'_>,
         sentinel: &str,
         started_at: &mut Option<u64>,
+        relayed: &mut [(PathBuf, u64)],
     ) -> Result<Ended, Error> {
         let pid = child.id().to_string();
         let custody_text = text!(
@@ -216,7 +237,7 @@ impl<C: Clocks> Lane<'_, C> {
         match (marked, clock) {
             (Err(error), _) => Err(Error::Custody(error)),
             (Ok(_), Err(error)) => Err(error),
-            (Ok(_), Ok(started)) => self.watch(case, entry, child, start, started),
+            (Ok(_), Ok(started)) => self.watch(case, entry, child, start, started, relayed),
         }
     }
 
@@ -253,8 +274,8 @@ impl<C: Clocks> Lane<'_, C> {
         child: &Child,
         start: &Start<'_>,
         started: u64,
+        relayed: &mut [(PathBuf, u64)],
     ) -> Result<Ended, Error> {
-        let mut relayed = streams(start);
         let mut ready_at = None;
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -263,7 +284,7 @@ impl<C: Clocks> Lane<'_, C> {
                 Held::Running => {}
                 Held::Ended(status) => {
                     self.note_ready(case, entry, start, &mut ready_at)?;
-                    self.note_observations(case, entry, &mut relayed)?;
+                    self.note_observations(case, entry, relayed)?;
                     let descendants = self.survivors(child, entry)?;
                     return Ok(Ended::Exited {
                         status,
@@ -276,7 +297,7 @@ impl<C: Clocks> Lane<'_, C> {
             }
             let failed = match self.note_ready(case, entry, start, &mut ready_at)? {
                 Some(reason) => Some(reason),
-                None => self.note_observations(case, entry, &mut relayed)?,
+                None => self.note_observations(case, entry, relayed)?,
             };
             if let Some(reason) = failed {
                 return Ok(Ended::Stopped(reason));
@@ -382,16 +403,29 @@ impl<C: Clocks> Lane<'_, C> {
         reason
     }
 
-    /// `survivors` asks [`group_alive`] once, with the group running; its two passes over the process
-    /// table narrow, and leave open, the window in which a member that a fork replaces goes unseen.
-    fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
-        let leader = Leader::new(child).map_err(Error::Custody)?;
-        let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
+    pub(super) fn survivors(&mut self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
+        let alive = self.census(child)?;
         if alive {
             let left = Text::from("left running after the case exited");
             entry.insert("descendants", Value::String(left));
         }
         Ok(alive)
+    }
+
+    /// `census` sends SIGSTOP to `child`'s group and waits up to [`STOP_SECONDS`] for the members to
+    /// stop. It calls [`group_alive`] only after the stop proof succeeds. If a member still runs at
+    /// the limit, `census` returns `Ok(true)`.
+    fn census(&mut self, child: &Child) -> Result<bool, Error> {
+        let leader = Leader::new(child).map_err(Error::Custody)?;
+        send(&leader, GroupSignal::Stop).map_err(Error::Custody)?;
+        let limit = Duration::from_secs_f64(STOP_SECONDS);
+        let running =
+            crate::hardware_host::stopped(child.id(), limit, &self.proc, &mut self.clocks)
+                .map_err(Error::Custody)?;
+        if !running.is_empty() {
+            return Ok(true);
+        }
+        group_alive(&leader, &self.proc).map_err(Error::Processes)
     }
 
     /// When the clock read succeeds and `supervised.started` is `Some`, `end` takes the start reading
@@ -466,7 +500,7 @@ impl<C: Clocks> Lane<'_, C> {
         outcome
     }
 
-    fn hold(&mut self, child: &Child, entry: &mut Object) -> Result<(), Error> {
+    pub(super) fn hold(&mut self, child: &Child, entry: &mut Object) -> Result<(), Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         self.custody
             .hold(&leader, entry, &mut self.held, &mut self.clocks)
@@ -488,18 +522,13 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    /// `reap` reaps an exited leader whose group `group_alive` finds empty. Where the group holds
+    /// `reap` reaps an exited leader whose group [`Lane::census`] finds empty. Where the group holds
     /// another member or cannot be read, `reap` holds it, and reaps the leader only where that hold
-    /// finds the group gone. The census is one call of `group_alive` on a running group, two passes
-    /// over the process table, so a member that a fork replaces between a listing and a read can be
-    /// missed. The census also misses members hidden by the mounted `/proc`. `reap` waits only for
-    /// the leader. `reaped` then probes the kernel for the group. If a member the census missed
-    /// stands in the group, the probe fails the ending step.
+    /// finds the group gone. The census also misses members hidden by the mounted `/proc`. `reap`
+    /// waits only for the leader. `reaped` then probes the kernel for the group. If a member the
+    /// census missed stands in the group, the probe fails the ending step.
     fn reap(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
-        let alive = {
-            let leader = Leader::new(&supervised.child).map_err(Error::Custody)?;
-            group_alive(&leader, &self.proc).map_err(Error::Processes)
-        };
+        let alive = self.census(&supervised.child);
         if matches!(alive, Ok(false)) {
             return self.reaped(&mut supervised.child);
         }

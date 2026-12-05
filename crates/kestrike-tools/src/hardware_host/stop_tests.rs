@@ -14,7 +14,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Custody, Leader, Marked, StopError, group_alive, group_running, refused, stopped};
+use super::{
+    Custody, GroupSignal, Leader, Marked, StopError, group_alive, group_running, refused, send,
+    stopped,
+};
 use crate::hardware_host::marker::tests::{boot, files, listing, parsed, recorded, rows, text};
 use crate::hardware_host::probe::{alone, chosen, finished, sigchld};
 use crate::hardware_host::{Clocks, CustodyError, POLL};
@@ -1432,19 +1435,71 @@ fn a_member_that_joins_the_table_behind_the_first_pass_proves_the_group_alive() 
 
 #[test]
 fn a_refused_stop_passes_over_a_missing_group_and_names_every_other_error() {
-    assert!(refused(io::Error::from_raw_os_error(libc::ESRCH)).is_ok());
-    let failed = refused(io::Error::from_raw_os_error(libc::EPERM)).expect_err("refused");
+    let signals = [
+        (GroupSignal::Stop, "SIGSTOP"),
+        (GroupSignal::Terminate, "SIGTERM"),
+        (GroupSignal::Kill, "SIGKILL"),
+    ];
+    for (signal, name) in signals {
+        assert!(refused(signal, io::Error::from_raw_os_error(libc::ESRCH)).is_ok());
+        let failed =
+            refused(signal, io::Error::from_raw_os_error(libc::EPERM)).expect_err("refused");
+        assert!(
+            matches!(&failed, StopError::Signal(sent, error)
+                if *sent == signal && error.raw_os_error() == Some(libc::EPERM)),
+            "{failed:?}"
+        );
+        assert_eq!(
+            failed.to_string(),
+            format!(
+                "{name} to the case's process group failed: {}",
+                io::Error::from_raw_os_error(libc::EPERM)
+            )
+        );
+    }
+}
+
+#[test]
+fn a_reaped_child_is_refused_as_a_leader_and_the_same_child_unreaped_is_admitted() {
+    let mut child = started("/bin/true", &[], 0);
+    let pid = child.id();
+    let exit = waited(pid, libc::WEXITED, Duration::from_secs(10));
+    assert_eq!(exit, Some((libc::CLD_EXITED, 0)), "the child exited");
     assert!(
-        matches!(&failed, StopError::Signal(error) if error.raw_os_error() == Some(libc::EPERM)),
-        "{failed:?}"
+        Leader::new(&child).is_ok(),
+        "an exited, unreaped child leads"
     );
+    assert!(child.try_wait().expect("the wait").is_some(), "reaped");
+    let refused = Leader::new(&child).expect_err("a reaped child is refused");
     assert_eq!(
-        failed.to_string(),
-        format!(
-            "SIGSTOP to the case's process group failed: {}",
-            io::Error::from_raw_os_error(libc::EPERM)
-        )
+        refused.to_string(),
+        format!("the child {pid} is reaped, so its pid names no group of its own")
     );
+}
+
+#[test]
+fn sigterm_and_sigkill_reach_the_held_leader_s_group_and_a_group_of_its_zombie_reads_as_sent() {
+    for (signal, number) in [
+        (GroupSignal::Terminate, libc::SIGTERM),
+        (GroupSignal::Kill, libc::SIGKILL),
+    ] {
+        let leader = started("/bin/sleep", &["600"], 0);
+        assert!(own_group(&leader));
+        let peer = started("/bin/sleep", &["600"], pid_t(leader.id()));
+        let admitted = Leader::new(&leader).expect("the child leads its group");
+        send(&admitted, signal).expect("sent");
+        for (who, pid) in [("the leader", leader.id()), ("its peer", peer.id())] {
+            let ended = waited(pid, libc::WEXITED, Duration::from_secs(10));
+            assert_eq!(ended, Some((libc::CLD_KILLED, number)), "{who}");
+        }
+        send(&admitted, signal).expect("a group of a held zombie takes the signal");
+        let ended = waited(leader.id(), libc::WEXITED, Duration::ZERO);
+        assert_eq!(
+            ended,
+            Some((libc::CLD_KILLED, number)),
+            "send leaves the leader unreaped"
+        );
+    }
 }
 
 /// `Restored` sets the SIGCHLD action back to `SIG_DFL` on drop, on return and on unwinding alike.

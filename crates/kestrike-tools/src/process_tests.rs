@@ -2653,3 +2653,100 @@ fn a_watch_that_begins_late_is_refused() {
         started + WATCH_BEGINS - Duration::from_nanos(1)
     );
 }
+
+fn judged(lines: &[&str]) -> Result<(), String> {
+    let scratch = crate::paths::tests::Scratch::new("process-mounts");
+    let table = scratch.0.join("mountinfo");
+    std::fs::write(&table, lines.join("\n") + "\n").expect("the table is written");
+    super::shows_every_process(&table, Path::new("/proc")).map_err(|error| error.to_string())
+}
+
+fn proc_line(point: &str, options: &str, superblock: &str) -> String {
+    format!("25 68 0:24 / {point} rw,{options} shared:12 - proc proc rw,{superblock}")
+}
+
+#[test]
+fn a_proc_mount_that_hides_no_process_passes_and_every_other_hidepid_is_refused() {
+    let root = "68 1 259:1 / / rw,relatime shared:1 - xfs /dev/root rw";
+    for passing in ["relatime", "relatime,hidepid=0", "relatime,hidepid=off"] {
+        let line = proc_line("/proc", "nosuid", passing);
+        assert_eq!(judged(&[root, &line]), Ok(()), "{passing}");
+    }
+    let refused = [
+        "hidepid=1",
+        "hidepid=noaccess",
+        "hidepid=2",
+        "hidepid=invisible",
+        "hidepid=4",
+        "hidepid=ptraceable",
+        "hidepid=7",
+        "hidepid",
+    ];
+    for option in refused {
+        for line in [
+            proc_line("/proc", "nosuid", option),
+            proc_line("/proc", &format!("nosuid,{option}"), "relatime"),
+        ] {
+            let judgment = judged(&[root, &line]).expect_err(option);
+            let shown = if option == "hidepid" {
+                "hidepid="
+            } else {
+                option
+            };
+            let ending = format!("at /proc hides processes with {shown}");
+            assert!(judgment.ends_with(&ending), "{judgment}");
+            assert!(judgment.contains("mountinfo: "), "{judgment}");
+        }
+    }
+}
+
+#[test]
+fn every_proc_mount_at_the_root_is_judged() {
+    let hidden = proc_line("/proc", "nosuid", "hidepid=2");
+    let open = proc_line("/proc", "nosuid", "relatime");
+    assert!(
+        judged(&[&hidden, &open]).is_err(),
+        "the open mount lies on top of a hidden one"
+    );
+    assert!(judged(&[&open, &open]).is_ok(), "two open mounts");
+    assert!(
+        judged(&[&open, &hidden]).is_err(),
+        "the hidden mount lies on top"
+    );
+    let elsewhere = proc_line("/proc/sys", "nosuid", "hidepid=2");
+    assert!(judged(&[&open, &elsewhere]).is_ok(), "another mount point");
+    let other = "30 25 0:30 / /proc rw - tmpfs none rw,hidepid=2";
+    assert!(judged(&[&open, other]).is_ok(), "a mount of another type");
+}
+
+#[test]
+fn an_escaped_mount_point_is_decoded_and_a_table_with_no_proc_mount_is_refused() {
+    let escaped = proc_line("/pr\\157c", "nosuid", "hidepid=2");
+    assert!(judged(&[&escaped]).is_err(), "\\157 decodes to o");
+    let spaced = proc_line("/proc\\040x", "nosuid", "relatime");
+    let missing = judged(&[&spaced]).expect_err("no mount stands at /proc");
+    assert!(
+        missing.ends_with("no proc mount stands at /proc"),
+        "{missing}"
+    );
+    let short = judged(&["25 68 0:24 / /proc rw"]).expect_err("no separator");
+    assert!(
+        short.ends_with("a line has no separator or too few fields"),
+        "{short}"
+    );
+}
+
+#[test]
+fn a_table_past_the_bound_is_refused() {
+    let open = proc_line("/proc", "nosuid", "relatime");
+    let mut lines = vec![open.as_str()];
+    let filler = "1 1 0:1 / /x rw - tmpfs none rw";
+    let count = usize::try_from(super::MOUNT_TABLE).expect("a bound") / filler.len() + 1;
+    lines.extend(std::iter::repeat_n(filler, count));
+    let refused = judged(&lines).expect_err("past the bound");
+    assert!(
+        refused.ends_with(&format!("holds more than {} bytes", super::MOUNT_TABLE)),
+        "{refused}"
+    );
+    assert!(judged(&[&open]).is_ok(), "the same mount under the bound");
+}
