@@ -692,7 +692,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`.
+    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
     fn pause(&mut self) {
         let Some(mut filling) = self.filling.take() else {
             return;
