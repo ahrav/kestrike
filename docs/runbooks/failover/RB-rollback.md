@@ -202,12 +202,14 @@ generations only rise across it.
   can wait and one tick period more. A shorter margin can read `Refused` with `authorization`, which the deviation
   below corrects.
 - **Action:** before each send of the rollback, the first included, read step 1's two lists again and apply its
-  stops; where a list changed, return to step 1, whose reads and comparison ask no state of the gate and so
-  apply to a rollback already installed as to a first send. Where a list cannot be read or a stop holds, do not
-  send: the
+  stops here, ahead of any return to step 1. Where a list cannot be read or a stop holds, do not send: the
   procedure ends here with that send not made, and the read and the stop it met are recorded. Where an earlier
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
-  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. That
+  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. Only
+  where both lists are read and neither stop holds, and a list changed, return to step 1 for its comparison,
+  which asks no state of the gate. Where a wave of this rollback is installed and step 1 then ends the procedure,
+  on a stop or on a family that fails, this step's end applies with its stop of that wave, ahead of step 1's own
+  end, which stops no wave. That
   read excludes no later writer. A controller's hold, taken before the last read of the two lists ahead of a send
   and standing until the end this action states for it, is `TBD - BLOCKS EXECUTION`: on runs against
   `{store_table}` by builds that declare writes of volume

@@ -176,8 +176,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 2: Start the wave
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS; TWO-PERSON-REQUIRED when the batch carries a `Resume`
-- **Precondition:** step 1, and the action's read of its two lists ahead of each send; an authorization the controller
-  minted for this release, zone and color.
+- **Precondition:** for the first `Start` of a release in the zone, step 1; for a send under an installed wave,
+  the precondition of the step that sends it here (step 4 for the renewal of an authorization, step 6 for a batch
+  behind a halt) in place of step 1's invariant on `gate.state`, which
+  asks `Idle` or `Done`; for every send, the action's read of its two lists ahead of it; an authorization the
+  controller minted for this release, zone and color.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
   digest, its `until_us` lies above the gate's clock, on which the controller mints it, and the release's color
   order holds that color and names each color once. These are the checks of `Gate::start` in
@@ -189,7 +192,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   as for the renewal of an authorization under a `Held` wave (step 4) or a batch behind a halt (step 6), do not
   return to step 1, whose invariant asks `gate.state` `Idle` or `Done`: read each changed list whole with each
   build's declared format set, apply step 1's two stops to the send's target under the hold below, and where
-  neither stop holds send under the preconditions and approvals of the step that sent the operator here. Example:
+  neither stop holds send under this step's precondition for a send under an installed wave. Example:
   a wave stands `Held` with `authorization`, and the first list shows a build it did not show at the last send.
   Where that build declares writes of volume formats 2 to 3 alone, no stop holds: the read, then the `Start`
   under the renewed authorization. Where it declares writes of volume format 4 and volume format 4 lies outside
