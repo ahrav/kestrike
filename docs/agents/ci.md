@@ -279,12 +279,13 @@ when the step's test selection or the nightly pin changes.
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
-  45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
+  45-harness `pr` runs, on 2026-12-03 for the 47-harness ones and on
+  2026-12-05 for the 51-harness ones; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 47 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 51 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -298,7 +299,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  228 harnesses, the deploy gate's `room` harness among them, which verifies
+  232 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -379,6 +380,20 @@ when the step's test selection or the nightly pin changes.
   build cached. That host's C library is older than the one Kani's
   release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
   were built there from source; the compiler and CBMC were the release's.
+  With the four harnesses of the sealed sector's stamp predicate, each at
+  weight 1, the profile holds 51 harnesses. All four sort into the last
+  batch, and the cut is four batches of 17, 4, 14 and 16 with the three
+  other batches unchanged. Measured alone under the lane's CBMC argument,
+  their CBMC processes peaked at 0.25, 0.40, 0.89 and 1.06 GiB resident and
+  wrote 276, 267, 796 and 817 MB of JSON. Under the runner's limits, on a
+  32-vCPU Graviton4 share with nothing else at work, three runs of the
+  51-harness cut peaked at 9.50, 8.35 and 8.33 GiB in 991, 869 and 863
+  seconds with no memory-high event; the first built the crate inside its
+  memory scope and the other two ran with the build cached. One run of the
+  47-harness cut on that host, which built the crate inside its memory
+  scope, peaked at 8.86 GiB in 967 seconds. The Kani release's binaries ran
+  there inside an Ubuntu 24.04 root, since the host's C library is older
+  than the one they are built for.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
