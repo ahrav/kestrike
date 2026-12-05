@@ -442,6 +442,14 @@ pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
     }
 }
 
+pub(crate) fn expiry_of(entry: &CaptureEntry) -> SuffixRecord {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    Record::Remove {
+        identity: identity_of(entry),
+        cause: Cause::Expire,
+    }
+}
+
 /// The INSERT of the new entry of `record`, a REPLACE, bound live-only: its pair is `PortableExpiry::ABSENT`, as a FILL
 /// published under an untrusted clock reading binds it.
 pub(crate) fn live_only_insert(record: &SuffixRecord) -> SuffixRecord {
@@ -638,6 +646,7 @@ pub(crate) fn sealed_suffix_block(
     blocks[0].to_vec()
 }
 
+/// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
 pub(crate) fn block_records_at(
     media: &[u8],
     unit: usize,
@@ -653,6 +662,8 @@ pub(crate) fn block_records_at(
     };
     let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
         .expect("a written block decodes");
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    assert!(closed, "the block at {lsn} ends inside a record");
     let mut assembler = Assembler::default();
     assembler.admit(&parts).expect("the block's parts admit");
     (parts.into_iter())

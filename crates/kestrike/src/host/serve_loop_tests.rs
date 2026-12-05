@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::tests::{
-    Wire, attachment, content, custody_reading, endpoint_on, host_over, inline, release,
+    Wire, attachment, content, custody_reading, endpoint_on, host_over, inline, release_from,
     warm_volume,
 };
 use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
@@ -53,7 +53,8 @@ pub(crate) struct Stage<'w> {
     pub(crate) storage: &'w Storage<TestPlatform>,
     pub(crate) media: Media,
     pub(crate) registry: Control,
-    /// The script of the volume's physical-clock provider, which reads trusted until a test queues another reading.
+    /// The volume clock repeats `TRUSTED` (or the caller's reading under `staged_reading_on`) until a test queues
+    /// another reading.
     pub(crate) clock: ClockScript,
     /// The drain bound each `serve` and `teardown` of the stage takes.
     patience: u64,
@@ -273,8 +274,8 @@ pub(crate) fn staged_fresh_on<R>(
     )
 }
 
-/// The stage of `role` over `registry`, the store and media and the storage `make` builds, under a serving clock
-/// that reads `ahead_us` above the turn clock.
+/// The serving clock reads `ahead_us` above the turn clock, and the volume clock starts at `reading`; `body` takes the
+/// `Live` stage or the [`Short`] pair.
 fn staged_as<R>(
     role: Role,
     registry: Control,
@@ -341,7 +342,9 @@ pub(crate) const TRUSTED: Reading = Reading {
 /// teardown, `None` for a bare driver.
 pub(crate) type Short = (Exit, Option<MetadataOutcome>);
 
-/// The same-host restart uses `storage(1)`. The volume's physical clock supplies `reading` starting with bring-up.
+/// A same-host restart over the store and media of `volume` and the reservation table `registry`, on `storage(1)`,
+/// whose volume clock supplies `reading` from bring-up on. `body` takes the `Live` stage, or, for a bring-up short of
+/// `Live`, the [`Short`] pair after the custody's own teardown, so the owner and the volume are gone when it runs.
 pub(crate) fn staged_reading_on<R>(
     volume: (Shared, Media),
     registry: Control,
@@ -389,7 +392,8 @@ pub(crate) fn staged_by<R>(
     )
 }
 
-/// The volume's physical clock supplies `reading` starting with bring-up.
+/// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading. `body`
+/// receives the `Live` stage if bring-up reaches `Live`; otherwise it receives the [`Short`] pair.
 fn staged_reading_by<R>(
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
@@ -477,7 +481,8 @@ fn staged_reading_by<R>(
         Err(unbrought) => {
             let Unbrought { exit, custody, .. } = *unbrought;
             let (_, outcome) = custody_reading(&custody);
-            drop(release(custody, &rounds.control));
+            eprintln!("the bring-up ended {exit:?} with {outcome:?}");
+            drop(release_from(custody, &rounds.control, rounds.now.get()));
             return body(Err((exit, outcome)));
         }
     };

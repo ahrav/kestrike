@@ -234,21 +234,11 @@ pub(super) fn fill_step<'w>(
     filling: &mut Filling<'w>,
     n: u8,
 ) -> Option<Result<(), FillPublishError>> {
-    fill_bytes(owner, storage, filling, n, &content(n, n))
+    fill_bytes_until(owner, storage, filling, (n, &content(n, n)), u64::MAX)
 }
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes<'w>(
-    owner: &mut TestOwner<'w>,
-    storage: &'w Storage<TestPlatform>,
-    filling: &mut Filling<'w>,
-    n: u8,
-    payload: &[u8],
-) -> Option<Result<(), FillPublishError>> {
-    fill_bytes_until(owner, storage, filling, (n, payload), u64::MAX)
-}
-
 pub(super) fn fill_bytes_until<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,

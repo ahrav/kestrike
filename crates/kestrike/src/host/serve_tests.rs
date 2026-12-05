@@ -486,6 +486,16 @@ pub(super) fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {
+    release_from(custody, control, 1_000_000)
+}
+
+/// For `Custody::Owner`, [`release_from`] starts teardown at `start_us` and panics if blockers remain at the
+/// one-second deadline.
+pub(super) fn release_from<'a>(
+    custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+    control: &SimControl,
+    start_us: u64,
+) -> Reserving {
     match custody {
         Custody::Driver { disk, .. } => disk,
         Custody::Volume { volume, .. } => {
@@ -495,10 +505,13 @@ pub(super) fn release<'a>(
             disk
         }
         Custody::Owner(mut owner) => {
-            let mut at = 1_000_000;
+            let mut at = start_us;
             owner.close(at);
             while owner.blockers().is_some() {
-                assert!(at < 2_000_000, "the owner's teardown never drained");
+                assert!(
+                    at < start_us.saturating_add(1_000_000),
+                    "the owner's teardown never drained"
+                );
                 control.tick(64);
                 at += 100;
                 owner.poll(at);

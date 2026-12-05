@@ -47,7 +47,7 @@ use crate::storage::warm_sim::{
     REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage, storage,
     wide_storage,
 };
-use crate::storage::warm_sim::{SuffixRecord, block_records_at};
+use crate::storage::warm_sim::{SuffixRecord, block_records_at, checkpoint_entries, expiry_of};
 use crate::storage::warm_sim::{
     block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
     tenure_replacing,
@@ -55,7 +55,7 @@ use crate::storage::warm_sim::{
 use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
-    LoadRefusal, MetadataOutcome, Readiness, SlotIndex, SlotState, Storage,
+    LoadRefusal, LookupError, MetadataOutcome, Readiness, SlotIndex, SlotState, Storage,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -348,9 +348,9 @@ enum Lands {
     /// `Opened`, and the tenure stops once the suffix is idle, before any Publish. The INSERT's durable block may
     /// stand at or above the certified end, where a load replays it all the same.
     SuffixOverLoaded,
-    /// As `SuffixOverLoaded`, with the open block sealed by `flush_due(u64::MAX)` each turn after the FILL: the
+    /// After a successful FILL, `Certified` calls `flush_due(u64::MAX)` each turn to seal the open block, and the
     /// tenure stops once the log is idle and its recorded certified end lies above its start and equals its durable
-    /// prefix.
+    /// prefix. A refused FILL stops the tenure.
     Certified,
     /// Nowhere: the FILL goes out once the open reached `Opened`, its payload reaches the device, and the tenure
     /// stops before the FILL publishes, as a crash between the payload write and the publication stops it. The
@@ -362,11 +362,11 @@ enum Lands {
 /// with the volume's clock provider reading untrusted from that FILL on when `untrusted`.
 fn fill_then_publish(
     stage: &mut Stage<'_>,
-    fill: (u8, &[u8], bool),
+    (n, payload, untrusted): (u8, &[u8], bool),
     policy: CapturePolicy,
     lands: Lands,
 ) -> Filled {
-    fill_then_publish_until(stage, fill, u64::MAX, (policy, lands))
+    fill_then_publish_until(stage, (n, payload, untrusted), u64::MAX, (policy, lands))
 }
 
 /// [`fill_then_publish`] whose FILL publishes with a live deadline of `expires_at_ticks` monotonic nanoseconds.
@@ -427,7 +427,7 @@ fn fill_then_publish_until(
                 let mut budget = WorkBudget::new(1 << 20);
                 removed = Some(owner.invalidate(&object_key(n), 4, &mut budget).is_ok());
             }
-            if lands == Lands::Certified && fill.is_some() {
+            if lands == Lands::Certified && fill == Some(Ok(())) {
                 (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
             }
             absent = owner.volume_report().clock.absent.total();
@@ -439,11 +439,15 @@ fn fill_then_publish_until(
                 Lands::Suffix | Lands::SuffixOverLoaded => true,
                 Lands::SuffixThenRemoval => removed.is_some(),
                 Lands::Unpublished => written,
-                Lands::Certified => (storage.with_suffix(|log| {
-                    let recorded = log.recorded();
-                    recorded.certified > recorded.start && recorded.certified == log.durable()
-                }))
-                .unwrap_or(false),
+                Lands::Certified => {
+                    matches!(fill, Some(Err(_)))
+                        || (storage.with_suffix(|log| {
+                            let recorded = log.recorded();
+                            recorded.certified > recorded.start
+                                && recorded.certified == log.durable()
+                        }))
+                        .unwrap_or(false)
+                }
             };
             ended.set((fill.is_some() || written) && done && idle);
             exit
@@ -744,9 +748,7 @@ fn held_after_restart(
             let served = stage.serve(
                 |rounds, _, stop| {
                     if held.is_none() && rounds.client.borrow().state() == SessionState::Active {
-                        let resident = storage.slot_state(SlotIndex(slot));
-                        let resident =
-                            resident.is_some_and(|(state, _)| state == SlotState::Resident);
+                        let resident = slot_resident(storage, slot);
                         held = Some((resident, units_free(storage, units), residents(storage)));
                         stop.store(true, Ordering::Release);
                     }
@@ -842,18 +844,24 @@ const WIDER: Reading = Reading {
     trust: Trust::Trusted,
 };
 
-/// The live deadline of W's FILL in monotonic nanoseconds, ten seconds past the test platform's sample of 1 ns.
+/// The live deadline of W's FILL in monotonic nanoseconds, at the ten-second boundary where the stored lifetime
+/// truncates to 9,999 ms.
 const LIVE_NS: u64 = 10_000_000_000;
 
 /// The monotonic sample of every read of the test platform's clock in these cases.
 const SAMPLE: Option<u64> = Some(1);
 
-/// Tenure W FILLs object 9 on the warm fixture with a live deadline of [`LIVE_NS`] under [`TRUSTED`], and two
-/// Publishes follow the FILL. Returns what W left and the checkpoint its record names.
-fn expiring_nine() -> (Filled, Option<NamedCheckpoint>) {
-    let filled = staged_over(warm_volume_certified(0), |mut stage| {
+/// The returned `SuffixRecord` represents the REMOVE that expiry writes for object 9's entry in W's named checkpoint.
+fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
+    let (filled, entry) = staged_over(warm_volume_certified(0), |mut stage| {
         let fill = (9, &content(9, 9)[..], false);
-        fill_then_publish_until(&mut stage, fill, LIVE_NS, (policy(), Lands::Cut))
+        let filled = fill_then_publish_until(&mut stage, fill, LIVE_NS, (policy(), Lands::Cut));
+        let named = shard_record(&stage.store)
+            .checkpoint
+            .expect("W's record names a checkpoint");
+        let entries = checkpoint_entries(stage.storage, &stage.media, (shard(), named));
+        let entry = entries.into_iter().find(|entry| entry.key == object_key(9));
+        (filled, entry.expect("W's checkpoint holds object 9"))
     });
     assert_eq!(filled.fill, Some(Ok(())));
     assert!(filled.published_after >= 2, "W's cut holds object 9");
@@ -862,8 +870,25 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>) {
         Some((T + 9_999_000_000, 9_999)),
         "W's stored pair"
     );
+    let extent = |bits: &u64| {
+        let locator = ExtentLocator::from_bits(*bits);
+        (locator.start_unit(), locator.len_units())
+    };
+    assert_eq!(
+        (
+            AllocationId::of_record_tag(entry.allocation).slot_index(),
+            entry.extents.iter().map(extent).collect::<Vec<_>>(),
+            (entry.deadline_ns, entry.lifetime_ms),
+        ),
+        (
+            filled.slot.unwrap(),
+            vec![filled.units.unwrap()],
+            filled.pair.unwrap()
+        ),
+        "object 9's entry in W's checkpoint"
+    );
     let named = shard_record(&filled.volume.0).checkpoint;
-    (filled, named)
+    (filled, named, expiry_of(&entry))
 }
 
 /// The installed, omitted and superseded counts of `stage`'s warm load.
@@ -873,9 +898,9 @@ fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
 }
 
 fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
-    storage
-        .slot_state(SlotIndex(slot))
-        .is_some_and(|(state, _)| state == SlotState::Resident)
+    let (state, _) = (storage.slot_state(SlotIndex(slot)))
+        .unwrap_or_else(|| panic!("slot {slot} cannot be read"));
+    state == SlotState::Resident
 }
 
 /// Tenure A's load under [`LATER`] omits W's entry of object 9, of slot `slot` over the run `run` with the
@@ -901,7 +926,7 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
     );
     assert!(holders.free(run), "the run {run:?} at A's load");
     assert!(
-        holders.conserved() && holders.extents.len() == 4,
+        holders.conserved() && holders.extent_count() == 4,
         "{holders:?}"
     );
     assert_eq!(residents(storage), 4);
@@ -924,7 +949,7 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
 /// `Unloadable(Overlap)`, and `ReplayPlant::DropInserts` set around B's load fails B's counts at `(5, 0, 0)`.
 #[test]
 fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alone_would_keep_it() {
-    let (w, named) = expiring_nine();
+    let (w, named, _) = expiring_nine();
     let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
     let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
@@ -981,9 +1006,15 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
             !slot_resident(storage, nine),
             "object 9's slot after the GETs"
         );
-        let holders = Holders::of(storage);
         assert!(
-            holders.conserved() && holders.extents.len() == 5,
+            slot_resident(storage, ten),
+            "object 10's slot after the GETs"
+        );
+        assert_eq!(residents(storage), 5, "the residents after the GETs");
+        let holders = Holders::of(storage);
+        assert_eq!(holders.of_run(run), [ten as u32], "{holders:?}");
+        assert!(
+            holders.conserved() && holders.extent_count() == 5,
             "{holders:?}"
         );
         served
@@ -1008,14 +1039,18 @@ fn gets_over(stage: &mut Stage<'_>, keys: &[u8]) -> Vec<(u8, Fetched, Vec<u8>)> 
 
 /// What tenure B of [`an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once`]
 /// saw after its GETs: whether object 9's slot was resident and the tables then, the first expiry step's removal and
-/// the second's, whether the run read free and unheld when the turns ended and how many ran, the tables before and
-/// after the second step, and at the turn after it whether the slot was resident, the resident count and the tables,
-/// with what every service pass returned.
+/// the second's, holder snapshots around the second step, and on the following turn whether the slot was resident,
+/// the resident count and the tables, with what every service pass returned.
 struct Retired {
     after_gets: (bool, Holders),
     first: Option<Commit>,
     second: Option<Commit>,
-    freed: bool,
+    /// The suffix session and head LSN sampled before the first expiry step, with the durable prefix sampled when the
+    /// run first reads free and unheld.
+    removal: (u64, u64, Option<u64>),
+    /// `removal_records` holds the block records for `removal`'s session and head LSN when the sampled durable prefix
+    /// exceeds that LSN; otherwise the vector is empty.
+    removal_records: Vec<SuffixRecord>,
     turns: u32,
     before: Holders,
     after: Holders,
@@ -1035,6 +1070,7 @@ fn retired_after_gets(
 ) -> (Vec<(u8, Fetched, Vec<u8>)>, Retired) {
     let mut duties = capture_duties_under(stage, policy_every(20_000_000));
     let storage = stage.storage;
+    let media = stage.media.clone();
     let mut gets = GetRun::new(&[1, 2, 3, 4, 9]);
     let (got, ended) = (Cell::new(false), Cell::new(false));
     let step = || {
@@ -1053,7 +1089,8 @@ fn retired_after_gets(
         serviced += report.serviced;
         reclaimed_bytes += report.reclaimed_bytes;
     };
-    let (mut first, mut second, mut turns, mut freed) = (None, None, 0, false);
+    let (mut first, mut second, mut turns) = (None, None, 0);
+    let (mut opened_at, mut durable_at_return) = (None, None);
     let (mut after_gets, mut before, mut after, mut last) = (None, None, None, None);
     let (served, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -1072,13 +1109,18 @@ fn retired_after_gets(
             after_gets.get_or_insert_with(|| (slot_resident(storage, nine), Holders::of(storage)));
             if first.is_none() {
                 if duties.open == Open::Opened {
+                    opened_at =
+                        (storage.with_suffix(|log| (log.recorded().session, log.head()))).ok();
                     first = Some(step());
                 }
             } else if second.is_none() {
                 turns += 1;
                 pass();
                 let holders = Holders::of(storage);
-                freed = returned(&holders);
+                let freed = returned(&holders);
+                if freed {
+                    durable_at_return = storage.with_suffix(|log| log.durable()).ok();
+                }
                 if freed || turns == 400 {
                     before = Some(holders);
                     second = Some(step());
@@ -1097,11 +1139,19 @@ fn retired_after_gets(
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
+    let (session, lsn) = opened_at.expect("the suffix log read at the first step");
+    let removal_records = match durable_at_return {
+        Some(durable) if durable > lsn => {
+            block_records_at(&media.borrow(), block_unit(lsn) as usize, session, lsn)
+        }
+        _ => Vec::new(),
+    };
     let retired = Retired {
         after_gets: after_gets.expect("the GETs ended"),
         first: first.expect("the open reached Opened"),
         second: second.expect("the turns ended"),
-        freed,
+        removal: (session, lsn, durable_at_return),
+        removal_records,
         turns,
         before: before.expect("the turns ended"),
         after: after.expect("the turns ended"),
@@ -1128,7 +1178,7 @@ fn retired_after_gets(
 #[test]
 fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once()
 {
-    let (w, named) = expiring_nine();
+    let (w, named, removal) = expiring_nine();
     let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
     let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
@@ -1145,7 +1195,7 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         record.checkpoint, named,
         "the record still names W's checkpoint"
     );
-    let (served, retired) = staged_reading_on(a.0, a.1, WIDER, |staged| {
+    let (served, looked_up, retired) = staged_reading_on(a.0, a.1, WIDER, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("B ended short of Live: {short:?}"));
         let storage = stage.storage;
         let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
@@ -1155,20 +1205,30 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
             slot_resident(storage, nine),
             "object 9's slot before the GETs"
         );
+        assert_eq!(held_pair(storage, nine), pair, "B's restored pair");
         let holders = Holders::of(storage);
         assert_eq!(holders.of_run(run), [nine as u32]);
         assert!(
-            holders.conserved() && holders.extents.len() == 5,
+            holders.conserved() && holders.extent_count() == 5,
             "{holders:?}"
         );
-        retired_after_gets(&mut stage, nine, run)
+        let looked_up = (storage.register().expect("a registration"))
+            .lookup(&object_key(9), 2, &mut WorkBudget::new(1024))
+            .map(drop);
+        let (served, retired) = retired_after_gets(&mut stage, nine, run);
+        (served, looked_up, retired)
     });
     assert_eq!(served, served_after_the_fill(None));
+    assert_eq!(
+        looked_up,
+        Err(LookupError::Expired),
+        "B's lookup of object 9"
+    );
     let (held, holders) = &retired.after_gets;
     assert!(*held, "object 9's slot after the GETs");
     assert_eq!(holders.of_run(run), [nine as u32]);
     assert!(
-        holders.conserved() && holders.extents.len() == 5,
+        holders.conserved() && holders.extent_count() == 5,
         "{holders:?}"
     );
     assert!(
@@ -1176,22 +1236,31 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         "the first expiry step removed object 9: {:?}",
         retired.first
     );
+    let (_, lsn, durable) = retired.removal;
+    assert!(
+        durable.is_some_and(|durable| durable > lsn),
+        "the REMOVE's block at {lsn} was durable when the run returned: {durable:?}"
+    );
+    assert_eq!(
+        (retired.removal_records.iter())
+            .filter(|record| matches!(record, SuffixRecord::Remove { .. }))
+            .collect::<Vec<_>>(),
+        [&removal],
+        "the REMOVE of object 9's checkpoint identity: {:?}",
+        retired.removal_records
+    );
     assert_eq!(
         retired.second, None,
         "the second expiry step removed nothing"
     );
-    assert!(
-        retired.freed,
-        "the run still reads held after {} turns",
-        retired.turns
-    );
     for holders in [&retired.before, &retired.after] {
         assert!(
-            holders.conserved() && holders.extents.len() == 4,
-            "{holders:?}"
+            holders.free(run) && holders.of_run(run).is_empty(),
+            "the run still reads held after {} turns: {holders:?}",
+            retired.turns
         );
         assert!(
-            holders.free(run) && holders.of_run(run).is_empty(),
+            holders.conserved() && holders.extent_count() == 4,
             "{holders:?}"
         );
     }
@@ -1209,6 +1278,19 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         (retired.serviced, retired.reclaimed_bytes),
         (1, run.1 as usize * IO_UNIT)
     );
+}
+
+/// The FILL's live deadline is the monotonic tick 1, which the test platform's sample has reached, so `publish_fill`
+/// returns `Expired`; the certified landing ends the tenure before block sealing.
+#[test]
+fn a_certified_landing_stops_on_a_refused_fill() {
+    let filled = staged_over(warm_volume_certified(0), |mut stage| {
+        let fill = (9, &content(9, 9)[..], false);
+        let lands = (policy_every(20_000_000), Lands::Certified);
+        fill_then_publish_until(&mut stage, fill, 1, lands)
+    });
+    assert_eq!(filled.fill, Some(Err(FillPublishError::Expired)));
+    assert_eq!((filled.units, filled.pair), (None, None));
 }
 
 /// A body one byte past one extent's payload, behind object 9's four metadata bytes.

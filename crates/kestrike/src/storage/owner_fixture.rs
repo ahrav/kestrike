@@ -1129,17 +1129,20 @@ pub(crate) fn pair_verdicts(
     [recovery.deadline(pair), recovery.retained(pair)]
 }
 
-/// The tables [`Storage::holdings_into`] copies, with the judge's verdict against the index's bindings.
+/// The tables [`Storage::holdings_into`] copies, with the judge's verdict against the index's bindings. The fields are
+/// private, so the verdict describes the tables a holder reads.
 #[derive(Debug)]
 pub(crate) struct Holders {
-    pub(crate) judged: Result<(), super::conservation::Fault>,
-    pub(crate) extents: Vec<super::conservation::Extent>,
+    judged: Result<(), super::conservation::Fault>,
+    extents: Vec<super::conservation::Extent>,
     /// The allocator's free runs as `(start, len)`.
-    pub(crate) free_runs: Vec<(u64, u64)>,
-    pub(crate) payload_units: u64,
+    free_runs: Vec<(u64, u64)>,
+    payload_units: u64,
 }
 
 impl Holders {
+    /// `Holders::of` panics if `bindings_into` fails or `judge` returns `Fault::Unreadable`; `judged` retains every
+    /// other fault.
     pub(crate) fn of(storage: &Storage<TestPlatform>) -> Self {
         let mut bindings = Vec::new();
         storage
@@ -1148,12 +1151,19 @@ impl Holders {
         let mut holdings = super::conservation::Holdings::default();
         storage.holdings_into(&mut holdings);
         let judged = holdings.judge(&bindings);
+        if let Err(super::conservation::Fault::Unreadable(reason)) = judged {
+            panic!("the tables were not copied: {reason}");
+        }
         Self {
             judged,
             extents: holdings.extents,
             free_runs: holdings.free_runs,
             payload_units: holdings.payload_units,
         }
+    }
+
+    pub(crate) fn extent_count(&self) -> usize {
+        self.extents.len()
     }
 
     pub(crate) fn of_run(&self, (start, len): (u64, u32)) -> Vec<u32> {
