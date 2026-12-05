@@ -131,7 +131,8 @@ up to 5 ms, and it returns at once where the pipe holds a byte or its writer has
 is more; behind a look unanswered that long the wait turns on, each turn waiting up to 5 ms
 for the same answer, to its limit. Behind the answer that ends a wait the command reads the clock once more,
 and a failed reading or one at the limit ends the wait with clock or limit. The command reads go one page of
-the kernel at a time, 4096 bytes or more,
+the kernel at a time, 4096 bytes or more, and is refused at the input check where it cannot read the page's
+size,
 and keeps the bytes behind a word for the next wait, which compares them ahead of its look,
 so a packet of a packet-mode pipe is taken whole. A wait ends with the cut
 step at other bytes, at the end of go, or at a refused write or read, a ready with no room for the word among

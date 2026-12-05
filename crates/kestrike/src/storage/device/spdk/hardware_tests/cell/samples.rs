@@ -31,10 +31,16 @@ pub(crate) struct Samples {
     staged: Vec<Sample>,
     bytes: u64,
     limit: u64,
-    begun: Spanned,
+    begun: Begun,
     flushed: Vec<u64>,
     keys_lost: bool,
     spans: Vec<Spanned>,
+}
+
+#[derive(Default)]
+struct Begun {
+    begin_us: u64,
+    hit_bytes: u64,
 }
 
 /// For get hits in the phase, `hit_bytes` sums `sample.bytes`, saturating at `u64::MAX`. [`Samples::end_compared`] sets `compared_bytes` to `Some(total)` only when every get hit supplies a size and the sum of those sizes fits `u64`.
@@ -111,13 +117,7 @@ impl Samples {
             staged: Vec::new(),
             bytes: 0,
             limit,
-            begun: Spanned {
-                phase: "",
-                begin_us: 0,
-                end_us: 0,
-                hit_bytes: 0,
-                compared_bytes: None,
-            },
+            begun: Begun::default(),
             flushed: Vec::new(),
             keys_lost: false,
             spans: Vec::new(),
@@ -186,12 +186,9 @@ impl Samples {
         self.open = Some(phase);
         self.flushed.clear();
         self.keys_lost = false;
-        self.begun = Spanned {
-            phase,
+        self.begun = Begun {
             begin_us,
-            end_us: begin_us,
             hit_bytes: 0,
-            compared_bytes: None,
         };
         Ok(())
     }
@@ -291,7 +288,8 @@ impl Samples {
             return self.rows();
         };
         let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
-        if let Err(cut) = self.room(line.len()) {
+        let fitting = self.fits(line.len() as u64 + 1);
+        if let Err(cut) = fitting.and_then(|_| self.room(line.len())) {
             return Err(unwritten(cut, self.rows()));
         }
         let hits = size.map_or(Hits::Passed, Hits::Sized);
@@ -301,9 +299,11 @@ impl Samples {
         self.flushed.clear();
         self.keys_lost = false;
         self.spans.push(Spanned {
+            phase,
+            begin_us: self.begun.begin_us,
             end_us,
+            hit_bytes: self.begun.hit_bytes,
             compared_bytes,
-            ..self.begun
         });
         Ok(())
     }

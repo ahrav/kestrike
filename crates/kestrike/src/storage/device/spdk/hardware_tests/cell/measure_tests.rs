@@ -2234,6 +2234,38 @@ fn the_generator_states_no_figure_where_a_reading_of_its_compare_is_at_or_past_t
     assert_eq!(run([limit_us + 100, limit_us + 200]), (None, 2));
 }
 
+fn thread_cpu() -> std::time::Duration {
+    let mut spent = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: `spent` is writable for one `timespec` record.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, spent.as_mut_ptr()) };
+    assert_eq!(read, 0);
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let spent = unsafe { spent.assume_init() };
+    std::time::Duration::new(spent.tv_sec as u64, spent.tv_nsec as u32)
+}
+
+#[test]
+fn the_generator_spends_the_processor_time_of_its_pattern_s_compare_between_its_two_readings() {
+    use super::measure::{generated, generator};
+    use super::ops::Pattern;
+    let (ran, _) = ran(&plan(), &Scratch::new());
+    let spent = |run: &dyn Fn(super::tools::Clock<'_>) -> serde_json::Value| {
+        let mut marks = Vec::new();
+        let mut clock = || {
+            marks.push(thread_cpu());
+            Some(100 * marks.len() as u64)
+        };
+        let figures = run((&mut clock, u64::MAX));
+        assert_eq!((marks.len(), &figures["pattern_us"]), (3, &100.into()));
+        marks[2] - marks[1]
+    };
+    let itself = spent(&|clock| generator(&ran.samples, 16_384, 6, clock));
+    let compared = spent(&|clock| generated(&ran.samples, 16_384, 6, clock, Pattern::matches));
+    let skipped = spent(&|clock| generated(&ran.samples, 16_384, 6, clock, |_, _| true));
+    assert!(skipped * 4 < compared, "{skipped:?} {compared:?}");
+    assert!(compared <= itself * 4, "{compared:?} {itself:?}");
+}
+
 #[test]
 fn a_span_states_the_compared_bytes_of_every_hit_of_its_phase_across_the_flushes_of_its_rows() {
     use super::ops::{Op, Outcome};
@@ -2373,11 +2405,32 @@ fn a_close_refused_for_its_line_s_length_keeps_the_phase_s_hits_for_the_close_th
         Err("samples: a line above 4096 bytes".to_owned())
     );
     assert!(!samples.whole() && samples.spanned(phase).is_none());
-    assert_eq!(samples.text().matches("\"hit\"").count(), 2);
+    let keys = |text: &str| -> Vec<u64> {
+        let rows = text.lines().filter(|line| line.starts_with('['));
+        rows.map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap()[4].as_u64())
+            .map(Option::unwrap)
+            .collect()
+    };
+    assert_eq!(keys(samples.text()), [0, 1]);
+    let ahead = samples.text().len() as u64;
     samples.take(row(2)).unwrap();
     samples.end_compared(2, &size).unwrap();
     let span = *samples.spanned(phase).unwrap();
     assert_eq!((span.hit_bytes, span.compared_bytes), (12_288, Some(700)));
+    assert_eq!(keys(samples.text()), [0, 1, 2]);
+
+    let limit = ahead + 4_096;
+    let mut samples = Samples::bounded(limit);
+    samples.header(&header, "made-run-1").unwrap();
+    samples.begin(phase, 1, None).unwrap();
+    samples.take(row(0)).unwrap();
+    samples.take(row(1)).unwrap();
+    let refused = samples.end_compared(u64::MAX, &size);
+    assert_eq!(
+        refused.map_err(|cut| cut.what),
+        Err(format!("samples: the file would pass {limit} bytes"))
+    );
+    assert_eq!((keys(samples.text()), samples.whole()), (vec![0, 1], false));
 }
 
 #[test]

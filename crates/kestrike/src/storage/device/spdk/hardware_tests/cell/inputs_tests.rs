@@ -1156,7 +1156,6 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let form = Some("KESTRIKE_CELL_STEP".to_owned());
