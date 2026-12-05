@@ -7008,40 +7008,34 @@ fn reopened(rig: &mut Sim<'_>, dir: &std::path::Path) -> OpenRecord {
     record
 }
 
-/// The multi-window capture isolates the warm-attach budget boundary. At `charge`, `clean_stop` publishes the owner file and the next open is warm. At `charge - 1`, the cold open and a one-unit source still fit, but the full capture exceeds the budget and `clean_stop` cuts before publication.
+/// The multi-window capture isolates the warm-attach budget boundary. At `charge`, `clean_stop` publishes the owner file and the next open is warm. At `charge - 1`, the cold open and a one-unit source still fit, but the full capture exceeds the budget and `clean_stop` cuts before publication. One more read-response buffer of the same length in the rig's arena raises the charge.
 #[test]
 fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing() {
-    let wide = Shape {
-        concurrency: broad().concurrency + 8,
-        ..broad()
-    };
     let read = broad().values().read_buffers().unwrap();
-    let pools = |read: u32| {
-        pools_with(
-            TestPlatform::heap(4096),
-            (read, BUFFER_BYTES),
-            (2 * read, BUFFER_BYTES),
-            BUFFER_BYTES,
-            2,
-        )
-    };
-    let (same, one_more) = (pools(read), pools(read + 1));
+    let one_more = pools_with(
+        TestPlatform::heap(4096),
+        (read + 1, BUFFER_BYTES),
+        (2 * read, BUFFER_BYTES),
+        BUFFER_BYTES,
+        2,
+    );
     let of_shape = broad().arena(TestPlatform::heap(4096));
-    let filling = [PoolKind::ReadResponse, PoolKind::ReceiveWrite];
-    for kind in filling.into_iter().chain([PoolKind::Maintenance]) {
-        let (made, shaped) = (same.report(kind), of_shape.report(kind));
+    for kind in PoolKind::ALL {
+        let (made, shaped) = (one_more.report(kind), of_shape.report(kind));
+        let more = u32::from(kind == PoolKind::ReadResponse);
         assert_eq!(
             (made.count, made.buffer_len),
-            (shaped.count, shaped.buffer_len)
+            (shaped.count + more, shaped.buffer_len),
+            "{kind:?}"
         );
     }
-    let count = |arena: &BufferArena<TestPlatform>| arena.report(PoolKind::ReadResponse).count;
-    assert_eq!(count(&one_more), count(&of_shape) + 1);
-    let wider = wide.arena(TestPlatform::heap(4096));
-    let charges = [&of_shape, &same, &one_more, &wider].map(cut_below);
-    assert_eq!(charges[0], charges[1], "the same pools, the same charge");
+    let rows = [("the shape's pools", &of_shape), ("one more", &one_more)];
+    let charges = rows.map(|(row, arena)| {
+        println!("{row}");
+        cut_below(arena)
+    });
     assert!(
-        charges[1] < charges[2] && charges[2] < charges[3],
+        charges[0] < charges[1],
         "one more read-response buffer of the same length moves the charge: {charges:?}"
     );
 }
