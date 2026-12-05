@@ -31,7 +31,8 @@ fn outcome(directory: &Path, target: &Path, result: Result<(), String>) -> Outco
     }
 }
 
-/// The outcome a row expects, with each `<d>` of `error` filled with the scratch directory's path.
+/// The outcome a row expects. `error` names the scratch directory as `<d>`, and [`Scratch::filled`]
+/// fills it.
 fn expected(
     scratch: &Scratch,
     error: Option<&str>,

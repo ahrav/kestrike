@@ -34,8 +34,8 @@ printf 'ended\n' > "$scene/git.ended"
 echo abc123
 "#;
 
-/// The stand-in `git` outlives a run that reads no signal by its minute of polls, so such a run
-/// fails the first arm.
+/// The first arm never releases the stand-in `git`: a run that reads no signal waits out the
+/// stand-in's minute of polls, takes its revision and fails the arm.
 #[test]
 fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_and_reaped() {
     for signalled in [true, false] {
