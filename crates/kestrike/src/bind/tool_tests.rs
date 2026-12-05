@@ -305,7 +305,7 @@ fn stop_record(error: &std::io::Error) -> Option<Stopped> {
 
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
-fn refuse(call: libc::c_long, errno: libc::c_int) {
+pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
     let errno = u32::try_from(errno).expect("an errno");
     filter(call, None, libc::SECCOMP_RET_ERRNO | errno);
 }
@@ -349,33 +349,7 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
         statement(libc::BPF_RET, action),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ]);
-    let program = libc::sock_fprog {
-        len: u16::try_from(statements.len()).expect("at most six statements"),
-        filter: statements.as_mut_ptr(),
-    };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes all four arguments as integer
-    // values.
-    let unprivileged = unsafe {
-        libc::prctl(
-            libc::PR_SET_NO_NEW_PRIVS,
-            libc::c_ulong::from(1_u8),
-            libc::c_ulong::from(0_u8),
-            libc::c_ulong::from(0_u8),
-            libc::c_ulong::from(0_u8),
-        )
-    };
-    assert_eq!(unprivileged, 0, "{}", std::io::Error::last_os_error());
-    // SAFETY: `program` and the `program.len` initialized statements it
-    // points at outlive the call, during which the kernel copies both.
-    let installed = unsafe {
-        libc::syscall(
-            libc::SYS_seccomp,
-            libc::SECCOMP_SET_MODE_FILTER,
-            0,
-            &raw const program,
-        )
-    };
-    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+    crate::seccomp::install(&statements, 0);
 }
 
 /// `is_child` returns true for a running child of this process and for an

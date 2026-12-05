@@ -1107,7 +1107,7 @@ mod new {
         let held = default_records();
         let mut sheet = worksheet(&held);
         push_row(&mut sheet, TAKEOVER, "0", "detection");
-        let (out, opened) = run.watched(&sheet, &held, &COUNTS);
+        let (out, opened) = run.counted(&sheet, &held, &COUNTS);
         let out = out.expect("a row named twice evaluates");
         let scenario = at(&out, &["scenarios", TAKEOVER]);
         assert_eq!(
@@ -1126,7 +1126,7 @@ mod new {
             &placed.document,
             &["values", "detection", "0", "evidence", "path"],
         ));
-        assert_eq!(opened.iter().filter(|name| **name == evidence).count(), 1);
+        assert_eq!(opened.get(&evidence), Some(&1));
         let receipt = receipt_problem(
             at(&placed.document, &["receipt"]),
             &held,
@@ -1148,17 +1148,14 @@ mod new {
         for _ in 0..2 {
             admit(&name, entry, scenario, &mut shared).expect("detection admits");
         }
-        let once = opens.opened();
-        assert_eq!(once.iter().filter(|opened| **opened == evidence).count(), 1);
+        let once = opens.counted();
+        assert_eq!(once.get(&evidence), Some(&1));
         for _ in 0..2 {
             let mut fresh = Context::new(frame, inputs, values, Ok(&receipt), None);
             admit(&name, entry, scenario, &mut fresh).expect("detection admits");
         }
-        let twice = opens.opened();
-        assert_eq!(
-            twice.iter().filter(|opened| **opened == evidence).count(),
-            2
-        );
+        let twice = opens.counted();
+        assert_eq!(twice.get(&evidence), Some(&2));
         run.done();
     }
 
@@ -1512,13 +1509,13 @@ mod new {
         .into_iter()
         .enumerate()
         {
-            let (found, opened) = run.watched(worksheet, &held, &COUNTS);
+            let (found, opened) = run.named(worksheet, &held, &COUNTS);
             let found = found.expect_err("a check refuses");
             assert!(sentence(&found).starts_with(refusal), "arm {arm}: {found}");
             let receipt = file_name(at(run.inputs(arm), &["receipt", "path"]));
             assert!(!opened.contains(&receipt), "arm {arm} reads no receipt");
         }
-        let (out, opened) = run.watched(&sheet, &held, &COUNTS);
+        let (out, opened) = run.named(&sheet, &held, &COUNTS);
         let out = out.expect("a receipt off its digest leaves the values admitted to their checks");
         assert_eq!(items(at(&out, &["receipt_reasons"])).len(), 1);
         let receipt = file_name(at(run.inputs(5), &["receipt", "path"]));

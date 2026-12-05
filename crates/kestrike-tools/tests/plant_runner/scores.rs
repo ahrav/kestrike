@@ -1,5 +1,6 @@
 //! A plant's entry for each of the five results, the score of a run, its bytes, its lines and the exit
-//! code; the stored `verification/plants/score.json` is read and written back byte for byte.
+//! code. The tests verify that serializing the parsed `src/plants/score_recorded.json` reproduces its
+//! bytes.
 
 use std::fs;
 use std::path::Path;
@@ -324,17 +325,22 @@ fn a_score_tallies_its_results_and_gives_the_exit_code() {
     }
 }
 
-/// The stored score reads back and writes the same bytes: two spaces of indent, members in document
-/// order, ASCII escapes and one final newline.
+/// `RECORDED` holds the whole-store score at commit [`RECORDED_AT`], the value of `commit` in
+/// `src/plants/score_recorded.json`.
+const RECORDED: &str = include_str!("../../src/plants/score_recorded.json");
+const RECORDED_AT: &str = "508b308de5ebcc5e87c8d02d69bc76af37ef3c2c";
+
+/// The serializer preserves two-space indentation, document member order, ASCII escapes, and one final
+/// newline.
 #[test]
 fn the_stored_score_is_written_back_byte_for_byte() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants/score.json");
-    let stored = fs::read_to_string(&path).expect("the stored score reads");
-    let json::Value::Object(read) = json::parse_unique(&stored).expect("the stored score is JSON")
+    let json::Value::Object(read) =
+        json::parse_unique(RECORDED).expect("the recorded score is JSON")
     else {
-        panic!("the stored score is an object");
+        panic!("the recorded score is an object");
     };
-    assert_eq!(bytes(&read), stored);
+    assert_eq!(*text_of(&read, "commit"), RECORDED_AT);
+    assert_eq!(bytes(&read), RECORDED);
 }
 
 fn text_of<'a>(object: &'a json::Object, name: &str) -> &'a Text {
@@ -399,13 +405,16 @@ fn miscounted(score: &json::Object) -> Vec<&'static str> {
         .collect()
 }
 
+/// `miscounted` identifies the mismatched field when the test changes `sentence`, `results`, or
+/// `not_live`. After the test flips the first entry's result, `miscounted` reports `sentence` and
+/// `results` first.
 #[test]
 fn the_stored_score_counts_its_entries() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants/score.json");
-    let stored = fs::read_to_string(&path).expect("the stored score reads");
-    let Value::Object(read) = json::parse_unique(&stored).expect("the stored score is JSON") else {
-        panic!("the stored score is an object");
+    let Value::Object(read) = json::parse_unique(RECORDED).expect("the recorded score is JSON")
+    else {
+        panic!("the recorded score is an object");
     };
+    assert_eq!(*text_of(&read, "commit"), RECORDED_AT);
     assert_eq!(miscounted(&read), Vec::<&str>::new());
     let total = entries(&read).count();
     let mut tally = json::Object::new();
@@ -428,7 +437,7 @@ fn the_stored_score_counts_its_entries() {
         panic!("the score lists its plants");
     };
     let Some(Value::Object(first)) = plants.first_mut() else {
-        panic!("the stored score holds an entry");
+        panic!("the recorded score holds an entry");
     };
     let flipped = if *text_of(first, "result") == "caught" {
         "missed"
