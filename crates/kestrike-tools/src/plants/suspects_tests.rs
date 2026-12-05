@@ -220,11 +220,20 @@ fn caught_in_a_test_source(score: &str) -> Vec<Text> {
     ids
 }
 
+/// The score of a run of the whole store at commit `508b308de5ebcc5e87c8d02d69bc76af37ef3c2c`, the
+/// `commit` member of the document `score_recorded.json`.
+const RECORDED: &str = include_str!("score_recorded.json");
+
+/// The planted row shows that the classifier marks a test-source panic, so the empty result for the
+/// recorded document cannot come from a classifier that marks nothing. The planted production panic
+/// and the planted violation stay unmarked.
 #[test]
 fn no_stored_catch_is_a_panic_in_a_test_source() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants/score.json");
-    let stored = fs::read_to_string(&path).expect("the stored score reads");
-    assert_eq!(caught_in_a_test_source(&stored), Vec::<Text>::new());
+    assert!(
+        RECORDED.starts_with("{\n  \"commit\": \"508b308de5ebcc5e87c8d02d69bc76af37ef3c2c\",\n"),
+        "the recorded document is the score of the run at commit 508b308de5eb"
+    );
+    assert_eq!(caught_in_a_test_source(RECORDED), Vec::<Text>::new());
     let caught = |id: &str, key: &str| {
         format!(r#"{{"id": "{id}", "result": "caught", "suspect": {{"key": "{key}"}}}}"#)
     };
