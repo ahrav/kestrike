@@ -6846,7 +6846,8 @@ fn host(class: Option<&str>, device: Option<&str>, mounted: &str) -> Fixture {
 /// a kind other than `NotFound`.
 fn refused(fixture: &Fixture, listing: &str) -> bool {
     let entry = fixture.host.sys.join(listing);
-    let mounts = fixture.host.mount_table().unwrap();
+    let text = fixture.host.mount_table().unwrap();
+    let mounts = super::identity::Mounts::of(&text).unwrap();
     matches!(fixture.host.shown(&mounts, &entry), Err(error) if error.kind() != io::ErrorKind::NotFound)
 }
 
@@ -7232,7 +7233,8 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
         host.sys.join("fs/caf\u{e9}/state"),
     ];
     let kernel_s_own = |entry: &Path| {
-        let mounts = host.mount_table().unwrap();
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text).unwrap();
         match host.shown(&mounts, entry) {
             Ok(_) => true,
             Err(error) => {
@@ -7674,7 +7676,7 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
         let table = format!(
             "{root} 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n{sysfs} 0:25 / /sys rw - sysfs sysfs rw\n"
         );
-        let checked = super::identity::linked_records(&table).is_some();
+        let checked = super::identity::Mounts::of(&table).is_ok();
         assert_eq!(checked, linked, "the links of {links:?}");
         fixture.file("proc/thread-self/mountinfo", &table);
         let unused = fixture.host.check_unused("nvme1n1").err();

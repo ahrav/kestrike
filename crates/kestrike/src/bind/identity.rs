@@ -350,7 +350,8 @@ impl Host {
     /// # Errors
     ///
     /// In this order: `VolumeId`, `SerialGrammar`, `Unverifiable("mounts")`
-    /// from [`mount_records`](Self::mount_records), `NotFound` for a
+    /// for a mount table that is unreadable or that [`Mounts::of`] refuses,
+    /// `NotFound` for a
     /// controller listing whose open finds it missing under a whole sysfs,
     /// `Unverifiable("controllers")` for a listing a mount covers, a
     /// subtree of sysfs mounted at `sys` included, or whose open fails
@@ -378,7 +379,9 @@ impl Host {
             None => volume_serial,
         };
         let class = self.sys.join("class/nvme");
-        let mounts = self.mount_records()?;
+        let unreadable = |_| IdentityError::Unverifiable("mounts");
+        let text = self.mount_table().map_err(unreadable)?;
+        let mounts = Mounts::of(&text).map_err(unreadable)?;
         let absent = || match self.whole(&mounts, &self.sys, "sysfs") {
             true => IdentityError::NotFound,
             false => IdentityError::Unverifiable("controllers"),
@@ -669,7 +672,9 @@ impl Host {
         closing: bool,
     ) -> Result<File, IdentityError> {
         let block = self.sys.join("block").join(namespace);
-        let mounts = self.mount_records()?;
+        let unreadable = |_| IdentityError::Unverifiable("mounts");
+        let text = self.mount_table().map_err(unreadable)?;
+        let mounts = Mounts::of(&text).map_err(unreadable)?;
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let number = shown(&self.sys.join("class/block").join(namespace).join("dev"))
             .as_deref()
@@ -869,7 +874,7 @@ impl Host {
                     || open.contains(node)
                     || luns.contains(node)
                     || rnbd.iter().any(|name| *name == **device)
-                    || records(&mounts).any(|record| record.is_none_or(|m| m.source == source))
+                    || mounts.table.iter().any(|mount| mount.source == source)
                     || swaps.lines().any(named)
                     || heartbeats.contains(device)
                     || backing
@@ -981,7 +986,7 @@ impl Host {
     /// mount of `mounts` [covers](Self::shown) it.
     fn partitions(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
         block: &Path,
         namespace: &str,
     ) -> Result<Vec<String>, IdentityError> {
@@ -1019,7 +1024,7 @@ impl Host {
     /// `Unverifiable("xen-backends")` when the uevent counter is unreadable
     /// or not a number or moved across every pass, or as
     /// [`xen_backend_pass`](Self::xen_backend_pass) refuses.
-    fn xen_block_backends(&self, mounts: &str) -> Result<Vec<(u32, u32)>, IdentityError> {
+    fn xen_block_backends(&self, mounts: &Mounts<'_>) -> Result<Vec<(u32, u32)>, IdentityError> {
         self.still_pass(mounts, "xen-backends", || self.xen_backend_pass(mounts))
             .map(|(exports, _)| exports)
     }
@@ -1034,7 +1039,7 @@ impl Host {
     /// `physical_device`, when the listing exists and is unreadable, or a
     /// block backend's `physical_device` is unreadable or not hexadecimal
     /// `major:minor`.
-    fn xen_backend_pass(&self, mounts: &str) -> Result<Vec<(u32, u32)>, IdentityError> {
+    fn xen_backend_pass(&self, mounts: &Mounts<'_>) -> Result<Vec<(u32, u32)>, IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("xen-backends");
         let listing = self.sys.join("bus/xen-backend/devices");
         let entries = match self.shown(mounts, &listing).and_then(fs::read_dir) {
@@ -1104,7 +1109,7 @@ impl Host {
     /// [`loop_pass`](Self::loop_pass) refuses.
     fn loop_backing_files(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
     ) -> Result<(Vec<(String, Node)>, u64), IdentityError> {
         self.still_pass(mounts, "loops", || self.loop_pass(mounts))
     }
@@ -1122,7 +1127,7 @@ impl Host {
     /// moved across every pass, or as `pass` refuses.
     fn still_pass<T>(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
         what: &'static str,
         pass: impl Fn() -> Result<T, IdentityError>,
     ) -> Result<(T, u64), IdentityError> {
@@ -1164,7 +1169,7 @@ impl Host {
     /// device by a link into `sys/devices`, which
     /// [`sysfs_covered`](Self::sysfs_covered) follows to the directory the
     /// mount table names.
-    fn loop_pass(&self, mounts: &str) -> Result<Vec<(String, Node)>, IdentityError> {
+    fn loop_pass(&self, mounts: &Mounts<'_>) -> Result<Vec<(String, Node)>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("loops");
         let listing = self.sys.join("block");
         let mut backing = Vec::new();
@@ -1369,7 +1374,7 @@ impl Host {
     /// [`gadget_lun_pass`](Self::gadget_lun_pass) refuses.
     fn gadget_lun_files<'a>(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
         dirs: &[PathBuf],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
@@ -1402,7 +1407,7 @@ impl Host {
     /// is unknown.
     fn gadget_lun_pass(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
         dirs: &[PathBuf],
         changes: &Pass<'_>,
     ) -> Result<Vec<Node>, IdentityError> {
@@ -1583,10 +1588,8 @@ impl Host {
     /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does. A
     /// directory that is a malformed escape covers nothing: every name
     /// inside a process's directory is printed without an escape.
-    fn process_covered(&self, mounts: &str) -> bool {
-        let Some((table, links)) = linked_records(mounts) else {
-            return true;
-        };
+    fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
+        let table = &mounts.table;
         (0..table.len()).any(|index| {
             let directory = unescaped(table[index].at);
             let inside = directory.is_some_and(|at| {
@@ -1603,7 +1606,7 @@ impl Host {
                     pid.iter().all(u8::is_ascii_digit)
                 })
             });
-            inside && reachable(&table, &links, index)
+            inside && mounts.reachable(index)
         })
     }
 
@@ -1614,18 +1617,26 @@ impl Host {
     /// [`root`](Self::root). Configfs mounts at any directory, and the target
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
-    /// as `\040`, `\011`, `\012` or `\134`. `None` when an uncovered
-    /// `configfs` mount's directory field contains a malformed escape, or
-    /// decodes to a relative path or one with a `..` component or a NUL byte.
-    fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
+    /// as `\040`, `\011`, `\012` or `\134`. `configfs` holds the table's
+    /// configfs mounts as [`configfs_mounts`] lists them. `None` when an
+    /// uncovered `configfs` mount's directory field contains a malformed
+    /// escape, or decodes to a relative path or one with a `..` component or
+    /// a NUL byte.
+    fn configfs_dirs(
+        &self,
+        mounts: &Mounts<'_>,
+        configfs: &[(usize, &str, bool)],
+    ) -> Option<Vec<PathBuf>> {
         let conventional = self.sys.join("kernel/config");
-        let points = records(mounts).map(|record| Some(self.under_root(&unescaped(record?.at)?)));
-        let listed = points.collect::<Option<Vec<_>>>()?.contains(&conventional);
+        let mut listed = false;
+        for mount in &mounts.table {
+            listed |= self.under_root(&unescaped(mount.at)?) == conventional;
+        }
         let mut dirs = Vec::new();
         if !listed && !self.sysfs_covered(mounts, &conventional) {
             dirs.push(conventional);
         }
-        for (_, at, covered) in configfs_mounts(mounts)? {
+        for &(_, at, covered) in configfs {
             if !covered {
                 let at = unescaped(at)?;
                 dirs.push(self.under_root(beneath_root(&at)?));
@@ -1650,8 +1661,8 @@ impl Host {
     /// its file systems in `proc/filesystems`, so such a table refuses when
     /// that list names configfs, cannot be read, or sits under a mount that
     /// [covers](Self::shown) it.
-    fn configfs_reached(&self, mounts: &str) -> Result<Vec<PathBuf>, IdentityError> {
-        let listed = configfs_mounts(mounts).ok_or(IdentityError::Unverifiable("configfs"))?;
+    fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<PathBuf>, IdentityError> {
+        let listed = configfs_mounts(mounts);
         let leaves_root = |at: &str| unescaped(at).is_some_and(|at| beneath_root(&at).is_none());
         if (listed.iter()).any(|&(_, at, covered)| !covered && leaves_root(at)) {
             return Err(IdentityError::Unverifiable("mounts"));
@@ -1670,8 +1681,7 @@ impl Host {
             }
         };
         // `inside` is a directory relative to the root, as the mount table names it.
-        let (table, links) =
-            linked_records(mounts).ok_or(IdentityError::Unverifiable("configfs"))?;
+        let table = &mounts.table;
         let mounted_inside = |over: Option<usize>, inside: &Path| {
             (0..table.len()).any(|index| {
                 let strictly = unescaped(table[index].at).is_some_and(|later| {
@@ -1679,15 +1689,15 @@ impl Host {
                     later.starts_with(inside) && later != inside
                 });
                 strictly
-                    && reachable(&table, &links, index)
+                    && mounts.reachable(index)
                     && over.is_none_or(|over| {
                         let pair = [over.min(index), over.max(index)];
-                        on_top(&table, &links, &pair) == Some(index)
+                        mounts.on_top(&pair) == Some(index)
                     })
             })
         };
         let dirs = self
-            .configfs_dirs(mounts)
+            .configfs_dirs(mounts, &listed)
             .ok_or(IdentityError::Unverifiable("configfs"))?;
         let conventional = self.sys.join("kernel/config");
         let inside = conventional.strip_prefix(&self.root);
@@ -1720,7 +1730,7 @@ impl Host {
     /// counts as coverage regardless of type, and a mount at `sys` counts
     /// unless it is a `sysfs` mount whose root is `/`. Resolution failures
     /// and paths outside `sys` also count as coverage.
-    fn sysfs_covered(&self, mounts: &str, entry: &Path) -> bool {
+    fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.sys, "sysfs", entry)
     }
 
@@ -1728,7 +1738,7 @@ impl Host {
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
     /// mount at `proc` counts unless it is a `proc` mount whose root is `/`.
-    fn procfs_covered(&self, mounts: &str, entry: &Path) -> bool {
+    fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
 
@@ -1748,18 +1758,6 @@ impl Host {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
         Ok(Self::escaped(table).trim().to_owned())
-    }
-
-    /// A successful check returns the complete [mount table](Self::mount_table).
-    ///
-    /// # Errors
-    ///
-    /// The check returns `Unverifiable("mounts")` if reading the table fails
-    /// or [`linked_records`] refuses it.
-    fn mount_records(&self) -> Result<String, IdentityError> {
-        let mounts = self.mount_table().ok();
-        (mounts.filter(|mounts| linked_records(mounts).is_some()))
-            .ok_or(IdentityError::Unverifiable("mounts"))
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -1784,7 +1782,7 @@ impl Host {
     /// An error of a kind other than `NotFound` when a mount covers
     /// `entry`, so a caller that reads `NotFound` as absence does not read
     /// a cover as one.
-    pub(super) fn shown<'a>(&self, mounts: &str, entry: &'a Path) -> io::Result<&'a Path> {
+    pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
         let debug = self.sys.join("kernel/debug");
         let covered = if entry.starts_with(&self.proc) {
             self.procfs_covered(mounts, entry)
@@ -1806,9 +1804,10 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// As [`shown`](Self::shown), and when the mount table cannot be read.
+    /// Returns the errors listed for [`shown`](Self::shown). Reading the
+    /// mount table can also fail, and [`Mounts::of`] can reject its contents.
     pub(super) fn kernel<'a>(&self, entry: &'a Path) -> io::Result<&'a Path> {
-        self.shown(&self.mount_table()?, entry)
+        self.shown(&Mounts::of(&self.mount_table()?)?, entry)
     }
 
     /// The trimmed text of `entry` when it is the kernel's own by the mount
@@ -1817,19 +1816,21 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    /// Whether the last line of `mounts` whose mount point is at or below
-    /// `base` and at or above `entry`, a path under `base`, covers the
-    /// entry: any mount strictly below `base`, and a mount at `base` of a
-    /// type other than `own`, the type of the file system the kernel mounts
-    /// there. Resolution failures and entries outside `base` count as
-    /// covered. A mount can show a link that leads to a part of `base` no
-    /// mount covers, so a mount point is above the entry when it is at or
+    /// Candidates are mounts that path lookup reaches and whose mount points
+    /// are at or below `base` and at or above `entry`. The candidate
+    /// [on top](Mounts::on_top) decides: a mount strictly below `base`
+    /// covers the entry, and a mount at `base` covers it unless it is a
+    /// mount of `own`, the type of the file system the kernel mounts there,
+    /// with root `/`. An entry whose mounts at or below `base` are all
+    /// [hidden](Mounts::hidden) counts as covered. Resolution failures and
+    /// entries outside `base` count as covered.
+    ///
+    /// A link inside a mount can lead to an uncovered part of `base`. A
+    /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
-    fn covered(&self, mounts: &str, base: &Path, own: &str, entry: &Path) -> bool {
-        let Some((table, links)) = linked_records(mounts) else {
-            return true;
-        };
+    fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
+        let table = &mounts.table;
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -1893,7 +1894,7 @@ impl Host {
             }
         }
         let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
-        let hidden = hidden(&table, &links, &indices);
+        let hidden = mounts.hidden(&indices);
         let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
             .collect();
@@ -1901,7 +1902,7 @@ impl Host {
             return on_path.iter().any(|&(_, at_base)| at_base.is_some());
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
-        on_top(&table, &links, &indices).is_some_and(|top| {
+        mounts.on_top(&indices).is_some_and(|top| {
             let at_base = candidates.iter().any(|&(index, at)| index == top && at);
             !at_base || !table[top].whole(own)
         })
@@ -1910,26 +1911,24 @@ impl Host {
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
     /// the whole file system, so an entry that no mount
     /// [covers](Self::shown) is absent at the corresponding path in `own`.
-    fn whole(&self, mounts: &str, base: &Path, own: &str) -> bool {
+    fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> bool {
         let Ok(named) = base.strip_prefix(&self.root) else {
             return false;
         };
         let relative =
             |at: &str| unescaped(at).map(|at| at.strip_prefix("/").unwrap_or(&at).to_owned());
-        let Some((table, links)) = linked_records(mounts) else {
-            return false;
-        };
+        let table = &mounts.table;
         let on_path: Vec<usize> = (0..table.len())
             .filter(|&index| relative(table[index].at).is_some_and(|at| named.starts_with(at)))
             .collect();
-        let hidden = hidden(&table, &links, &on_path);
+        let hidden = mounts.hidden(&on_path);
         let at: Vec<usize> = (on_path.iter().zip(&hidden))
             .filter(|&(&index, &hidden)| {
                 !hidden && relative(table[index].at).as_deref() == Some(named)
             })
             .map(|(&index, _)| index)
             .collect();
-        on_top(&table, &links, &at).is_some_and(|top| table[top].whole(own))
+        (mounts.on_top(&at)).is_some_and(|top| table[top].whole(own))
     }
 
     /// The character devices that carry commands to `namespace`: its
@@ -1946,7 +1945,11 @@ impl Host {
     /// mount of `mounts` [may hide](Self::shown) it, or the `dev`
     /// attribute of the controller, or of a registered generic device, is
     /// unreadable or not `major:minor`.
-    fn character_nodes(&self, namespace: &str, mounts: &str) -> Result<Vec<Node>, IdentityError> {
+    fn character_nodes(
+        &self,
+        namespace: &str,
+        mounts: &Mounts<'_>,
+    ) -> Result<Vec<Node>, IdentityError> {
         const UNVERIFIABLE: IdentityError = IdentityError::Unverifiable("devices");
         let (controller, generic) = character_names(namespace).ok_or(UNVERIFIABLE)?;
         let controller = self.sys.join("class/nvme").join(controller);
@@ -2090,7 +2093,7 @@ impl Host {
     /// `None` when the node cannot be opened or is not that block device,
     /// the device number is unreadable, or the request fails, as it does
     /// once the loop device is no longer configured.
-    fn loop_record(&self, mounts: &str, name: &OsStr) -> Option<Node> {
+    fn loop_record(&self, mounts: &Mounts<'_>, name: &OsStr) -> Option<Node> {
         let path = self.dev.join(name);
         let number = self.sys.join("block").join(name).join("dev");
         let number = self.shown(mounts, &number).ok()?;
@@ -2155,7 +2158,7 @@ impl Host {
     /// [covers](Self::shown) the module's count, when the count is
     /// above zero, or when the module is present and its count is
     /// unreadable or not a decimal.
-    fn layout_module_idle(&self, mounts: &str) -> Result<bool, IdentityError> {
+    fn layout_module_idle(&self, mounts: &Mounts<'_>) -> Result<bool, IdentityError> {
         let module = self.sys.join("module/blocklayoutdriver");
         let count = module.join("refcnt");
         let count =
@@ -2199,7 +2202,7 @@ impl Host {
     /// [covers](Self::shown) the listing, when the listing exists
     /// and is unreadable, or when no two readings in a row named the same
     /// exports.
-    fn rnbd_exports(&self, mounts: &str) -> Result<Vec<OsString>, IdentityError> {
+    fn rnbd_exports(&self, mounts: &Mounts<'_>) -> Result<Vec<OsString>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("rnbd");
         let listing = self.sys.join("class/rnbd-server/ctl/devices");
         let listing =
@@ -2453,31 +2456,28 @@ fn character_names(namespace: &str) -> Option<(String, String)> {
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 
-/// The directory of each `configfs` line of `mounts`, the mount table, and
-/// whether a later line's directory, the same one or one above it, covers it.
-/// A mount table line holds its source, directory and type between single
-/// spaces, and the kernel escapes a space inside a field, so the directory is
-/// the second field of a line whose source is empty too. The kernel lists a
-/// mount namespace's mounts in the order they were made, so a mount listed
-/// later at the directory or above it was made over the configfs mount, and a
-/// path through the directory reaches that mount instead.
-fn configfs_mounts(mounts: &str) -> Option<Vec<(usize, &str, bool)>> {
-    let (table, links) = linked_records(mounts)?;
+/// `configfs_mounts` returns each `configfs` record's table index, mount
+/// point as written, and covered status. A mount is uncovered when its root
+/// is `/` and it is [on top](Mounts::on_top) among the mounts that path
+/// lookup reaches at prefixes of its mount point. Lookup at that mount point
+/// reaches the configfs root.
+fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Vec<(usize, &'a str, bool)> {
+    let table = &mounts.table;
     let configfs = table.iter().enumerate();
     let configfs = configfs.filter(|(_, mount)| mount.kind == "configfs");
     let listed = configfs.map(|(at, mount)| {
         let on_path = (0..table.len())
             .filter(|&other| mount.point().starts_with(table[other].point()))
             .collect::<Vec<_>>();
-        let hidden = hidden(&table, &links, &on_path);
+        let hidden = mounts.hidden(&on_path);
         let shown: Vec<usize> = (on_path.iter().zip(&hidden))
             .filter(|&(_, &hidden)| !hidden)
             .map(|(&index, _)| index)
             .collect();
-        let covered = !mount.whole("configfs") || on_top(&table, &links, &shown) != Some(at);
+        let covered = !mount.whole("configfs") || mounts.on_top(&shown) != Some(at);
         (at, mount.at, covered)
     });
-    Some(listed.collect())
+    listed.collect()
 }
 
 /// Whether `opened` is a block device whose device number is `number`.
@@ -2599,132 +2599,158 @@ impl<'a> Mount<'a> {
     }
 }
 
-/// `linked_records` maps each mount ID to its index in the returned vector.
-/// `linked_records` returns `None` if a record fails to parse, two records
-/// share an ID, or a parent cycle spans multiple records. Parent traversal
-/// ends when the parent ID equals the mount's own ID or falls outside the
-/// table.
-pub(super) fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
-    let table: Vec<Mount<'_>> = records(mounts).collect::<Option<_>>()?;
-    let mut links: Vec<(u64, usize)> = table.iter().map(|mount| mount.id).zip(0..).collect();
-    links.sort_unstable();
-    links
-        .windows(2)
-        .all(|pair| pair[0].0 != pair[1].0)
-        .then_some(())?;
-    let links = Links(links);
-    let (mut walked, mut done) = (vec![false; table.len()], vec![false; table.len()]);
-    let mut path = Vec::new();
-    for start in 0..table.len() {
-        let mut at = Some(start);
-        while let Some(index) = at.filter(|&index| !done[index]) {
-            if walked[index] {
-                return None;
-            }
-            walked[index] = true;
-            path.push(index);
-            at = links.parent(&table, index);
-        }
-        path.drain(..).for_each(|index| done[index] = true);
-    }
-    for index in 0..table.len() {
-        if let Some(parent) = links.parent(&table, index)
-            && let (Some(child), Some(above)) =
-                (unescaped(table[index].at), unescaped(table[parent].at))
-            && !child.starts_with(&above)
-        {
-            return None;
-        }
-    }
-    Some((table, links))
+/// `Mounts` holds the records of one `mountinfo` table in input order, with
+/// each mount ID's index. [`Mounts::of`] checks the table once, and every
+/// reader of the table takes the checked records: each record parses, each
+/// mount ID is listed once, the parent links are acyclic, and each mount
+/// point lies at or below the mount point of its listed parent.
+pub(super) struct Mounts<'a> {
+    table: Vec<Mount<'a>>,
+    /// Each mount ID with its index in `table`, in ID order.
+    links: Vec<(u64, usize)>,
 }
 
-pub(super) struct Links(Vec<(u64, usize)>);
-
-impl Links {
-    fn get(&self, id: &u64) -> Option<&usize> {
-        let found = self.0.binary_search_by_key(id, |link| link.0).ok()?;
-        Some(&self.0[found].1)
-    }
-
-    /// `parent` returns the parent mount's index in `table`, or `None` if the
-    /// parent ID equals `table[index].id` or falls outside the table.
-    fn parent(&self, table: &[Mount<'_>], index: usize) -> Option<usize> {
-        let mount = &table[index];
-        (mount.parent != mount.id)
-            .then(|| self.get(&mount.parent).copied())
-            .flatten()
-    }
-}
-
-/// For each parent-link ancestor of a candidate, `on_top` marks the
-/// ancestor's first occurrence in `candidates`, if present. It returns the
-/// last unmarked candidate, so list order breaks a tie between candidates
-/// the links leave unordered.
-fn on_top(table: &[Mount<'_>], links: &Links, candidates: &[usize]) -> Option<usize> {
-    let mut under = vec![false; candidates.len()];
-    let find = position(candidates);
-    for &candidate in candidates {
-        let mut at = links.parent(table, candidate);
-        while let Some(index) = at {
-            if let Some(found) = find(index) {
-                // A marked candidate already has every candidate ancestor marked.
-                if under[found] {
-                    break;
+impl<'a> Mounts<'a> {
+    /// The checked records of `mounts`, the text of a `mountinfo` table.
+    /// Parent traversal ends when the parent ID equals the mount's own ID or
+    /// falls outside the table.
+    ///
+    /// # Errors
+    ///
+    /// An error of a kind other than `NotFound` if a record fails to parse,
+    /// two records share an ID, a parent cycle spans multiple records, or a
+    /// mount point lies outside the mount point of its listed parent.
+    pub(super) fn of(mounts: &'a str) -> io::Result<Self> {
+        let malformed = || io::Error::other("the mount table is malformed");
+        let table: Vec<Mount<'a>> =
+            (records(mounts).collect::<Option<_>>()).ok_or_else(malformed)?;
+        let mut links: Vec<(u64, usize)> = table.iter().map(|mount| mount.id).zip(0..).collect();
+        links.sort_unstable();
+        if links.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(malformed());
+        }
+        let mounts = Self { table, links };
+        let count = mounts.table.len();
+        let (mut walked, mut done) = (vec![false; count], vec![false; count]);
+        let mut path = Vec::new();
+        for start in 0..count {
+            let mut at = Some(start);
+            while let Some(index) = at.filter(|&index| !done[index]) {
+                if walked[index] {
+                    return Err(malformed());
                 }
-                under[found] = true;
+                walked[index] = true;
+                path.push(index);
+                at = mounts.parent(index);
             }
-            at = links.parent(table, index);
+            path.drain(..).for_each(|index| done[index] = true);
         }
+        for index in 0..count {
+            if let Some(parent) = mounts.parent(index)
+                && let (Some(child), Some(above)) = (
+                    unescaped(mounts.table[index].at),
+                    unescaped(mounts.table[parent].at),
+                )
+                && !child.starts_with(&above)
+            {
+                return Err(malformed());
+            }
+        }
+        Ok(mounts)
     }
-    let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
-    tops.next_back().map(|(&candidate, _)| candidate)
-}
 
-/// `hidden` flags each mount of `on_path` that path lookup cannot reach: a
-/// mount attached to the same parent at a strictly higher mount point hides
-/// that mount and every mount attached below it. `on_path` holds every
-/// mount whose mount point is a prefix of the lookup path.
-fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
-    let find = position(on_path);
-    let mut siblings: Vec<(Option<u64>, usize)> = (on_path.iter())
-        .map(|&mount| (table[mount].attached(), mount))
-        .collect();
-    siblings.sort_unstable();
-    let mut state: Vec<Option<bool>> = vec![None; on_path.len()];
-    for group in siblings.chunk_by(|left, right| left.0 == right.0) {
-        for &(parent, mount) in group {
-            let at = table[mount].point();
-            let root = Path::new("/");
-            let stacked = at == root && links.parent(table, mount).is_some();
-            let shadowed = stacked
-                || parent.is_some()
-                    && group.iter().any(|&(_, other)| {
-                        let above = table[other].point();
-                        above != root && at.starts_with(&above) && at != above
-                    });
-            state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
-        }
+    /// `parent` returns the parent mount's index in the table, or `None` if
+    /// the parent ID equals the mount's own ID or falls outside the table.
+    fn parent(&self, index: usize) -> Option<usize> {
+        let parent = self.table[index].attached()?;
+        let found = (self.links)
+            .binary_search_by_key(&parent, |link| link.0)
+            .ok()?;
+        Some(self.links[found].1)
     }
-    let mut walked = Vec::new();
-    for &start in on_path {
-        let mut at = Some(start);
-        let mut found = false;
-        while let Some(index) = at {
-            if let Some(position) = find(index) {
-                if let Some(known) = state[position] {
-                    found = known;
-                    break;
+
+    /// For each parent-link ancestor of a candidate, `on_top` marks the
+    /// ancestor's first occurrence in `candidates`, if present. It returns
+    /// the last unmarked candidate, so list order breaks a tie between
+    /// candidates the links leave unordered.
+    fn on_top(&self, candidates: &[usize]) -> Option<usize> {
+        let mut under = vec![false; candidates.len()];
+        let find = position(candidates);
+        for &candidate in candidates {
+            let mut at = self.parent(candidate);
+            while let Some(index) = at {
+                if let Some(found) = find(index) {
+                    // A marked candidate already has every candidate ancestor marked.
+                    if under[found] {
+                        break;
+                    }
+                    under[found] = true;
                 }
-                walked.push(position);
+                at = self.parent(index);
             }
-            at = links.parent(table, index);
         }
-        walked
-            .drain(..)
-            .for_each(|position| state[position] = Some(found));
+        let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
+        tops.next_back().map(|(&candidate, _)| candidate)
     }
-    state.into_iter().map(|state| state == Some(true)).collect()
+
+    /// `hidden` flags each mount of `on_path` that path lookup cannot reach:
+    /// a mount attached to the same parent at a strictly higher mount point
+    /// hides that mount and every mount attached below it. `on_path` holds
+    /// every mount whose mount point is a prefix of the lookup path.
+    fn hidden(&self, on_path: &[usize]) -> Vec<bool> {
+        let table = &self.table;
+        let find = position(on_path);
+        let mut siblings: Vec<(Option<u64>, usize)> = (on_path.iter())
+            .map(|&mount| (table[mount].attached(), mount))
+            .collect();
+        siblings.sort_unstable();
+        let mut state: Vec<Option<bool>> = vec![None; on_path.len()];
+        for group in siblings.chunk_by(|left, right| left.0 == right.0) {
+            for &(parent, mount) in group {
+                let at = table[mount].point();
+                let root = Path::new("/");
+                let stacked = at == root && self.parent(mount).is_some();
+                let shadowed = stacked
+                    || parent.is_some()
+                        && group.iter().any(|&(_, other)| {
+                            let above = table[other].point();
+                            above != root && at.starts_with(&above) && at != above
+                        });
+                state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
+            }
+        }
+        let mut walked = Vec::new();
+        for &start in on_path {
+            let mut at = Some(start);
+            let mut found = false;
+            while let Some(index) = at {
+                if let Some(position) = find(index) {
+                    if let Some(known) = state[position] {
+                        found = known;
+                        break;
+                    }
+                    walked.push(position);
+                }
+                at = self.parent(index);
+            }
+            walked
+                .drain(..)
+                .for_each(|position| state[position] = Some(found));
+        }
+        state.into_iter().map(|state| state == Some(true)).collect()
+    }
+
+    /// Whether path lookup reaches the mount at `index`:
+    /// [`hidden`](Self::hidden) leaves it unflagged among the mounts whose
+    /// mount points are prefixes of its own.
+    fn reachable(&self, index: usize) -> bool {
+        let table = &self.table;
+        let on_path = (0..table.len())
+            .filter(|&other| table[index].point().starts_with(table[other].point()))
+            .collect::<Vec<_>>();
+        let hidden = self.hidden(&on_path);
+        (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
 }
 
 /// `position` maps a table index to its place in `of`.
@@ -2771,16 +2797,6 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
             root,
         })
     })
-}
-
-/// Whether path lookup reaches `table[index]`: [`hidden`] leaves it
-/// unflagged among the mounts whose mount points are prefixes of its own.
-fn reachable(table: &[Mount<'_>], links: &Links, index: usize) -> bool {
-    let on_path = (0..table.len())
-        .filter(|&other| table[index].point().starts_with(table[other].point()))
-        .collect::<Vec<_>>();
-    let hidden = hidden(table, links, &on_path);
-    (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
 }
 
 /// `beneath_root` checks a decoded mount point lexically before

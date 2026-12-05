@@ -106,6 +106,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::host::{Host, Kernel, Started, SysfsKernel, batch};
+use super::identity::Mounts;
 use super::metadata::Metadata;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
@@ -806,7 +807,8 @@ impl Host {
     /// or the census or the mount table cannot be read.
     fn shown_table(&self, table: &str) -> io::Result<String> {
         let net = self.proc.join("net");
-        let mounts = self.mount_table()?;
+        let text = self.mount_table()?;
+        let mounts = Mounts::of(&text)?;
         for entry in [table, "rt6_stats"] {
             self.shown(&mounts, &net.join(entry))?;
         }
