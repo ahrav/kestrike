@@ -377,8 +377,10 @@ clears a latched halt, or `Refused` for another reason, in the order the gate ch
 So the first artifact is submitted only behind three showings, each a readback this guide marks
 `TBD - BLOCKS EXECUTION`; without any one of them, the first artifact is not submitted and the drill ends at
 step 1. The first: at every tick from the submission through the last tick that can take the command, the fact of
-that host, the drill's witness, is fresh and its report names the incompatible digest, so that the gate reads
-that digest for that host at whichever tick takes the command. A fact is fresh where the loop has accepted an
+that host, the drill's witness, stands in the gate's view of the zone, is fresh and its report names the
+incompatible digest, so that the gate reads that digest for that host at whichever tick takes the command. The
+gate's view holds the hosts the directory has not retired (`ZoneLoop::gate_view`): a host retired from the zone
+is no witness, however fresh its last report. A fact is fresh where the loop has accepted an
 advance of the host's
 reports, the host's silence on the loop's clock lies within `fresh_periods` times `report_period_us`
 ([RB-wave](RB-wave.md)), and its evidence reads no conflict. A witness that is stale at an earlier tick, which
