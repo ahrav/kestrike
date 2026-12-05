@@ -466,8 +466,8 @@ fn thread_read() -> Option<(u64, u64)> {
 /// that exceeded the expected total by one byte.
 static STRAY: AtomicBool = AtomicBool::new(false);
 
-/// `watched` runs `call` and returns its result, the count of entries for `receipt.json` that
-/// `Opens::opened` returns after `call` for the watch that [`Opens::own`] installs on `directory`
+/// `watched` runs `call` and returns its result, the count that `Opens::counted` gives for
+/// `receipt.json` after `call` for the watch that [`Opens::own`] installs on `directory`
 /// before `call`, and the bytes this thread's reads returned meanwhile, where the kernel counts
 /// them.
 fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usize, Option<u64>) {
@@ -481,11 +481,7 @@ fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usiz
                 .checked_sub(before + record)
                 .expect("the thread's read count holds the record read before it")
         });
-    let events = opens
-        .opened()
-        .iter()
-        .filter(|name| *name == "receipt.json")
-        .count();
+    let events = opens.counted().get("receipt.json").copied().unwrap_or(0);
     (result, events, read)
 }
 
