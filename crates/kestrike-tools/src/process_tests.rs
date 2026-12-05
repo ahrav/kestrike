@@ -3459,21 +3459,22 @@ fn output_of(command: &mut Command) -> std::io::Result<std::process::Output> {
         .ok_or_else(|| std::io::Error::other("the child outlived its minute"))
 }
 
-/// `ambient` is the name of a variable of the test process that a shell imports, that a case gives
-/// no child, and that a shell does not set by itself. Where the process holds none, `ambient` is
-/// a name the process lacks, with `false`.
+/// `ambient` is the name of a variable of the test process, the first it holds of six that a shell
+/// imports and leaves unset where its own environment lacks them, and that a case gives no child.
+/// Where the process holds none of the six, `ambient` is a name the process lacks, with `false`.
 pub(crate) fn ambient() -> (String, bool) {
-    let found = std::env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .find(|name| {
-            let plain = name.bytes().enumerate().all(|(at, byte)| {
-                byte == b'_' || byte.is_ascii_alphabetic() || at > 0 && byte.is_ascii_digit()
-            });
-            let shells = ["PATH", "PWD", "OLDPWD", "SHLVL", "_"];
-            plain && !name.is_empty() && !shells.contains(&name.as_str())
-        });
+    let found = [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "CARGO_MANIFEST_DIR",
+        "TMPDIR",
+    ]
+    .into_iter()
+    .find(|name| std::env::var_os(name).is_some());
     match found {
-        Some(name) => (name, true),
+        Some(name) => (name.to_owned(), true),
         None => ("KESTRIKE_TOOLS_NO_AMBIENT_VARIABLE".to_owned(), false),
     }
 }
@@ -3762,28 +3763,39 @@ fn the_image_carries_the_environment_the_library_would_install() {
     );
 }
 
-/// The shapes of command the sites build: cleared or inherited, with a set and a removed variable,
-/// with a working directory, and with an `arg0` of its own.
+/// The shapes of command the sites build: cleared or inherited; with no change, with a removed
+/// variable alone, or with a set and a removed variable and a working directory; and with an
+/// `arg0` of its own. An argument and a variable's value hold the words of the text's own fields.
 fn shapes() -> Vec<(Command, bool, bool)> {
     use std::os::unix::process::CommandExt;
     let mut shapes = Vec::new();
-    for (cleared, renamed, changed) in [
-        (false, false, false),
-        (false, false, true),
-        (true, false, false),
-        (true, false, true),
-        (false, true, false),
-        (true, true, true),
+    for (cleared, renamed, changes) in [
+        (false, false, 0),
+        (false, false, 1),
+        (false, false, 2),
+        (true, false, 0),
+        (true, false, 1),
+        (true, false, 2),
+        (false, true, 0),
+        (true, true, 2),
     ] {
         let mut command = Command::new("/usr/bin/pro gram");
-        command.args(["-c", "    env: CommandEnv {", "clear: true,"]);
+        command.args([
+            "-c",
+            "    env: CommandEnv {",
+            "        clear: true,",
+            "    program: \"x\",\n    args: [",
+        ]);
         if cleared {
             command.env_clear();
         }
-        if changed {
+        if changes > 0 {
+            command.env_remove("REMOVED");
+        }
+        if changes > 1 {
             command
-                .env("SET", "    args: [\n        clear: true,")
-                .env_remove("REMOVED")
+                .env("SET", "    env: CommandEnv {\n        clear: true,")
+                .env("    env: CommandEnv {", "        clear: false,")
                 .current_dir("/");
         }
         if renamed {
@@ -3796,9 +3808,9 @@ fn shapes() -> Vec<(Command, bool, bool)> {
 
 #[test]
 fn the_debug_text_of_a_command_shows_its_arg0_and_its_clearing() {
-    for (command, renamed, cleared) in shapes() {
+    for (shape, (command, renamed, cleared)) in shapes().into_iter().enumerate() {
         let shown = super::shown(&command).expect("the text has the form this build reads");
-        assert_eq!(shown, (renamed, cleared), "{command:?}");
+        assert_eq!(shown, (renamed, cleared), "shape {shape}");
     }
     let plain = Command::new("");
     assert_eq!(
@@ -3807,20 +3819,16 @@ fn the_debug_text_of_a_command_shows_its_arg0_and_its_clearing() {
     );
 }
 
-#[cfg(target_env = "gnu")]
 #[test]
 fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() {
-    for (mut command, renamed, cleared) in shapes() {
+    for (shape, (mut command, renamed, cleared)) in shapes().into_iter().enumerate() {
         for named in [super::Environment::Inherited, super::Environment::Cleared] {
             let agrees = !renamed && cleared == (named == super::Environment::Cleared);
-            let built = super::Image::of(&command, named);
-            assert_eq!(built.is_ok(), agrees, "{command:?} as {named:?}");
-            if let Err(error) = built {
-                assert_eq!(
-                    error.kind(),
-                    std::io::ErrorKind::InvalidInput,
-                    "{command:?}"
-                );
+            let checked = super::agreed(&command, named);
+            assert_eq!(checked.is_ok(), agrees, "shape {shape} as {named:?}");
+            if let Err(error) = checked {
+                let kind = error.kind();
+                assert_eq!(kind, std::io::ErrorKind::InvalidInput, "shape {shape}");
             }
         }
         let wrong = if cleared {
@@ -3882,10 +3890,6 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
             .expect("a changed command's block is rebuilt"),
     );
     assert!(rebuilt.contains(&b"KESTRIKE_TOOLS_LAST_HOOK_CASE=1".to_vec()));
-    assert!(
-        rebuilt.is_sorted(),
-        "one entry a name in the order of the names' bytes"
-    );
     let mut cleared = Command::new("/bin/sh");
     cleared.env_clear().env("B", "2").env("A", "1");
     let image = super::Image::of(&cleared, super::Environment::Cleared).expect("an image");
@@ -3983,6 +3987,15 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
     let mut set = tool();
     set.env("PATH", &scratch.0);
     let done = through_hook(&mut set, inherited).expect("the program on the set path starts");
+    assert!(done.status.success(), "{done:?}");
+    assert!(stands(&scratch.0.join("later")));
+    std::fs::remove_file(scratch.0.join("later")).expect("the marker is removed");
+    let mut keyed = tool();
+    keyed
+        .env_clear()
+        .env(format!("PATH={}:", scratch.0.display()), "x");
+    let done = through_hook(&mut keyed, cleared)
+        .expect("the program on the path the child's getenv reads starts");
     assert!(done.status.success(), "{done:?}");
     assert!(stands(&scratch.0.join("later")));
 

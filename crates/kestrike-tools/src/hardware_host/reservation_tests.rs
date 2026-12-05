@@ -81,6 +81,57 @@ fn a_second_holder_gets_none() {
     assert!(taken_soon(&scratch.0).is_some());
 }
 
+/// A command with an `arg0` of its own, and a command whose clearing differs from the environment
+/// its start names, are refused before the spawn; the same commands named as built start.
+#[test]
+fn a_command_the_start_s_image_cannot_carry_is_refused_before_the_spawn() {
+    use crate::process::Environment;
+    use std::os::unix::process::CommandExt;
+    let scratch = Scratch::new("reserve-refused");
+    let reservation = reserve_host(&scratch.0)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    let quiet = |cleared: bool| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        if cleared {
+            command.env_clear();
+        }
+        command
+    };
+    let mut renamed = quiet(false);
+    renamed.arg0("other");
+    for (command, named) in [
+        (renamed, Environment::Inherited),
+        (quiet(true), Environment::Inherited),
+        (quiet(false), Environment::Cleared),
+    ] {
+        let refused = reservation
+            .spawn_holding(command, named)
+            .expect_err("the start is refused");
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{named:?}"
+        );
+    }
+    for (cleared, named) in [
+        (false, Environment::Inherited),
+        (true, Environment::Cleared),
+    ] {
+        let mut child = Reaped(
+            reservation
+                .spawn_holding(quiet(cleared), named)
+                .expect("the command starts as it was built"),
+        );
+        let limit = std::time::Duration::from_secs(60);
+        let status = crate::process::exited_within(&mut child.0, limit, None)
+            .expect("the child's status reads")
+            .expect("the child exits within a minute");
+        assert!(status.success(), "{status}");
+    }
+}
+
 /// A child started with the reservation holds the lock after the parent's value drops, until the child
 /// ends, while the parent's own descriptor keeps its close-on-exec flag; a child started without it
 /// holds nothing once the parent's value drops.

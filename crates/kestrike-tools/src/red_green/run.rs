@@ -94,8 +94,8 @@ pub struct Facts<'a> {
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
-    /// directory, environment, streams and session. `command` arrives with a final `pre_exec` hook
-    /// whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
+    /// directory, environment, streams and session. Under glibc, `command` arrives with a final
+    /// `pre_exec` hook whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
     /// run gave, so a spawner's change of one of them, or a hook it registers, stays out of the runner,
     /// while its change of a stream, the directory or the process group takes effect. The child it
     /// returns is unwaited, and the run is its

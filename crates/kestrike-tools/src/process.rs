@@ -425,10 +425,10 @@ fn default_path() -> io::Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// `candidates` returns `ENAMETOOLONG` for a searched `program` of more than `NAME_MAX` bytes,
-/// so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long. Glibc tries each
-/// candidate for an overlong name, and the kernel refuses each with an error. `candidates`
-/// returns `InvalidInput` if a generated candidate contains a NUL byte and propagates errors
+/// `candidates` returns `ENAMETOOLONG` ahead of the fork for a searched `program` of more than
+/// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long.
+/// Glibc tries each entry for such a name and returns the kernel's error, which is `ENOENT`
+/// where every entry's directory is missing. `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and propagates errors
 /// from [`default_path`].
 fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
@@ -499,6 +499,25 @@ fn shown(command: &Command) -> io::Result<(bool, bool)> {
     Ok((program != first, cleared))
 }
 
+/// `agreed` holds `command` to what [`exec_last`] builds an image from: its `arg0` is its program,
+/// and its environment is cleared exactly where `environment` is [`Environment::Cleared`].
+///
+/// # Errors
+///
+/// `agreed` propagates the error of [`shown`] and returns `InvalidInput` with fixed words for a
+/// command that differs in either.
+fn agreed(command: &Command, environment: Environment) -> io::Result<()> {
+    let (renamed, cleared) = shown(command)?;
+    let fault = if renamed {
+        "the command sets an arg0 of its own, which the hook's image leaves out"
+    } else if cleared != (environment == Environment::Cleared) {
+        "the command's clearing of its environment differs from the one its start names"
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, fault))
+}
+
 impl Image {
     /// `of` reads the program, the arguments and the environment changes back from `command`, so
     /// the image and the command come from one description. The environment is the one the
@@ -509,22 +528,11 @@ impl Image {
     ///
     /// # Errors
     ///
-    /// `of` propagates errors from [`candidates`] and [`shown`] and returns `InvalidInput` for a
-    /// command whose `arg0` differs from its program, for a command whose clearing differs from
-    /// `environment`, and for a NUL byte in a variable's name or value. The standard library
-    /// replaces a program or an argument that holds a NUL byte before an accessor returns it, and
-    /// refuses the command at its start.
+    /// `of` propagates errors from [`candidates`] and returns `InvalidInput` for a NUL byte in a
+    /// variable's name or value. The standard library replaces a program or an argument that
+    /// holds a NUL byte before an accessor returns it, and refuses the command at its start.
     fn of(command: &Command, environment: Environment) -> io::Result<Self> {
         let cleared = environment == Environment::Cleared;
-        let (renamed, emptied) = shown(command)?;
-        if renamed || emptied != cleared {
-            let fault = if renamed {
-                "the command sets an arg0 of its own, which the hook's image leaves out"
-            } else {
-                "the command's clearing of its environment differs from the one its start names"
-            };
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, fault));
-        }
         let mut texts = vec![c_text(command.get_program().as_bytes())?];
         for argument in command.get_args() {
             texts.push(c_text(argument.as_bytes())?);
@@ -619,8 +627,9 @@ fn inherited() -> *const *const libc::c_char {
 /// `ENOEXEC` for an executable text file with no `#!` line is `Exec format error`. glibc's
 /// `execvp` invokes `/bin/sh` on `ENOEXEC`; the standard library reaches `execvp` only if all
 /// hooks return `Ok(())`, and this hook returns an error or replaces the process. On a target
-/// with another C library, `exec_last` returns `Ok(())` at once and leaves `command` as it is:
-/// the standard library's start then searches by that library's `execvp`.
+/// with another C library, `exec_last` checks `command` against `environment` and its `arg0` as
+/// on glibc, returns `Ok(())` and leaves `command` as it is: the start is the standard
+/// library's own, with that library's search.
 ///
 /// Callers register their other hooks on `command`, and set its program, arguments and
 /// environment, before calling `exec_last`, and call it once per `Command`, directly ahead of
@@ -654,17 +663,19 @@ fn inherited() -> *const *const libc::c_char {
 /// which glibc 2.34's `execvp` continues, the child tries the next candidate. Any other error
 /// immediately becomes the spawn error. A search that runs out of candidates fails with `EACCES`
 /// if any attempt returned `EACCES`, and with the last candidate's error otherwise; a search
-/// with an empty candidate list fails with `ENOENT`.
+/// with an empty candidate list, for a program within `NAME_MAX` bytes, fails with `ENOENT`.
 ///
 /// # Errors
 ///
 /// `exec_last` returns `InvalidInput` for a command whose `arg0` differs from its program, for a
 /// command whose clearing differs from `environment` and for a NUL byte in a variable's name or
 /// value, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
-/// [`shown`] and [`default_path`]. Each of these errors leaves the hook list unchanged. A NUL
+/// [`shown`] and [`default_path`]. The first two and the error of [`shown`] come back on every
+/// C library. Each of these errors leaves the hook list unchanged. A NUL
 /// byte in the program or in an argument reaches `exec_last` replaced by the standard library,
 /// which refuses the command at its start.
 pub(crate) fn exec_last(command: &mut Command, environment: Environment) -> io::Result<()> {
+    agreed(command, environment)?;
     if cfg!(not(target_env = "gnu")) {
         return Ok(());
     }
