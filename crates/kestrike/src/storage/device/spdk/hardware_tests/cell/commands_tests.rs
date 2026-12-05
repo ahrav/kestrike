@@ -6381,7 +6381,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         .status()
         .unwrap();
     let read = std::fs::read_to_string(scratch.path().join("ended"));
-    let cleaned = "1 1 false true true";
+    let cleaned = "1 1 false true true true";
     assert_eq!(
         read.as_deref().ok(),
         Some(cleaned),
@@ -6405,27 +6405,50 @@ fn owner_cleanup() -> String {
     vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
     let (took, end) = (record_name("took", 1), record_name("end", 1));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let bound = Bound::on("nvme");
+    let (pair, boot) = (bound.mappings.pair(), bound.mappings.pair().1);
+    let binder = super::binding::Binder::new(bound.binder().host().clone(), state.clone());
+    let now = std::cell::Cell::new(0);
+    let stepped = || {
+        now.set(now.get() + 40_000_000);
+        Some(now.get())
+    };
     let mut served = 0;
     let exit = owner_as(&var, (euid(), (0, &host)), |exercise, ordinal, _, _| {
         served += 1;
+        bound.mappings.write(&state);
+        let hand = Hand {
+            base: &exercise.base,
+            ordinal,
+            serial: SERIAL,
+            binder: &binder,
+            early: true,
+            clock: &stepped,
+        };
         owned(&exercise.base, ordinal, |lock| {
             let dir = exercise.base.state.as_path();
             for blocked in [&took, &end] {
                 std::fs::create_dir(dir.join(blocked)).unwrap();
             }
-            let refused = taken(dir, ordinal, BOOT, true).unwrap_err();
+            let admitted = super::binding::admitted_volume(&lock, pair, SERIAL, None).unwrap();
+            let refused = taken(dir, ordinal, boot, true).unwrap_err();
             let unbound = Err("the environment stayed up".to_owned());
-            assert!(relinquished(dir, (ordinal, BOOT, true), &refused, unbound));
-            drop(lock);
+            assert!(relinquished(dir, (ordinal, boot, true), &refused, unbound));
+            hand.back(lock, Some(&admitted), false);
             false
         })
     });
     let (mark, took, end) = (
-        custody_held(&state, BOOT),
+        custody_held(&state, boot),
         state.join(took).is_dir(),
         state.join(end).is_dir(),
     );
-    format!("{exit} {served} {mark} {took} {end}")
+    let released = (
+        std::fs::read(super::binding::mappings_path(&state)).ok(),
+        bound.overrides(),
+    );
+    let restored = released == (None, (RESTORED.to_owned(), UNRESTORED.to_owned()));
+    format!("{exit} {served} {mark} {took} {end} {restored}")
 }
 
 #[test]
