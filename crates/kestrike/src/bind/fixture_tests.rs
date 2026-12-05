@@ -6,7 +6,6 @@
 use std::any::Any;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
@@ -167,6 +166,18 @@ fn verdict_of(
     verdict.recv_timeout(LET_IN)
 }
 
+fn judged(
+    verdict: Result<Option<String>, mpsc::RecvTimeoutError>,
+    live: &mut Option<Live>,
+    wait: &str,
+) -> Option<String> {
+    verdict.unwrap_or_else(|_| {
+        let live = live.take();
+        thread::spawn(move || drop(live));
+        panic!("{wait} gave no verdict within its limit")
+    })
+}
+
 fn assert_expiry(text: &str, bound: Duration) {
     let words =
         format!(" memberships live after {bound:?}: a fixture or a lock-holding test stays live");
@@ -179,7 +190,7 @@ fn assert_expiry(text: &str, bound: Duration) {
 
 #[test]
 fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
-    let live = ManuallyDrop::new(Live::enter());
+    let mut live = Some(Live::enter());
     let (stop, stopped) = mpsc::channel::<()>();
     let churn = thread::spawn(move || {
         while stopped.recv_timeout(BRIEF / 50) == Err(mpsc::RecvTimeoutError::Timeout) {
@@ -189,8 +200,8 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
     let began = Instant::now();
     let verdict = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
     let took = began.elapsed();
-    let verdict = verdict.expect("the wait gave no verdict within its limit");
-    drop((ManuallyDrop::into_inner(live), stop));
+    let verdict = judged(verdict, &mut live, "the wait");
+    drop((live, stop));
     churn.join().unwrap();
     let text = verdict.expect("the wait returned while a membership lived");
     assert_expiry(&text, BRIEF);
@@ -238,7 +249,7 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
 
 #[test]
 fn a_later_wait_under_an_expired_latch_fails_at_once() {
-    let live = ManuallyDrop::new(Live::enter());
+    let mut live = Some(Live::enter());
     let expired = Arc::new(AtomicBool::new(false));
     let first = verdict_of({
         let expired = Arc::clone(&expired);
@@ -254,10 +265,10 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
     let began = Instant::now();
     let apart = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
     let waited = began.elapsed();
-    let first = first.expect("the first wait gave no verdict within its limit");
-    let later = later.expect("the later wait gave no verdict within its limit");
-    let apart = apart.expect("the wait under a latch of its own gave no verdict");
-    drop(ManuallyDrop::into_inner(live));
+    let first = judged(first, &mut live, "the first wait");
+    let later = judged(later, &mut live, "the later wait");
+    let apart = judged(apart, &mut live, "the wait under a latch of its own");
+    drop(live);
     let first = first.expect("the first wait returned while a membership lived");
     assert_expiry(&first, BRIEF);
     assert_expiry(&apart.expect("that wait returned the guard"), BRIEF);
