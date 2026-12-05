@@ -3,7 +3,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{READS, parent_gates, spelled_gates};
+use super::{READS, Stopped, parent_gates, spelled_gates, stopped_gates};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
@@ -750,10 +750,11 @@ fn marred(name: &str, at: usize, path: &str, content: &[u8]) -> Vec<(Vec<u8>, Ve
 }
 
 /// `src/bad.rs` stands beside the target of the row `beside_parses_gated`. With the byte 0xFF
-/// between `path` and `=`, `PATHED` matches bytes past the file's UTF-8 prefix, and the walk
-/// refuses the file at byte 7 and starts the lister for `src/lib.rs` alone. With `patx` in place of
-/// `path` in the same bytes, `PATHED` matches nothing, and the walk reads the file, leaves it
-/// undecoded and answers gated as the row's own tree does.
+/// between `path` and `=`, `PATHED` matches bytes past the UTF-8 prefix of `src/bad.rs`. The walk
+/// refuses `src/bad.rs` at byte 7 after one start of the lister, for `src/lib.rs`, and its last
+/// read is `src/bad.rs`. With `patx` in place of `path` in the same bytes, `PATHED` matches
+/// nothing, and the walk reads `src/bad.rs`, leaves it undecoded and answers gated as the row's
+/// own tree does.
 #[test]
 fn a_file_beside_that_is_not_utf_8_is_refused_only_where_pathed_matches_it() {
     let name = "beside_parses_gated";
@@ -771,7 +772,7 @@ fn a_file_beside_that_is_not_utf_8_is_refused_only_where_pathed_matches_it() {
         refused("its parent module src/bad.rs: the bytes are not UTF-8 from byte 7")
     );
     assert_eq!(matched.listed, listed(name)[..1]);
-    assert_eq!(matched.read, recorded_reads(name));
+    assert_eq!(matched.read, recorded_reads(name)[..2]);
     let unmatched = with(b"// patx\xff= nothing\nfn f() {}\n");
     assert_eq!(unmatched.found, agreed(name));
     assert_eq!(unmatched.found, Outcome::Value(true));
@@ -780,63 +781,83 @@ fn a_file_beside_that_is_not_utf_8_is_refused_only_where_pathed_matches_it() {
     assert_eq!(listed(name).len(), 2);
 }
 
-/// The walk requires the entire sibling file to decode as UTF-8 before it can use a `#[path]`
-/// declaration. The walk retains a sibling's refusal while it checks later siblings for a
-/// declaration: an ungated line of a later sibling answers ungated, and a gated line of that
-/// sibling leaves the retained refusal as the answer.
+/// The walk decodes a file beside that `PATHED` matches before it reads a line of that file, and
+/// invalid UTF-8 in a `PATHED` match ends the walk before the next sibling. In the
+/// row `beside_placed`, `src/side.rs` places the target by an ungated line. `src/bad.rs` stands
+/// ahead of `src/side.rs` with the same line and a comment. `src/zz.rs` stands behind both, and
+/// the stand-in lists it as a row of two fields, which is a fault of the lister. With the comment
+/// in UTF-8, the line of `src/bad.rs` leads the walk above `src/bad.rs` to `src/zz.rs`, and the
+/// walk ends with the fault. With the byte 0xFF in the comment, the walk refuses `src/bad.rs` at
+/// byte 38 after one start of the lister, for `src/lib.rs`, whether the line of `src/side.rs` is
+/// ungated or gated.
 #[test]
-fn a_file_beside_that_is_not_utf_8_refuses_the_target_unless_an_ungated_line_beside_places_it() {
+fn a_file_beside_that_is_not_utf_8_ends_the_walk_ahead_of_every_later_file_beside() {
     let name = "beside_placed";
-    let files = recorded_files(name);
+    let mut files = recorded_files(name);
     let line = b"#[path = \"helper.rs\"]\nmod support;\n";
     assert_eq!(files[3], (b"src/side.rs".to_vec(), line.to_vec()));
+    let decoded = [&line[..], "// \u{fffd}\n".as_bytes()].concat();
     let marred = [&line[..], b"// \xff\n"].concat();
-    let mut alone = files.clone();
-    alone[3].1.clone_from(&marred);
-    let refusal = walked(name, &alone, &[]);
+    let unlisted = b"// path = nothing\n";
+    files.push((b"src/zz.rs".to_vec(), unlisted.to_vec()));
+    let rows = [
+        (
+            &decoded[..],
+            "production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n",
+        ),
+        (&unlisted[..], "production\tmodule\n"),
+    ];
+    let with = |beside: &[u8], side: &[u8]| {
+        let mut files = files.clone();
+        files[3].1 = side.to_vec();
+        files.push((b"src/bad.rs".to_vec(), beside.to_vec()));
+        walked(name, &files, &rows)
+    };
     assert_eq!(
-        refusal.found,
-        refused("its parent module src/side.rs: the bytes are not UTF-8 from byte 38")
+        with(&decoded, line).found,
+        Outcome::Raises(Text::from(
+            "`<lister>` listed a row of 2 fields: 'production\\tmodule'"
+        ))
     );
-    assert_eq!(refusal.listed, listed(name)[..1]);
-    assert_eq!(refusal.read, recorded_reads(name)[..3]);
-    let mut second = files;
-    second.push((b"src/bad.rs".to_vec(), marred));
-    let placed = walked(name, &second, &[]);
-    assert_eq!(placed.found, agreed(name));
-    assert_eq!(placed.found, Outcome::Value(false));
-    assert_eq!(placed.listed, listed(name));
-    let mut reads = recorded_reads(name);
-    reads.insert(1, (Text::from("<root>/src/bad.rs"), Text::from("source")));
-    assert_eq!(placed.read, reads);
-    second[3].1 = [&b"#[cfg(test)]\n"[..], line].concat();
-    let gated = walked(name, &second, &[]);
-    assert_eq!(
-        gated.found,
-        refused("its parent module src/bad.rs: the bytes are not UTF-8 from byte 38")
-    );
-    assert_eq!(
-        gated.listed,
-        [listed(name)[0].clone(), hexdigest(&second[3].1)]
-    );
-    assert_eq!(gated.read, reads[..4]);
+    let reads = [
+        (Text::from("<root>/src/lib.rs"), Text::from("source")),
+        (Text::from("<root>/src/bad.rs"), Text::from("source")),
+    ];
+    for side in [&line[..], &[&b"#[cfg(test)]\n"[..], line].concat()] {
+        let ended = with(&marred, side);
+        assert_eq!(
+            ended.found,
+            refused("its parent module src/bad.rs: the bytes are not UTF-8 from byte 38")
+        );
+        assert_eq!(ended.listed, listed(name)[..1]);
+        assert_eq!(ended.read, reads);
+    }
 }
 
 #[test]
-fn the_first_refused_file_beside_is_the_answer_whichever_of_the_two_is_not_utf_8() {
+fn a_file_beside_that_is_not_utf_8_is_the_answer_behind_a_kept_refusal_and_ahead_of_a_later_one() {
     let unparsed = b"// path = nothing\nfn (\n";
     let name = "beside_same_refused_twice";
+    assert_eq!(
+        agreed(name),
+        refused(
+            "its parent module src/b1.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+        )
+    );
     let later = walked(name, &marred(name, 3, "src/b2.rs", unparsed), &[]);
-    assert_eq!(later.found, agreed(name));
+    assert_eq!(
+        later.found,
+        refused("its parent module src/b2.rs: the bytes are not UTF-8 from byte 10")
+    );
     assert_eq!(later.listed, listed(name));
-    assert_eq!(later.read, recorded_reads(name));
+    assert_eq!(later.read, recorded_reads(name)[..3]);
     let earlier = walked(name, &marred(name, 2, "src/b1.rs", unparsed), &[]);
     assert_eq!(
         earlier.found,
         refused("its parent module src/b1.rs: the bytes are not UTF-8 from byte 10")
     );
-    assert_eq!(earlier.listed, listed(name));
-    assert_eq!(earlier.read, recorded_reads(name));
+    assert_eq!(earlier.listed, listed(name)[..1]);
+    assert_eq!(earlier.read, recorded_reads(name)[..2]);
 }
 
 /// The stand-in matches the full marked input and returns the rows recorded for the unmarked input.
@@ -1678,5 +1699,69 @@ fn a_target_that_spells_a_tracked_name_as_escapes_matches_no_tracked_name() {
         agreed("escaped_bin_file"),
         Outcome::Value(false),
         "a file of src/bin is a root by its place, whatever its name's spelling"
+    );
+}
+
+/// For a walk that ends without an answer, `stopped` returns whether the ending is
+/// `Stopped::Absent`, beside the refusal the ending holds.
+fn stopped(name: &str) -> Result<bool, (bool, Outcome)> {
+    let mut built = built(name, &recorded_files(name));
+    let target = Text::from_os(built.target.as_os_str());
+    let found = stopped_gates(&mut built.sources, &target);
+    reads_of(&built.root);
+    found.map_err(|stopped| {
+        let absent = matches!(stopped, Stopped::Absent(_));
+        (absent, outcome(Err(stopped.into()), &built.root))
+    })
+}
+
+/// In `plain_line`, `mod a;` in `src/lib.rs` makes `src/a.rs` ungated.
+#[test]
+fn a_target_that_no_line_of_the_files_above_declares_ends_the_walk_as_absent() {
+    for name in ["no_line", "no_line_two_parents"] {
+        assert_eq!(stopped(name), Err((true, expected(name))), "{name}");
+    }
+    assert_eq!(
+        expected("no_line"),
+        refused("no `mod a;` line in src/lib.rs declares src/a.rs")
+    );
+    assert_eq!(stopped("plain_line"), Ok(false));
+}
+
+/// In `manifest_in_module_directory`, a tracked `src/Cargo.toml` makes `src/a.rs` a root.
+#[test]
+fn a_target_with_no_file_above_and_no_manifest_ends_the_walk_as_absent() {
+    let name = "no_file_above";
+    assert_eq!(stopped(name), Err((true, expected(name))));
+    assert_eq!(
+        expected(name),
+        refused("no file above src/a.rs declares it, and it is no crate root")
+    );
+    assert_eq!(stopped("manifest_in_module_directory"), Ok(false));
+}
+
+/// The target's walk classifies nested absences and listing failures as `Other`.
+/// `parent_within_limit` and `later_parent_walked` return an absence end of the walk above a file
+/// that declares the target, and `beside_production` one of the walk above a file beside it. In
+/// `parent_refused`, the lister cannot parse `src/lib.rs`. In `no_repository`, `git ls-files`
+/// exits with status 128 outside a Git repository.
+#[test]
+fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
+    for name in [
+        "parent_within_limit",
+        "later_parent_walked",
+        "beside_production",
+        "parent_refused",
+        "no_repository",
+    ] {
+        assert_eq!(stopped(name), Err((false, expected(name))), "{name}");
+    }
+    assert_eq!(
+        expected("parent_within_limit"),
+        refused("no file above src/lib.rs declares it, and it is no crate root")
+    );
+    assert_eq!(
+        expected("later_parent_walked"),
+        refused("no `mod main;` line in src/lib.rs declares src/main.rs")
     );
 }

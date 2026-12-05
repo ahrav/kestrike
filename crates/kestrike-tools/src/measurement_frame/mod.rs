@@ -505,7 +505,7 @@ pub use records::{
 pub use report::{Judges, report};
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
-pub use sources::{resolve, source_problem};
+pub use sources::{Anchor, classed, resolve, source_problem};
 pub use spelled::below;
 pub use statistics::check_statistics;
 pub use ticket::{bound_text, ticket};

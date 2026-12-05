@@ -16,7 +16,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::replay::replay;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::{git, repository, sources, starts};
-use crate::measurement_frame::{Sources, resolve};
+use crate::measurement_frame::{Anchor, Sources, resolve};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
@@ -553,26 +553,47 @@ fn a_path_not_rooted_at_crate_reads_none_beside_one_that_is() {
 }
 
 /// `rooted` plants the recorded tree `rooted`, whose `crate/src/lib.rs` declares `MIDDLE` as
-/// `crate::outer::inner::B`. `rooted` applies `edits` in order: it writes each file, adds it to
-/// the index and, if the edit includes a reply, stores the stand-in reply under the file's
-/// bytes.
+/// `crate::outer::inner::B`, applies `edits` to it and asks for `MIDDLE`.
 fn rooted(edits: &[Edit]) -> (Planted, Result<Option<u128>, Refusal>) {
     let case = case("a_path_not_rooted_at_crate_reads_none_beside_one_that_is");
     let planted = planted(tree(case, "rooted"));
+    edited(&planted, edits);
+    let found = middle(&planted, "crate/src/lib.rs");
+    (planted, found)
+}
+
+/// `edited` applies `edits` in order: it writes each file, making the file's directory where
+/// needed, adds the file to the index and, if the edit includes a reply, stores the stand-in reply
+/// under the file's bytes.
+fn edited(planted: &Planted, edits: &[Edit]) {
     let rows = planted
         .log
         .parent()
         .expect("the log stands beside the rows");
     for (path, bytes, reply) in edits {
-        fs::write(planted.root.join(path), bytes).expect("the file is written");
+        let file = planted.root.join(path);
+        fs::create_dir_all(file.parent().expect("a file has a directory"))
+            .expect("the file's directory is made");
+        fs::write(file, bytes).expect("the file is written");
         git(&planted.root, &["add", "--", path]);
         if let Some(reply) = reply {
             replied(rows, &planted.root, path, reply);
         }
     }
-    let (path, name) = (planted.path("crate/src/lib.rs"), Text::from("MIDDLE"));
-    let found = constant(&mut planted.sources(), &mut Constants::new(), &path, &name);
-    (planted, found)
+}
+
+/// `middle` asks a fresh `Sources` for `MIDDLE`, so the lookup starts every child anew.
+fn middle(planted: &Planted, file: &str) -> Result<Option<u128>, Refusal> {
+    middle_under(planted, &mut planted.sources(), file)
+}
+
+fn middle_under(
+    planted: &Planted,
+    sources: &mut Sources,
+    file: &str,
+) -> Result<Option<u128>, Refusal> {
+    let (path, name) = (planted.path(file), Text::from("MIDDLE"));
+    constant(sources, &mut Constants::new(), &path, &name)
 }
 
 type Edit = (&'static str, &'static [u8], Option<&'static str>);
@@ -590,7 +611,7 @@ const SECOND: Edit = (
 const STRAY: &str = "crate/src/outer/main.rs";
 
 fn refused_source(planted: &Planted, found: Result<Option<u128>, Refusal>) -> String {
-    let refusal = found.expect_err("a crate source that is not UTF-8 is refused");
+    let refusal = found.expect_err("the lookup is refused");
     assert_eq!(refusal.kind(), Kind::Refused);
     word(&planted.shown(refusal.sentence())).to_owned()
 }
@@ -939,7 +960,7 @@ fn a_later_file_s_refusal_is_returned_behind_two_declarations_beside_the_crate_w
         let key = (planted.path(file), symbol.clone());
         assert_eq!(
             constants.anchors.get(&key),
-            Some(&None),
+            Some(&Anchor::Production),
             "the declaration of {file} is accepted ahead of the refusal"
         );
     }
@@ -2330,3 +2351,6 @@ fn many_declarations_of_each_of_three_long_value_texts_share_one_copy_of_each_te
         );
     }
 }
+
+#[path = "constants_walk_tests.rs"]
+mod walk;
