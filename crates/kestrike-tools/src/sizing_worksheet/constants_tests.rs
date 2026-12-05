@@ -617,8 +617,9 @@ fn refused_source(planted: &Planted, found: Result<Option<u128>, Refusal>) -> St
 }
 
 /// `crate/src/outer/mod.rs` declares the module of `crate/src/outer/inner.rs`, the one file that
-/// declares `B`. With the byte 0xFF in a comment of that parent, the lookup of `B` across the crate
-/// refuses the parent at its byte 18; the recorded tree gives 9.
+/// declares `B`. With the byte 0xFF in a comment of that parent, the crate scan for `B` refuses
+/// the file at its byte 18, ahead of the walk above `inner.rs`: the sentence names the file as
+/// the Rust source, where the walk's names a parent module. The recorded tree gives 9.
 #[test]
 fn a_crate_source_that_is_not_utf_8_refuses_a_lookup_across_the_crate() {
     assert_eq!(rooted(&[]).1, Ok(Some(9)));
@@ -630,9 +631,9 @@ fn a_crate_source_that_is_not_utf_8_refuses_a_lookup_across_the_crate() {
 }
 
 /// With a second production declaration of `B` in `crate/src/layout.rs`, lookup returns `Ok(None)`.
-/// The byte 0xFF in the parent of the other declaring file
-/// refuses the lookup because establishing whether the `layout.rs` declaration is unique requires
-/// reading the other module's parent. The crate scan also reads `crate/src/outer/main.rs`, a tracked file
+/// With the byte 0xFF in `crate/src/outer/mod.rs`, the crate scan refuses that file before the
+/// lookup counts the declarations of `B` and walks above `crate/src/outer/inner.rs`. The crate
+/// scan also reads `crate/src/outer/main.rs`, a tracked file
 /// outside the declared module tree: valid UTF-8 preserves `Ok(None)`, and with the byte 0xFF the
 /// crate scan refuses it.
 #[test]

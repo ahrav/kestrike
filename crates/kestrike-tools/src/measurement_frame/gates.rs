@@ -273,13 +273,14 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
 /// stands below, after `gates` has listed the tracked regular files above that target, scanned
 /// the tracked regular `.rs` files beside a target other than `mod.rs`, and kept no refusal.
 /// `Undecoded` holds the
-/// refusal that `decoded` wraps in `Stopped::Undecoded` when a file above or beside a walked file
+/// refusal `decoded` wraps when a file above a walked file, or beside one where [`PATHED`] matches,
 /// is not UTF-8. The walk propagates `Undecoded` immediately from any depth: the scan of the
 /// files beside, which retains a sibling's parent-walk refusal, returns `Undecoded` instead.
 /// `Other` holds every other refusal and every fault. Either absence end yields `Other` when the
 /// walk is recursive.
 ///
-/// A target that only an undeclared file declares ends as `Other`, though it is part of no crate.
+/// A target whose only ungated declaring line stands in a file for which the walk above found no
+/// placement ends as `Other`: the walk of the target refuses, and a build can compile the target.
 /// A compiled target can end as `Absent` when the walk skips its declaration and retains no
 /// refusal. Among those targets are one that an inline module declares, one that a `#[path]` line
 /// of a file in another directory declares, a `mod.rs` that a `#[path]` line of a file in its own

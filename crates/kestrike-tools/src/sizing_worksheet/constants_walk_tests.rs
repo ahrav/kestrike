@@ -174,10 +174,11 @@ fn a_linked_file_whose_target_its_own_tree_does_not_place_is_left_out() {
     assert_eq!(middle(&planted, LINKED_ASKED), Ok(Some(7)));
 }
 
-/// The anchor's check resolves `p/src/extra.rs` before reading the source. The check rejects
-/// `q/src/a.py` as a non-Rust target. The Rust lister reads `HASHED` as
-/// a constant and Python reads it as a comment. The lookup refuses a target outside the checkout,
-/// and a target named `a.txt` or `a.py` that holds `HASHED`; `layout.rs`'s `B` counted alone would
+/// The Rust lister reads `HASHED` as a constant and Python reads it as a comment. A link to
+/// `a.txt` or `a.py` that holds `HASHED` refuses the lookup: `p/src/extra.rs` resolves to a name
+/// ending in `.txt` or `.py`, so the lookup reports that the target `is no Rust file`. A link
+/// outside the checkout gives the path-resolution problem `is outside the repository`.
+/// `layout.rs`'s `B` counted alone would
 /// give 7. With the link of `LINKS`, both declarations of `B` count and `MIDDLE` has no value.
 #[test]
 fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup() {

@@ -125,10 +125,13 @@
 //! that a `mod` line names beside either attribute or beside a `#[path]` whose value, holding
 //! without `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, a file
 //! declared from inside an inline module, and a file whose one declaring file is a tracked
-//! symbolic link; a `mod.rs` whose module directory holds a tracked
+//! symbolic link, as it does a default root, such as `src/lib.rs`, below a manifest that reads
+//! as invalid TOML and so gives no root; a `mod.rs` whose module directory holds a tracked
 //! `Cargo.toml` and that has no tracked file above it is a root. `check` reads a declaration that only a macro
 //! expansion produces as absent, and an item under a `cfg` whose predicate the lister leaves
 //! undecided as production, a predicate no build satisfies included.
+//! The walk decodes each file it reads above a walked file and each file beside one that
+//! [`PATHED`] matches, and refuses bytes that are not UTF-8 at once and from any depth.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target

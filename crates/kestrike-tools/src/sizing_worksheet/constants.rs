@@ -331,7 +331,7 @@ fn production(
 /// # Errors
 ///
 /// `declared` returns a fault for a root or a blob limit other than the one `constants` holds and
-/// for a production `value` row without ` = `. A refusal of the
+/// for a production `value` row without ` = `. A refusal of bytes that are not UTF-8, of the
 /// read or of the lister while `declared` collects the file's constants becomes
 /// `Rust source <path>: <sentence>`, with `path` as given. A refusal that [`resolve`] meets while
 /// it checks a declaration's anchor, of the file's read, of the lister or of the walk of the
@@ -339,6 +339,9 @@ fn production(
 /// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
 /// `declared` skips the declaration. The faults
 /// of the read, the lister and [`resolve`] pass through.
+/// `declared` refuses a declaration of a file whose path resolves to a name that does not end in
+/// `.rs` with `Rust source <path>: source <path> resolves to <target>, which is no Rust file`.
+/// `declared` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn declared(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -883,12 +886,15 @@ fn value(
 /// `Rust source <path>: <sentence>`, with `path` as given, and the
 /// refusal of a read of a crate's file passes through unchanged. `constant` refuses a file of the
 /// crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8 from byte
-/// <offset>`. A refusal that [`resolve`] meets
+/// <offset>`, and likewise a file whose constants it collects. A refusal that [`resolve`] meets
 /// while it checks a declaration's anchor, of the file's read, of the lister or of the walk of the
 /// file's parent modules, becomes `Rust source <path>: <problem>` with that anchor's problem.
 /// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
 /// `constant` skips the declaration. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
+/// `constant` refuses a declaration of a file whose path resolves to a name that does not end in
+/// `.rs` with `Rust source <path>: source <path> resolves to <target>, which is no Rust file`.
+/// `constant` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn constant(
     sources: &mut Sources,
     constants: &mut Constants,
