@@ -8,7 +8,6 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 use crate::sys;
@@ -32,6 +31,5 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<std::convert::Infallible> {
     let (program, rest) = released(args)?;
     let mut command = Command::new(program);
     command.args(rest).stdin(Stdio::null());
-    sys::gate_setup(&mut command)?;
-    Err(command.exec())
+    Err(sys::exec_gated(command))
 }
