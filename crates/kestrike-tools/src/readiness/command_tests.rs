@@ -106,6 +106,16 @@ fn ran(args: &[&str], sources: &mut Sources) -> Ran {
     (code, text(out), text(err))
 }
 
+/// `ran_within` builds the argument list, runs [`command`] alone with `limit` as the thread's
+/// allocation limit, and decodes the two streams after [`crate::heap::limited`] returns.
+fn ran_within(limit: usize, args: &[&str], sources: &mut Sources) -> Ran {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::heap::limited(limit, || command(&args, sources, &mut out, &mut err));
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
+    (code, text(out), text(err))
+}
+
 fn bare(root: &Path, empty: &Path) -> Sources {
     let environ = vec![(OsString::from("PATH"), empty.as_os_str().to_owned())];
     checkout_sources(root, environ).expect("the root resolves")
@@ -3565,8 +3575,8 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
     let small = scratch.0.join("small.json");
     written(&small, b"{\"pad\": [0]}");
     let unpadded = ["check", "--record", small.to_str().expect("UTF-8")];
-    let fitting = crate::heap::limited(limit, || ran(&unpadded, &mut sources));
-    let refused = crate::heap::limited(limit, || ran(&args, &mut sources));
+    let fitting = ran_within(limit, &unpadded, &mut sources);
+    let refused = ran_within(limit, &args, &mut sources);
     assert_eq!(refused, (2, String::new(), refusal("")));
     let (code, out, err) = ran(&args, &mut sources);
     assert_eq!(
@@ -3627,9 +3637,9 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
         at("wide.json", &wide),
     ];
     let [small, plain_path, wide_path] = paths.each_ref().map(|path| ["check", "--record", path]);
-    let fitting = crate::heap::limited(limit, || ran(&small, &mut twin.sources));
-    let narrow = crate::heap::limited(limit, || ran(&plain_path, &mut twin.sources));
-    let refused = crate::heap::limited(limit, || ran(&wide_path, &mut twin.sources));
+    let fitting = ran_within(limit, &small, &mut twin.sources);
+    let narrow = ran_within(limit, &plain_path, &mut twin.sources);
+    let refused = ran_within(limit, &wide_path, &mut twin.sources);
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
@@ -3666,7 +3676,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
     let mut judge = |limit: usize, inputs: &str, output: &str| {
         let output = case.path(output);
         let args = ["judge", "--inputs", inputs, "--output", &output];
-        let ran = crate::heap::limited(limit, || ran(&args, &mut judging.sources));
+        let ran = ran_within(limit, &args, &mut judging.sources);
         (ran, fs::read(&output).ok())
     };
     let fitting = judge(limit, &small, "small-receipt.json");
