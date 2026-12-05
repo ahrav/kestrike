@@ -95,6 +95,16 @@ MESSAGE_NAMES = (re.compile(re.escape("-C target-feature=+lse")), re.compile(r"(
 CARGO_CONFIG = re.compile(r"(^|/)\.cargo(/config(\.toml)?)?\Z")
 HARNESS_LINE = re.compile(r"#\[(cfg_attr\(kani, *)?kani::proof")
 SUBJECTS = "verification/kani/subjects.json"
+GIT_PLACE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
+             "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_PREFIX")
+
+
+def fixture_git_env():
+    """The environment of a fixture's Git: the caller's without the variables of `GIT_PLACE`, so Git finds the
+    repository at the directory it is given, and with no user or system configuration and no template, so no ambient
+    signing key, hook or template applies."""
+    return {**{name: value for name, value in os.environ.items() if name not in GIT_PLACE},
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": ""}
 
 
 def first_item(masked, match):
@@ -1280,9 +1290,11 @@ class JudgeKani(unittest.TestCase):
 
     def subject_inputs(self, root=ROOT):
         """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
-        where the list stands as a regular file."""
-        entries = [entry.split(b"\t", 1) for entry in subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True,
-                                                                    check=True).stdout.split(b"\0") if entry]
+        where the list stands as a regular file. The repository's root is read under the caller's environment and any
+        other root, a fixture's, under `fixture_git_env`."""
+        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True,
+                                 env=None if root == ROOT else fixture_git_env()).stdout
+        entries = [entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry]
         self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") for mode, name in entries), "the list is no regular file of the index")
         names = [name for _, name in entries]
         tracked = {name.decode("utf-8", "surrogateescape") for name in names}
@@ -1306,6 +1318,27 @@ class JudgeKani(unittest.TestCase):
         (root / SUBJECTS).symlink_to("../../list.json")
         git("add", ".")
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+
+    def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
+        """With `GIT_DIR` and `GIT_INDEX_FILE` naming a second repository, as under a Git hook, the scratch case passes
+        and that repository keeps its configuration, its index, its `HEAD` and its branch."""
+        other = Path(self.temp.name) / "other"
+        other.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(other), *args], capture_output=True, check=True, env=fixture_git_env()).stdout
+        git("init", "-q")
+        (other / "kept.txt").write_text("k\n")
+        git("add", ".")
+        git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "k")
+
+        def state():
+            return [(other / ".git" / name).read_bytes() for name in ("config", "index", "HEAD")] + [git("for-each-ref")]
+        before = state()
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index")}):
+            self.test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks()
+        self.assertEqual(state(), before)
+
     def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
         base = Path(self.temp.name)
         texts = {b"a.rs": "#[kani::proof]\n", b"b.rs": "#[cfg_attr(kani,kani::proof)]\n", b"c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
@@ -2097,9 +2130,7 @@ class JudgeKani(unittest.TestCase):
         runs in it."""
         root = Path(self.temp.name) / "repo"
         (root / "d").mkdir(parents=True)
-
-        # The fixture's Git reads no user or system configuration, so no ambient signing key, hook or template applies.
-        isolated = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": ""}
+        isolated = fixture_git_env()
 
         def git(*args):
             return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", *args],
