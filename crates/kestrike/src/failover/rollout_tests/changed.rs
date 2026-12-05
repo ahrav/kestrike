@@ -51,7 +51,7 @@ fn graded(world: &mut World, action: &Action, plant: Option<Plant>) -> (Grade, b
 #[test]
 fn the_exclusion_plant_reads_changed_only_where_the_rule_refuses_a_pair_within_the_caps() {
     let pairs = [(host(1), Some(host(3)))];
-    let admit = |flight: &[Host], hosts| room(pairs, (flight, 0), host(1), false, (hosts, 1));
+    let admit = |flight: &[Host], hosts| room(&pairs, (flight, 0), host(1), false, (hosts, 1));
     assert_eq!(admit(&[host(3)], 2), Err(Reason::StandbyInFlight));
     assert_eq!(admit(&[host(4)], 2), Ok(()));
     let plant = Plant::BothInFlight;
