@@ -2238,7 +2238,8 @@ class LogReaders(unittest.TestCase):
         joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
         CRLF line endings, and an empty action list. A bare string for the actions raises TypeError; a case whose
-        `ends` is a bare string, holds an empty name or is a list, and a liveness case or a case of a temporal
+        `ends` or `coverage` is a bare string or a list or holds a name other than a run of word characters, and a
+        liveness case or a case of a temporal
         outcome that declares `ends`, are refused at construction. The models of every case that declares `ends`
         hold `State` and `Back to state` in no identifier, so their state values print no header candidate."""
         initial = f"{TRACE}\nState 1: <Initial predicate>\n"
@@ -2319,10 +2320,11 @@ class LogReaders(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     CHECK.ends_with(log, actions)
         case = CASES["exclude-keeps-binding"]
-        for ends in ("Exclude", ("",), ["Exclude"]):
-            with self.subTest(f"a case whose ends is {ends!r}"):
-                with self.assertRaisesRegex(ValueError, "is not a tuple of action names"):
-                    dataclasses.replace(case, ends=ends)
+        for field_name, names in (("ends", "Exclude"), ("ends", ("",)), ("ends", ["Exclude"]), ("ends", ("Exclude(1)",)),
+                                  ("ends", (" ",)), ("coverage", ("Exclude(1)",)), ("coverage", (" ",)), ("coverage", "Fill")):
+            with self.subTest(f"a case whose {field_name} is {names!r}"):
+                with self.assertRaisesRegex(ValueError, f"{field_name} .* is not a tuple of action names"):
+                    dataclasses.replace(case, **{field_name: names})
         for label, changed in (("a liveness case", dataclasses.replace(CASES["live-drain"], ends=())),
                                ("a temporal outcome", dataclasses.replace(case, ends=(),
                                                                           expected="Error: Temporal property P was violated."))):

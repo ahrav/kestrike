@@ -77,8 +77,11 @@ class Case:
     tier: str = "pr"
 
     def __post_init__(self):
-        if not isinstance(self.ends, tuple) or not all(isinstance(action, str) and action for action in self.ends):
-            raise ValueError(f"{self.name}: ends {self.ends!r} is not a tuple of action names")
+        for field_name in ("ends", "coverage"):
+            names = getattr(self, field_name)
+            if not isinstance(names, tuple) or not all(isinstance(action, str) and re.fullmatch(r"\w+", action)
+                                                       for action in names):
+                raise ValueError(f"{self.name}: {field_name} {names!r} is not a tuple of action names")
         if self.ends and (self.liveness or self.expected.startswith("Error: Temporal property")):
             raise ValueError(f"{self.name}: ends names a last step, and a temporal counterexample is a lasso")
 
