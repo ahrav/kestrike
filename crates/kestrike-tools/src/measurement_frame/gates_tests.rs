@@ -715,21 +715,21 @@ fn a_file_above_that_is_not_utf_8_is_refused_and_its_decoded_text_is_walked() {
 
 /// `src/bad.rs` stands beside the target of the row `beside_parses_gated` and holds a match of
 /// `PATHED`. With one byte of its comment replaced by 0xFF the walk refuses it at that byte and
-/// starts the lister for `src/lib.rs` alone; the row's own tree answers gated. In the tree of the
-/// row `beside_unlisted`, `src/plain.rs` holds no match of `PATHED`, and the walk gives the row's
-/// value with the byte 0xFF in that file.
+/// starts the lister for `src/lib.rs` alone; the row's own tree answers gated. In
+/// `beside_refused_then_placed`, the ungated line in `src/good.rs` takes precedence over the
+/// `src/bad.rs` refusal, so the walk still returns `false`. The walk decodes only a file beside
+/// that `PATHED` matches, so `src/plain.rs` of `beside_unlisted` with the byte 0xFF preserves the
+/// recorded result.
 #[test]
 fn a_file_beside_that_is_not_utf_8_is_refused_only_where_the_walk_lists_it() {
+    let bad = |name: &str, content: &[u8]| {
+        let mut files = recorded_files(name);
+        assert_eq!(files[2], (b"src/bad.rs".to_vec(), content.to_vec()));
+        files[2].1[10] = 0xff;
+        files
+    };
     let name = "beside_parses_gated";
-    let mut files = recorded_files(name);
-    assert_eq!(
-        files[2],
-        (
-            b"src/bad.rs".to_vec(),
-            b"// path = nothing\nfn f() {}\n".to_vec()
-        )
-    );
-    files[2].1[10] = 0xff;
+    let files = bad(name, b"// path = nothing\nfn f() {}\n");
     let refusal = walked(name, &files, &[]);
     assert_eq!(
         refusal.found,
@@ -739,6 +739,16 @@ fn a_file_beside_that_is_not_utf_8_is_refused_only_where_the_walk_lists_it() {
     assert_eq!(refusal.read, recorded_reads(name));
     assert_eq!(agreed(name), Outcome::Value(true));
     assert_eq!(listed(name).len(), 2);
+    let name = "beside_refused_then_placed";
+    let files = bad(name, b"// path = nothing\nfn (\n");
+    let placed = walked(name, &files, &[]);
+    assert_eq!(placed.found, agreed(name));
+    assert_eq!(placed.found, Outcome::Value(false));
+    let [above, _, good] = &listed(name)[..] else {
+        panic!("the row lists three sources");
+    };
+    assert_eq!(first(placed.listed), [above.clone(), good.clone()]);
+    assert_eq!(placed.read, recorded_reads(name));
     let name = "beside_unlisted";
     let mut files = recorded_files(name);
     assert_eq!(
