@@ -14,6 +14,7 @@ use kestrike_tools::readiness;
 use kestrike_tools::text;
 use regex::Regex;
 
+use crate::readiness_access::scans::indexed_files;
 use crate::readiness_words::{
     Region, Table, cut, document, hand, hand_rows, links, passages, sentences, table, table_lines,
 };
@@ -511,6 +512,12 @@ fn first(words: &Words) {
 /// file's `region` contains a text in `out`, and returns the number of distinct files. It first
 /// requires `files` to be one `member` cut whose path is a key, `"*"` and a key, and `region` to be
 /// the one cut `flat`, so that the sweep reads every element's path and each whole file joined.
+///
+/// After reading `index` and before scanning the selected files, `swept` requires the cut's paths
+/// to equal the set of files that [`indexed_files`] reads from the runbook index, and `index` to
+/// equal [`runbook_index`], so that the sweep reads exactly the files the runbook index names.
+/// Where the two sets differ, the failure lists the paths the cut alone gives and the paths the
+/// runbook index alone gives.
 fn swept(words: &Words) -> usize {
     assert!(
         every_element(words.value("files")),
@@ -526,6 +533,23 @@ fn swept(words: &Words) -> usize {
     let marks = words.texts("out");
     let index = words.text("index");
     let files = words.named(&words.document(index), index);
+    let indexed: BTreeSet<String> = indexed_files().into_values().collect();
+    let (stray, unread): (Vec<&String>, Vec<&String>) = (
+        files.difference(&indexed).collect(),
+        indexed.difference(&files).collect(),
+    );
+    assert!(
+        stray.is_empty() && unread.is_empty(),
+        "{}: document {index}: the cut alone gives {stray:?} and the runbook index alone gives \
+         {unread:?}",
+        words.name
+    );
+    let path = runbook_index();
+    assert!(
+        index == path,
+        "{}: index is {index:?}, and the runbook index is {path:?}",
+        words.name
+    );
     let mut found = Vec::new();
     for file in &files {
         let joined = words.cut_text(&words.document(file), file, "region");
@@ -537,6 +561,11 @@ fn swept(words: &Words) -> usize {
     }
     assert!(found.is_empty(), "{}: {}", words.name, found.join("; "));
     files.len()
+}
+
+/// The path of the runbook index that [`indexed_files`] reads.
+fn runbook_index() -> String {
+    format!("{}index.json", readiness::RUNBOOKS)
 }
 
 fn every_element(files: &Value) -> bool {
@@ -1352,6 +1381,80 @@ fn a_sweep_refuses_a_files_cut_of_one_element() {
 fn a_sweep_refuses_a_region_other_than_the_whole_file_joined() {
     record_sweep(&written(
         r#"{"index": "a.json", "files": [{"member": ["a", "*", "b"]}], "region": [], "out": ["a"]}"#,
+    ));
+}
+
+fn indexed() -> Vec<String> {
+    let files: BTreeSet<String> = indexed_files().into_values().collect();
+    files.into_iter().collect()
+}
+
+/// `written_index` returns the text of an index whose `entries` name each path of `files` and whose
+/// `preview` names those paths and `a.md`.
+fn written_index(files: &[String]) -> String {
+    let list = |files: &mut dyn Iterator<Item = &str>| {
+        Value::Array(
+            files
+                .map(|file| {
+                    let mut entry = Object::new();
+                    entry.insert("file", Value::String(file.into()));
+                    Value::Object(entry)
+                })
+                .collect(),
+        )
+    };
+    let mut index = Object::new();
+    let mut paths = files.iter().map(String::as_str);
+    index.insert("entries", list(&mut paths));
+    let mut paths = files.iter().map(String::as_str).chain(["a.md"]);
+    index.insert("preview", list(&mut paths));
+    json::dump(&Value::Object(index))
+}
+
+fn sweeping(index: &str, list: &str) -> String {
+    format!(
+        r#"{{"index": {index:?}, "files": [{{"member": [{list:?}, "*", "file"]}}],
+        "region": [{{"flat": true}}], "out": ["a written mark"]}}"#
+    )
+}
+
+/// The three refusals below differ from this sweep in one input each: the entries of the index's
+/// text, the list the cut reads, and the path the words give for the index.
+#[test]
+fn a_sweep_reads_a_written_index_whose_entries_name_the_files_of_the_runbook_index() {
+    let files = indexed();
+    let words = over(
+        &sweeping(&runbook_index(), "entries"),
+        &written_index(&files),
+    );
+    assert_eq!(swept(&words), files.len());
+}
+
+#[test]
+#[should_panic(expected = ": the cut alone gives [] and the runbook index alone gives [\"")]
+fn a_sweep_refuses_an_index_whose_entries_lack_a_file_of_the_runbook_index() {
+    let files = indexed();
+    record_sweep(&over(
+        &sweeping(&runbook_index(), "entries"),
+        &written_index(&files[1..]),
+    ));
+}
+
+#[test]
+#[should_panic(expected = ": the cut alone gives [\"a.md\"] and the runbook index alone gives []")]
+fn a_sweep_refuses_a_member_path_that_names_another_list_of_the_index() {
+    record_sweep(&over(
+        &sweeping(&runbook_index(), "preview"),
+        &written_index(&indexed()),
+    ));
+}
+
+#[test]
+#[should_panic(expected = "the written words: index is \"a.json\", and the runbook index is \"")]
+fn a_sweep_refuses_an_index_at_another_path_that_names_the_files_of_the_runbook_index() {
+    record_sweep(&over(
+        &sweeping("a.json", "entries"),
+        &written_index(&indexed()),
     ));
 }
 
