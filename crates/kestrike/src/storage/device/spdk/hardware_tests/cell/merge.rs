@@ -16,7 +16,7 @@ use serde::de::{MapAccess, Visitor};
 use serde_json::{Map, Value, json};
 
 use super::super::TICK;
-use super::binding::{OwnerLock, serial_admitted, serial_normal};
+use super::binding::{KIND, OwnerLock, serial_admitted, serial_normal};
 use super::device::limits;
 use super::inputs::{CLASSES, MAX_RECORD, Reader, SEED_LIMIT, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
@@ -28,6 +28,7 @@ use super::shape::{DRY_BACKING, Values, granted};
 use super::state;
 use super::tape::Header;
 use super::tools::sha256_of;
+use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
 use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 
@@ -54,7 +55,9 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's seventeen keys; with any other cell-record the run's directory is refused and nothing in it is removed.
+merge's seventeen keys, in at most 1048576 bytes; with any other cell-record the run's directory is refused and
+nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
+is refused with a record that states no unit.
 The merge tells an earlier merge's files from a unit's by that record alone. It holds the owner lock of
 the run's directory, under which it checks for cell-identity and the cell-record again ahead of the first
 removal, and of each unit
@@ -75,7 +78,8 @@ table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no 
 2097152; a samples file longer than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
-acknowledged, a load with no fill or a row of more than 1073741824 bytes; a generator of null, one whose
+acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
+one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
@@ -89,7 +93,8 @@ units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
-device (a serial or a namespace in common, a volume ID read alike with and without its -) or of one owner CPU
+device (a namespace in common, or a serial in common, which under the kinds ebs and hdd is a volume ID read
+alike with and without its - and under every other kind the text as stated) or of one owner CPU
 (cpus.owner); hugepages set in one unit and not
 another, shares that differ, or shares that sum past the most free pages a unit read; units not in step, where
 one unit begins a phase before another unit ended the phase ahead of it; and a merged file that would pass
@@ -110,7 +115,10 @@ refusal, a write that failed or a print of RECORD that failed; the cell-record t
 its refusal and a samples_sha256 of null, and no cell-samples stands. Behind a record's write or a print of
 RECORD that failed the merge writes the record again with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure; a removal that
-fails is named in the printed refusal and on standard error, and its file may stand. Where the record was
+fails is named in the printed refusal and on standard error, and its file may stand. The merge writes its
+lines on standard error behind the release of the run's lock, with the record and the samples file as they
+then stay. Where
+the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
 the failed print left it, a record of exit 0 among the cases, the samples file stays beside it, and the
@@ -137,6 +145,12 @@ const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
 const SATURATION: usize = 2;
 pub(crate) const ARENA_PAGES_MAX: u64 = (DRY_BACKING / HugepageSize::TwoMiB.bytes()) as u64;
+pub(crate) const ROW_BYTES_MAX: u64 = if MAX_RECORD < OBJECT_LIMIT {
+    MAX_RECORD
+} else {
+    OBJECT_LIMIT
+};
+const VOLUME_KINDS: [&str; 2] = [KIND, "hdd"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Given {
@@ -271,9 +285,9 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
                     "the samples file holds a fill under load that is not acknowledged".to_owned(),
                 );
             }
-            if bytes > MAX_RECORD {
+            if bytes > ROW_BYTES_MAX {
                 return Err(format!(
-                    "the samples file holds a row of {bytes} bytes, above the largest object's {MAX_RECORD}"
+                    "the samples file holds a row of {bytes} bytes, above the largest object's {ROW_BYTES_MAX}"
                 ));
             }
             let summed = |sum: u64| {
@@ -332,16 +346,19 @@ fn canonical(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
     }
 }
 
-fn read_json(dir: &Path, name: &str) -> Result<Value, String> {
+/// `read_text` returns `Ok(None)` for a missing file and `Err` for a file larger than `state::TEXT_LIMIT` bytes.
+fn read_text(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     let read = state::read_bounded(dir, name, state::TEXT_LIMIT);
     let read = read.map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    if read
-        .as_ref()
-        .is_some_and(|bytes| bytes.len() > state::TEXT_LIMIT)
-    {
-        return Err(format!("{name} is longer than {} bytes", state::TEXT_LIMIT));
+    let longer = |bytes: &Vec<u8>| bytes.len() > state::TEXT_LIMIT;
+    match read.as_ref().is_some_and(longer) {
+        true => Err(format!("{name} is longer than {} bytes", state::TEXT_LIMIT)),
+        false => Ok(read),
     }
-    canonical(read, name)
+}
+
+fn read_json(dir: &Path, name: &str) -> Result<Value, String> {
+    canonical(read_text(dir, name)?, name)
 }
 
 fn opened(dir: &Path) -> Result<(File, u64), String> {
@@ -566,15 +583,10 @@ impl Shaped {
             metadata_commands: self.metadata_commands,
         };
         let depth = u32::from(self.table_depth);
-        let buffer = self.buffer_bytes as usize;
-        let pooled = (values.read_buffers()).is_some_and(|slots| slots.checked_mul(2).is_some());
+        let pooled = values.pools().is_some_and(|config| config.is_ok());
         let chunk = crate::storage::test_volume_with(IO_UNIT, 1, 1)
             .record
-            .chunk_len as usize;
-        let sized = buffer.is_power_of_two()
-            && buffer >= IO_UNIT
-            && buffer.is_multiple_of(chunk)
-            && HugepageSize::TwoMiB.bytes().is_multiple_of(buffer);
+            .chunk_len;
         let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
@@ -586,9 +598,8 @@ impl Shaped {
         });
         self.read_ops > 0
             && self.read_commands > 0
-            && self.metadata_commands > 0
             && pooled
-            && sized
+            && self.buffer_bytes.is_multiple_of(chunk)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
@@ -869,12 +880,17 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
             )));
         }
     }
-    let normal: Vec<String> = (units.iter())
-        .map(|unit| serial_normal(&unit.serial))
-        .collect();
+    let volume = VOLUME_KINDS
+        .iter()
+        .any(|kind| first.record["kind"] == *kind);
+    let serial = |unit: &Unit| match volume {
+        true => serial_normal(&unit.serial),
+        false => unit.serial.clone(),
+    };
+    let serials: Vec<String> = units.iter().map(serial).collect();
     for (k, unit) in units.iter().enumerate() {
         for (j, other) in units.iter().enumerate().take(k) {
-            let one = normal[j] == normal[k] || unit.namespace == other.namespace;
+            let one = serials[j] == serials[k] || unit.namespace == other.namespace;
             let (j, k) = (j + 1, k + 1);
             if one {
                 return Err(format!("units {j} and {k} hold one device"));
@@ -1055,7 +1071,7 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-fn told(note: &str) {
+pub(crate) fn told(note: &str) {
     let mut err = io::stderr().lock();
     let _ = writeln!(err, "merge: {note}").and_then(|()| err.flush());
 }
@@ -1075,9 +1091,7 @@ fn unmarked(state: &Path) -> Result<(), String> {
             )));
         }
     }
-    let earlier = state::read_bounded(state, RECORD, state::TEXT_LIMIT);
-    let earlier = earlier.map_err(|error| stated(format!("{RECORD}: {:?}", error.kind())))?;
-    let Some(earlier) = earlier else {
+    let Some(earlier) = read_text(state, RECORD).map_err(stated)? else {
         return Ok(());
     };
     let keys = COMPARED.iter().chain(&WRITTEN);
@@ -1157,6 +1171,7 @@ pub(crate) struct Effects<'e> {
     pub(crate) lock: &'e mut dyn FnMut(&Path) -> io::Result<OwnerLock>,
     pub(crate) publish: &'e mut Publish<'e>,
     pub(crate) remove: &'e mut Remove<'e>,
+    pub(crate) told: &'e mut dyn FnMut(&str),
 }
 
 pub(crate) fn command(
@@ -1169,6 +1184,7 @@ pub(crate) fn command(
         lock,
         publish,
         remove,
+        told,
     } = effects;
     let given = match given(var) {
         Ok(given) => given,
@@ -1222,7 +1238,19 @@ pub(crate) fn command(
         Err(why) => (Value::Array(Vec::new()), None, vec![why]),
     };
     let refusal = (!why.is_empty()).then(|| noted(&why, &left));
+    let merged = samples_sha256.is_some();
     let mut written = record(&given, &units, phases, (samples_sha256, refusal));
+    if written.to_string().len() >= state::TEXT_LIMIT {
+        if merged {
+            discard(SAMPLES, &mut left);
+        }
+        let limit = state::TEXT_LIMIT;
+        why.push(format!(
+            "the run's {RECORD} would hold more than {limit} bytes"
+        ));
+        let refusal = Some(noted(&why, &left));
+        written = record(&given, &[], Value::Array(Vec::new()), (None, refusal));
+    }
     let line = format!("{written}\n");
     let first = publish(&given.state, RECORD, line.as_bytes());
     let mut retract = |written: &mut Value, left: &mut Vec<String>, failure: String| {
@@ -1247,13 +1275,14 @@ pub(crate) fn command(
         let failure = format!("{RECORD}: {:?}", error.kind());
         retract(&mut written, &mut left, failure);
     }
+    let mut unprinted = None;
     if let Err(error) = tagged(out, "RECORD", &written.to_string()) {
         let failure = format!("standard output: {:?}", error.kind());
-        told(&failure);
-        retract(&mut written, &mut left, failure);
+        retract(&mut written, &mut left, failure.clone());
+        unprinted = Some(failure);
     }
-    left.iter().for_each(|note| told(note));
     drop(lock);
+    unprinted.iter().chain(&left).for_each(|note| told(note));
     i32::from(written["exit"] != 0)
 }
 
@@ -1272,6 +1301,7 @@ fn merge() {
             lock: &mut OwnerLock::acquire,
             publish: &mut state::publish,
             remove: &mut state::remove,
+            told: &mut told,
         },
     ));
 }

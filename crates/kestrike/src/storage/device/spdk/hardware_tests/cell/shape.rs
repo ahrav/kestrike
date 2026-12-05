@@ -19,8 +19,8 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
-    ServingAuthority, SubmitRefusal, Volume,
+    DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason, ReservationCommand,
+    ReservationLimits, ServingAuthority, SubmitRefusal, ValidatedBufferConfig, Volume,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
@@ -70,6 +70,42 @@ impl Values {
     pub(crate) fn read_buffers(&self) -> Option<u32> {
         let held = (self.read_ops).checked_mul(1 + u32::from(self.read_ahead))?;
         held.max(4).checked_add(4)
+    }
+
+    /// `pools` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
+    ///
+    /// # Errors
+    ///
+    /// `pools` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
+    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+        use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
+        let slots = self.read_buffers()?;
+        let receive = slots.checked_mul(2)?;
+        let pool = |kind, count, buffer_len| PoolSpec {
+            kind,
+            count,
+            buffer_len,
+        };
+        let pools = [
+            pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
+            pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
+            pool(
+                PoolKind::Maintenance,
+                self.metadata_commands,
+                self.buffer_bytes,
+            ),
+            pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+        ];
+        let Some(nodes) = crate::storage::placement::NodeMask::from_nodes(&[0]) else {
+            return Some(Err("arena: node 0".to_owned()));
+        };
+        let config = BufferConfig {
+            hugepage: crate::storage::os::HugepageSize::TwoMiB,
+            nodes,
+            pools: &pools,
+        };
+        let validated = config.validate();
+        Some(validated.map_err(|error| format!("arena config: {error:?}")))
     }
 }
 
