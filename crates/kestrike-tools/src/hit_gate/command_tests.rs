@@ -526,7 +526,8 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 /// `TMPDIR` outside the checkout, run `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER`
 /// holds the text of `recorded.command`, save stdout to a separate file and replace the document with
 /// that file once the program exits 0. A regenerated header's `recorded.commit` names a commit of that
-/// scratch checkout, made from `03158855b` and the changed script's blob.
+/// scratch checkout, made from `03158855b` and the changed script's blob. The recorder takes
+/// `inputs.catalog` from `verification/obligations.json` of that checkout.
 #[test]
 fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_gates_script() {
     let recorded = members(at(&RECORDED, "recorded"));
