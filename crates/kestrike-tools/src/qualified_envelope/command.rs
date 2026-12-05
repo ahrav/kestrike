@@ -164,6 +164,8 @@ fn accel_check(text: &Text) -> Result<(), String> {
 /// `GITHUB_RUN_ATTEMPT`, `GITHUB_RUN_ID` and the measurement of its domain under the resolved `top`.
 /// Where SIGXFSZ is unblocked at its default action, a write past the soft file size limit ends the
 /// process; where the signal is caught or blocked, that write fails and `run` returns 120.
+/// `run` writes its texts as UTF-8 bytes and reads an integer option of at most 4,300 digits, leading
+/// zeros counted. A standard stream closed at the start reads as the null device.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
