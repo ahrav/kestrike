@@ -758,7 +758,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "charges the warm attach at a checkpoint of one unit",
         "again behind each turn's deliveries",
         "The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.",
-        "A shape has a warm guard where the bitmaps a\nwarm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64\nof the payload's 4096-byte units, each count rounded up to a multiple of 64; a tenure of such a shape can open\nwarm.",
+        "A shape has a warm guard where the bitmaps a\nwarm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64\nof the payload's 4096-byte units, the payload being the volume less its metadata prefix, each count rounded up\nto a multiple of 64; a tenure of such a shape can open warm.",
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
         "Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its\nwrites, and checks the persistence profile and prefix area. It does not check the grant against the shape's\ntable depth before writing. Each volume attach checks that depth against the live grant and checks the plan\nagainst the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
@@ -770,19 +770,41 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     let folded = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
     let first = folded.find("warm guard").unwrap();
     assert!(folded[first..].starts_with("warm guard where the bitmaps"));
-    let keyed = Shape {
-        keys: 64,
-        ..plan().shape
+    let sized = |keys: u64, units: u64| {
+        let keyed = Shape {
+            keys,
+            ..plan().shape
+        };
+        let prefix = keyed.layout().unwrap().units;
+        assert!(prefix > 0);
+        Shape {
+            bytes: (prefix + units) * IO_UNIT as u64,
+            ..keyed
+        }
     };
-    let prefix = keyed.layout().unwrap().units;
-    assert!(prefix > 0);
-    let sized = |units: u64| Shape {
-        bytes: (prefix + units) * IO_UNIT as u64,
-        ..keyed.clone()
-    };
-    let edge = ((1 << 23) - 2) * 64;
-    assert_eq!(sized(edge).guard(), Ok(Some(1 << 26)));
-    assert_eq!(sized(edge + 1).guard(), Ok(None));
+    for (keys, slot_words) in [(63, 1), (64, 2)] {
+        let edge = ((1 << 23) - slot_words) * 64;
+        assert_eq!(sized(keys, edge).guard(), Ok(Some(1 << 26)), "{keys}");
+        assert_eq!(sized(keys, edge + 1).guard(), Ok(None), "{keys}");
+    }
+    let owner = include_str!("owner.rs");
+    assert_eq!(
+        owner
+            .matches("const GUARD_LIMIT: usize = 1 << 26;\n")
+            .count(),
+        1
+    );
+    let body = &owner[owner.find("    pub(super) fn guard(&self)").unwrap()..];
+    let body = &body[..body.find("\n    }\n").unwrap()];
+    let guard = [
+        "        let slots = self.keys.checked_add(1).ok_or(\"keys: past u64\")?;\n",
+        "        let words = slots.div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;\n",
+        "            .and_then(|words| words.checked_mul(8));\n",
+        "        Ok(guard.filter(|&guard| guard <= GUARD_LIMIT))",
+    ];
+    for line in guard {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+    }
     let ops = include_str!("ops.rs");
     let merged = "if let (Ok(Grant::Merged), Some(reading)) = (granted, reading) {\n                        reading.ahead =\n                            (reading.ahead.saturating_add(1)).min(self.storage.read_ahead);\n";
     assert_eq!(ops.matches(merged).count(), 1);

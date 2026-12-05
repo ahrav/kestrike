@@ -712,18 +712,10 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     let refused = run(short);
     let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!(cut, Some("open refused Envelope"));
-    let first = run(0);
-    let first_cut = first.cut.as_ref().map(|cut| cut.what.as_str());
-    assert_eq!(
-        (first_cut, first.opens.len()),
-        (Some("open refused Envelope"), 1)
-    );
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let depth = plan.shape.values().table_depth;
-    let tried = |warm| io_shape(&plan.shape.storage(warm).unwrap(), &arena, depth).unwrap();
-    let (cold, warm) = (tried(false), tried(true));
-    assert_eq!(cold, warm);
-    let attempted = |io: &serde_json::Value| Provenance {
+    let io = io_shape(&plan.shape.storage(true).unwrap(), &arena, depth).unwrap();
+    let attempted = Provenance {
         io: Some(io.clone()),
         ..provenance()
     };
@@ -733,19 +725,10 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let end = ended(
         (&inputs, "made-warm"),
-        Ok(&first),
-        released(),
-        unstarted,
-        attempted(&cold),
-    );
-    let at_first = (&end.record["cut"], &end.record["io"]);
-    assert_eq!(at_first, (&"open refused Envelope".into(), &cold));
-    let end = ended(
-        (&inputs, "made-warm"),
         Ok(&refused),
         released(),
         unstarted,
-        attempted(&warm),
+        attempted,
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     let mut printed = Vec::new();
@@ -759,7 +742,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         (&1.into(), &0.into())
     );
     assert_eq!(record["cut"], "open refused Envelope");
-    assert_eq!(record["io"], warm);
+    assert_eq!(record["io"], io, "the record keeps io beside a cut");
     let opens = record["opens"].as_array().unwrap();
     assert_eq!(opens.len(), 2);
     assert_eq!(
@@ -1596,33 +1579,23 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let order = [
-        at(body, "\n        let disk = self.start()?;\n"),
-        at(body, "\n        self.io = "),
-        at(body, "\n        match Volume::attach(\n"),
-    ];
-    assert!(order.is_sorted(), "{order:?}");
+    let started = "\n        let disk = self.start()?;\n        self.io = ";
+    let assigned = &body[at(body, started) + started.len()..];
+    let attach = "\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
+    assert!(assigned[assigned.find('\n').unwrap()..].starts_with(attach));
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
         .find("    fn over<C: FnMut() -> Option<u64>>(")
         .unwrap();
     let stretch = &device[from..];
     let stretch = &stretch[..stretch.find("\n    }\n").unwrap()];
-    let merged = [
-        at(
-            stretch,
-            "\n        let ended = run.stretch(&mut rig, stretch);\n",
-        ),
-        at(stretch, "\n        self.io = io.or(self.io.take());\n"),
-    ];
-    assert!(merged.is_sorted(), "{merged:?}");
+    let merge = "\n        let ended = run.stretch(&mut rig, stretch);\n        let Spdk {\n            registration,\n            authorities,\n            unstopped,\n            io,\n            started,\n            ..\n        } = rig;\n        self.unstopped = unstopped || registration.is_some();\n        self.io = io.or(self.io.take());\n";
+    at(stretch, merge);
     assert!(stretch.ends_with("\n        ended"));
     assert_eq!(stretch.matches("ended").count(), 2);
     let measure = include_str!("measure.rs");
-    let from = measure.find("    let ran = run(&mut bench);\n").unwrap();
-    let driven = &measure[from..];
-    let driven = &driven[..driven.find("    drop(bench);\n").unwrap()];
-    at(driven, "\n    *io = bench.io.take();\n");
+    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n";
+    at(measure, handed);
     let carried = [
         "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",

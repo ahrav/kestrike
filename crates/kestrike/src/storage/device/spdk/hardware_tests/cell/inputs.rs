@@ -95,8 +95,8 @@ I/O queue of 256 entries holds (Table), or a zero in a member other than read_ah
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
 charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
-of the payload's 4096-byte units, each count rounded up to a multiple of 64; a tenure of such a shape can open
-warm. The dry charge is what the build's attach
+of the payload's 4096-byte units, the payload being the volume less its metadata prefix, each count rounded up
+to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
 charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
 where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
