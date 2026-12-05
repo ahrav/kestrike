@@ -18,6 +18,7 @@ use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Ends, Mode, Row, forward, run};
 use super::tools::{POLL, readable, threaded};
+use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -152,14 +153,13 @@ enum Ask {
 /// The turn that requests a look waits up to `WATCH` for its reply. After a timeout, later turns wait up to `POLL` each for the same reply. [`released`] further caps each wait at the greater of [`FLOOR`] and the time remaining until the limit.
 const WATCH: Duration = Duration::from_secs(1);
 
-/// With `FLOOR` above `POLL`, the limit-based cap leaves a full `POLL` interval for an empty-pipe look even when the turn reaches the limit.
+/// When less than `FLOOR` remains before the limit, [`released`] caps the reply timeout at `FLOOR`. That timeout can extend past the limit and covers the `POLL` interval of an empty-pipe look.
 const FLOOR: Duration = Duration::from_millis(20);
 
 /// A packet-mode pipe discards the remainder of a packet on a short read, and a packet holds at most one page of the kernel. `packet_bytes` sizes the read buffer to hold a whole packet.
-pub(crate) fn packet_bytes() -> usize {
-    // SAFETY: `sysconf` takes only the name of the value it returns.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    usize::try_from(page).unwrap_or(0).max(libc::PIPE_BUF)
+pub(crate) fn packet_bytes(page: Result<usize, OsCode>) -> io::Result<usize> {
+    let page = page.map_err(|code| io::Error::from_raw_os_error(code.0))?;
+    Ok(page.max(libc::PIPE_BUF))
 }
 
 pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
@@ -235,6 +235,7 @@ impl Step {
             let one = "go and ready are ends of one pipe";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, one));
         }
+        let packet = packet_bytes(LinuxPlatform.page_size())?;
         for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
             let set = unsafe {
@@ -247,7 +248,7 @@ impl Step {
                 return Err(io::Error::last_os_error());
             }
         }
-        let go = BufReader::with_capacity(packet_bytes(), go);
+        let go = BufReader::with_capacity(packet, go);
         Self::apart(Pipes {
             go,
             ready,

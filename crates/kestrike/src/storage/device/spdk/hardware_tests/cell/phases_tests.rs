@@ -9,14 +9,15 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, released,
+    Bench, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, packet_bytes,
+    released,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -25,6 +26,7 @@ use super::tape::{Header, Tape};
 use super::timed::Sample;
 use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
+use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
@@ -2363,9 +2365,15 @@ fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchange
     assert_eq!(flags(&looks), before.map(|flags| flags | libc::O_NONBLOCK));
 }
 
-fn page_size() -> i64 {
-    // SAFETY: `sysconf` takes only the name of the value it returns.
-    unsafe { libc::sysconf(libc::_SC_PAGESIZE) }
+#[test]
+fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_page_size_is_refused()
+{
+    let sized = |page| packet_bytes(page).map_err(|error| error.raw_os_error());
+    assert_eq!(libc::PIPE_BUF, 4096);
+    assert_eq!(sized(Ok(4096)), Ok(4096));
+    assert_eq!(sized(Ok(65_536)), Ok(65_536));
+    assert_eq!(sized(Ok(1024)), Ok(4096));
+    assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
 }
 
 fn packet_gate() -> (PipeWriter, PipeReader, Step) {
@@ -2399,7 +2407,7 @@ fn a_wait_on_a_packet_mode_go_keeps_the_bytes_behind_its_word_for_the_next_wait(
     let waited = released(&mut step, "steady", (&mut clock, secs(16)), &mut || {});
     assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
 
-    let page = usize::try_from(page_size()).unwrap();
+    let page = LinuxPlatform.page_size().unwrap();
     assert!(page >= 4096);
     let long = "x".repeat(page - "load\n\n".len());
     let (mut release, _word, mut step) = packet_gate();
@@ -2640,28 +2648,40 @@ fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not
 
 const HELD: Duration = Duration::from_secs(20);
 
-/// `Asleep` models a stalled gate read. Tests send `release` after the wait returns; `true` on `woke` confirms that the first `look` was still pending when the wait returned.
+/// `Asleep` stalls the first `look` after `ahead` calls for up to `HELD`. When a test sends `release` after the wait returns, `true` on `woke` confirms that the stall outlasted the wait. Each later `entered` signal identifies another `look`.
 struct Asleep {
+    ahead: usize,
     held: Option<Receiver<()>>,
     entered: Sender<()>,
     woke: Sender<bool>,
     asked: Arc<AtomicUsize>,
     first: usize,
     later: fn(usize) -> Option<usize>,
+    linger: Option<Receiver<()>>,
 }
 
 impl Peer for Asleep {
     fn say(&mut self, _: Vec<u8>) {}
 
     fn look(&mut self, heard: usize) -> Option<usize> {
-        self.asked.fetch_add(1, Relaxed);
+        if self.asked.fetch_add(1, Relaxed) < self.ahead {
+            return (self.later)(heard);
+        }
+        let _ = self.entered.send(());
         let Some(held) = self.held.take() else {
             return (self.later)(heard);
         };
-        let _ = self.entered.send(());
         let released = held.recv_timeout(HELD).is_ok();
         let _ = self.woke.send(released);
         Some(self.first)
+    }
+}
+
+impl Drop for Asleep {
+    fn drop(&mut self) {
+        if let Some(linger) = self.linger.take() {
+            let _ = linger.recv_timeout(HELD);
+        }
     }
 }
 
@@ -2673,17 +2693,28 @@ struct Stalled {
 }
 
 fn asleep(first: usize, later: fn(usize) -> Option<usize>) -> (Stalled, Step) {
+    parked(0, first, later, None)
+}
+
+fn parked(
+    ahead: usize,
+    first: usize,
+    later: fn(usize) -> Option<usize>,
+    linger: Option<Receiver<()>>,
+) -> (Stalled, Step) {
     let (release, held) = channel::<()>();
     let (entered_by, entered) = channel();
     let (woke, look_end) = channel();
     let asked = Arc::new(AtomicUsize::new(0));
     let peer = Asleep {
+        ahead,
         held: Some(held),
         entered: entered_by,
         woke,
         asked: asked.clone(),
         first,
         later,
+        linger,
     };
     let stalled = Stalled {
         release,
@@ -2715,7 +2746,6 @@ fn a_look_that_sleeps_holds_neither_the_clock_nor_the_turns_of_its_wait_and_is_a
     let (stalled, step) = asleep(0, |_| Some(0));
     let waited = waited_within(step, ticks(10), secs(60));
     assert_eq!(stalled.entered.recv_timeout(HELD), Ok(()));
-    assert_eq!(stalled.asked.load(Relaxed), 1);
     let _ = stalled.release.send(());
     assert_eq!(
         stalled.look_end.recv_timeout(HELD),
@@ -2723,6 +2753,10 @@ fn a_look_that_sleeps_holds_neither_the_clock_nor_the_turns_of_its_wait_and_is_a
         "the wait returned behind its look"
     );
     let (_step, waited, turns) = waited.expect("the wait's end within the bound");
+    // `_step` keeps the step alive after release so the test can detect a queued `look` through `entered`.
+    let again = stalled.entered.recv_timeout(Duration::from_millis(100));
+    assert_eq!(again, Err(RecvTimeoutError::Timeout));
+    assert_eq!(stalled.asked.load(Relaxed), 1);
     assert_eq!((waited, turns), (Err("limit".to_owned()), 5));
 }
 
@@ -2814,6 +2848,7 @@ fn a_dropped_step_with_a_look_pending_returns_within_one_watch_interval() {
     let waited = waited_within(step, ticks(10), secs(20));
     let (step, waited, _) = waited.expect("the wait's end within the bound");
     assert_eq!(waited, Err("limit".to_owned()));
+    assert_eq!(stalled.entered.recv_timeout(HELD), Ok(()));
     let took = within(move || {
         let start = Instant::now();
         drop(step);
@@ -2829,9 +2864,30 @@ fn a_dropped_step_with_a_look_pending_returns_within_one_watch_interval() {
 }
 
 #[test]
+fn a_reply_wait_behind_a_reading_that_moved_toward_the_limit_lasts_what_that_reading_left() {
+    let (stalled, mut step) = parked(1, 0, |_| Some(0), None);
+    let timed = within(move || {
+        let limit_us = secs(10);
+        let mut readings = [1, limit_us - 50_000, limit_us].into_iter();
+        let mut turned = Vec::new();
+        let mut turn = || turned.push(Instant::now());
+        let clock = &mut || readings.next();
+        let waited = released(&mut step, "steady", (clock, limit_us), &mut turn);
+        (step, waited.map_err(|cut| cut.what), turned)
+    });
+    let _ = stalled.release.send(());
+    assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
+    let (_step, waited, turned) = timed.expect("the wait's end within the bound");
+    assert_eq!((waited, turned.len()), (Err("limit".to_owned()), 2));
+    let took = turned[1] - turned[0];
+    let left = Duration::from_millis(50);
+    assert!(left <= took && took < Duration::from_secs(1), "{took:?}");
+}
+
+#[test]
 fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts_it_with_limit_or_clock()
  {
-    let late = |go: &'static [u8], open: bool, behind: Option<u64>| {
+    let late = |go: &'static [u8], open: bool, behind: Option<u64>, readings: u32| {
         let quiet = super::binding::spawn_quiet();
         let ((mut release, _word), step) = gate();
         release.write_all(go).unwrap();
@@ -2839,6 +2895,7 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
         let mut reads = 0;
         let clock = move || {
             reads += 1;
+            assert!(reads <= readings, "reading {reads} of {readings}");
             match reads {
                 1 => Some(secs(1)),
                 _ => behind.map(secs),
@@ -2849,49 +2906,94 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
         waited.map(|(_step, waited, _)| waited)
     };
     let cut = |what: &str| Some(Err(what.to_owned()));
-    assert_eq!(late(b"steady\n", true, Some(7)), Some(Ok(())));
-    assert_eq!(late(b"steady\n", true, Some(8)), cut("limit"));
-    assert_eq!(late(b"steady\n", true, None), cut("clock"));
-    assert_eq!(late(b"load\n", true, Some(7)), cut("step"));
-    assert_eq!(late(b"load\n", true, Some(8)), cut("limit"));
-    assert_eq!(late(b"", false, Some(7)), cut("step"));
-    assert_eq!(late(b"", false, None), cut("clock"));
+    assert_eq!(late(b"steady\n", true, Some(7), 2), Some(Ok(())));
+    assert_eq!(late(b"steady\n", true, Some(8), u32::MAX), cut("limit"));
+    assert_eq!(late(b"steady\n", true, None, u32::MAX), cut("clock"));
+    assert_eq!(late(b"load\n", true, Some(7), u32::MAX), cut("step"));
+    assert_eq!(late(b"load\n", true, Some(8), u32::MAX), cut("limit"));
+    assert_eq!(late(b"", false, Some(7), u32::MAX), cut("step"));
+    assert_eq!(late(b"", false, None, u32::MAX), cut("clock"));
 }
 
-/// `held_on` returns the descriptor numbers in the calling process that refer to the same pipe as `end`.
+/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. A descriptor can close after enumeration, so `held_on` skips listed descriptors whose metadata lookup returns `NotFound`. Other lookup errors cause a panic.
 pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
     use std::os::unix::fs::MetadataExt;
-    let placed = |fd: i32| {
-        let meta = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?;
-        Some((meta.dev(), meta.ino()))
+    let placed = |fd: i32| match std::fs::metadata(format!("/proc/self/fd/{fd}")) {
+        Ok(meta) => Some((meta.dev(), meta.ino())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("descriptor {fd}: {error}"),
     };
-    let pipe = placed(end.as_raw_fd());
+    let pipe = placed(end.as_raw_fd()).expect("an open pipe end");
     let open = std::fs::read_dir("/proc/self/fd").unwrap();
-    let open = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok());
-    open.filter(|&fd| placed(fd) == pipe).collect()
+    let open = open.map(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    });
+    open.filter(|&fd| placed(fd) == Some(pipe)).collect()
 }
 
 #[test]
-fn a_dropped_step_has_closed_both_pipe_ends_when_its_drop_returns() {
+fn a_dropped_step_returns_with_both_pipe_ends_closed_or_behind_one_watch_interval_in_all() {
     let (go, mut release) = std::io::pipe().unwrap();
     let (word, ready) = std::io::pipe().unwrap();
+    let (entered_by, entered) = channel();
+    let (go_on, held) = channel::<()>();
     let polls = AtomicUsize::new(0);
-    let slow = move |pipe: &PipeReader| {
+    let stalled = move |pipe: &PipeReader| {
         if polls.fetch_add(1, Relaxed) > 0 {
-            std::thread::sleep(Duration::from_millis(300));
+            let _ = entered_by.send(());
+            let _ = held.recv_timeout(HELD);
         }
         readable(pipe)
     };
-    let mut step = Step::polled(go, ready, Box::new(slow)).unwrap();
+    let mut step = Step::polled(go, ready, Box::new(stalled)).unwrap();
     release.write_all(b"load\n").unwrap();
     let waited = released(&mut step, "load", (&mut ticks(1), secs(8)), &mut || {});
     assert_eq!(waited, Ok(()));
     assert_eq!((held_on(&release).len(), held_on(&word).len()), (2, 2));
     let waited = released(&mut step, "steady", (&mut micro_ticks(), 4), &mut || {});
     assert_eq!(waited.map_err(|cut| cut.what), Err("limit".to_owned()));
-    drop(step);
+    assert_eq!(entered.recv_timeout(HELD), Ok(()));
+    let (dropping, begun) = channel();
+    let (done, ended) = channel();
+    std::thread::spawn(move || {
+        let _ = dropping.send(());
+        drop(step);
+        let _ = done.send(());
+    });
+    assert_eq!(begun.recv_timeout(HELD), Ok(()));
+    go_on.send(()).unwrap();
+    assert_eq!(ended.recv_timeout(HELD), Ok(()));
     assert_eq!(held_on(&release), [release.as_raw_fd()]);
     assert_eq!(held_on(&word), [word.as_raw_fd()]);
+
+    let (stay, linger) = channel::<()>();
+    let (stalled, step) = parked(0, 0, |_| Some(0), Some(linger));
+    let waited = waited_within(step, ticks(10), secs(20));
+    let (step, waited, _) = waited.expect("the wait's end within the bound");
+    assert_eq!(waited, Err("limit".to_owned()));
+    assert_eq!(stalled.entered.recv_timeout(HELD), Ok(()));
+    let (dropping, begun) = channel();
+    let (done, ended) = channel();
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let _ = dropping.send(start);
+        drop(step);
+        let _ = done.send(start.elapsed());
+    });
+    let start = begun.recv_timeout(HELD).expect("the drop's start");
+    let watch = Duration::from_secs(1);
+    std::thread::sleep((start + watch / 2).saturating_duration_since(Instant::now()));
+    stalled.release.send(()).unwrap();
+    assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
+    let took = ended.recv_timeout(HELD).expect("the drop's return");
+    assert!(watch <= took && took < watch * 3 / 2, "{took:?}");
+    drop(stay);
 }
 
 /// `Mute` models a stalled write so the test can drop `step` while a `look` is queued behind `say`.
@@ -2936,6 +3038,9 @@ fn a_dropped_step_starts_no_look_that_was_queued_behind_a_stalled_write() {
     let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
     assert_eq!(waited.map_err(|cut| cut.what), Err("limit".to_owned()));
     assert_eq!(saying.recv_timeout(HELD), Ok(()));
+    let mut unread = || -> Option<u64> { panic!("the second wait read the clock") };
+    let waited = released(&mut step, "load", (&mut unread, u64::MAX), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
     let took = within(move || {
         let start = Instant::now();
         drop(step);
