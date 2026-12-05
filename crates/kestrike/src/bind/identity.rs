@@ -1593,10 +1593,7 @@ impl Host {
         (0..table.len()).any(|index| {
             let directory = unescaped(table[index].at);
             let inside = directory.is_some_and(|at| {
-                let Some(at) = beneath_root(&at) else {
-                    return true;
-                };
-                let at = self.under_root(at);
+                let at = self.under_root(&at);
                 let process = at
                     .strip_prefix(&self.proc)
                     .ok()
@@ -1620,8 +1617,7 @@ impl Host {
     /// as `\040`, `\011`, `\012` or `\134`. `configfs` holds the table's
     /// configfs mounts as [`configfs_mounts`] lists them. `None` when an
     /// uncovered `configfs` mount's directory field contains a malformed
-    /// escape, or decodes to a relative path or one with a `..` component or
-    /// a NUL byte.
+    /// escape.
     fn configfs_dirs(
         &self,
         mounts: &Mounts<'_>,
@@ -1640,7 +1636,7 @@ impl Host {
         for &(_, at, covered) in configfs {
             if !covered {
                 let at = unescaped(at)?;
-                dirs.push(self.under_root(beneath_root(&at)?));
+                dirs.push(self.under_root(&at));
             }
         }
         Some(dirs)
@@ -1664,10 +1660,6 @@ impl Host {
     /// [covers](Self::shown) it.
     fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<PathBuf>, IdentityError> {
         let listed = configfs_mounts(mounts);
-        let leaves_root = |at: &str| unescaped(at).is_some_and(|at| beneath_root(&at).is_none());
-        if (listed.iter()).any(|&(_, at, covered)| !covered && leaves_root(at)) {
-            return Err(IdentityError::Unverifiable("mounts"));
-        }
         let shown = match listed.first() {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
             None => {
