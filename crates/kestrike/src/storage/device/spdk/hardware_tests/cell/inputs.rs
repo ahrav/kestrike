@@ -120,6 +120,11 @@ in microseconds, and rows due inside the slack before the cutoff stay unissued w
 ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
 `class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
 restart_span_s or refill_cap_s.
+A get whose read ends while a command of it is still on the device is reported at the poll that finds the read
+drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
+other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
+line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
+that ended in error that way counts under other and cuts nothing.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
 (the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
@@ -222,11 +227,7 @@ impl Reader<'_> {
 
     pub(crate) fn run(&self) -> Result<String, String> {
         let run = self.text("RUN")?;
-        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-        Self::held(
-            "RUN",
-            (1..=64).contains(&run.len()) && run.bytes().all(word),
-        )?;
+        Self::held("RUN", super::ledger::named(&run))?;
         Ok(run)
     }
 
@@ -562,14 +563,14 @@ impl Workload {
         ]
     }
 
-    pub(crate) fn classes(&self) -> Option<Vec<Class>> {
-        (self.metadata_bytes.iter())
-            .zip(&self.object_bytes)
-            .map(|(&metadata, &body)| {
-                Some(Class {
-                    metadata: usize::try_from(metadata).ok()?,
-                    body: usize::try_from(body).ok()?,
-                })
+    pub(crate) fn classes(&self) -> Vec<Class> {
+        let sized = |bytes: u64| {
+            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
+        };
+        (self.metadata_bytes.iter().zip(&self.object_bytes))
+            .map(|(&metadata, &body)| Class {
+                metadata: sized(metadata),
+                body: sized(body),
             })
             .collect()
     }
@@ -609,20 +610,11 @@ impl Workload {
     }
 
     pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Plan {
-        let sized = |bytes: u64| {
-            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
-        };
-        let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
-            .map(|(&metadata, &body)| Class {
-                metadata: sized(metadata),
-                body: sized(body),
-            })
-            .collect();
         Plan {
             shape: Shape {
                 bytes,
                 keys: self.population_objects,
-                classes,
+                classes: self.classes(),
                 concurrency: self.concurrency,
                 record: None,
                 cpus: None,

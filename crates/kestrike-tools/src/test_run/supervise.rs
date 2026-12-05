@@ -32,8 +32,10 @@ pub enum Supervised {
 /// The caller must remain the child's sole waiter until `supervise` returns and use `SIG_DFL` or a
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
 /// shutdown. The caller's process must be permitted to signal the child and every member of its group.
-/// Where the kernel refuses a signal, as for a member under another user ID, the reap of the leader
-/// waits with no bound and that member can outlive the call.
+/// Where the kernel refuses the group's signal or the leader's own SIGKILL, as for a leader under
+/// another user ID, the stop returns the first error as a fault. If cleanup cannot send SIGKILL
+/// directly to the leader, it calls `try_wait` once, which can reap an exited leader. A group member
+/// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
 /// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started.
@@ -67,35 +69,12 @@ pub(crate) fn supervised(
     environ: &Environ,
     held: &mut dyn FnMut(&Child),
 ) -> Result<Supervised, Stop> {
-    let out = truncated(stdout)?;
-    let err = truncated(stderr)?;
-    let Some((program, args)) = argv.split_first() else {
-        return Err(Stop::Fault(text!(
-            "supervise: the command names no program"
-        )));
-    };
-    process::refuse_ignored_sigchld()
-        .map_err(|reason| Stop::Fault(text!("supervise: ", reason)))?;
-    if let Err(error) = crate::environ::check(environ) {
-        return Ok(Supervised::Unstarted(error));
-    }
-    let spawned = {
-        let mut command = git::command(environ, program);
-        command
-            .args(args)
-            .stdin(Stdio::inherit())
-            .stdout(out)
-            .stderr(err);
-        if let Some(cwd) = cwd {
-            command.current_dir(cwd);
-        }
-        session(&mut command);
-        command.spawn()
-    };
-    let mut child = match spawned {
+    let mut child = match start_leader(argv, stdout, stderr, cwd, environ)? {
         Ok(child) => child,
         Err(error) => return Ok(Supervised::Unstarted(error)),
     };
+    // A successful `start_leader` call guarantees that `argv.first()` holds the program name.
+    let program = argv.first().map(OsString::as_os_str).unwrap_or_default();
     held(&child);
     let ended = || interrupt.recorded().is_some();
     let waited = process::leader_left_by(child.id(), None, POLL, &ended);
@@ -103,7 +82,7 @@ pub(crate) fn supervised(
     let failed = |error: &dyn std::fmt::Display| {
         Stop::Fault(text!(
             "supervise: the group of ",
-            program.as_os_str(),
+            program,
             " cannot be stopped: ",
             error.to_string()
         ))
@@ -119,7 +98,7 @@ pub(crate) fn supervised(
     waited.map_err(|error| {
         Stop::Fault(text!(
             "supervise: the state of the leader ",
-            program.as_os_str(),
+            program,
             " cannot be read: ",
             error.to_string()
         ))
@@ -128,6 +107,52 @@ pub(crate) fn supervised(
         return Err(Stop::interrupted(signal));
     }
     Ok(Supervised::Exited(process::exit_code(status)))
+}
+
+/// `start_leader` truncates `stdout`, then `stderr`, and starts `argv` in `cwd` as the leader of a new
+/// session, with inherited stdin, output redirected to the two files and exactly `environ` as its
+/// environment. It returns the started child unwaited, or `Ok(Err(error))` where the spawn fails or an
+/// environment name holds `=` after its first byte, with both files truncated and no child started.
+///
+/// The child's PID names its process group while the caller holds the child unreaped. A caller that
+/// signals that group must be permitted to signal the child and every member of its group, and must
+/// remain the child's sole waiter with `SIG_DFL` or a handler for SIGCHLD and `SA_NOCLDWAIT` clear.
+///
+/// # Errors
+///
+/// `the artifact directory refused <path>: <error>` with code [`REJECTED`] where `stdout` or `stderr`
+/// cannot be opened; an empty `argv` and an ignored SIGCHLD are faults whose sentences open with
+/// `supervise: `.
+pub(crate) fn start_leader(
+    argv: &[OsString],
+    stdout: &Path,
+    stderr: &Path,
+    cwd: Option<&Path>,
+    environ: &Environ,
+) -> Result<io::Result<Child>, Stop> {
+    let out = truncated(stdout)?;
+    let err = truncated(stderr)?;
+    let Some((program, args)) = argv.split_first() else {
+        return Err(Stop::Fault(text!(
+            "supervise: the command names no program"
+        )));
+    };
+    process::refuse_ignored_sigchld()
+        .map_err(|reason| Stop::Fault(text!("supervise: ", reason)))?;
+    if let Err(error) = crate::environ::check(environ) {
+        return Ok(Err(error));
+    }
+    let mut command = git::command(environ, program);
+    command
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(out)
+        .stderr(err);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    session(&mut command);
+    Ok(command.spawn())
 }
 
 fn truncated(path: &Path) -> Result<File, Stop> {

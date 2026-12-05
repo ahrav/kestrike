@@ -10,12 +10,12 @@ use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
-/// The run order holds the ten checks of the hook, each at the index of its `Check`, with the argument
+/// The run order holds the eleven checks of the hook, each at the index of its `Check`, with the argument
 /// vectors the hook runs.
 #[test]
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
-    let expected: [&[&str]; 10] = [
+    let expected: [&[&str]; 11] = [
         &["python3", "scripts/test-select-tests.py"],
         &["python3", "scripts/verify-receipts.py", "admit"],
         &["python3", "scripts/judge-verus.py", "reconcile"],
@@ -75,6 +75,17 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "host_stop_checks::",
             "host_stop_controller::",
             "host_stop_support::",
+        ],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "suite_with_selection::",
         ],
     ];
     assert_eq!(argvs, expected);
@@ -313,7 +324,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 7, "{held:?}");
+    assert_eq!(held.len(), 8, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -349,12 +360,18 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
                 Check::HostStop,
                 Some("crates/kestrike-tools/tests/host_stop_controller/mod.rs")
             ),
+            (
+                Check::Suite,
+                Some("crates/kestrike-tools/tests/suite_with_selection/mod.rs")
+            ),
         ]
     );
 }
 
 /// Each selection input, and each path under the intake directory, selects the test selection and the
-/// receipt admission; a directory that only starts like the intake directory selects nothing.
+/// receipt admission; a directory that only starts like the intake directory selects nothing. The four
+/// inputs that the suite tool's cases read select those cases too at a tip that holds them, so the
+/// selection is taken at a tip that holds none.
 #[test]
 fn each_admission_input_runs_its_checks() {
     let none = Members::default();
@@ -381,6 +398,7 @@ fn each_admission_input_runs_its_checks() {
         let unheld = Held {
             gameday: false,
             host_stop: false,
+            suite: false,
             ..Held::default()
         };
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);

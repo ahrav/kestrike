@@ -2562,13 +2562,9 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let from = device.find("pub(crate) fn started(").unwrap();
     let started = &device[from..];
     let started = &started[..started.find("\n}\n").unwrap()];
-    let core = "let core = cpus.ok_or_else(|| Refused::new(\"recovery-cpus\"))?.owner();";
-    assert_eq!(started.matches(core).count(), 1, "{started}");
-    assert_eq!(
-        started.matches("EnvConfig {\n            core,\n").count(),
-        1
-    );
-    assert_eq!(started.matches("core").count(), 2, "{started}");
+    let handed = started.split_once(" {\n").map(|(_, body)| body);
+    let real = "    initialized(cpus, Environment::initialize)";
+    assert_eq!(handed, Some(real), "{started}");
     let (driven, closed) = (
         at("driven(of"),
         at("closed(of.state, of.boot, early, driven)"),

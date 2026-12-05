@@ -239,6 +239,8 @@ impl Drop for Held {
 }
 
 pub const CAUSE: &str = r#"{"cause": "workload", "evidence": "No run reaches the planted state."}"#;
+/// The bytes of the fixture checkout's `Cargo.lock`.
+pub const CHECKOUT_LOCK: &str = "# the checkout's resolution\n";
 
 /// A plant of the store: the mode its patch writes, its expected profiles, its `miss_cause` as JSON and
 /// the line its patch replaces.
@@ -564,10 +566,7 @@ impl Fixture {
         fixture.git(&["init", "--quiet"]);
         write(&fixture.repo.join("mode"), "base\n");
         write(&fixture.repo.join(".gitignore"), "Cargo.lock\n");
-        write(
-            &fixture.repo.join("Cargo.lock"),
-            "# the checkout's resolution\n",
-        );
+        write(&fixture.repo.join("Cargo.lock"), CHECKOUT_LOCK);
         executable(
             &fixture.repo.join(".git/hooks/post-checkout"),
             &format!(
@@ -919,8 +918,11 @@ impl Fixture {
         state
     }
 
-    /// `git_shim` writes a `git` first on `PATH` that runs the shell text `action` in place of each Git
-    /// command one of whose arguments is `word`, with the real Git as `$real`, and returns that `PATH`.
+    /// `git_shim` writes a `git` shim and returns `("PATH", value)`, where `value` puts the shim's
+    /// directory first. The shim runs the shell text `action` once for each argument of a Git command
+    /// that equals `word`, with the real Git as `$real`, and then starts the real Git with the
+    /// command's arguments. An action that exits ends the shim with its status in the real Git's
+    /// place.
     ///
     /// An action whose case signals the tool calls the shell function `pause_for_signal`, which sends
     /// nothing: it makes the file [`PAUSED`] of the scratch directory and returns once the file [`RESUME`]
