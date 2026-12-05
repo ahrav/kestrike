@@ -466,8 +466,8 @@ fn thread_read() -> Option<(u64, u64)> {
 /// that exceeded the expected total by one byte.
 static STRAY: AtomicBool = AtomicBool::new(false);
 
-/// `watched` runs `call` and returns its result, the count of entries for `receipt.json` that
-/// `Opens::opened` returns after `call` for the watch that [`Opens::own`] installs on `directory`
+/// `watched` runs `call` and returns its result, the count that `Opens::counted` gives for
+/// `receipt.json` after `call` for the watch that [`Opens::own`] installs on `directory`
 /// before `call`, and the bytes this thread's reads returned meanwhile, where the kernel counts
 /// them.
 fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usize, Option<u64>) {
@@ -481,11 +481,7 @@ fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usiz
                 .checked_sub(before + record)
                 .expect("the thread's read count holds the record read before it")
         });
-    let events = opens
-        .opened()
-        .iter()
-        .filter(|name| *name == "receipt.json")
-        .count();
+    let events = opens.counted().get("receipt.json").copied().unwrap_or(0);
     (result, events, read)
 }
 
@@ -493,10 +489,10 @@ fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usiz
 /// directory and returns the outcome of `receipt_problem` on them under the two digests. It asserts
 /// that each loaded record's digest equals the script's `records_sha256` entry where the row edits
 /// that record and the base receipt's pin otherwise, and that the SHA-256 of the receipt's bytes
-/// equals the script's `bytes_sha256`. For each call, it checks that [`watched`] counts at most
-/// one entry for the receipt, and exactly one when `receipt_problem` returns a receipt; and, where
-/// the kernel counts them, that the bytes this thread reads equal the receipt's length times that
-/// count. If the byte
+/// equals the script's `bytes_sha256`. For each call, it checks that [`watched`] returns a count
+/// of at most one for the receipt, and exactly one when `receipt_problem` returns a receipt; and,
+/// where the kernel counts them, that the bytes this thread reads equal the receipt's length times
+/// that count. If the byte
 /// count exceeds the expected count by one, `run_receipt_problem` repeats the measurement at most once
 /// per process and checks the new count against the expected count.
 fn run_receipt_problem(

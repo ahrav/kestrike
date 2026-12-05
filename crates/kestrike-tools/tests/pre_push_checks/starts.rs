@@ -270,6 +270,71 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
     assert_eq!(which_log(&fx), ["shell"]);
 }
 
+/// A check that holds the build lock is found along the first `PATH` of the tool's environment, with
+/// a relative entry read against the check's own directory, and it holds no pathspec mode of that
+/// environment. Where the check's directory lacks the program, the next entry's program runs. A
+/// program file with no interpreter line fails the check's start with the kernel's `ENOEXEC`, and its
+/// text never runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_locked_check_starts_from_the_first_path_read_against_its_own_directory() {
+    use super::chaos_checks::HOST_STOP_CASES;
+    let fixture = ("scripts/host-stop-fixtures/operator.json", "{}\n");
+    let own = "#!/bin/sh\nprintf 'own %s %s\\n' \"$0\" \"${GIT_NOGLOB_PATHSPECS-unset}\" \
+               >> \"$STUB_LOG.which\"\n";
+    let fx = Fixture::new();
+    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
+    fx.commit(&[fixture, ("own/cargo", own)]);
+    fs::set_permissions(
+        fx.repo.join("own/cargo"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("the mode is set");
+    fx.git(&["update-index", "--chmod=+x", "own/cargo"]);
+    fx.git(&["commit", "-q", "-m", "mode"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let plain = fx.commit(&[fixture]);
+    fx.git(&["checkout", "-q", "--detach", &held]);
+    let b = directory(&fx, "b");
+    let cargo_ran = |fx: &Fixture| fx.ran().iter().any(|line| line.starts_with("cargo"));
+    for mut environ in [
+        searched(&fx, &[Path::new("own")]),
+        searched(&fx, &[Path::new("own"), &b]),
+    ] {
+        environ.push(("GIT_NOGLOB_PATHSPECS".into(), "1".into()));
+        let run = push(&fx, &environ, &head, &held);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(which_log(&fx), ["own own/cargo unset"], "{}", run.stderr);
+        assert!(!cargo_ran(&fx), "{:?}", fx.ran());
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        fx.clear();
+        let run = push(&fx, &environ, &plain, &held);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(which_log(&fx), Vec::<String>::new());
+        assert!(cargo_ran(&fx), "{:?}", fx.ran());
+        fx.clear();
+    }
+    let bare = directory(&fx, "bare");
+    executable(
+        &bare.join("cargo"),
+        "printf 'shell\\n' >> \"$STUB_LOG.which\"\n",
+    );
+    for environ in [searched(&fx, &[&bare, &b]), searched(&fx, &[&bare])] {
+        let run = push(&fx, &environ, &plain, &held);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(
+            run.stderr.lines().last(),
+            Some("pre-push-checks: cargo: Exec format error (os error 8)"),
+            "{}",
+            run.stderr
+        );
+        assert!(run.stderr.ends_with('\n'), "{}", run.stderr);
+        assert_eq!(which_log(&fx), Vec::<String>::new());
+        assert!(!cargo_ran(&fx), "{:?}", fx.ran());
+    }
+}
+
 const ROLE: &str = "KESTRIKE_PRE_PUSH_STARTS";
 
 #[test]

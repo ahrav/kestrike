@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{Finding, attribute_lines, findings, tree_paths};
+use super::{Admission, Entry, Finding, Mark, findings, marked_lines, tree_entries};
 use crate::text::Text;
 
 /// The tests assemble attributes at run time, so no source line of this file opens with one the scan
@@ -22,12 +22,71 @@ fn lines(found: &[Finding]) -> Vec<String> {
     found.iter().map(Finding::line).collect()
 }
 
+fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, String>, usize> {
+    marked_lines(records, head).map(|marked| {
+        marked
+            .into_iter()
+            .map(|(path, mark)| (path, mark.detail))
+            .collect()
+    })
+}
+
+fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> {
+    let entries: Vec<Entry> = paths
+        .iter()
+        .map(|path| Entry {
+            path: path.clone(),
+            regular: true,
+            id: None,
+            size: None,
+        })
+        .collect();
+    let marked = marked
+        .iter()
+        .map(|(path, detail)| {
+            let detail = detail.clone();
+            let mark = Mark {
+                detail,
+                credited: false,
+            };
+            (path.clone(), mark)
+        })
+        .collect();
+    findings(&entries, &marked, &[], &[])
+}
+
 #[test]
 fn a_listing_record_without_a_tab_names_the_empty_path_and_an_empty_record_names_none() {
-    let listing = b"100644 blob 1\ta/b.rs\0\0no tab\x00040000 tree 2\tc\td\0";
+    let listing = b"100644 blob 1      12\ta/b.rs\0\0no tab\x00040000 tree 2       -\tc\td\0\
+                    160000 commit 3 -\tm\x00100755 blob 4     BAD\tx\x00100664 blob 5 7\ty\0";
+    let found = tree_entries(listing);
     assert_eq!(
-        tree_paths(listing),
-        vec![b"a/b.rs".to_vec(), Vec::new(), b"c\td".to_vec()]
+        found
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            b"a/b.rs".to_vec(),
+            Vec::new(),
+            b"c\td".to_vec(),
+            b"m".to_vec(),
+            b"x".to_vec(),
+            b"y".to_vec()
+        ]
+    );
+    assert_eq!(
+        found
+            .iter()
+            .map(|entry| (entry.regular, entry.id.clone(), entry.size))
+            .collect::<Vec<_>>(),
+        vec![
+            (true, Some(b"1".to_vec()), Some(12)),
+            (false, None, None),
+            (false, Some(b"2".to_vec()), None),
+            (false, Some(b"3".to_vec()), None),
+            (true, Some(b"4".to_vec()), None),
+            (true, Some(b"5".to_vec()), Some(7)),
+        ]
     );
 }
 
@@ -129,7 +188,7 @@ fn a_line_number_past_i32_max_takes_the_sign_git_writes() {
         b"perf.data".to_vec(),
     ];
     assert_eq!(
-        lines(&findings(&paths, &marked)),
+        lines(&judged(&paths, &marked)),
         [
             "refuses bench-line:a.rs line -2147483648 holds #[bench]\n",
             "refuses bench-line:b.rs line -2147483648 holds #![feature(test)]\n",
@@ -156,7 +215,7 @@ fn each_class_judges_a_path_by_whole_components() {
     .map(|path| path.as_bytes().to_vec())
     .collect();
     assert_eq!(
-        lines(&findings(&paths, &HashMap::new())),
+        lines(&judged(&paths, &HashMap::new())),
         [
             "refuses bench-path:docs/benchmarks has a component named benchmarks\n",
             "refuses bench-path:src/bench/mod.rs has a component named bench\n",
@@ -176,7 +235,7 @@ fn a_byte_that_is_no_utf8_is_one_character_of_a_profiler_s_name_and_sorts_as_a_s
         b"heaptrack.\xff.gz".to_vec(),
     ];
     assert_eq!(
-        lines(&findings(&paths, &HashMap::new())),
+        lines(&judged(&paths, &HashMap::new())),
         [
             "refuses benches-path:'benches/\\udcff.rs' lies under a benches directory\n",
             "refuses benches-path:benches/\u{1f600}.rs lies under a benches directory\n",
@@ -199,7 +258,7 @@ fn each_wildcard_of_a_profiler_s_name_takes_a_byte_that_is_no_utf8() {
         (b"\xff.profraw", "an LLVM profile"),
     ];
     for (name, kind) in rows {
-        let found = findings(&[name.to_vec()], &HashMap::new());
+        let found = judged(&[name.to_vec()], &HashMap::new());
         let details: Vec<&str> = found
             .iter()
             .map(|finding| finding.detail.as_str())
@@ -212,7 +271,7 @@ fn each_wildcard_of_a_profiler_s_name_takes_a_byte_that_is_no_utf8() {
 #[test]
 fn a_name_two_profiler_rows_match_gives_a_line_for_each() {
     assert_eq!(
-        lines(&findings(
+        lines(&judged(
             &[b"callgrind.out.folded".to_vec()],
             &HashMap::new()
         )),
@@ -226,7 +285,7 @@ fn a_name_two_profiler_rows_match_gives_a_line_for_each() {
 #[test]
 fn a_line_feed_ends_no_profiler_s_name_and_a_path_that_holds_one_prints_quoted() {
     let paths = vec![b"a\nb.folded".to_vec(), b"benches/a\nb".to_vec()];
-    let found = findings(&paths, &HashMap::new());
+    let found = judged(&paths, &HashMap::new());
     assert_eq!(
         lines(&found),
         ["refuses benches-path:'benches/a\\nb' lies under a benches directory\n"]
@@ -239,13 +298,114 @@ fn one_path_refused_by_several_classes_gives_a_line_for_each() {
     let path = b"src/bench/benchmarks/benches/callgrind.out.rs".to_vec();
     let marked = HashMap::from([(path.clone(), "line 1 holds #[bench]".to_owned())]);
     assert_eq!(
-        lines(&findings(&[path], &marked)),
+        lines(&judged(&[path], &marked)),
         [
             "refuses bench-line:src/bench/benchmarks/benches/callgrind.out.rs line 1 holds #[bench]\n",
             "refuses bench-path:src/bench/benchmarks/benches/callgrind.out.rs has a component named bench\n",
             "refuses bench-path:src/bench/benchmarks/benches/callgrind.out.rs has a component named benchmarks\n",
             "refuses benches-path:src/bench/benchmarks/benches/callgrind.out.rs lies under a benches directory\n",
             "refuses profile-output:src/bench/benchmarks/benches/callgrind.out.rs is named as Callgrind output\n",
+        ]
+    );
+}
+
+fn credited(line: &str) -> bool {
+    let records = record("abc", b"a.rs", "1", line.as_bytes());
+    let marked = marked_lines(&records, "abc").expect("the record is of Git's form");
+    marked[&b"a.rs".to_vec()].credited
+}
+
+#[test]
+fn credit_falls_to_a_line_ascii_through_its_keyword_behind_ascii_white_space() {
+    for prefix in ["", " ", "\t", "\u{b}", "\u{c}", "\r", " \t"] {
+        assert!(credited(&format!("{prefix}{HASH}[bench]")), "{prefix:?}");
+        assert!(
+            credited(&format!("{prefix}{HASH}![feature(test)]")),
+            "{prefix:?}"
+        );
+    }
+    assert!(credited(&format!("{HASH}[bench] \u{a0}")));
+    for line in [
+        format!(" \u{1f}{HASH}[bench]"),
+        format!("\u{3000}{HASH}[bench]"),
+        format!("{HASH}[\u{2002}bench]"),
+        format!("{HASH}\u{a0}[bench]"),
+        format!("{HASH}!\u{3000}[feature(test)]"),
+    ] {
+        assert!(!credited(&line), "{line:?}");
+    }
+}
+
+/// `marked_lines` validates a later crediting line's number and preserves the first matching line's
+/// detail; it skips number validation for later lines that earn no credit.
+#[test]
+fn a_later_crediting_line_has_its_number_checked_and_a_later_plain_one_is_skipped() {
+    let first = record(
+        "abc",
+        b"a.rs",
+        "2",
+        format!("\u{1f}{HASH}[bench]").as_bytes(),
+    );
+    let mut records = first.clone();
+    records.extend(record(
+        "abc",
+        b"a.rs",
+        "3x",
+        format!(" {HASH}[bench]").as_bytes(),
+    ));
+    assert_eq!(marked_lines(&records, "abc").err(), Some(first.len()));
+    let mut records = first.clone();
+    records.extend(record(
+        "abc",
+        b"a.rs",
+        "3x",
+        format!("\u{3000}{HASH}[bench]").as_bytes(),
+    ));
+    let marked = marked_lines(&records, "abc").expect("the plain line is skipped");
+    let mark = &marked[&b"a.rs".to_vec()];
+    assert_eq!(
+        (mark.detail.as_str(), mark.credited),
+        ("line 2 holds #[bench]", false)
+    );
+    let mut records = first;
+    records.extend(record(
+        "abc",
+        b"a.rs",
+        "3",
+        format!(" {HASH}[bench]").as_bytes(),
+    ));
+    let marked = marked_lines(&records, "abc").expect("the records are of Git's form");
+    let mark = &marked[&b"a.rs".to_vec()];
+    assert_eq!(
+        (mark.detail.as_str(), mark.credited),
+        ("line 2 holds #[bench]", true)
+    );
+}
+
+/// A covered path counts as a file where any of its records is regular; a path listed as a link
+/// alone triggers both a `bench-path` finding and a `stale-admission` finding for its path
+/// admission.
+#[test]
+fn a_path_listed_as_a_link_and_as_a_file_is_covered_as_a_file() {
+    let record = |regular| Entry {
+        path: b"bench/a.txt".to_vec(),
+        regular,
+        id: None,
+        size: None,
+    };
+    let admitted = [Admission::Path(Text::from("bench/a.txt"))];
+    for both in [[false, true], [true, false]] {
+        let entries = both.map(record);
+        assert!(
+            findings(&entries, &HashMap::new(), &admitted, &[]).is_empty(),
+            "{both:?}"
+        );
+    }
+    assert_eq!(
+        lines(&findings(&[record(false)], &HashMap::new(), &admitted, &[])),
+        [
+            "refuses bench-path:bench/a.txt has a component named bench\n",
+            "refuses stale-admission:bench/a.txt admits no path the scan refuses\n",
         ]
     );
 }
