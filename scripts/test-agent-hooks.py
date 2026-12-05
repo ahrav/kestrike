@@ -2340,6 +2340,21 @@ class ResearchArtifactScan(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout),
                          (1, "refuses bench-line:tools/own/src/hot.rs line 1 holds #[bench]\n"), result.stderr)
 
+    def test_a_bench_line_is_read_whatever_work_tree_and_pathspec_mode_the_caller_names(self):
+        # Under a work tree above the checkout `git grep` reads a tree below the checkout's place in that work
+        # tree, and under `GIT_LITERAL_PATHSPECS` a pathspec loses its magic.
+        self.commit({"tools/own/src/hot.rs": "#[bench]\nfn hot() {}\n"})
+        above, held = str(self.repo.parent), {"GIT_DIR": str(self.repo / ".git")}
+        for named in ({"GIT_WORK_TREE": above}, {"GIT_WORK_TREE": ".."}, {**held, "GIT_WORK_TREE": above},
+                      {**held, "GIT_WORK_TREE": ".."}, {"GIT_LITERAL_PATHSPECS": "1"}, {"core.worktree": above}):
+            with self.subTest(named=named), mock.patch.dict(self.env, {k: v for k, v in named.items() if k.isupper()}):
+                if "core.worktree" in named:
+                    self.git("config", "core.worktree", above)
+                for cwd in (self.repo, self.repo / "crates/demo"):
+                    result = self.scan(cwd=cwd)
+                    self.assertEqual((result.returncode, result.stdout),
+                                     (1, "refuses bench-line:tools/own/src/hot.rs line 1 holds #[bench]\n"), result.stderr)
+
     def test_a_bench_line_is_read_whatever_the_reader_s_git_configuration_and_attributes(self):
         self.commit({"crates/demo/src/hot.rs": "fn warm() {}\n#[bench]\nfn hot() {}\n"})
         Path(self.env["GIT_CONFIG_GLOBAL"]).write_text(

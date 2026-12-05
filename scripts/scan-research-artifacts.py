@@ -5,7 +5,9 @@ Usage:
   scan-research-artifacts.py [--head REV]
 
 The head defaults to `HEAD`. The scan reads the commit's tree and blobs through Git, so the working tree and the
-index never change its verdict and stay as they were. It judges the whole tree of the head and needs no base: a
+index never change its verdict and stay as they were. It reads the tree from its top, so neither the directory it
+runs in nor a work tree above the checkout, as `GIT_WORK_TREE` or `core.worktree` can name one, changes its
+verdict. It judges the whole tree of the head and needs no base: a
 path that stood before the head's last commits is refused like one they add. It refuses seven things, each with
 one line on stdout, `refuses CLASS:PATH DETAIL`:
 
@@ -108,12 +110,12 @@ class Unjudged(Exception):
     """The scan cannot give a verdict; the message says why."""
 
 
-def git(*args, passing=(0,), cwd=None):
+def git(*args, passing=(0,)):
     """Return the stdout bytes of `git args`, reading the original objects whatever `refs/replace/` holds.
 
     An exit status outside passing gives no verdict.
     """
-    result = subprocess.run(("git", "--no-replace-objects", *args), capture_output=True, cwd=cwd)
+    result = subprocess.run(("git", "--no-replace-objects", *args), capture_output=True)
     if result.returncode not in passing:
         raise Unjudged(f"git {' '.join(args)}: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
@@ -208,12 +210,14 @@ def bench_lines(head):
 
     A line counts where the attribute starts it, so one inside a comment or behind other text does not.
     """
-    # `git grep` reads a tree from the directory it runs in, so it runs at the top of the checkout. Its options
-    # fix the form of a record whatever the reader's configuration sets (`color.*`, `grep.column`,
-    # `grep.patternType`), and `--text` reads a file that an attribute marks as binary.
-    top = git("rev-parse", "--show-cdup").decode(errors="surrogateescape").strip() or None
-    out = git("grep", "--no-color", "--no-column", "--text", "-z", "-n", "-E", "-e", ATTRIBUTE_LINES, head,
-              passing=(0, 1), cwd=top)
+    # `git grep` reads a tree below the place its directory has in the work tree, so the pathspec names the top
+    # of the tree and `--full-name` prints each path from there, whatever directory the scan runs in and whatever
+    # work tree the caller or the repository's configuration names. `--no-literal-pathspecs` keeps the
+    # pathspec's magic under `GIT_LITERAL_PATHSPECS`. The other options fix the form of a record whatever the
+    # reader's configuration sets (`color.*`, `grep.column`, `grep.patternType`), and `--text` reads a file
+    # that an attribute marks as binary.
+    out = git("--no-literal-pathspecs", "grep", "--no-color", "--no-column", "--text", "--full-name", "-z", "-n",
+              "-E", "-e", ATTRIBUTE_LINES, head, "--", ":(top)", passing=(0, 1))
     found, at = {}, 0
     while at < len(out):
         name_end = out.index(b"\0", at)

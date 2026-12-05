@@ -2255,4 +2255,21 @@ every figure of spend.
   list stands in a directory of its own, `verification/loom/`, since each
   checker's declarations stand under its own directory and
   `verification/kani/` is the Kani checker's.
+- 2026-12-05 21:26. `admit --base` of `scripts/verify-receipts.py` lists the merge base with
+  `--full-tree`, and `GIT_WORK_TREE` stays outside `GIT_PLACES`, the variables
+  that `git_read` removes. Reason: under a work tree above the checkout Git
+  read the two pathspecs of the listing below the checkout's place in that
+  work tree, listed nothing and exited 0, so the command admitted a changed
+  `invariant` with no row. A work tree is named by the caller's
+  `GIT_WORK_TREE` and by the repository's `core.worktree` alike. Removing the
+  variable cures the first alone and `--full-tree` cures both, so it is the
+  one mechanism. `GIT_PLACES` holds the variables that name another
+  repository, and a work tree names none: each call of `git_read` names a
+  commit or a path from the root of a commit's tree and reads no work tree,
+  so the variable changes no answer. A value that names no directory stops
+  Git, and the command then crashes and admits nothing, as it does for such a
+  `core.worktree`, which no change of the environment reaches. The case
+  `test_the_base_is_read_from_the_checkouts_own_repository_whatever_repository_the_caller_names`
+  of `scripts/test-verify-receipts.py` holds the three names by its equality
+  on `GIT_PLACES`.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
