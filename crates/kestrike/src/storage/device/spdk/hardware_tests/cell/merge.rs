@@ -24,7 +24,7 @@ use super::owner::FORM;
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
-use super::shape::{DRY_BACKING, Values, granted};
+use super::shape::{DRY_BACKING, Values, budgeted, granted};
 use super::state;
 use super::tape::Header;
 use super::tools::sha256_of;
@@ -71,7 +71,9 @@ key the measure command writes, of the JSON type it writes, and no other key; a 
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
 hit counted under gets_reported_from_draining; an executable_sha256, tools_sha256 or samples_sha256 that is not
 64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a seed of 16777216 or
-more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits, a
+more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits,
+pools whose records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes, the
+input check's two byte bounds, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
 table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
@@ -112,17 +114,21 @@ merge compares their readings as they stand. No
 judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
-its refusal and a samples_sha256 of null, and no cell-samples stands. Behind a record's write or a print of
-RECORD that failed the merge writes the record again with exit 1, or removes it, before it removes the samples
+its refusal and a samples_sha256 of null, and no cell-samples stands. Behind a record's write that failed, or
+a print of RECORD that failed where the record first written reads exit 0, the merge writes the record again
+with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure; a removal that
-fails is named in the printed refusal and on standard error, and its file may stand. The merge writes its
-lines on standard error behind the release of the run's lock, with the record and the samples file as they
+fails is named in the printed refusal and on standard error, and its file may stand. A record that states a
+refusal and whose print fails stands as it was written. The lines of an exit 1
+on standard error are written behind the release of the run's lock, with the record and the samples file as they
 then stay. Where
 the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
 the failed print left it, a record of exit 0 among the cases, the samples file stays beside it, and the
-command ends with exit 1 and names the record's failed removal on standard error. Exit 2: this text, for a
+command ends with exit 1 and names the record's failed removal on standard error; where the record that then
+stands is the one written again, whose write failed behind its rename, the merge removes the samples file as
+well. Exit 2: this text, for a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
 
@@ -583,7 +589,8 @@ impl Shaped {
             metadata_commands: self.metadata_commands,
         };
         let depth = u32::from(self.table_depth);
-        let pooled = values.pools().is_some_and(|config| config.is_ok());
+        let pools = values.pools().and_then(Result::ok);
+        let pooled = pools.is_some_and(|pools| budgeted(&pools).is_ok());
         let chunk = crate::storage::test_volume_with(IO_UNIT, 1, 1)
             .record
             .chunk_len;
@@ -1174,6 +1181,79 @@ pub(crate) struct Effects<'e> {
     pub(crate) told: &'e mut dyn FnMut(&str),
 }
 
+struct Closing<'c, 'e> {
+    given: &'c Given,
+    publish: &'c mut Publish<'e>,
+    remove: &'c mut Remove<'e>,
+    written: Value,
+    why: Vec<String>,
+    left: Vec<String>,
+}
+
+impl Closing<'_, '_> {
+    fn discard(&mut self, name: &str) -> bool {
+        match (self.remove)(&self.given.state, name) {
+            Ok(()) => true,
+            Err(error) => {
+                let kind = error.kind();
+                self.left
+                    .push(format!("{name}: its removal failed: {kind:?}"));
+                false
+            }
+        }
+    }
+
+    fn refusal(&self) -> String {
+        [self.why.as_slice(), self.left.as_slice()]
+            .concat()
+            .join("; ")
+    }
+
+    fn put(&mut self) -> io::Result<()> {
+        let mut line = format!("{}\n", self.written);
+        if line.len() > state::TEXT_LIMIT {
+            if !self.written["samples_sha256"].is_null() {
+                self.discard(SAMPLES);
+            }
+            let limit = state::TEXT_LIMIT;
+            self.why.push(format!(
+                "the run's {RECORD} would hold more than {limit} bytes"
+            ));
+            let refusal = Some(self.refusal());
+            let phases = Value::Array(Vec::new());
+            self.written = record(self.given, &[], phases, (None, refusal));
+            line = format!("{}\n", self.written);
+        }
+        (self.publish)(&self.given.state, RECORD, line.as_bytes())
+    }
+
+    fn stands(&self) -> bool {
+        let line = format!("{}\n", self.written);
+        let read = read_text(&self.given.state, RECORD);
+        read.is_ok_and(|read| read.as_deref() == Some(line.as_bytes()))
+    }
+
+    fn retract(&mut self, failure: String) {
+        self.why.push(failure);
+        self.written["samples_sha256"] = Value::Null;
+        self.written["exit"] = 1.into();
+        self.written["refusal"] = self.refusal().into();
+        let rewritten = self.put().is_ok();
+        let retracted = rewritten || self.discard(RECORD) || self.stands();
+        let kept = retracted && !self.discard(SAMPLES);
+        self.written["refusal"] = self.refusal().into();
+        if rewritten
+            && kept
+            && let Err(error) = self.put()
+        {
+            let kind = error.kind();
+            self.left
+                .push(format!("{RECORD}: its rewrite failed: {kind:?}"));
+            self.written["refusal"] = self.refusal().into();
+        }
+    }
+}
+
 pub(crate) fn command(
     var: &dyn Fn(&str) -> Option<OsString>,
     out: &mut impl Write,
@@ -1218,72 +1298,47 @@ pub(crate) fn command(
         }
         Err(why) => (Vec::new(), Err(why)),
     };
-    let mut left = Vec::new();
-    let mut discard = |name: &str, left: &mut Vec<String>| match remove(&given.state, name) {
-        Ok(()) => true,
-        Err(error) => {
-            left.push(format!("{name}: its removal failed: {:?}", error.kind()));
-            false
-        }
+    let mut closing = Closing {
+        given: &given,
+        publish,
+        remove,
+        written: Value::Null,
+        why: Vec::new(),
+        left: Vec::new(),
     };
-    let noted = |why: &[String], left: &[String]| [why, left].concat().join("; ");
-    let (phases, samples_sha256, mut why) = match outcome {
-        Ok((text, phases)) => match publish(&given.state, SAMPLES, text.as_bytes()) {
-            Ok(()) => (phases, Some(sha256_of(text.as_bytes())), Vec::new()),
+    let (phases, samples_sha256) = match outcome {
+        Ok((text, phases)) => match (closing.publish)(&given.state, SAMPLES, text.as_bytes()) {
+            Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
             Err(error) => {
-                discard(SAMPLES, &mut left);
-                (phases, None, vec![format!("{SAMPLES}: {:?}", error.kind())])
+                closing.discard(SAMPLES);
+                closing.why.push(format!("{SAMPLES}: {:?}", error.kind()));
+                (phases, None)
             }
         },
-        Err(why) => (Value::Array(Vec::new()), None, vec![why]),
-    };
-    let refusal = (!why.is_empty()).then(|| noted(&why, &left));
-    let merged = samples_sha256.is_some();
-    let mut written = record(&given, &units, phases, (samples_sha256, refusal));
-    if written.to_string().len() >= state::TEXT_LIMIT {
-        if merged {
-            discard(SAMPLES, &mut left);
-        }
-        let limit = state::TEXT_LIMIT;
-        why.push(format!(
-            "the run's {RECORD} would hold more than {limit} bytes"
-        ));
-        let refusal = Some(noted(&why, &left));
-        written = record(&given, &[], Value::Array(Vec::new()), (None, refusal));
-    }
-    let line = format!("{written}\n");
-    let first = publish(&given.state, RECORD, line.as_bytes());
-    let mut retract = |written: &mut Value, left: &mut Vec<String>, failure: String| {
-        why.push(failure);
-        written["samples_sha256"] = Value::Null;
-        written["refusal"] = noted(&why, left).into();
-        written["exit"] = 1.into();
-        let line = format!("{written}\n");
-        let rewritten = publish(&given.state, RECORD, line.as_bytes()).is_ok();
-        let retracted = rewritten || discard(RECORD, left);
-        let kept = retracted && !discard(SAMPLES, left);
-        written["refusal"] = noted(&why, left).into();
-        if rewritten && kept {
-            let line = format!("{written}\n");
-            if let Err(error) = publish(&given.state, RECORD, line.as_bytes()) {
-                left.push(format!("{RECORD}: its rewrite failed: {:?}", error.kind()));
-                written["refusal"] = noted(&why, left).into();
-            }
+        Err(why) => {
+            closing.why.push(why);
+            (Value::Array(Vec::new()), None)
         }
     };
+    let refusal = (!closing.why.is_empty()).then(|| closing.refusal());
+    closing.written = record(&given, &units, phases, (samples_sha256, refusal));
+    let first = closing.put();
+    let merged = closing.written["exit"] == 0;
     if let Err(error) = first {
-        let failure = format!("{RECORD}: {:?}", error.kind());
-        retract(&mut written, &mut left, failure);
+        closing.retract(format!("{RECORD}: {:?}", error.kind()));
     }
     let mut unprinted = None;
-    if let Err(error) = tagged(out, "RECORD", &written.to_string()) {
+    if let Err(error) = tagged(out, "RECORD", &closing.written.to_string()) {
         let failure = format!("standard output: {:?}", error.kind());
-        retract(&mut written, &mut left, failure.clone());
+        if merged {
+            closing.retract(failure.clone());
+        }
         unprinted = Some(failure);
     }
     drop(lock);
-    unprinted.iter().chain(&left).for_each(|note| told(note));
-    i32::from(written["exit"] != 0)
+    let notes = unprinted.iter().chain(&closing.left);
+    notes.for_each(|note| told(note));
+    i32::from(closing.written["exit"] != 0)
 }
 
 /// The merge of one run's units; it ends the process with the command's status, since libtest's own failure status is 101.

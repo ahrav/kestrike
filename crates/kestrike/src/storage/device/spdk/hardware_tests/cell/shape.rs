@@ -308,19 +308,8 @@ pub(crate) fn warm_at(
     Ok(warmed(authority, source))
 }
 
-/// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
-/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
-/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
-/// storage holds the cold plan.
-///
-/// # Errors
-///
-/// `charged` returns validation errors from the plan, pools or arena, the `DRY_BACKING` limit error, or the
-/// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
-pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
-    let values = shape.values();
-    let layout = shape.admitted()?;
-    let [backing, bookkeeping] = shape.pools()?.charges();
+pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
+    let [backing, bookkeeping] = pools.charges();
     if bookkeeping > ENGINE_BUDGET {
         return Err(format!(
             "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
@@ -331,6 +320,22 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
             "the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}"
         ));
     }
+    Ok(())
+}
+
+/// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
+/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
+/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
+/// storage holds the cold plan.
+///
+/// # Errors
+///
+/// `charged` returns validation errors from the plan, pools or arena, errors from [`budgeted`], or the
+/// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
+pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
+    let values = shape.values();
+    let layout = shape.admitted()?;
+    budgeted(&shape.pools()?)?;
     let warm = shape.guard()?.is_some();
     let storage = shape.storage(warm)?;
     let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
