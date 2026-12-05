@@ -1072,17 +1072,18 @@ fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
 struct Users {
     caller: u32,
     overflow: u32,
-    /// True where the calling process's user-ID mapping is the initial user
-    /// namespace's, so user 0 is the host's root.
+    /// True where the calling process's user namespace is the initial one,
+    /// so user 0 is the host's root.
     root: bool,
 }
 
 impl Users {
     fn read() -> Result<Self, String> {
+        let mapping = premise_file(Path::new(MAPPING), 16 << 10)?;
         Ok(Self {
             caller: caller(),
             overflow: overflow_user()?,
-            root: initial(&premise_file(Path::new(MAPPING), 16 << 10)?),
+            root: hosts_root(&mapping, Some(user_namespace()?)),
         })
     }
 }
@@ -1105,6 +1106,80 @@ fn initial(mapping: &[u8]) -> bool {
             let fields = line.split(' ').filter(|field| !field.is_empty());
             fields.eq(["0", "0", "4294967295"])
         })
+}
+
+/// The kernel gives the initial user namespace this inode number.
+const INITIAL_USER_NAMESPACE: u64 = 0xEFFF_FFFD;
+
+/// `namespace` is the inode number on the calling process's `ns/user`
+/// link. With `None`, `hosts_root` returns `false`.
+fn hosts_root(mapping: &[u8], namespace: Option<u64>) -> bool {
+    initial(mapping) && namespace == Some(INITIAL_USER_NAMESPACE)
+}
+
+fn numbered(link: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(link).ok()?;
+    let digits = text.strip_prefix("user:[")?.strip_suffix(']')?;
+    let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    plain.then(|| digits.parse().ok())?
+}
+
+/// The held `ns` descriptor anchors the final `user` lookup to the
+/// directory checked by `in_proc`.
+fn user_namespace() -> Result<u64, String> {
+    let name = format!("{}/ns", std::process::id());
+    let unread = |error: io::Error| format!("premise: \"/proc/{name}/user\" is unread: {error}");
+    let root = proc_root().map_err(unread)?;
+    let dir = CString::new(name.as_str()).expect("a decimal name holds no NUL byte");
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: All-zero bytes form a valid `open_how`.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = u64::from(flags.cast_unsigned());
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_XDEV;
+    let size = Word::try_from(size_of::<libc::open_how>()).unwrap();
+    // SAFETY: `openat2` reads the NUL-terminated `dir` and `how`, whose
+    // size the fourth word gives; both live through the call. `root` keeps
+    // its descriptor open across the call.
+    let held = unsafe {
+        raw(
+            libc::SYS_openat2,
+            [
+                Word::from(root.as_raw_fd()),
+                dir.as_ptr() as usize as Word,
+                (&raw const how) as usize as Word,
+                size,
+                0,
+                0,
+            ],
+        )
+    };
+    if held < 0 {
+        return Err(unread(io::Error::last_os_error()));
+    }
+    let held = RawFd::try_from(held).map_err(|error| unread(io::Error::other(error)))?;
+    // SAFETY: `held` is the new descriptor that the `openat2` above
+    // returned. The caller transfers sole ownership of `held` to the
+    // `OwnedFd`.
+    let held = unsafe { OwnedFd::from_raw_fd(held) };
+    in_proc(held.as_raw_fd()).map_err(unread)?;
+    let mut link = [0_u8; 64];
+    // SAFETY: `readlinkat` reads the NUL-terminated name and writes at most
+    // 64 bytes to `link`. `held` keeps its descriptor open across the call.
+    let length = unsafe {
+        libc::readlinkat(
+            held.as_raw_fd(),
+            c"user".as_ptr(),
+            link.as_mut_ptr().cast(),
+            link.len(),
+        )
+    };
+    let length = usize::try_from(length).map_err(|_| unread(io::Error::last_os_error()))?;
+    numbered(&link[..length]).ok_or_else(|| {
+        format!(
+            "premise: \"/proc/{name}/user\" names a user namespace by its number: {:?}",
+            String::from_utf8_lossy(&link[..length])
+        )
+    })
 }
 
 const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
@@ -1573,24 +1648,76 @@ fn a_directory_keeps_its_entries_only_from_users_who_cannot_replace_them() {
     assert!(!keeps(0, caller, 0, 0o755));
     assert!(!keeps(0, caller, 0, 0o1777));
 
-    let mapped = Users {
+    let whole = b"         0          0 4294967295\n";
+    let under = |mapping: &[u8], namespace: Option<u64>| Users {
         caller,
         overflow,
-        root: initial(b"         0       1000          1\n"),
+        root: hosts_root(mapping, namespace),
     };
-    assert!(!keeps_entries(0, 0o755, mapped));
-    assert!(!keeps_entries(0, 0o1777, mapped));
-    assert!(keeps_entries(caller, 0o700, mapped));
-    let as_zero = Users {
-        caller: 0,
-        ..mapped
-    };
-    assert!(keeps_entries(0, 0o700, as_zero));
-    let host = Users {
-        root: initial(b"         0          0 4294967295\n"),
-        ..mapped
-    };
+    let host = under(whole, Some(INITIAL_USER_NAMESPACE));
     assert!(keeps_entries(0, 0o755, host));
+    assert!(keeps_entries(caller, 0o700, host));
+    for other in [
+        under(
+            b"         0       1000          1\n",
+            Some(INITIAL_USER_NAMESPACE),
+        ),
+        under(whole, Some(INITIAL_USER_NAMESPACE + 0x1000_0431)),
+        under(whole, Some(0)),
+        under(whole, None),
+    ] {
+        assert!(!keeps_entries(0, 0o755, other));
+        assert!(!keeps_entries(0, 0o1777, other));
+        assert!(keeps_entries(caller, 0o700, other));
+        let as_zero = Users { caller: 0, ..other };
+        assert!(keeps_entries(0, 0o700, as_zero));
+    }
+}
+
+#[test]
+fn only_a_user_namespaces_link_text_gives_its_number() {
+    assert_eq!(numbered(b"user:[4026531837]"), Some(INITIAL_USER_NAMESPACE));
+    for other in [
+        &b"user:[4026531837"[..],
+        b"net:[4026531837]",
+        b"user:[]",
+        b"user:[+4026531837]",
+        b"user:[ 4026531837]",
+        b"user:[4026531837]\n",
+        b"user:[99999999999999999999999]",
+        b"",
+    ] {
+        assert_eq!(
+            numbered(other),
+            None,
+            "{:?}",
+            String::from_utf8_lossy(other)
+        );
+    }
+}
+
+#[test]
+fn a_new_user_namespace_shows_another_number_than_the_initial_one() {
+    let id = "child::tests::a_new_user_namespace_shows_another_number_than_the_initial_one";
+    if !is_child(id) {
+        let unshared = ["--user", "--map-root-user"];
+        if !unshares(&unshared) {
+            return;
+        }
+        let outcome =
+            ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
+                .expect("premise: `unshare` starts")
+                .finish(Instant::now() + DEADLINE);
+        assert!(credited(id, &outcome), "{outcome:?}");
+        return;
+    }
+    report(&entered(id));
+    let namespace = user_namespace().expect("premise: `/proc` shows the namespace's link");
+    assert_ne!(namespace, INITIAL_USER_NAMESPACE);
+    let whole = b"         0          0 4294967295\n";
+    assert!(!hosts_root(whole, Some(namespace)));
+    let users = Users::read().expect("premise: the fixture reads its users");
+    assert!(!users.root);
 }
 
 #[test]
@@ -1648,21 +1775,31 @@ fn a_scratch_fixture_makes_nothing_under_an_owner_zero_that_is_not_the_hosts_roo
     let held = fs::File::open(&inner).unwrap();
     held.set_modified(pinned)
         .expect("premise: the case sets its directory's time");
-    let mapped = Users {
-        caller: if read.caller == 0 { 1 } else { read.caller },
-        root: initial(b"         0       1000          1\n"),
-        ..read
-    };
-    let refused =
-        Scratch::beneath(&inner, mapped, &info, "refused", &[]).map(|made| made.dir.clone());
-    assert_eq!(
-        refused,
-        Err(format!(
-            "premise: \"/\" stands on the way to the scratch root with mode {:o}, owned by user 0 \
-             of a user namespace other than the initial one",
-            slash.mode
-        ))
-    );
+    let whole = b"         0          0 4294967295\n";
+    for root in [
+        hosts_root(
+            b"         0       1000          1\n",
+            Some(INITIAL_USER_NAMESPACE),
+        ),
+        hosts_root(whole, Some(INITIAL_USER_NAMESPACE + 0x1000_0431)),
+        hosts_root(whole, None),
+    ] {
+        let planted = Users {
+            caller: if read.caller == 0 { 1 } else { read.caller },
+            root,
+            ..read
+        };
+        let refused =
+            Scratch::beneath(&inner, planted, &info, "refused", &[]).map(|made| made.dir.clone());
+        assert_eq!(
+            refused,
+            Err(format!(
+                "premise: \"/\" stands on the way to the scratch root with mode {:o}, owned by \
+                 user 0 of a user namespace other than the initial one",
+                slash.mode
+            ))
+        );
+    }
     assert_eq!(
         held.metadata().unwrap().modified().unwrap(),
         pinned,
