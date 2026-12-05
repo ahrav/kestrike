@@ -1247,6 +1247,128 @@ class RouteGuides(unittest.TestCase):
                 self.assertIn({"path": "crates/kestrike/src/failover/zone_loop/plan.rs", "symbol": symbol,
                                "sha256": None}, entries["RB-retirement"]["actions"])
 
+    def test_the_committed_retirement_procedure_reads_no_class_of_the_volume_record_from_a_foreign_label(self):
+        # A serving authority judges each Report against the pairs it recorded at its activation or at the last
+        # owner's poll that read a volume record, and reads no volume record for it. While its deferrals hold fewer
+        # than the registrant bound it asks for no flip on a registrant outside those pairs, and the flip comes from
+        # an owner's poll over a volume record that classes the registrant unknown. With the deferrals at the bound,
+        # a Report that lists one more keeps its trigger and the flip, and so does a Report the parser refuses for
+        # one key under two host IDs or for an identity outside the codec. The entry then reads `foreign-registrant`
+        # over a registrant the volume record may list or class `Registration::Ended`. So step 3 defines the foreign
+        # registrant by the record's class and names no label for it, and holds a request under either foreign label
+        # to the label alone where step 2's reads do not show the case.
+        text = committed(f"{rd.RUNBOOKS}RB-retirement.md")
+        exit_of = step_field(text, "3", "Action")
+        case = ("A foreign registrant is one the volume record neither records nor classes `Registration::Ended`, and "
+                "the serving owner's removal refuses its key while the record classes it so "
+                "(`EndedRefusal::Unknown`), whoever serves. For these two the escalation decides.")
+        rule = ("A `foreign-holder` or `foreign-registrant` request is held to the same rule where step 2's reads do "
+                "not show its holder to be one the volume record does not list, or its registrant to be one the "
+                "record classes unknown: neither label reads the record's class.")
+        holder = ("The holder label reads a recorded holder and an unrecorded one alike (`NotSole` in "
+                  "`failover/evidence.rs`), and a serving authority whose last recorded set lacks a newly enrolled "
+                  "pair asks for the flip on a holder that a later read of the volume record lists.")
+        registrant = ("The registrant label reads a registrant outside the set the authority recorded at its "
+                      "activation or at the last owner's poll that read a volume record, and it reads a Report the "
+                      "parser refuses for one key under two host IDs or for an identity outside the codec "
+                      "(`Volume::authority_terminal` in `storage/volume/authority.rs`).")
+        within = ("While its deferrals hold fewer than `owner.registrant_max` pairs, the authority asks for no flip "
+                  "on such a registrant: the flip then comes from an owner's poll, over a volume record that "
+                  "classes the registrant unknown.")
+        full = ("The authority asks for the flip itself, and reads no volume record for it, on every Report the parser "
+                "refuses in that way and, once its deferrals hold that many pairs, on the Report that lists one more "
+                "registrant outside the set.")
+        covers = ("So a `foreign-registrant` request can stand over a registrant that a later read of the volume "
+                  "record lists or classes `Registration::Ended`.")
+        marks = (case, rule, holder, registrant, within, full, covers)
+        for mark in marks:
+            with self.subTest("RB-retirement step 3, a request under a foreign label", mark=mark):
+                self.assertEqual(exit_of.count(mark), 1)
+        with self.subTest("the definition ahead of the rule"):
+            self.assertLess(-1, exit_of.find(case))
+            self.assertLess(exit_of.find(case), exit_of.find(rule))
+        with self.subTest("the rule's sentences follow the rule they name, one behind the other"):
+            self.assertEqual(exit_of.count("such a request waits on nothing this procedure can name, and the "
+                                           "escalation decides. " + " ".join(marks[1:])), 1)
+        with self.subTest("the Action names the registrant label in the rule alone"):
+            label = "`foreign-registrant`"
+            self.assertEqual(exit_of.count(label), sum(mark.count(label) for mark in marks[1:]))
+        deviation = step_field(text, "3", "Deviation")
+        for mark in ("with the Action's registrant case where those reads show it. They do not always show it, and "
+                     "the escalation then carries the label alone.",
+                     "Every other registrant cause, one whose case the reads do not show included, waits on nothing "
+                     "this procedure can name: the escalation decides."):
+            with self.subTest("the Deviation carries the case only where the reads show it", mark=mark):
+                self.assertEqual(deviation.count(mark), 1)
+        with self.subTest("the revision that brought the rule"):
+            self.assertLessEqual(16, int(header_row(text, "Revision")))
+        source = ROOT / "crates/kestrike/src"
+        terminal = "storage/volume/authority.rs"
+        for path, code in (
+                # The Report is judged against the recorded set, and a registrant outside it takes a deferral while
+                # the deferrals hold fewer than the bound.
+                (terminal, "            let recorded = self.authority.recorded.as_deref();"),
+                (terminal, "                    None if pending.len() < bounds.registrant_max() as usize => {\n"
+                 "                        pending.push((*pair, submitted_at));\n                    }\n"
+                 "                    None => within_bound = false,"),
+                # Past the bound nothing defers, holds or lapses, so the verdict's refusal keeps its trigger.
+                (terminal, "            let within_window = within_bound && unlapsed;"),
+                (terminal, "            let deferred = defers && within_window;"),
+                (terminal, "                (Err(NotSole::ForeignHolder), Some(holders)) if within_bound => {"),
+                (terminal, "                ) if within_bound && (recorded.is_some() || !pre_boundary) => {"),
+                (terminal, "            let lapsed = within_bound && !unlapsed && !duplicate && (defers || "
+                 "holds.is_some());"),
+                # A Report the parser refused has no census: its refusal is the parser's.
+                (terminal, "                let refusal = parsed\n                    .as_ref()\n"
+                 "                    .err()\n                    .copied()\n                    .flatten()\n"
+                 "                    .map(|error| error.refusal());"),
+                ("storage/device/reservation.rs",
+                 "            Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,"),
+                # The judgment is the entry's label, and the refusal's trigger withdraws with the flip.
+                (terminal, "            self.authority.registrants = Some(judgment);"),
+                ("failover/report.rs", "            NotSole::ForeignRegistrant => Self::ForeignRegistrant,"),
+                (terminal, "        let trigger = refusal.and_then(|refusal| retirement(refusal, pre_boundary));"),
+                (terminal, "            (Some(trigger), ..) => {\n"
+                 "                self.authority_apply(Event::Withdraw(Cause::Report(trigger)));"),
+                # The verdict names a registrant outside the caller's pairs, ahead of the own holding.
+                ("failover/evidence.rs", "        if census.unknown && read {\n"
+                 "            return Err(NotSole::ForeignRegistrant);\n        }\n        if !census.held {"),
+                # The owner's poll judges the Report against the volume record it read, withdraws on its trigger,
+                # and keeps the deferrals of the pairs that record classes unknown.
+                ("failover/poll.rs",
+                 "            let admitted = volume.map(|record| record.admitted(report.entries));\n"
+                 "            let judged = report.verdict(&census, own, admitted, bounds);"),
+                ("host/duties.rs",
+                 "                owner.authority_event(Event::Withdraw(cause(retirement.trigger())), now);"),
+                (terminal, "                .retain(|(pair, _)| record.registrant(pair) == Registration::Unknown);"),
+                # The field's contract: the label reads the pairs of the last read, deferred or not.
+                ("failover/report/contract.json", "a non-holding registrant outside those pairs that no such read "
+                 "admitted reads foreign-registrant when no earlier check refuses, deferred or not"),
+                # The cases that run the two histories with no read of a volume record.
+                ("storage/volume/authority_tests.rs",
+                 "fn an_unrecorded_registrant_withdraws_after_one_window_or_without_the_own_holding() {"),
+                ("storage/volume/authority_tests.rs", "                (true, false) => (\n"
+                 "                    ReportTrigger::new(NotSole::ForeignRegistrant).map(Cause::Report),\n"
+                 "                    Some(target),\n                ),"),
+                ("storage/volume/authority_tests.rs",
+                 "fn a_ninth_unrecorded_pair_beside_a_serving_hold_keeps_its_trigger_and_flip() {"),
+                ("storage/volume/authority_tests.rs",
+                 "fn a_report_refused_at_parse_after_the_boundary_withdraws_with_the_flip_request() {"),
+                ("storage/volume/authority_tests.rs", "            Some(ReportError::DuplicateKey),\n"
+                 "            NotSole::ForeignRegistrant,\n            None,")):
+            with self.subTest("the code the rule is written from", path=path, code=code):
+                self.assertEqual((source / path).read_text(encoding="utf-8").count(code), 1)
+        with self.subTest("the recorded set is written at the activation and in the owner's poll alone"):
+            writes = re.findall(r"^ *((?:\w+\.)*recorded(?:: | = ).*)$",
+                                (source / terminal).read_text(encoding="utf-8"), re.M)
+            self.assertEqual(writes, ["recorded: None,", "recorded: Some(recorded.into()),",
+                                      "a.recorded = Some(next.into_boxed_slice());"])
+        entries = {entry["id"]: entry for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+        with self.subTest("the index anchors the declaration the rule names"):
+            self.assertIn({"path": f"crates/kestrike/src/{terminal}",
+                           "symbol": "pub(super) fn authority_terminal", "sha256": None},
+                          entries["RB-retirement"]["actions"])
+
     def test_the_committed_device_guide_records_no_end_of_a_lost_volume_on_a_status_that_can_leave_it_uncounted(self):
         # The count leaves out the active volume of a shard the tick did not read, whose row reads `Unobserved`, and
         # the alarm row's guard holds a record whose store read was incomplete and whose count is not above 0. A
