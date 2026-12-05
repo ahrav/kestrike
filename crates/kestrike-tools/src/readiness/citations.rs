@@ -1075,6 +1075,20 @@ pub fn source_readings(
     Ok((first, second))
 }
 
+/// `second_reading` returns the second reading of [`source_readings`], where `content` has one.
+///
+/// # Errors
+///
+/// `second_reading` propagates each refusal and fault of [`source_readings`].
+pub fn second_reading(
+    content: &str,
+    anchored: &[Text],
+    folder: &str,
+    sources: &mut Sources,
+) -> Result<Option<Citations>, Refusal> {
+    Ok(source_readings(content, anchored, folder, sources)?.1)
+}
+
 /// The numbers of the visible lines of a text that handles fences, with their plain-form texts.
 type Fences<'a> = (BTreeSet<usize>, BTreeMap<usize, Option<Cow<'a, str>>>);
 

@@ -570,49 +570,56 @@ fn cited(
     path: &Text,
     sources: &mut Sources,
 ) -> Result<(), Refusal> {
-    let runbook = |rest: Text| text!("runbook ", name, rest);
     // The runbook's rule holds under each reading of its citations.
-    for (loose, citations) in cited_readings(content, anchored, &folder(name, path)?, sources)? {
-        need_index(citations.unplaced.is_empty(), || {
-            runbook(text!(
-                " cites a Rust source this check cannot place in a build: ",
-                Text::join("; ", &citations.unplaced)
-            ))
-        })?;
-        need_index(citations.links.is_empty(), || {
-            runbook(text!(
-                " links the source files ",
-                listed(&citations.links),
-                ", which git does not track: a local link to a `.rs` or `.py` file names a file of the ",
-                "revision by its path from the runbook's directory"
-            ))
-        })?;
-        need_index(citations.unread.is_empty(), || {
-            let lines: Vec<String> = citations.unread.iter().map(usize::to_string).collect();
-            runbook(text!(
-                " names a source file on a line this check does not read in full (line ",
-                lines.join(", "),
-                "): a line that names a `.rs` or `.py` file keeps to plain text"
-            ))
-        })?;
-        need_index(citations.shared.is_empty(), || {
-            runbook(text!(
-                " cites ",
-                listed(&citations.shared),
-                ", each of which names more than one production source: a runbook cites a source by a ",
-                "path that names one file"
-            ))
-        })?;
-        need_index(loose.is_empty(), || {
-            runbook(text!(
-                " cites the production sources ",
-                listed(&loose),
-                ", which no action of its entry anchors: a runbook anchors one declaration of each ",
-                "production source file it cites by path"
-            ))
-        })?;
+    let readings = cited_readings(content, anchored, &folder(name, path)?, sources)?;
+    for (loose, citations) in readings {
+        cited_in(name, loose, citations)?;
     }
     Ok(())
+}
+
+/// `cited_in` holds the runbook `name` to one reading of its citations: `loose` holds the citations
+/// that no action of its entry anchors.
+fn cited_in(name: &Text, loose: Vec<String>, citations: super::Citations) -> Result<(), Refusal> {
+    let runbook = |rest: Text| text!("runbook ", name, rest);
+    need_index(citations.unplaced.is_empty(), || {
+        runbook(text!(
+            " cites a Rust source this check cannot place in a build: ",
+            Text::join("; ", &citations.unplaced)
+        ))
+    })?;
+    need_index(citations.links.is_empty(), || {
+        runbook(text!(
+            " links the source files ",
+            listed(&citations.links),
+            ", which git does not track: a local link to a `.rs` or `.py` file names a file of the ",
+            "revision by its path from the runbook's directory"
+        ))
+    })?;
+    need_index(citations.unread.is_empty(), || {
+        let lines: Vec<String> = citations.unread.iter().map(usize::to_string).collect();
+        runbook(text!(
+            " names a source file on a line this check does not read in full (line ",
+            lines.join(", "),
+            "): a line that names a `.rs` or `.py` file keeps to plain text"
+        ))
+    })?;
+    need_index(citations.shared.is_empty(), || {
+        runbook(text!(
+            " cites ",
+            listed(&citations.shared),
+            ", each of which names more than one production source: a runbook cites a source by a ",
+            "path that names one file"
+        ))
+    })?;
+    need_index(loose.is_empty(), || {
+        runbook(text!(
+            " cites the production sources ",
+            listed(&loose),
+            ", which no action of its entry anchors: a runbook anchors one declaration of each ",
+            "production source file it cites by path"
+        ))
+    })
 }
 
 fn texts(value: &Value) -> Option<Vec<&Text>> {

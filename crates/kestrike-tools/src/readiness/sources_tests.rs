@@ -1442,7 +1442,7 @@ fn each_recorded_fault_passes_on_beside_its_control() {
         Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
         Text::from("scripts/hit-gate.py"),
     ];
-    let direct = crate::readiness::source_citations(
+    let direct = super::source_citations(
         readme,
         &anchored,
         "docs/runbooks/failover",
@@ -1580,7 +1580,7 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
         &mut built(&root, &tools),
     )
     .expect_err("an untracked tree has no listing");
-    let direct = crate::readiness::source_citations(
+    let direct = super::source_citations(
         readme,
         &[Text::from("scripts/hit-gate.py")],
         "docs/runbooks/failover",
