@@ -53,7 +53,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -328,10 +328,10 @@ impl ExactChild {
         for (key, value) in env {
             command.env(key, value);
         }
-        proc_numbers_caller()?;
+        let numbered = proc_numbers_caller()?;
         let mut child = start(&mut command)?;
         let pid = child.id();
-        let descriptor = open_descriptor(&child)
+        let descriptor = open_descriptor(&child, numbered)
             .map_err(|error| setup_error("open a process descriptor for", pid, &error))?;
         let settled = child
             .try_wait()
@@ -509,7 +509,7 @@ fn setup_error(step: &str, pid: u32, error: &io::Error) -> io::Error {
 /// - The [`names_process`] error for a returned value that the check does
 ///   not verify. `open_descriptor` neither owns nor closes that value, so a
 ///   descriptor the kernel opened for it stays open in the process.
-fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
+fn open_descriptor(child: &Child, numbered: u64) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
     // no memory.
@@ -518,7 +518,13 @@ fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-    names_process(fd, pid)?;
+    names_process(fd, pid, numbered)?;
+    send(fd, 0).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("`pidfd_open` returned {fd}, which takes no signal for process {pid}: {error}"),
+        )
+    })?;
     // SAFETY: `names_process` just read `fd`, in this thread's descriptor
     // table, as an open process descriptor of the process that holds `pid`.
     // Where the kernel answered the `pidfd_open` above, `fd` is the new
@@ -550,19 +556,30 @@ fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
 /// - The check returns `InvalidData` for zero `Pid:` lines, multiple `Pid:`
 ///   lines, a single line that differs from `Pid:\t{pid}`, or a `Pid:` line
 ///   that follows another file-type-specific line.
-fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
+fn names_process(fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     let entry = format!("/proc/thread-self/fdinfo/{fd}");
-    let info = record(Path::new(&entry), FDINFO_LIMIT).map_err(|error| {
+    let (info, device) = record(Path::new(&entry), FDINFO_LIMIT).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("`pidfd_open` returned {fd}, whose fdinfo is unread: {error}"),
         )
     })?;
-    let named: Vec<&str> = info
-        .lines()
-        .filter(|line| line.starts_with("Pid:"))
-        .collect();
+    if device != numbered {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "`pidfd_open` returned {fd}, whose fdinfo stands on another file system \
+                 than the caller's status"
+            ),
+        ));
+    }
+    let info = String::from_utf8(info)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if !names_pid(&info, pid) {
+        let named: Vec<&str> = info
+            .lines()
+            .filter(|line| line.starts_with("Pid:"))
+            .collect();
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -575,33 +592,33 @@ fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
 }
 
 const FDINFO_LIMIT: u64 = 4 << 10;
-const STATUS_LIMIT: u64 = 64 << 10;
+const STATUS_LIMIT: u64 = 1 << 20;
 
 /// `record` opens `path` once, with `O_NONBLOCK` so that a FIFO opens
 /// without a writer, and returns the text of a regular file of at most
 /// `limit` bytes. It returns `InvalidData` for a file of another kind and
 /// for a longer text, which it reads `limit + 1` bytes of.
-fn record(path: &Path, limit: u64) -> io::Result<String> {
+fn record(path: &Path, limit: u64) -> io::Result<(Vec<u8>, u64)> {
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the entry is no regular file",
         ));
     }
-    let mut text = String::new();
-    file.take(limit.saturating_add(1))
-        .read_to_string(&mut text)?;
-    if u64::try_from(text.len()).map_or(true, |read| read > limit) {
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).map_or(true, |read| read > limit) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the entry is longer than {limit} bytes"),
         ));
     }
-    Ok(text)
+    Ok((bytes, metadata.dev()))
 }
 
 /// Linux places generic `fdinfo` fields before file-type-specific fields;
@@ -619,16 +636,18 @@ fn names_pid(info: &str, pid: libc::pid_t) -> bool {
 
 /// `proc_numbers_caller` checks that `/proc` uses the caller's PID
 /// namespace before the child starts.
-fn proc_numbers_caller() -> io::Result<()> {
-    let status = record(Path::new("/proc/thread-self/status"), STATUS_LIMIT).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("read the caller's status in `/proc`: {error}"),
-        )
-    })?;
+fn proc_numbers_caller() -> io::Result<u64> {
+    let (status, device) =
+        record(Path::new("/proc/thread-self/status"), STATUS_LIMIT).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("read the caller's status in `/proc`: {error}"),
+            )
+        })?;
+    let status = String::from_utf8_lossy(&status);
     let own = std::process::id();
     if in_own_namespace(&status, own) {
-        return Ok(());
+        return Ok(device);
     }
     let lines: Vec<&str> = status
         .lines()
@@ -660,14 +679,18 @@ fn in_own_namespace(status: &str, own: u32) -> bool {
 /// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
 /// process.
 fn send_kill(descriptor: &OwnedFd) -> io::Result<()> {
+    send(descriptor.as_raw_fd(), libc::SIGKILL)
+}
+
+fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
     // absent. `descriptor` stays open across the call.
     let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
-            descriptor.as_raw_fd(),
-            libc::SIGKILL,
+            descriptor,
+            signal,
             std::ptr::null::<libc::siginfo_t>(),
             0,
         )

@@ -5,16 +5,16 @@
 use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
     ExactChild, FDINFO_LIMIT, Outcome, credited, entered, enters, in_own_namespace, is_child,
-    names_pid, names_process, record, report, run, signals_sent,
+    names_pid, names_process, proc_numbers_caller, record, report, run, send, signals_sent,
 };
 use crate::detaches::detaches;
 
@@ -376,6 +376,8 @@ fn only_a_status_of_the_callers_own_namespace_passes() {
         7
     ));
     assert!(in_own_namespace(&status("Tgid:\t7\nPid:\t7\n"), 7));
+    let named_in_other_bytes = String::from_utf8_lossy(b"Name:\t\xff\nTgid:\t7\nNStgid:\t7\n");
+    assert!(in_own_namespace(&named_in_other_bytes, 7));
     for refused in [
         "Tgid:\t900\nPid:\t900\nNStgid:\t900\t7\nNSpid:\t900\t7\n",
         "Tgid:\t7\nPid:\t7\nNStgid:\t7\t7\nNSpid:\t7\t7\n",
@@ -389,7 +391,7 @@ fn only_a_status_of_the_callers_own_namespace_passes() {
 
 #[test]
 fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
-    let error = names_process(i32::MAX, 1).expect_err("no descriptor stands at that number");
+    let error = names_process(i32::MAX, 1, 0).expect_err("no descriptor stands at that number");
     assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
     assert!(
         error.to_string().starts_with(&format!(
@@ -400,20 +402,40 @@ fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
     );
 }
 
-static SPAWNS: AtomicUsize = AtomicUsize::new(0);
+const SCRATCH: &str = "EXACT_CHILD_SCRATCH";
 
 /// A blocking read-open of `fifo` would wait for a writer past the
 /// 20-second deadline.
 #[test]
 fn a_record_is_a_regular_files_text_within_the_bound() {
     let id = "child::tests::a_record_is_a_regular_files_text_within_the_bound";
-    run(id, Duration::from_secs(20), || {
-        let dir = std::env::temp_dir().join(format!("kept-threads-record-{}", std::process::id()));
+    if !is_child(id) {
+        let fresh = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kept-threads-record-{}-{fresh}",
+            std::process::id()
+        ));
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
             .expect("premise: the scratch directory is new");
-        let [fifo, long, full] = ["fifo", "long", "full"].map(|name| dir.join(name));
+        let outcome = ExactChild::spawn(id, &[(SCRATCH, dir.to_str().unwrap())])
+            .unwrap()
+            .finish(Instant::now() + Duration::from_secs(20));
+        for name in ["fifo", "long", "full", "link"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        fs::remove_dir(&dir).unwrap();
+        assert!(credited(id, &outcome), "{outcome:?}");
+        return;
+    }
+    report(&entered(id));
+    {
+        let dir = PathBuf::from(std::env::var_os(SCRATCH).unwrap());
+        let [fifo, long, full, link] = ["fifo", "long", "full", "link"].map(|name| dir.join(name));
         let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: `name` is a NUL-terminated path that lives through the
         // call.
@@ -424,14 +446,12 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         let padded = |length: usize| format!("{matching}{}", "x".repeat(length - matching.len()));
         fs::write(&full, padded(limit)).unwrap();
         fs::write(&long, padded(limit + 1)).unwrap();
+        symlink(&full, &link).unwrap();
         let refused = [&fifo, &long].map(|path| {
             record(path, FDINFO_LIMIT).map_err(|error| (error.kind(), error.to_string()))
         });
+        let followed = record(&link, FDINFO_LIMIT).map_err(|error| error.raw_os_error());
         let read = record(&full, FDINFO_LIMIT);
-        for path in [&fifo, &long, &full] {
-            let _ = fs::remove_file(path);
-        }
-        fs::remove_dir(&dir).unwrap();
         assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
         assert_eq!(
             refused,
@@ -446,14 +466,46 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
                 )),
             ]
         );
+        assert_eq!(followed, Err(Some(libc::ELOOP)));
         assert!(names_pid(&padded(limit + 1), 123));
-        assert_eq!(read.unwrap(), padded(limit));
-    });
+        assert_eq!(read.unwrap().0, padded(limit).into_bytes());
+    }
 }
 
-fn counted(command: &mut Command) -> io::Result<Child> {
-    SPAWNS.fetch_add(1, Ordering::Relaxed);
-    command.spawn()
+#[test]
+fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased() {
+    let child = control("stall");
+    let fd = child.descriptor.as_raw_fd();
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    let numbered = proc_numbers_caller().unwrap();
+    names_process(fd, pid, numbered).unwrap();
+    let elsewhere = names_process(fd, pid, numbered.wrapping_add(1)).unwrap_err();
+    assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
+    assert!(
+        elsewhere
+            .to_string()
+            .ends_with("whose fdinfo stands on another file system than the caller's status"),
+        "{elsewhere}"
+    );
+    let kept = child.descriptor.try_clone().unwrap();
+    send(kept.as_raw_fd(), 0).unwrap();
+    let outcome = child.kill();
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let released = send(kept.as_raw_fd(), 0).unwrap_err();
+    assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
+}
+
+fn unspawned(_: &mut Command) -> io::Result<Child> {
+    panic!("a start spawns under a `/proc` of another PID namespace");
 }
 
 /// The case's child runs under `unshare` in a new PID namespace with its
@@ -463,7 +515,7 @@ fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
     let id = "child::tests::a_start_fails_before_its_spawn_where_proc_numbers_another_namespace";
     if is_child(id) {
         report(&entered(id));
-        let started = ExactChild::spawn_through(counted, CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
         let Err(error) = started else {
             panic!("a start succeeds under a `/proc` of another PID namespace");
         };
@@ -474,10 +526,9 @@ fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
                 .starts_with("`/proc` numbers processes in another PID namespace"),
             "{error}"
         );
-        assert_eq!(SPAWNS.load(Ordering::Relaxed), 0);
         return;
     }
-    let unshared = ["--user", "--map-root-user", "--pid", "--fork"];
+    let unshared = ["--user", "--map-root-user", "--pid", "--kill-child"];
     let outcome = ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
         .expect("premise: `unshare` starts")
         .finish(Instant::now() + DEADLINE);
