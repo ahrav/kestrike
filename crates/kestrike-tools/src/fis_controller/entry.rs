@@ -73,7 +73,8 @@ pub fn entry(
 const STREAM_FAILED: u8 = 120;
 
 /// Standard error of one run. `failed` stays true after `write` returns an error other than
-/// `Interrupted` or either `write_all` or `write_fmt` returns any error.
+/// `Interrupted`, or `write_all`, `write_fmt`, the flush `write_fmt` makes behind its line, or
+/// `flush` returns any error.
 struct Tracked<'a> {
     err: &'a mut dyn Write,
     failed: bool,
@@ -93,13 +94,15 @@ impl Write for Tracked<'_> {
     }
 
     fn write_fmt(&mut self, line: fmt::Arguments<'_>) -> io::Result<()> {
-        let wrote = self.err.write_fmt(line);
+        let wrote = self.err.write_fmt(line).and_then(|()| self.err.flush());
         self.failed |= wrote.is_err();
         wrote
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.err.flush()
+        let flushed = self.err.flush();
+        self.failed |= flushed.is_err();
+        flushed
     }
 }
 
@@ -113,10 +116,10 @@ fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
     }
 }
 
-/// `run` returns 120 if `err.write` returns an error other than `Interrupted` or either
-/// `err.write_all` or `err.write_fmt` returns any error. The 120 replaces every code, the 4 of an
-/// episode whose final marker could not be written included, where the receipt's `quarantine`
-/// member alone records the held host. The caller of a buffered `err` flushes it.
+/// For each standard-error line, `run` calls `err.write_fmt` and calls `err.flush` only if
+/// `err.write_fmt` succeeds, and returns 120 if either returns an error. The 120 replaces every
+/// code, including 4 when the final marker write fails and the receipt's `quarantine` member
+/// alone records the held host.
 #[allow(clippy::too_many_arguments)]
 pub fn run<S: Seam>(
     seam: &mut S,

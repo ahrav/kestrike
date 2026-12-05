@@ -1395,8 +1395,16 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
         }
         assert_eq!(
             into_broken_err(&args, &environ),
-            (code, line),
+            (code, line.clone()),
             "a standard error that takes no write leaves a run that writes none there as it was"
+        );
+        if !lock_held {
+            fresh_lock(fixture);
+        }
+        assert_eq!(
+            into_err(&args, &environ, &mut Broken { on_write: false }),
+            (code, line),
+            "a standard error whose flush fails is left unflushed by a run that writes no line"
         );
     }
     drop(holder);
@@ -1512,8 +1520,14 @@ fn each_line_of_standard_error_reaches_the_stream_as_one_formatted_write() {
         };
         assert_eq!(
             into_err(args, &environ, &mut refusing),
-            (120, refused_out),
+            (120, refused_out.clone()),
             "an error of the formatted write alone"
+        );
+        fresh_lock(&fixture);
+        assert_eq!(
+            into_err(args, &environ, &mut Broken { on_write: false }),
+            (120, refused_out),
+            "an error of the flush behind a line the stream took"
         );
     }
 }

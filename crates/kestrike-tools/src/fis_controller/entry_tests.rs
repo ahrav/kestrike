@@ -197,10 +197,11 @@ fn an_input_is_read_only_where_its_read_and_its_close_both_succeed() {
 }
 
 /// A writer that takes `room` bytes over its writes and then returns each error of `errors` in
-/// turn, and takes every write behind them.
+/// turn, and takes every write behind them. Its flush fails where `unflushed` is set.
 struct Short {
     room: usize,
     errors: Vec<io::ErrorKind>,
+    unflushed: bool,
     taken: Vec<u8>,
 }
 
@@ -221,7 +222,10 @@ impl Write for Short {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        if self.unflushed {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        Ok(())
     }
 }
 
@@ -230,6 +234,7 @@ fn the_record_of_standard_error_passes_each_write_on_and_keeps_a_failure_that_no
     let short = |errors: &[io::ErrorKind]| Short {
         room: 3,
         errors: errors.to_vec(),
+        unflushed: false,
         taken: Vec::new(),
     };
     let mut sink = short(&[io::ErrorKind::BrokenPipe]);
@@ -262,10 +267,9 @@ fn the_record_of_standard_error_passes_each_write_on_and_keeps_a_failure_that_no
         "an interrupted write is the caller's to retry"
     );
     assert!(
-        tracked.flush().is_err(),
-        "the flush passes the writer's result on"
+        tracked.flush().is_ok() && !tracked.failed,
+        "a flush that succeeds"
     );
-    assert!(!tracked.failed, "a flush is no write of the run");
 
     let mut sink = short(&[io::ErrorKind::Interrupted]);
     let mut tracked = Tracked {
@@ -288,4 +292,24 @@ fn the_record_of_standard_error_passes_each_write_on_and_keeps_a_failure_that_no
     assert!(tracked.write_all(b"abcdef").is_err());
     assert!(tracked.failed, "a whole write that fails behind a prefix");
     assert_eq!(sink.taken, b"abc");
+}
+
+#[test]
+fn a_flush_that_fails_behind_a_line_the_writer_took_is_a_failure_of_the_line() {
+    let mut sink = Short {
+        room: 0,
+        errors: Vec::new(),
+        unflushed: true,
+        taken: Vec::new(),
+    };
+    let mut tracked = Tracked {
+        err: &mut sink,
+        failed: false,
+    };
+    let line = writeln!(tracked, "abc").map_err(|error| error.kind());
+    assert_eq!(line, Err(io::ErrorKind::BrokenPipe));
+    assert!(tracked.failed, "the flush behind the line is kept");
+    tracked.failed = false;
+    assert!(tracked.flush().is_err() && tracked.failed, "a flush alone");
+    assert_eq!(sink.taken, b"abc\n", "the writer took the line once");
 }
