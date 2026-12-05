@@ -2641,16 +2641,29 @@ fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped
 }
 
 fn released_ahead(plan: &Plan, lines: &str) -> Ran {
-    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
+    released_over(plan, TAPE, lines, None).0
+}
+
+fn released_over(
+    plan: &Plan,
+    tape: &str,
+    lines: &str,
+    lends_from_us: Option<u64>,
+) -> (Ran, String) {
+    let (scratch, tape) = (Scratch::new(), Tape::parse(tape).unwrap());
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
-    let ((mut release, _word), mut step) = gate();
+    rig.exchange = lends_from_us.map(|from_us| (from_us, Exchange::lending(HELD_TURNS)));
+    let ((mut release, mut word), mut step) = gate();
     release.write_all(lines.as_bytes()).unwrap();
     let (dir, clock) = (scratch.path(), walled(&now));
     let ran = gated(&mut rig, dir, plan, &tape, clock, Some(&mut step));
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
-    ran
+    drop(step);
+    let mut written = String::new();
+    word.read_to_string(&mut written).unwrap();
+    (ran, written)
 }
 
 fn steps_between(stepped: &[(u64, usize)], from_us: u64, to_us: u64) -> Vec<usize> {
@@ -2786,14 +2799,19 @@ fn an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head() {
     );
 }
 
-/// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
-pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
+fn drained_plan() -> (Plan, String) {
     let text = r#"{"read_ops":2,"read_commands":8,"read_ahead":1,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
     let mut plan = planned(20_000);
     plan.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
     let (ahead, _) = WARM_TAPE.split_once("{\"section\":\"saturation\"").unwrap();
     let rows = "[null,\"get\",5,1,1]\n".repeat(8);
     let tape = format!("{ahead}{{\"section\":\"saturation\",\"rows\":8}}\n{rows}");
+    (plan, tape)
+}
+
+/// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
+pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
+    let (plan, tape) = drained_plan();
     let whole = watched(&plan, &tape, scratch, Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
     let planted = Faults {
@@ -2878,4 +2896,69 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_its_phase_and_c
         .count();
     assert!(overtaken >= 4, "{overtaken} rows end ahead of {first:?}");
     assert_eq!(watch.starts, watch.stops);
+}
+
+#[test]
+fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_with_its_compared_bytes_and_writes_no_later_word()
+ {
+    let (plan, tape) = drained_plan();
+    let lines = WORDS.map(|word| format!("{word}\n")).concat();
+    let (whole, written) = released_over(&plan, &tape, &lines, None);
+    assert_eq!((cut_of(&whole), written.as_str()), (None, lines.as_str()));
+    assert_eq!(counts(&whole), PHASES.map(|phase| (phase, 0, 0)));
+    let (_, _, phases) = form(whole.samples.text());
+    let (ran, written) = released_over(&plan, &tape, &lines, Some(phases[2].begin_us));
+
+    let (_, _, phases) = form(ran.samples.text());
+    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    let saturation = &phases[2];
+    let end_us = saturation.end_us.expect("the saturation's closing line");
+    let closing = format!("{{\"phase\":\"saturation\",\"end_us\":{end_us}}}\n");
+    assert!(ran.samples.text().ends_with(&closing));
+    assert!(ran.samples.whole());
+    let hits = saturation.of("get", "hit");
+    let first = (saturation.rows.iter())
+        .min_by_key(|row| row.start_us)
+        .unwrap();
+    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
+    assert!(hits.len() > 1, "{} hits", hits.len());
+    let staged = plan.shape.classes[1].staged() as u64;
+    let span = ran.samples.spanned("saturation").unwrap();
+    assert_eq!(span.compared_bytes, Some(hits.len() as u64 * staged));
+    assert_eq!(
+        span.hit_bytes,
+        hits.iter().map(|row| row.bytes).sum::<u64>()
+    );
+    assert!(span.compared_bytes > Some(span.hit_bytes));
+
+    let cut = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!(cut_of(&ran), Some(cut));
+    let read = [
+        ("load", 0, 0),
+        ("steady", 0, 0),
+        ("saturation", 1, 0),
+        ("restart", 0, 0),
+        ("refill", 0, 0),
+    ];
+    assert_eq!(counts(&ran), read);
+    let state = Scratch::new();
+    let inputs = super::measure_tests::inputs(state.path());
+    let unstarted =
+        || -> Result<Vec<String>, super::record::Unjudged> { panic!("the judge started") };
+    let end = super::record::ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        super::measure_tests::released(),
+        unstarted,
+        super::measure_tests::provenance(),
+    );
+    let counted = &end.record["gets_reported_from_draining"];
+    for (phase, hit, other) in read {
+        let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
+        assert_eq!(pair, (&hit.into(), &other.into()), "{phase}");
+    }
+    assert_eq!((end.exit, &end.record["cut"]), (1, &cut.into()));
+
+    assert_eq!(written, "load\nsteady\nsaturation\n");
+    assert_eq!(ran.opens.len(), 1);
 }
