@@ -3318,12 +3318,12 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
             Err(refusal(libc::ESRCH))
         },
     );
+    let mut child = unreaped(child, &pinned, "unfound");
     let stopped = stopped.expect("the stop returns while the leader no signal found runs");
     let error = stopped.expect_err("a leader that still runs behind ESRCH is a fault");
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
     assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
     assert_eq!(kills, 1, "ahead of the reap alone");
-    let mut child = unreaped(child, &pinned, "unfound");
     assert_eq!(
         waitable(pid_of(&child), false),
         Some(false),
@@ -3349,10 +3349,10 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
             Err(refusal(libc::ESRCH))
         },
     );
+    let mut child = unreaped(child, &pinned, "ended");
     let stopped = stopped.expect("the stop returns while the kernel holds the ended leader");
     let error = stopped.expect_err("a child the kernel holds behind ESRCH is a fault");
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
-    let mut child = unreaped(child, &pinned, "ended");
     assert_eq!(waitable(pid_of(&child), false), Some(true));
     let status = child.wait().expect("the case reaps its child");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
