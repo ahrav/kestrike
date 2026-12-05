@@ -2819,7 +2819,8 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
         let (kind, source, superblock) = (tail.next()?, tail.next()?, tail.next()?);
         let flagged = |options: &str| matches!(options.split(',').next(), Some("rw" | "ro"));
         let fields = paired && !root.is_empty() && at.starts_with('/') && !kind.is_empty();
-        (fields && flagged(options) && flagged(superblock)).then_some(Mount {
+        let placed = unescaped(at).is_none_or(|point| beneath_root(&point).is_some());
+        (fields && placed && flagged(options) && flagged(superblock)).then_some(Mount {
             id,
             parent,
             source,

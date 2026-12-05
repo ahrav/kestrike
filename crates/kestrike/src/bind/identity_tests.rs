@@ -8036,11 +8036,15 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
         assert_eq!(check(&tmpfs), expected, "a tmpfs on procfs {parent}");
     }
     let parent_step = "24 20 0:40 / /x/../proc/4242/fd rw - tmpfs tmpfs rw\n";
-    assert_eq!(
-        check(parent_step),
-        covered,
-        "a mount point with a parent step"
-    );
+    let sibling = "25 20 0:41 / /x rw - tmpfs tmpfs rw\n";
+    let escaped = "24 20 0:40 / /x/\\056\\056/proc/4242/fd rw - tmpfs tmpfs rw\n";
+    for rows in [parent_step, &format!("{parent_step}{sibling}"), escaped] {
+        assert_eq!(
+            check(rows),
+            Err(IdentityError::Unverifiable("mounts")),
+            "a mount point with a parent step: {rows:?}"
+        );
+    }
     fixture.file(
         "proc/thread-self/mountinfo",
         &format!("{base}24 20 0:41 / /../outside rw - proc proc rw\n"),
