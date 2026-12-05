@@ -1309,6 +1309,8 @@ fn a_record_outside_the_process_file_system_is_refused() {
 
 /// `stained` writes the process file system's type across 512 words of the
 /// stack below its caller so the next call can reuse those words.
+type Recorded = io::Result<(Vec<u8>, u64)>;
+
 #[repr(C)]
 struct Marked {
     aligned: [libc::statfs; 0],
@@ -1366,8 +1368,7 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 
         assert_eq!(refused(&outside), elsewhere);
         assert_eq!(refused(&inside), elsewhere);
-        let recorded: fn(&fs::File, &Path, u64) -> io::Result<(Vec<u8>, u64)> =
-            std::hint::black_box(record);
+        let recorded: fn(&fs::File, &Path, u64) -> Recorded = std::hint::black_box(record);
         stained();
         let status = recorded(&root, Path::new("thread-self/status"), STATUS_LIMIT)
             .map(|_| ())
