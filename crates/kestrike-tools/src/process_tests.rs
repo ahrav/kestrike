@@ -3193,25 +3193,106 @@ fn a_leader_that_runs_behind_an_empty_group_is_killed_ahead_of_an_unbounded_reap
 
 /// If adding the grace or reap bound to the monotonic clock reading overflows, the stop returns
 /// `InvalidInput` ahead of SIGTERM. The stop's cleanup then sends `SIGKILL` to the group and to the
-/// leader.
+/// leader. Here the group's signal reports success and delivers nothing, so the leader's status comes
+/// from the `SIGKILL` to its own id; with a representable reap bound the cleanup also reaps it.
 #[test]
 fn a_bound_past_the_clock_s_range_is_refused_ahead_of_the_first_signal() {
     let scratch = crate::paths::tests::Scratch::new("clock-range");
     for (name, grace, reap) in [
-        ("grace", Duration::MAX, Some(WAIT)),
-        ("reap", WAIT, Some(Duration::MAX)),
+        ("grace", Duration::MAX, WAIT),
+        ("reap", WAIT, Duration::MAX),
     ] {
         let mut child = lingerer(&scratch.0.join(name));
-        let mut sent = Vec::new();
-        let mut send = |group: libc::pid_t, signal: i32| {
+        let pinned = Pinned::child(&child);
+        let (mut sent, mut kills) = (Vec::new(), 0);
+        let mut send = |_: libc::pid_t, signal: i32| {
             sent.push(signal);
-            super::signal_group(group, signal)
+            Ok(true)
         };
-        let stop = super::GroupStop::new(grace, None, reap, PAUSE);
-        let error = stop_sending(&mut child, &stop, &mut send).expect_err(name);
+        let mut kill = |child: &mut std::process::Child| {
+            kills += 1;
+            child.kill()
+        };
+        let stop = super::GroupStop::new(grace, None, Some(reap), PAUSE);
+        let stopped = super::stop_with(&mut child, &stop, Path::new("/proc"), &mut send, &mut kill);
+        let reaped = pinned.reaped();
+        pinned.released();
+        let error = stopped.expect_err(name);
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name}");
-        assert_eq!(sent, [libc::SIGKILL], "{name}");
+        assert_eq!((sent, kills), (vec![libc::SIGKILL], 1), "{name}");
+        assert!(reaped || reap == Duration::MAX, "{name}: the cleanup reaps");
         let status = child.wait().expect("the case reaps its child");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
     }
+}
+
+const ELSEWHERE_ROLE: &str = "KESTRIKE_PROCESS_ELSEWHERE_ROLE";
+
+/// A wait outside the stop that reaps the leader frees its id, so the role runs these two stops in a
+/// process whose one thread starts one child at a time: no other child can take the freed id. A leader
+/// reaped at the closing `SIGKILL` gives `ECHILD` at the reap's `try_wait`, and the stop returns
+/// `ReapedElsewhere` with zero calls of the leader's kill. A leader reaped inside that kill, which then
+/// returns `ESRCH`, gives `ECHILD` at the second `try_wait` and the same result.
+#[test]
+fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
+    let name = "an_unbounded_reap_reports_a_leader_reaped_elsewhere";
+    if started_again(ELSEWHERE_ROLE).is_some() {
+        let stop = super::GroupStop::new(Duration::from_millis(50), None, None, PAUSE);
+        let procfs = Path::new("/proc");
+        let mut child = group_leader("exec sleep 120");
+        let pid = pid_of(&child);
+        let mut kills = 0;
+        let mut send = |group: libc::pid_t, signal: i32| {
+            let delivered = super::signal_group(group, signal);
+            if signal == libc::SIGKILL {
+                reap_outside(pid);
+            }
+            delivered
+        };
+        let mut kill = |_: &mut std::process::Child| {
+            kills += 1;
+            Ok(())
+        };
+        let closing = super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill);
+        let mut child = group_leader("exec sleep 120");
+        let mut kill = |child: &mut std::process::Child| {
+            child.kill()?;
+            reap_outside(pid_of(child));
+            Err(refusal(libc::ESRCH))
+        };
+        let unfound = super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill);
+        let elsewhere = |stopped: &std::io::Result<super::GroupStopped>| {
+            matches!(stopped, Ok(super::GroupStopped::ReapedElsewhere))
+        };
+        let held = elsewhere(&closing) && kills == 0 && elsewhere(&unfound);
+        if !held {
+            eprintln!(
+                "at the closing signal {closing:?} with {kills} kills, behind ESRCH {unfound:?}"
+            );
+        }
+        std::process::exit(if held { 42 } else { 3 });
+    }
+    let id = module_path!()
+        .split_once("::")
+        .expect("a module of the crate");
+    let id = format!("{}::{name}", id.1);
+    let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+    role.args([id.as_str(), "--exact", "--nocapture", "--test-threads=1"]);
+    let start = Start::of(&mut role, ELSEWHERE_ROLE);
+    let output = crate::restart::bounded(role, Duration::from_secs(120));
+    start.expect_taken();
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "the role ran and its checks held: {:?}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_elsewhere_role_runs_only_with_the_token_of_its_start() {
+    let name = "an_unbounded_reap_reports_a_leader_reaped_elsewhere";
+    runs_its_own_rows(module_path!(), name, ELSEWHERE_ROLE, &[], 1);
 }
