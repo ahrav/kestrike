@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
-    resolve_spelled, single, within,
+    resolve_spelled, resolve_spelled_text, single, within,
 };
 use crate::text::Text;
 
@@ -740,6 +740,19 @@ fn a_loop_error_names_the_path_by_its_text() {
         error.to_string(),
         format!("symlink loop from {shown}/d\\udcc3\\udca9/loop")
     );
+}
+
+/// `resolve_spelled_text` returns the whole path with the escapes of a regular file's name intact,
+/// and `resolve_spelled` returns the path of the bytes those escapes encode.
+#[test]
+fn the_spelled_text_keeps_the_escapes_of_a_component_that_is_no_link() {
+    let scratch = Scratch::new("paths-spelled-text");
+    let base = &scratch.0;
+    fs::File::create_new(base.join("é")).expect("the file is made");
+    let text = escaped(base, "/é");
+    assert_ne!(text, decoded(base, "/é"), "the two spellings differ");
+    assert_eq!(resolve_spelled_text(&text).expect("resolves"), text);
+    assert_eq!(resolve_spelled(&text).expect("resolves"), base.join("é"));
 }
 
 /// A text with a surrogate outside U+DC80 to U+DCFF has no bytes: each spelled entry returns an

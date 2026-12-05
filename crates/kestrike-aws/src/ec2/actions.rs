@@ -191,10 +191,13 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
         if !sendable || !self.spec.holds(&layout) {
             return Err(CreateError::Unknown);
         }
-        let tag = format!(
-            "{}/{}/{}/{}",
-            layout.units, layout.slots, layout.slot_units, layout.entries
-        );
+        let Layout {
+            units,
+            slots,
+            slot_units,
+            entries,
+        } = layout;
+        let tag = format!("{units}/{slots}/{slot_units}/{entries}");
         let (iops, size) = (self.spec.iops.to_string(), self.spec.size_gib.to_string());
         let mut params = vec![
             ("AvailabilityZone", self.zone.as_str()),

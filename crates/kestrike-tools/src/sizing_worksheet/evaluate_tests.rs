@@ -1447,7 +1447,7 @@ mod new {
                 Value::String(run.digest("sizing_worksheet_sha256")),
             );
         }
-        let written = placed.tokened(&crate::hit_gate::render(&out));
+        let written = placed.tokened(&crate::hit_gate::render(&out).expect("the text fits"));
         assert_eq!(
             Value::String(Text::from(crate::python::hexdigest(written.as_bytes()))),
             recorded_sha256,
