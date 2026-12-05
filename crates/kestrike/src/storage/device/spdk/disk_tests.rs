@@ -1916,10 +1916,7 @@ fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
     use crate::storage::ControllerEvent;
 
     for kind in [Kind::Read, Kind::Write, Kind::Register] {
-        for (rc, reason) in [
-            (-libc::EINVAL, RefusalReason::InvalidRange),
-            (-libc::ENOMEM, RefusalReason::QueueFull),
-        ] {
+        for rc in [-libc::EINVAL, -libc::ENOMEM] {
             let case = (kind, rc);
             SCRIPT.take();
             let mut disk = SpdkDisk::<Scripted>::scripted(
@@ -1942,8 +1939,8 @@ fn a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop() {
             });
             assert_eq!(
                 submit_kind(&mut disk, kind, 0, &mut page),
-                Err((reason, Some(-rc))),
-                "{case:?}: the native refusal passes through"
+                Err((RefusalReason::DeviceGone, Some(-rc))),
+                "{case:?}: a refused call that latched the loss answers DeviceGone with the native code"
             );
             assert_eq!(count(submit_call), 1, "{case:?}");
             let ran = SCRIPT.with_borrow(|script| script.origins.clone());
@@ -2070,5 +2067,43 @@ fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named()
         assert!(!ctrlr.is_null() && !other.is_null() && ctrlr != other);
         let ns = Scripted::namespace(ctrlr, 1);
         Scripted::namespace_facts(other, ns, &mut defaults);
+    }
+}
+
+#[test]
+fn a_refused_submit_whose_call_latched_the_loss_answers_device_gone() {
+    for kind in [Kind::Read, Kind::Write, Kind::Register] {
+        for (rc, reason) in [
+            (-libc::EINVAL, RefusalReason::InvalidRange),
+            (-libc::ENOMEM, RefusalReason::QueueFull),
+        ] {
+            for latched in [false, true] {
+                let case = (kind, rc, latched);
+                SCRIPT.take();
+                let mut disk = SpdkDisk::<Scripted>::scripted(
+                    &format!("scripted:refused-latched-{kind:?}-{rc}-{latched}"),
+                    limits(1),
+                );
+                disk.set_reservation_limits(ReservationLimits::new(3, 2, 10, 20).unwrap());
+                let mut page = [0u8; 4096];
+                register().encode(&mut page[..16]);
+                disk.mark_verified(DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096));
+                SCRIPT.with_borrow_mut(|script| {
+                    script.submit_rc.push_back(rc);
+                    script.failed.push_back(latched);
+                });
+                let expected = if latched {
+                    RefusalReason::DeviceGone
+                } else {
+                    reason
+                };
+                assert_eq!(
+                    submit_kind(&mut disk, kind, 0, &mut page),
+                    Err((expected, Some(-rc))),
+                    "{case:?}: the refusal's reason and the native code"
+                );
+                assert_eq!(disk.lost(), latched, "{case:?}");
+            }
+        }
     }
 }
