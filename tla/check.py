@@ -227,6 +227,8 @@ def state_counts(tlc_log):
 
 
 STEP = re.compile(r"State \d+: <(\w+)(?:\(.*\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+# A numbered header marks a counterexample state, including one whose text `STEP` does not match.
+STATE_HEADER = re.compile(r"State \d+: ")
 
 
 def steps(tlc_log):
@@ -241,9 +243,13 @@ def takes_step(tlc_log, actions):
 
 
 def ends_with(tlc_log, actions):
-    """Whether the last step of the counterexample of `tlc_log` is a step of one of `actions`; a log without a
-    step never holds."""
-    return bool(set(steps(tlc_log)[-1:]) & set(actions))
+    """Whether the last numbered state header of the counterexample of `tlc_log`, a line `STATE_HEADER` starts,
+    is a step of one of `actions` that `STEP` matches whole. Lines are cut at `\\n`. Only a log whose last header
+    is such a step holds; the initial state's header, a header of another action and a header `STEP` does not
+    match each fail."""
+    headers = [line for line in tlc_log.split("\n") if STATE_HEADER.match(line)]
+    last = STEP.fullmatch(headers[-1]) if headers else None
+    return bool(last) and last[1] in actions
 
 
 # Each keyword starts a configuration statement and ends the preceding one.

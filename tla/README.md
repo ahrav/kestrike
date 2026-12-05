@@ -48,7 +48,9 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace to end with a step of one of them. Re-run the
+the trace's last numbered state header to be a well-formed step of one of
+them; the runner and the judge refuse a trace whose last header is another
+action's step or a header they cannot read. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the

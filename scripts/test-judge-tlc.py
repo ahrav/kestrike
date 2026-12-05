@@ -508,6 +508,39 @@ class JudgeTlc(unittest.TestCase):
                 self.refused(1, "DevNoRaceLoss's tlc.log records a counterexample that does not end with a step of ['Lose']")
                 self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: original)
 
+    def test_a_kill_whose_last_header_is_another_step_is_a_mismatch(self):
+        """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted after its `Exclude`
+        step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
+        without its location, and a well-formed `Ack` step. The trace keeps its earlier `Exclude` steps, so the
+        mutated-action check passes and the last-step rule alone refuses it."""
+        name = "exclude-keeps-binding"
+        exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        self.assertIn(exclude, self.logs[name]["tlc.log"])
+        for label, after in (("a header without its location", "State 4: <Ack(1)>\n"),
+                             ("a well-formed step of another action",
+                              "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n")):
+            with self.subTest(label):
+                original = self.logs[name]["tlc.log"]
+                self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, exclude + after))
+                self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
+                self.rewrite(name, "tlc.log", lambda text: original)
+
+    def test_the_last_step_is_read_from_the_last_numbered_header(self):
+        """`ends_with` holds for a trace whose last numbered header is a well-formed step of the named action, and
+        fails for the initial state alone, for a later header of another action with or without its location, for
+        a trace with CRLF line endings and for an empty action list."""
+        initial = "State 1: <Initial predicate>\n"
+        exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
+        self.assertTrue(CHECK.ends_with(initial + exclude, ("Exclude",)))
+        for label, log, actions in (("the initial state alone", initial, ("Exclude",)),
+                                    ("a header without its location", initial + exclude + "State 3: <Ack(1)>\n", ("Exclude",)),
+                                    ("a later step of another action",
+                                     initial + exclude + exclude.replace("State 2: <Exclude", "State 3: <Ack"), ("Exclude",)),
+                                    ("CRLF line endings", (initial + exclude).replace("\n", "\r\n"), ("Exclude",)),
+                                    ("no named action", initial + exclude, ())):
+            with self.subTest(label):
+                self.assertFalse(CHECK.ends_with(log, actions))
+
     def registry(self, change):
         """Points the judge's registry path, for this test, at a copy of the committed registry with `change` applied."""
         temp = tempfile.TemporaryDirectory(prefix="kestrike-tlc-")
@@ -747,7 +780,8 @@ class JudgeTlc(unittest.TestCase):
         declared = CHECK.exit_status(case.expected)
         lose = "State 2: <Lose(2) line 284, col 5 to line 287, col 67 of module Device>"
         decide = "State 3: <Decide(2) line 259, col 5 to line 262, col 67 of module Device>"
-        for name, trace in (("the initial state alone", initial), ("a step after the named one", (*initial, lose, decide))):
+        for name, trace in (("the initial state alone", initial), ("a step after the named one", (*initial, lose, decide)),
+                            ("a header without its location after the named one", (*initial, lose, "State 3: <Decide(2)>"))):
             with self.subTest(name):
                 with self.assertRaisesRegex(RuntimeError, r"DevNoRaceLoss: the counterexample does not end with a step of \['Lose'\]"):
                     run(trace, declared)
@@ -1118,6 +1152,7 @@ class StaticContract(unittest.TestCase):
             self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Admit"]})
         self.assertEqual(basis["attach-keeps-old-tenure"], {"baseline": "device", "mutated": ["Attach"]})
         self.assertEqual(basis["exclude-keeps-binding"], {"baseline": "recovery", "mutated": ["Exclude"]})
+        self.assertEqual(CASES["exclude-keeps-binding"].ends, ("Exclude",))
         for name in ("successor-keeps-label", "kept-label-serves-old-state", "successor-without-version",
                      "stale-successor-enrolls-twice"):
             self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Succeed"]})
