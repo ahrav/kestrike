@@ -8194,16 +8194,19 @@ State: `m` is F's `Machine` (`Gone` for `Withdrawn` and after F's end); `out`
 holds F's reads whose replies have not stepped it; `recE` is the record's `E`;
 `lock` is held, released by the detach or freed by the end; `driver` is F's
 driver, attached or detached; `ended` is F's process end and `stalled` a live
-F's stall; `clock` is the shared tick counter, which stands for both the send
-sample and the admission reading; `lastSend` is the tick of the view's last
-send, and its guard `lastSend < clock` holds where the code's `now >= view_at`
-does for the period of 1; `nPhase` and `nm` are N's restart and machine; `sent`,
-`stalls` and `nReads` count F's sends, its stall and N's reads, and `turn`
-counts the steps; `g` is ghost.
+F's stall; `clock` is the shared tick counter, which stands for the send
+sample, the admission reading and the duties' turn clock (`host::serve`'s
+`now()`); `lastSend` is the tick of the view's last send, and its guard
+`lastSend < clock` lets F send at most once a tick, the model's form of the
+duties' gate `now >= view_at` for the period of 1; `nPhase` and `nm` are N's
+restart and machine; `sent`,
+`stalls` and `nReads` count F's reads, the seeded one included, its stall and
+N's reads, and `turn` counts the steps; `g` is ghost.
 
 The model widens the code, read at the revision, where no widening can remove a
-reach: F's three reads stand at once, replies in any order, where the view
-keeps one in flight; F lives on after a withdrawal; N's two reads may share a
+reach: F's two reads after the seed stand at once, replies in any order, where
+the view keeps one in flight; the view's `view_at`, which adoption also raises
+one tick past its reading, delays no send; F lives on after a withdrawal; N's two reads may share a
 tick; N's connect and commit are one step, a free lock staying free; a reply to
 a running F steps it at the reply, which holds every later hand-over; F's send
 stands for the view's `sent_at` sample, and the store call it starts runs at or
@@ -8254,8 +8257,8 @@ the configure-rollback detach). It does not cover device removal inside
 SPDK/DPDK, or controller-loss events that keep the lock held.
 
 `DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
-(`P + 2 * DELTA`); F sends three reads after the seeded naming read of tick 0
-and N two, F stalls at most once in a history, and `BOUND` is 32 steps.
+(`P + 2 * DELTA`); F makes three reads, the seeded naming read of tick 0 and
+two sends after it, and N two, F stalls at most once in a history, and `BOUND` is 32 steps.
 A naming send at tick 1 ends its window at tick 4, so tick 5 is the first past
 a renewed end; one send after the seed can straddle the commit. F starts
 `Serving` with the window `[0, 3)` of a naming
@@ -8291,12 +8294,16 @@ send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
 guard of `answer`), and the two facts hold H1 and H2 unreached.
 
 Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
-record, `answerTime` from the reply's tick, and `lateEnd` ends a renewed
+record, `answerTime` from the tick at which F adopts the reply, which for a
+running F is the store's answer tick, and `lateEnd` ends a renewed
 window one tick late. `answerTime` reaches H1 in each
 configuration and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
-and `U` and breaks `endBounded` in `D`. In `L` those two leave H2 to H4 unreached:
-a reply naming another record follows N's commit, which follows F's detach or
-end, so the mutated branch steps no machine that admits. `lateEnd` reaches H1
+and `U` and breaks `endBounded` in `D`. In `L` those two leave H2 to H4
+unreached, by the premise of `L`: F's lock is free only after its detach or
+its end, after which F admits no hit, and N commits only behind a free lock;
+for `anyRecord`, a reply naming another record also follows N's commit.
+`answerTime` renews an attached, serving F before its detach, so it reaches
+H1 there. `L` runs no `lateEnd` case for H2 to H4. `lateEnd` reaches H1
 in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
 cases hold the boundary of both oracles. A reached control is
 no defect.
@@ -8319,7 +8326,8 @@ family, names the files read there with their blob ids. Each search of `L` and `
 a detached driver, a released lock and an ended process, a stall with a read
 in flight, a reply a stall held and handed over late, and one that lands after
 F's end; `U` covers the same states but the detach and the release. A verdict
-is named by its target, configuration and revision, and is not carried to
+is named by its target, configuration, revision and the blob ids of the files
+read, which #1527 lists at that revision, and is not carried to
 another revision.
 
 | Target | L | D | U |
