@@ -430,10 +430,12 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
-  of either. A change that adds, removes or renames a harness file, or
-  changes what a harness imports or includes, changes
-  `verification/kani/subjects.json` in the same change, by the rule beside
-  the check in `scripts/test-judge-kani.py`. A run that loses one proof is refused whole
+  of either. A change that adds, removes or renames a harness file, a file
+  that a row names or a Rust file that an import of a harness reaches or
+  that stands below a module directory a row reaches, or changes what a
+  harness imports or includes, changes `verification/kani/subjects.json` in
+  the same change, by the rule in the docstring of `subject_faults` in
+  `scripts/test-judge-kani.py`. A run that loses one proof is refused whole
   and credits no record of the profile. The Kani command ends with `-Z unstable-options
   --cbmc-args` and the `cbmc` list of `verification/kani/expected.json`,
   `--max-field-sensitivity-array-size` with its size: CBMC keeps the elements

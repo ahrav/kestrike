@@ -184,25 +184,26 @@ def configuration_faults(config, manifest, tree, roots, build, configs):
     return faults
 
 
-def subject_faults(text, harnesses, tracked):
+def subject_faults(text, harness_files, tracked):
     """Return how the Kani subject list `text` departs from its form and from the tree, none at a pass.
 
     Form. One JSON object, written as `json.dumps(value, indent=1)` and one newline. Its member `harnesses` maps
     each harness file to its row, the files that the rule below names from that file's text; a member `by_hand`
-    behind it, where the list holds one, keeps in the same form the rows a maintainer writes for what the rule
+    behind it, where the list holds a hand row, keeps in the same form the rows a maintainer writes for what the rule
     leaves out: the file that defines a type a module re-exports by `pub use`, and the file of an item a macro
-    generates. Each path is written from the repository's root, a file at the root as `./name`. Keys stand in
-    the order of their paths from the root, and each row is sorted as Python sorts strings, each path once. A
-    harness file whose text names no file keeps its key with an empty row.
+    generates. Each key and each path is one string, the file's whole path from the repository's root, a file at
+    the root as `./name`. Keys stand in the order of their paths with a leading `./` dropped, and each row is
+    sorted as Python sorts its written strings, each path once. A harness file whose text names no file keeps
+    its key with an empty row.
 
-    Keys. `harnesses` are the tracked files named `*.rs` with a line that fits `HARNESS_LINE`, read as text, so a
+    Keys. `harness_files` are the tracked files named `*.rs` with a line that fits `HARNESS_LINE`, read as text, so a
     line of a comment or a string literal counts; `tracked` are the tracked files.
 
     The rule. The code of a text is that text with its comments, strings and character literals blanked.
-    R1, the text read: a harness file with no `src/` directory in its path is read for its includes alone. Of the
-    rest, one named `*_kani.rs` is read whole, and any other from its `mod verification { ... }` blocks alone, or
-    whole where it has none. A block runs from the word `mod` to its closing brace, the braces of its code
-    counted, or to the file's end where none closes it.
+    R1, the text read: a harness file named `*_kani.rs` is read whole, and any other from its
+    `mod verification { ... }` blocks alone (`r#verification` among them), or whole where it has none. A block
+    runs from the word `mod` to its closing brace, the braces of its code counted, or to the file's end where none
+    closes it. A harness file with no `src/` directory in its path names only the files its read text includes.
     R2, the paths: (a) each `use` declaration of the text, from the whole word `use` to its `;`, its tree expanded
     into full paths, `x as y` read as `x`; (b) each path of the text that begins with the whole word `crate`,
     `super` or `self` and goes on with one or more `::` segments of word characters; (c) for each module `x` the
@@ -222,45 +223,54 @@ def subject_faults(text, harnesses, tracked):
     exactly one segment is left over and the part holds two or more, so is every tracked `.rs` file below the
     directory `<src>/a/b/`, at every depth.
     R5, left out: the harness file, and each file of R4 whose module path ends in `_tests`, holds a segment ending
-    in `_tests` ahead of a further one, or ends in `::tests`. A file of R2 (d) stays.
+    in `_tests` ahead of a further one, or is `tests` or ends in `::tests`. A file of R2 (d) stays.
     R6, a nested root: where a directory at or above the harness file and below `<src>` holds a `lib.rs` or
     `main.rs`, each path is also read from the nearest such directory, M being the path below it, and the row
     holds what either reading names.
     The rule writes no list where it cannot place a construct: a path that a read of the code with blanks around
-    `::` finds and the text's read lacks, a `mod x;` with no file at its place, an include it does not place, a
-    path that begins with a crate's name, or a `kani::proof` that `HARNESS_LINE` does not fit. The last two and an
-    import inside an included file pass where `by_hand` holds a row for the harness.
+    `::` finds and the text's read lacks, a `mod` item whose name it does not take or with no file at its place, an
+    include it does not place, a path that begins with `crate`, `super`, `self` or a declared module, or a
+    `mod x;`, in a harness file with no `src/` directory, a path that begins with a name that a `Cargo.toml`
+    gives by `name =` (a package or a target, `-` read as `_`), or a `kani::proof` that `HARNESS_LINE` does not
+    fit. A path of such a name, and an import inside an included `.rs` file (a path of R2 (b) or of such a name,
+    a `mod x;` or an include), pass where `by_hand` holds a row for the harness.
 
-    Faults, each a sentence: the text is no JSON, or no object of `harnesses` and an optional `by_hand` each
-    mapping strings to lists of strings; a harness file is no key; a key is no harness file; a row's path is no
-    tracked file; a row holds its own key; the text differs from its value written in the form. They hold the
-    list's structure and form, not each row's reading.
+    Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark included, or no object of `harnesses`
+    and an optional `by_hand` each mapping strings to lists of strings; a harness file is no key; a key is no
+    harness file; a row's path is no tracked file; a row holds its own key; the text differs from its value
+    written in the form. A string that holds more than a path, or a path spelt other than the form spells it, is
+    no harness file or no tracked file. The faults hold the list's structure and form, not each row's reading.
     """
     try:
         value = json.loads(text)
     except (ValueError, RecursionError):
         return ["the subject list is no JSON"]
-    if not (isinstance(value, dict) and "harnesses" in value and set(value) <= {"harnesses", "by_hand"}
-            and all(isinstance(table, dict) and all(isinstance(row, list) and all(isinstance(path, str) for path in row)
-                                                     for row in table.values()) for table in value.values())):
-        return ["the subject list is no object of `harnesses` and an optional `by_hand` mapping files to lists of files"]
 
-    def plain(path):
-        return path[2:] if path.startswith("./") else path
-    keys = {plain(key) for key in value["harnesses"]}
-    faults = [f"the harness file {path} is no key of the list" for path in sorted(set(harnesses) - keys)]
+    def files_of(table):
+        return isinstance(table, dict) and all(isinstance(row, list) and all(isinstance(path, str) for path in row)
+                                               for row in table.values())
+    if not (isinstance(value, dict) and "harnesses" in value and set(value) <= {"harnesses", "by_hand"}
+            and all(files_of(table) for table in value.values())):
+        return ["the subject list is no object of `harnesses` and an optional `by_hand` mapping files to lists of files"]
+    names, files = ({path if "/" in path else "./" + path for path in paths} for paths in (harness_files, tracked))
+    faults = [f"the harness file {path} is no key of the list" for path in sorted(names - set(value["harnesses"]))]
     for member, table in value.items():
         for key, row in table.items():
-            if plain(key) not in harnesses:
+            if key not in names:
                 faults.append(f"the {member} key {key} is no harness file")
-            faults += [f"the {member} row of {key} names {path}, no tracked file" for path in row if plain(path) not in tracked]
-            if plain(key) in {plain(path) for path in row}:
+            faults += [f"the {member} row of {key} names {path}, no tracked file" for path in row if path not in files]
+            if key in row:
                 faults.append(f"the {member} row of {key} holds its own key")
-    form = {member: {key: sorted(set(row)) for key, row in sorted(value[member].items(), key=lambda item: plain(item[0]))}
-            for member in ("harnesses", "by_hand") if member in value}
-    if text != json.dumps(form, indent=1) + "\n":
+    form = {member: {key: sorted(set(table[key])) for key in sorted(table, key=lambda key: key[2:] if key.startswith("./") else key)}
+            for member, table in value.items() if member == "harnesses" or table}
+    if text != subject_text(dict(sorted(form.items(), key=lambda item: item[0] != "harnesses"))):
         faults.append("the subject list is not its own value written in the form")
     return faults
+
+
+def subject_text(value):
+    """The subject list's text for `value`: `json.dumps` at one space of indent and one newline."""
+    return json.dumps(value, indent=1) + "\n"
 
 
 class JudgeKani(unittest.TestCase):
@@ -1239,26 +1249,44 @@ class JudgeKani(unittest.TestCase):
         text, harnesses, tracked = self.subject_inputs()
         value = json.loads(text)
         rows = value["harnesses"]
+        # The unsorted-row plant reverses the row, which changes a row of two paths or more.
         key = next(name for name, row in rows.items() if len(row) >= 2)
-        other = sorted(set(tracked) - set(harnesses) - {path for row in rows.values() for path in row})[0]
+        other = min(name for name in tracked - harnesses if name.endswith(".rs"))
+        shape, form = "the subject list is no object of `harnesses`", "the subject list is not its own value"
 
-        def written(table):
-            return json.dumps({"harnesses": table}, indent=1) + "\n"
+        def written(table, **members):
+            return subject_text({"harnesses": table, **members})
         plants = {
             "a truncated text": (text[:-3], "the subject list is no JSON"),
-            "a list of rows": (json.dumps(list(rows.values())), "the subject list is no object of `harnesses`"),
-            "a third member": (json.dumps({**value, "rows": {}}), "the subject list is no object of `harnesses`"),
-            "a row of one string": (json.dumps({"harnesses": {**rows, key: key}}), "the subject list is no object of `harnesses`"),
+            "a byte order mark": ("\ufeff" + text, "the subject list is no JSON"),
+            "a list of rows": (json.dumps(list(rows.values())), shape),
+            "a third member": (json.dumps({**value, "rows": {}}), shape),
+            "no harnesses": (json.dumps({"by_hand": rows}), shape),
+            "a table of no object": (json.dumps({"harnesses": list(rows)}), shape),
+            "a row of one string": (json.dumps({"harnesses": {**rows, key: key}}), shape),
+            "a path of no string": (json.dumps({"harnesses": {**rows, key: [1]}}), shape),
             "a removed key": (written({name: row for name, row in rows.items() if name != key}), f"the harness file {key} is no key of the list"),
+            "a key kept by hand alone": (written({name: row for name, row in rows.items() if name != key}, by_hand={key: rows[key]}),
+                                         f"the harness file {key} is no key of the list"),
             "a key of no harness file": (written({**rows, other: []}), f"the harnesses key {other} is no harness file"),
-            "a hand key of no harness file": (json.dumps({**value, "by_hand": {other: []}}, indent=1) + "\n",
-                                              f"the by_hand key {other} is no harness file"),
+            "a hand key of no harness file": (written(rows, by_hand={other: []}), f"the by_hand key {other} is no harness file"),
+            "a key spelt from the root": (written({**rows, "./" + key: rows[key]}), f"the harnesses key ./{key} is no harness file"),
             "an untracked path": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs"])}),
                                   f"the harnesses row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
+            "a path with its line": (written({**rows, key: [rows[key][0] + ":1"]}), f"the harnesses row of {key} names {rows[key][0]}:1"),
+            "a root file without its dot": (written({**rows, key: sorted(rows[key] + ["Cargo.toml"])}),
+                                            f"the harnesses row of {key} names Cargo.toml, no tracked file"),
+            "an untracked hand path": (written(rows, by_hand={key: ["crates/kestrike/src/absent.rs"]}),
+                                       f"the by_hand row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
             "a row holding its key": (written({**rows, key: sorted(rows[key] + [key])}), f"the harnesses row of {key} holds its own key"),
-            "a repeated key": (text.replace("{\n  ", "{\n  " + json.dumps(key) + ": [],\n  ", 1), "the subject list is not its own value"),
-            "an unsorted row": (written({**rows, key: rows[key][::-1]}), "the subject list is not its own value"),
-            "a missing final newline": (text[:-1], "the subject list is not its own value"),
+            "a hand row holding its key": (written(rows, by_hand={key: [key]}), f"the by_hand row of {key} holds its own key"),
+            "a repeated key": (text.replace('"harnesses": {\n', '"harnesses": {\n  ' + json.dumps(key) + ": [],\n", 1), form),
+            "reversed keys": (written(dict(reversed(list(rows.items())))), form),
+            "an unsorted row": (written({**rows, key: rows[key][::-1]}), form),
+            "a repeated path": (written({**rows, key: rows[key] + rows[key][-1:]}), form),
+            "a hand member ahead": (subject_text({"by_hand": {key: []}, "harnesses": rows}), form),
+            "an empty hand member": (written(rows, by_hand={}), form),
+            "a missing final newline": (text[:-1], form),
         }
         for name, (planted, fault) in plants.items():
             with self.subTest(plant=name):
