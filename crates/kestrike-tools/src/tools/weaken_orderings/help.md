@@ -473,40 +473,70 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
 kernel crate's library: the dependency file rustc writes beside the
 library, `kestrike-<hex>.d` in the `deps` directory of a Cargo target
 directory. The record speaks against an exclusion and for none. For each
-file the classification excludes, `check` refuses the file as a
-`scope file` where the record lists it, since a build outside
-`cfg(test)` loads it. A file the record does not list keeps the
-classification's answer, a file the classification counts as production
-is not looked up, and under a `stop` no file is excluded, so the record
-changes nothing there. `check` takes a record only where one of its
-rules names `libkestrike-<hex>.rlib` as its target, the library as a
-build writes it: a test build links an executable and `cargo check`
-writes metadata alone, so the record of either is refused, as is the
-record of another crate. The record's sources are the paths behind
-those rules. FILE may stand anywhere, read against the working
+file the classification excludes, `check` refuses the file once as a
+`scope file` where the record lists it, since the library's build read
+it. A file the record does not list keeps the classification's answer,
+and a file the classification counts as production is not looked up.
+Under a `stop` no file is excluded, so an accepted record adds the
+report's `record` member and no refusal there. The record is read
+before any other input, and a record `check` refuses ends it with exit
+2 whatever the tree holds.
+
+The record's form is one rule for each output of the build, the output,
+`: ` and every file the build read, then one line `<file>:` for each of
+those files, with a space in a file's name written `\ `, and `#` lines.
+`check` takes the files from the `<file>:` lines, so each name stands on
+its own line, and requires each output's rule to be the output, `: ` and
+those names joined by single spaces; it refuses a record whose lines
+disagree, as a name that holds a line feed makes them. `check` takes a
+record only where one output is named `libkestrike-<hex>.rlib`, the
+library as a build writes it: a test build links an executable and
+`cargo check` writes metadata alone, so the record of either is refused,
+as is the record of another crate. That name shows the kind of output
+and nothing of the build's flags: a library built with `--cfg test`
+among its flags, or a test build whose output carries the library's
+name, leaves a record `check` cannot tell apart, so the caller vouches
+that the record is of a build with `cfg(test)` off. The record also
+lists a file the build read as text or bytes, by `include_str!` or
+`include_bytes!`, as it lists a compiled module, and `check` refuses an
+excluded file of either kind.
+
+FILE may stand anywhere, read against the working
 directory `check` starts in: `check` trusts the file its caller names,
 opens it once, requires a regular file of at most 16777216 bytes and
-reads it through that one descriptor. A listed path is read from the checkout's top, where Cargo
-starts the compiler, with `\ ` as a space, and is taken by the place
-it leads to, each link followed; `check` opens no listed file. A path
-whose place is outside `crates/kestrike/src` is skipped, a relative one
-and an absolute one alike; one whose text starts with `crates/kestrike/src/` and that
-leaves the checkout, by `..` or through a link, ends the check with
-exit 2. A record is stale where a source it lists under
-`crates/kestrike/src` has a later modification time than the record
-or cannot be inspected, as a source removed since the build cannot:
-a stale record is not used, the check gives the classification's
-answer, and the report names the first such source. The limits of a
-record: its freshness is otherwise Cargo's, and the record's time is
-later than the compiler's start by a part of the build, so a source
-written inside that interval reads as older; the refutation holds for
-the target the record was built for (64-bit Linux for the files this
-catalog lists) and for the features of the unit that left it, so a
-file absent from it is not thereby test-only; the record's form cannot
-tell an escaped space from a name that ends in a backslash ahead of the
-next path, and a line feed in a name breaks its line, either of which
-can make the record contradict one exclusion fewer. With no `--record`
-the result is the classification's alone.
+reads it through that one descriptor. A listed path is read from the
+checkout's top, where Cargo starts the compiler, and is taken by the
+place it leads to, each link followed; the reading of the record opens
+no listed file and reads names, link targets and file status. A path
+whose place is outside the place `crates/kestrike/src` leads to is
+skipped, a relative one and an absolute one alike. A path whose text
+starts with `crates/kestrike/src/` ends the check with exit 2 where it
+leaves the checkout, by `..` or through a link, where it ends in a link
+loop, and where a component of it cannot be inspected, as a name past
+the system's length limit cannot. Paths are compared as text once their
+links are followed, so on a file system that folds case a file the
+record spells in another case than the classification is no match.
+
+A record is stale where a path it lists inside the checkout, read by
+the spelling the record gives it, is a file with a later modification
+time than FILE's own, is no regular file or cannot be inspected, as a
+source removed since the build cannot. A stale record is not used: the
+check gives the classification's answer, and the report names the first
+such file. The time compared is FILE's own, so FILE is the file rustc
+wrote or a copy that keeps its time; a copy made later reads as fresh.
+That comparison is all `check` knows of the record's freshness. The
+rest is Cargo's: `check` does not see the variables the record names
+under `# env-dep:`, the crates the library depends on, the manifest,
+the profile, the features or the toolchain, and the record's time is
+later than the compiler's start by a part of the build, so a file
+written inside that interval reads as older. The refutation holds for
+the target the record was built for, such as 64-bit Linux, and for the
+features of the unit that left it, so a file absent from the record is
+not thereby test-only. With no `--record` the result is the
+classification's alone. The case of the tools crate that runs `check`
+on the checkout passes the file the variable `WEAKEN_BUILD_RECORD`
+names as `--record`, and runs with no record where the variable is
+unset.
 
 `check` refuses, each by name:
 
@@ -704,7 +734,7 @@ unrun rows, the site count, the excluded files, `stop`, present only
 where a construct stops every exclusion, as one line with the
 construct's place and name, `record`, present only where `--record`
 names one, as the record's path as given, followed for a stale record
-by `: stale and not used, since`, the first listed source that is
+by `: stale and not used, since`, the first listed file that is
 newer than the record or cannot be inspected and those words, and
 `credited`, true
 exactly when `check` refuses nothing, no row is unrun and the files hold
@@ -717,9 +747,10 @@ another shape than a case name has,
 reported as `{"error": ...}` on standard output. A build record is
 refused, before any other input is read, where FILE names no regular
 file, cannot be read, is larger than the bound, is empty, is no UTF-8 text
-without a NUL, holds a line that is neither empty, a `#` line nor a
-rule (a target, `: ` and its paths, or a target and `:` at the line's
-end), holds no rule whose target is `libkestrike-<hex>.rlib`, or lists
+without a NUL, holds a `<file>:` line that names no file or another
+line that is neither empty, a `#` line nor an output's rule over the
+files of the `<file>:` lines, holds no rule for
+`libkestrike-<hex>.rlib`, or lists
 no source under `crates/kestrike/src`. A path leaves the
 checkout, and its file is not read, where the declared kernel package is
 absolute, holds a `..` component or is a link out of the checkout; where
