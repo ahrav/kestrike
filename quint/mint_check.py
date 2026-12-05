@@ -70,6 +70,9 @@ MUTANTS = {
     "mint-mutant-commit-keeps-the-binding": {
         "invariant": "InDomain", "after": 3,
         "mutation": ("ver: st.rec.ver + 1, bind: slot}", "ver: st.rec.ver + 1, bind: st.rec.bind}")},
+    "mint-mutant-commit-keeps-the-first-binding": {
+        "invariant": "InDomain", "after": 7,
+        "mutation": ("bind: slot}", "bind: if (st.rec.bind > NOBODY) st.rec.bind else slot}")},
     "mint-mutant-commit-keeps-the-value": {
         "invariant": "InDomain", "after": 3,
         "mutation": ("rec: {e: i.e + 1, ver: st.rec.ver + 1, bind: slot}", "rec: {...st.rec, ver: st.rec.ver + 1}")},
