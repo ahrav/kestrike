@@ -516,8 +516,9 @@ impl<'t> Members<'t> {
         matches!(self.reach(opened), Reach::Closed(end) if end == close).then_some(opened)
     }
 
-    /// Pass `true` for `ended` when the entry before `at` is a `>` that closed a list or a `!` that
-    /// [`Members::cast_type`] identifies by position.
+    /// Pass `true` for `ended` when the entry before `at` is a `!` that [`Members::cast_type`] identifies
+    /// by position, or a `>` that closed a list. [`Members::walk`] passes `false` behind the `>` of a
+    /// `for<..>` binder, so an operand may start there.
     fn operand_start(&self, at: usize, ended: bool) -> bool {
         let Some(before) = at.checked_sub(1) else {
             return true;
@@ -583,7 +584,9 @@ impl<'t> Members<'t> {
                         kind: LiteralKind::Str | LiteralKind::RawStr,
                         ..
                     })
-                );
+                ) && self
+                    .text(pointer)
+                    .is_some_and(|text| text.ends_with(['"', '#']));
                 pointer += usize::from(abi);
             }
             let group = if self.word(pointer, "fn") {

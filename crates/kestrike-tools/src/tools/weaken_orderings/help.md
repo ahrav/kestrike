@@ -65,7 +65,12 @@ at a rooted `::`, in a flow statement whose header holds brace groups
 and none of them reads as its body, is a callee the matcher cannot
 delimit. So is a call, in any group, whose path starts at a `<` directly
 behind a brace group, or at a rooted `::` behind an angle list whose `<`
-stands directly behind a brace group.
+stands directly behind a brace group. The `!` of a cast to a
+never-returning function pointer ends no operand, so the brace group
+behind it reads as no body (`if a == b as fn() -> ! {}`,
+`match stop as fn() -> ! {..}`), and a call behind that statement's
+braces whose path starts at `<` or at a rooted `::` is refused; with the
+cast in parentheses the body is read.
 In each of these places a leading `<` opens a qualified group
 only where its `>` has `::` behind it. Any other
 leading angle group is a comparison or a shift, and
@@ -111,11 +116,13 @@ first entry, behind a keyword other than `true` and `false` (a name
 behind `.` or `$` is no keyword), and behind any sign other than `::`,
 `?`, `#`, `$`, a `>` that closed a list and a `!` that the read of an
 `as` cast's type, described next, takes as the never type
-(`f as fn() -> ! < n`). A `<` behind `::`, or behind
+(`f as fn() -> ! < n`). The `>` of a `for<..>` binder is the exception:
+an operand may start behind it. A `<` behind `::`, or behind
 a segment of a path in the type of an `as` cast, opens a list. The
 cast's type is read forward from `as`: any of `*`, `&`, `const`, `mut`,
 `dyn`, a lifetime and a closed `for<..>` binder; then `!`, or `fn`, which
-`unsafe` and `extern` with or without an ABI string may precede, or a path
+`unsafe` and `extern` with or without an ABI string that has no suffix
+may precede, or a path
 that may start with `::` or with a closed `<..>` that has `::` behind it
 and whose segments `::` joins, each with its list directly behind its
 name or behind `::` (`as a::B<u8>::C<u8, u16>`,
@@ -159,7 +166,10 @@ between the two, `||` being an empty one; a `|` with no such closing `|`
 is an operator; where `->` follows the
 list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
 or to the closing `|` where a list ends unclosed; no comma among
-them splits an argument. Every other `|` is an operator, and `||` behind
+them splits an argument. Where an outer attribute stands between a cast's
+type and a `|`, the `|` opens a closure's list, behind a `>` that closed
+a list and behind the never type alike (`as Word<u8> #[a] |a, b| c`).
+Every other `|` is an operator, and `||` behind
 an operand is one. A method's turbofish is passed over where its `<`,
 behind `::`, closes at the entry directly before the call's group. The
 one ordering of a `load`, `store`, `swap`

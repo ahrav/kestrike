@@ -2289,6 +2289,10 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "m",
         ),
         (
+            "assert!(stop as fn() -> ! == other && !<Pair<u8, u16>>::FLAG, \"wanted\");\n",
+            "wanted",
+        ),
+        (
             "assert_eq!(s as &$m::Word<u8, u16>, \"operand\", \"wanted\");\n",
             "wanted",
         ),
