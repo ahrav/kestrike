@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
@@ -701,7 +702,8 @@ fn a_refused_open_leaves_its_descriptor_open() {
             read
         };
         let (of_record, of_root) = (pipe(b"record"), pipe(b"root"));
-        let of_namespace = pipe(b"namespace");
+        let (of_chain, of_premise) = (pipe(b"chain"), pipe(b"premise"));
+        let slash = fs::File::open("/").expect("premise: the case opens the root directory");
         let refused = |told: &str| {
             let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
             let Err(error) = started else {
@@ -741,21 +743,36 @@ fn a_refused_open_leaves_its_descriptor_open() {
         comm.rewind().unwrap();
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
-            Ok(named),
+            Ok(named.clone()),
             "a start refused at a record's text closes the descriptor a filter answered"
         );
         assert_eq!(open_descriptors(), held);
 
-        placed_at_zero(of_namespace.as_raw_fd());
-        let unread = user_namespace();
-        assert!(
-            unread.is_err(),
-            "the fixture reads a link through the descriptor a filter answered: {unread:?}"
+        let link = format!("\"/proc/{}/ns/user\"", std::process::id());
+        comm.rewind().unwrap();
+        assert_eq!(
+            user_namespace(),
+            Err(format!(
+                "premise: {link} is unread: the entry is no directory"
+            ))
         );
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
-            Ok(b"namespace".to_vec()),
-            "a refused open of the namespace directory closes the descriptor a filter answered"
+            Ok(named),
+            "a namespace directory refused at its kind closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
+        placed_at_zero(slash.as_raw_fd());
+        assert_eq!(
+            user_namespace(),
+            Err(format!(
+                "premise: {link} is unread: the entry stands outside the process file system"
+            ))
+        );
+        assert_eq!(
+            fs::read_link("/proc/thread-self/fd/0").ok(),
+            Some(PathBuf::from("/")),
+            "a namespace directory refused at its type closes the descriptor a filter answered"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -773,8 +790,43 @@ fn a_refused_open_leaves_its_descriptor_open() {
             "a start refused at the root's kind closes the descriptor a filter answered"
         );
         assert_eq!(open_descriptors(), held);
+
+        placed_at_zero(of_chain.as_raw_fd());
+        assert_eq!(
+            standing(Path::new("/")).map(|read| read.mount),
+            Err("premise: \"/\" is unread: the entry is no directory".to_owned())
+        );
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(b"chain".to_vec()),
+            "a chain directory refused at its kind closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
+
+        answered_where(
+            libc::SYS_openat,
+            2,
+            u32::try_from(PREMISE_FLAGS).unwrap(),
+            libc::SECCOMP_RET_ERRNO,
+        );
+        placed_at_zero(of_premise.as_raw_fd());
+        assert_eq!(
+            overflow_user(),
+            Err(format!(
+                "premise: {OVERFLOW:?} is unread: the entry is no regular file"
+            ))
+        );
+        assert_eq!(
+            read_through_zero().map_err(|error| error.raw_os_error()),
+            Ok(b"premise".to_vec()),
+            "a premise record refused at its kind closes the descriptor a filter answered"
+        );
+        assert_eq!(open_descriptors(), held);
     });
 }
+
+const PREMISE_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_CLOEXEC;
 
 fn state_of(pid: u32) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -1139,7 +1191,7 @@ fn keeps_entries(owner: u32, mode: u32, users: Users) -> bool {
         && (mode & 0o1000 != 0 || mode & 0o022 == 0)
 }
 
-const MAPPING: &str = "/proc/self/uid_map";
+const MAPPING: &str = "/proc/thread-self/uid_map";
 
 /// The initial user namespace shows one mapping line: ID 0 onto ID 0 for
 /// 4294967295 IDs.
@@ -1252,13 +1304,32 @@ struct Standing {
     mount: u64,
 }
 
+fn opened_at(path: &Path, flags: libc::c_int) -> io::Result<RawFd> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `openat` reads the NUL-terminated `name`, which lives
+    // through the call.
+    let number = unsafe {
+        raw(
+            libc::SYS_openat,
+            [
+                Word::from(libc::AT_FDCWD),
+                name.as_ptr() as usize as Word,
+                Word::from(flags),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    if number < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    RawFd::try_from(number).map_err(io::Error::other)
+}
+
 fn standing(dir: &Path) -> Result<Standing, String> {
     let unread = |error: io::Error| format!("premise: {dir:?} is unread: {error}");
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)
-        .map_err(unread)?;
+    let held = opened_at(dir, ROOT_FLAGS).map_err(unread)?;
     let wanted = libc::STATX_TYPE | libc::STATX_MODE | libc::STATX_UID | libc::STATX_MNT_ID;
     // SAFETY: All-zero bytes form a valid `libc::statx`.
     let mut read: libc::statx = unsafe { std::mem::zeroed() };
@@ -1267,7 +1338,7 @@ fn standing(dir: &Path) -> Result<Standing, String> {
     // writes `read`, storage for one `statx`.
     let done = unsafe {
         libc::statx(
-            held.as_raw_fd(),
+            held,
             c"".as_ptr(),
             libc::AT_EMPTY_PATH,
             wanted,
@@ -1282,9 +1353,17 @@ fn standing(dir: &Path) -> Result<Standing, String> {
             "the kernel gives no owner, mode or mount ID",
         )));
     }
+    let mode = u32::from(read.stx_mode);
+    if mode & libc::S_IFMT != libc::S_IFDIR {
+        return Err(unread(io::Error::other("the entry is no directory")));
+    }
+    // SAFETY: `held` is the new descriptor that the `openat` above
+    // returned. The caller transfers sole ownership of `held` to the
+    // `OwnedFd`.
+    drop(unsafe { OwnedFd::from_raw_fd(held) });
     Ok(Standing {
         owner: read.stx_uid,
-        mode: u32::from(read.stx_mode),
+        mode,
         mount: read.stx_mnt_id,
     })
 }
@@ -1329,9 +1408,10 @@ fn kept_chain(root: &Path, users: Users) -> Result<(), String> {
 }
 
 /// `setfsuid` returns the thread's previous file-system user ID as a C
-/// `int`, whose bits are the kernel's unsigned ID.
+/// `int`, whose bits are the kernel's unsigned ID. The all-ones value is
+/// the kernel's invalid ID.
 fn agree(returned: libc::c_int, effective: libc::uid_t) -> bool {
-    returned.cast_unsigned() == effective
+    returned != -1 && returned.cast_unsigned() == effective
 }
 
 fn caller() -> u32 {
@@ -1360,14 +1440,16 @@ const LOCAL: [&str; 8] = [
 const MOUNTS: &str = "/proc/self/mountinfo";
 
 fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
-        .open(path)
-        .and_then(|file| {
-            regular(file.as_raw_fd())?;
-            in_proc(file.as_raw_fd())?;
-            bounded(file.as_raw_fd(), limit)
+    opened_at(path, PREMISE_FLAGS)
+        .and_then(|held| {
+            regular(held)?;
+            in_proc(held)?;
+            let bytes = bounded(held, limit)?;
+            // SAFETY: `opened_at` must transfer exclusive ownership of an
+            // open `held` to `premise_file` for `OwnedFd::from_raw_fd` to
+            // take ownership.
+            drop(unsafe { OwnedFd::from_raw_fd(held) });
+            Ok(bytes)
         })
         .map_err(|error| format!("premise: {path:?} is unread: {error}"))
 }
@@ -1386,6 +1468,23 @@ struct Mount {
     idmapped: bool,
 }
 
+/// A mount point is absolute, and each backslash in it starts an escape of
+/// three octal digits.
+fn escaped_path(point: &[u8]) -> bool {
+    let octal = |digits: &[u8]| digits.iter().all(|digit| (b'0'..=b'7').contains(digit));
+    let mut rest = point;
+    if rest.first() != Some(&b'/') {
+        return false;
+    }
+    while let Some(at) = rest.iter().position(|byte| *byte == b'\\') {
+        if !rest.get(at + 1..at + 4).is_some_and(octal) {
+            return false;
+        }
+        rest = &rest[at + 4..];
+    }
+    true
+}
+
 fn mounts(info: &[u8]) -> Result<Vec<Mount>, String> {
     let record = |line: &[u8]| {
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
@@ -1401,6 +1500,9 @@ fn mounts(info: &[u8]) -> Result<Vec<Mount>, String> {
             .bytes()
             .all(|byte| byte.is_ascii_digit())
             .then(|| id.parse().ok())??;
+        if !escaped_path(fields[4]) {
+            return None;
+        }
         let kind = std::str::from_utf8(fields[separator + 1]).ok()?;
         let mut options = fields[5].split(|byte| *byte == b',');
         Some(Mount {
@@ -1617,6 +1719,9 @@ fn the_one_record_of_a_mount_gives_its_kind() {
         b"+21 1 8:1 / / rw - xfs /dev/a rw\n",
         b"21 1 8:1 / / rw - xfs /dev/a rw\n\n",
         b"21 1 8:1 / / rw - xfs /dev/a rw",
+        b"21 1 8:1 / mnt rw - xfs /dev/a rw\n",
+        b"21 1 8:1 / /mnt/a\\04 rw - xfs /dev/a rw\n",
+        b"21 1 8:1 / /mnt/a\\048b rw - xfs /dev/a rw\n",
         b"",
     ] {
         assert!(
@@ -1645,21 +1750,31 @@ fn a_scratch_fixture_makes_nothing_on_a_file_system_outside_its_kinds() {
     held.set_modified(pinned)
         .expect("premise: the case sets its directory's time");
     let root = mount_id(Path::new("/")).unwrap();
-    let mut other: Vec<u8> = info
+    let others: Vec<u8> = info
         .split_inclusive(|byte| *byte == b'\n')
         .filter(|line| !line.starts_with(format!("{root} ").as_bytes()))
         .flatten()
         .copied()
         .collect();
-    other.extend_from_slice(format!("{root} 1 0:99 / / rw - nfs4 host:/export rw\n").as_bytes());
-    let refused =
-        Scratch::beneath(&inner, users, &other, "refused", &[]).map(|made| made.dir.clone());
+    let planted = |record: &str| {
+        let mut table = others.clone();
+        table.extend_from_slice(format!("{root} {record}\n").as_bytes());
+        Scratch::beneath(&inner, users, &table, "refused", &[]).map(|made| made.dir.clone())
+    };
     assert_eq!(
-        refused,
+        planted("1 0:99 / / rw - nfs4 host:/export rw"),
         Err(format!(
             "premise: \"/\" stands on the way to the scratch root on a file system of kind \
              \"nfs4\", and the fixture admits the kinds {LOCAL:?}"
         ))
+    );
+    assert_eq!(
+        planted("1 0:99 / / rw,idmapped - xfs /dev/x rw"),
+        Err(
+            "premise: \"/\" stands on the way to the scratch root on an ID-mapped mount, which \
+             shows translated owners"
+                .to_owned()
+        )
     );
     assert_eq!(
         held.metadata().unwrap().modified().unwrap(),
@@ -1802,6 +1917,8 @@ fn a_file_system_user_id_agrees_with_the_effective_one_as_unsigned() {
     assert!(!agree(high.cast_signed(), high + 1));
     assert!(!agree(1000, 1001));
     assert!(!agree(-1, 0));
+    assert!(!agree(-1, u32::MAX));
+    assert!(agree(-2, 4_294_967_294));
 }
 
 #[test]
@@ -2207,6 +2324,96 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
         ));
         assert_eq!(table, other_kind);
     });
+}
+
+static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn interrupted(_: libc::c_int) {
+    INTERRUPTS.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn a_bounded_read_repeats_an_interrupted_call() {
+    let id = "child::tests::a_bounded_read_repeats_an_interrupted_call";
+    run(id, DEADLINE, || {
+        // SAFETY: All-zero bytes form a valid `sigaction` with an empty
+        // mask and no flags.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = interrupted as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: `sigaction` reads `action`, which lives through the call,
+        // and takes a null pointer for the former action. The handler
+        // calls one atomic add.
+        let installed =
+            unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
+        assert_eq!(installed, 0, "premise: the case installs a handler");
+        // SAFETY: Any thread may call `pthread_self` to obtain its own ID.
+        let reader = unsafe { libc::pthread_self() };
+        let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            // SAFETY: The calling thread joins `writer`, so `reader`
+            // remains valid through `pthread_kill`.
+            let sent = unsafe { libc::pthread_kill(reader, libc::SIGUSR1) };
+            std::thread::sleep(Duration::from_millis(300));
+            write.write_all(b"whole").unwrap();
+            sent
+        });
+        let text = bounded(read.as_raw_fd(), 64).map_err(|error| error.kind());
+        assert_eq!(writer.join().unwrap(), 0, "premise: the signal is sent");
+        assert_eq!(
+            INTERRUPTS.load(Ordering::SeqCst),
+            1,
+            "premise: the handler ran once"
+        );
+        assert_eq!(text, Ok(b"whole".to_vec()));
+    });
+}
+
+#[test]
+fn a_bounded_read_goes_on_behind_a_short_read() {
+    let pieces = |limit: u64| {
+        let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+        let writer = std::thread::spawn(move || {
+            for piece in [&b"abc"[..], b"def", b"ghi"] {
+                let _ = write.write_all(piece);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let text = bounded(read.as_raw_fd(), limit).map_err(|error| error.to_string());
+        drop(read);
+        writer.join().unwrap();
+        text
+    };
+    assert_eq!(pieces(64), Ok(b"abcdefghi".to_vec()));
+    assert_eq!(pieces(9), Ok(b"abcdefghi".to_vec()));
+    assert_eq!(
+        pieces(8),
+        Err("the entry is longer than 8 bytes".to_owned())
+    );
+}
+
+#[test]
+fn a_bounded_read_stops_one_byte_past_its_bound() {
+    let scratch = Scratch::new("bound", &["long"]);
+    let long = scratch.dir.join("long");
+    created(&long, &"x".repeat(3 * 4096 + 100));
+    for limit in [5000_u64, 4096, 4095, 1] {
+        let mut file = fs::File::open(&long).unwrap();
+        let refused =
+            bounded(file.as_raw_fd(), limit).map_err(|error| (error.kind(), error.to_string()));
+        assert_eq!(
+            refused,
+            Err((
+                io::ErrorKind::InvalidData,
+                format!("the entry is longer than {limit} bytes")
+            ))
+        );
+        assert_eq!(
+            file.stream_position().unwrap(),
+            limit + 1,
+            "a read bounded at {limit} bytes moves the file's offset past the bound's next byte"
+        );
+    }
 }
 
 #[test]
