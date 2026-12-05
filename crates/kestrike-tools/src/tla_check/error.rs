@@ -1,0 +1,45 @@
+//! The TLC runner's library returns every failure as [`Error`].
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use crate::text::Text;
+
+#[derive(Debug)]
+pub enum Error {
+    /// A refusal with its sentence: a case, a configuration or a module the rules do not read, a count
+    /// past the interpreter's digit limit, or a file whose bytes do not decode.
+    Refused(Text),
+    /// The read of `path` failed with `error`.
+    Os { path: PathBuf, error: io::Error },
+    /// A case of another shape than a rule reads, such as the kill basis of a case without a mutation.
+    Type(Text),
+    /// No prefix of the exit statuses opens the outcome.
+    NoStatus(Text),
+    /// A setting's name or value that does not compile or expand as a pattern.
+    Pattern(Text),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(sentence) | Self::Type(sentence) | Self::Pattern(sentence) => {
+                sentence.fmt(f)
+            }
+            Self::Os { path, error } => write!(f, "{}: {error}", path.display()),
+            Self::NoStatus(outcome) => {
+                write!(f, "no exit status opens the outcome {}", outcome.repr())
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Os { error, .. } => Some(error),
+            Self::Refused(_) | Self::Type(_) | Self::NoStatus(_) | Self::Pattern(_) => None,
+        }
+    }
+}
