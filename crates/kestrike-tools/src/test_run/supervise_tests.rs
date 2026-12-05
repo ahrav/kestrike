@@ -1,11 +1,12 @@
 //! The cases start their children through `supervised`; those that check a child's state pin it
-//! through the `held` hook first. The reaped row of the reaped-leader case starts its child through
-//! `supervised_with` and pins it in the stop it hands in. The standing cases run host commands from
-//! `/usr/bin` and `/bin`
+//! through the `held` hook first. The standing cases run host commands from `/usr/bin` and `/bin`
 //! with `out` and `err` in each case's scratch directory. The cases of a program with no interpreter
 //! line, of the `PATH` search and of the script operand write or link their own program under the
 //! scratch directory and start it there, so they need a temporary directory that permits execution;
 //! the run case's output files stand in its run directory.
+//!
+//! The reaped row of the reaped-leader case is the exception: it starts its child through
+//! `supervised_with` and pins it in the stop it hands in.
 
 use std::ffi::OsString;
 use std::fs;
