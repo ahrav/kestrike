@@ -247,9 +247,11 @@ fn a_file_above_a_declaration_that_the_lister_refuses_or_that_passes_the_limit_r
 /// The first lookup lists each file under the default limit and gives no value for `MIDDLE`.
 /// Changing `p/src.rs` forces `Sources` to request fresh rows. A missing lister executable causes
 /// the ancestor walk for `inner.rs` to fail, so the lookup refuses. `limited` gives each child
-/// three seconds; it lists `lib.rs` and `inner.rs` through the replaying lister, and the lister
-/// that sleeps then times out on `p/src.rs`, so the lookup refuses. Once the restored lister has a
-/// reply for the changed `p/src.rs`, the lookup under the default limit returns `Ok(None)` again.
+/// three seconds. Four short children run under that limit while the lister replays: Cargo's
+/// stand-in, the listings of `lib.rs` and `inner.rs`, and Git's listing of the tracked files. The
+/// lister that sleeps then times out on `p/src.rs`, so the lookup refuses. Once the restored
+/// lister has a reply for the changed `p/src.rs`, the lookup under the default limit returns
+/// `Ok(None)` again.
 #[test]
 fn a_lister_that_does_not_start_or_passes_its_limit_above_a_declaration_refuses_the_lookup() {
     let planted = checkout(&NAMED, &[]);
