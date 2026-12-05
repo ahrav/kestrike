@@ -118,8 +118,8 @@ fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
 
 /// For each standard-error line, `run` calls `err.write_fmt` and calls `err.flush` only if
 /// `err.write_fmt` succeeds, and returns 120 if either returns an error. The 120 replaces every
-/// code, including 4 when the final marker write fails and the receipt's `quarantine` member
-/// alone records the held host.
+/// code, including 4 when the final marker write fails; the host can then lack a custody
+/// marker.
 #[allow(clippy::too_many_arguments)]
 pub fn run<S: Seam>(
     seam: &mut S,

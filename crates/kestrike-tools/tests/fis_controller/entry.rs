@@ -1449,15 +1449,27 @@ fn a_receipt_line_the_full_device_refuses_is_rejected_input_with_the_device_s_er
 }
 
 /// Standard error that keeps each formatted line it is handed as one record, or refuses each
-/// with `EPIPE`, and fails the case on any other write.
+/// with `EPIPE`. It takes every other write into `pieces`.
 struct Formatted {
     lines: Vec<String>,
+    pieces: Vec<u8>,
     refuses: bool,
+}
+
+impl Formatted {
+    fn of(refuses: bool) -> Self {
+        Self {
+            lines: Vec::new(),
+            pieces: Vec::new(),
+            refuses,
+        }
+    }
 }
 
 impl std::io::Write for Formatted {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        panic!("a line reached standard error in pieces: {bytes:?}");
+        self.pieces.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
 
     fn write_fmt(&mut self, line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
@@ -1493,42 +1505,59 @@ fn each_line_of_standard_error_reaches_the_stream_as_one_formatted_write() {
     let first = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
     let second = "fis-write-latency: INCONCLUSIVE: the volumes could not be described\n";
     let rejected = "rejected input: BrokenPipeError: [Errno 32] Broken pipe\n";
-    for (args, code, records, refused_out) in [
-        (&nested, 1, 1, String::new()),
-        (&campaign, 1, 2, format!("{first}{rejected}")),
+    let receipt = |profile: &str| format!("fis-{profile}-e1-{profile}.json");
+    let line = |profile: &str| {
+        let path = fixture.at("artifacts").join(receipt(profile));
+        format!("receipt: {}\n", path.display())
+    };
+    let uncaught = "fis-controller: RecursionError: an array or an object is nested 992 deep at \
+                    byte 991\n";
+    let both = ["fis-read-latency", "fis-write-latency"];
+    for (args, code, records, refused_out, written) in [
+        (&nested, 1, vec![uncaught.to_owned()], String::new(), 0),
+        (
+            &campaign,
+            1,
+            both.map(line).to_vec(),
+            format!("{first}{rejected}"),
+            1,
+        ),
     ] {
         fresh_lock(&fixture);
-        let mut taken = Formatted {
-            lines: Vec::new(),
-            refuses: false,
-        };
+        let mut taken = Formatted::of(false);
         let (taken_code, out) = into_err(args, &environ, &mut taken);
         assert_eq!(taken_code, code, "{out}{:?}", taken.lines);
-        assert_eq!(taken.lines.len(), records, "{:?}", taken.lines);
-        assert!(
-            taken.lines.iter().all(|line| line.ends_with('\n')),
-            "each record is one whole line: {:?}",
-            taken.lines
-        );
-        if records == 2 {
-            assert!(out.starts_with(first) && out.contains(second), "{out}");
+        assert_eq!(taken.lines, records, "one formatted write for each line");
+        assert_eq!(taken.pieces, b"", "no line reached the stream in pieces");
+        if written == 1 {
+            assert_eq!(out.lines().take(2).collect::<Vec<_>>().join("\n") + "\n", {
+                format!("{first}{second}")
+            });
+            assert_eq!(receipts(&fixture), both.map(receipt));
         }
-        fresh_lock(&fixture);
-        let mut refusing = Formatted {
-            lines: Vec::new(),
-            refuses: true,
-        };
-        assert_eq!(
-            into_err(args, &environ, &mut refusing),
-            (120, refused_out.clone()),
-            "an error of the formatted write alone"
-        );
-        fresh_lock(&fixture);
-        assert_eq!(
-            into_err(args, &environ, &mut Broken { on_write: false }),
-            (120, refused_out),
-            "an error of the flush behind a line the stream took"
-        );
+        for (flushes, what) in [
+            (true, "an error of the formatted write alone"),
+            (false, "an error of the flush behind a line the stream took"),
+        ] {
+            fresh_lock(&fixture);
+            if written == 1 {
+                fs::remove_dir_all(fixture.at("artifacts")).expect("the receipts are removed");
+            }
+            let ran = if flushes {
+                into_err(args, &environ, &mut Formatted::of(true))
+            } else {
+                into_err(args, &environ, &mut Broken { on_write: false })
+            };
+            assert_eq!(ran, (120, refused_out.clone()), "{what}");
+            assert_eq!(
+                receipts(&fixture),
+                both[..written]
+                    .iter()
+                    .map(|profile| receipt(profile))
+                    .collect::<Vec<_>>(),
+                "{what}: the profile behind the failed line wrote no receipt"
+            );
+        }
     }
 }
 

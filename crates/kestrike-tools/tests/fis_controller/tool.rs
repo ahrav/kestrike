@@ -287,10 +287,6 @@ fn the_built_tool_holds_an_episode_rejects_input_and_records_a_sigterm() {
     assert_eq!(ran.text("status"), "CONTROLLER_LOST", "{}", ran.out());
 }
 
-/// Names the count of the words the window's run of the root takes; the word at each place
-/// stands in the variable of this name with the place behind it.
-const WORDS: &str = "KESTRIKE_FIS_WINDOW_WORDS";
-
 /// Puts a descriptor opened for reading alone at descriptor 2 of this process and returns a
 /// copy of the descriptor that stood there.
 fn read_only_standard_error() -> std::os::fd::OwnedFd {
@@ -308,49 +304,22 @@ fn read_only_standard_error() -> std::os::fd::OwnedFd {
     }
 }
 
-/// Each window is a child of the case that runs the tool's root on an episode whose `--aws`
-/// names no file. The window `read-only` runs it with descriptor 2 opened for reading alone, so
-/// each write of standard error fails with `EBADF`; the window `writable` is the control.
+/// Each window is a child of the case that makes a fixture of its own and runs the tool's root
+/// on a campaign of two profiles. The window's environment names no mappings file, so each
+/// episode ends `INVALID` with a receipt and makes no call. The window `read-only` runs the
+/// root with descriptor 2 opened for reading alone, so each write of standard error fails with
+/// `EBADF`; the window `writable` is the control, which runs both profiles.
 #[test]
 fn the_tool_s_root_exits_120_where_descriptor_2_takes_no_write() {
     use std::os::fd::AsRawFd;
     let name = "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_2_takes_no_write";
-    let verdict = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
+    let first = "fis-read-latency: INVALID: KESTRIKE_MAPPINGS names no mappings file\n";
+    let second = "fis-write-latency: INVALID: KESTRIKE_MAPPINGS names no mappings file\n";
     let rejected = "rejected input: OSError: [Errno 9] Bad file descriptor\n";
     let Some(role) = role() else {
-        for (role, code) in [("writable", 1), ("read-only", 120)] {
-            let fixture = Fixture::new(&format!("tool-err-{role}"));
-            let mut args = table_args(&fixture, &Inputs::base());
-            let absent = fixture.at("no-such-aws");
-            let quoted = kestrike_tools::shell::join([&kestrike_tools::json::Text::from_os(
-                absent.as_os_str(),
-            )]);
-            crate::fis_support::entered::spelled(
-                &mut args,
-                "--aws",
-                quoted.to_os().expect("a path"),
-            );
-            let count = args.len().to_string();
-            let mappings = fixture.at("mappings");
-            let mut env = vec![
-                (WORDS.to_owned(), count),
-                (
-                    "KESTRIKE_HARDWARE_PLATFORM".to_owned(),
-                    crate::fis_support::process::PLATFORM.to_owned(),
-                ),
-                (
-                    "KESTRIKE_MAPPINGS".to_owned(),
-                    mappings.to_str().expect("a UTF-8 path").to_owned(),
-                ),
-            ];
-            for (at, word) in args.iter().enumerate() {
-                let word = word.to_str().expect("a UTF-8 word").to_owned();
-                env.push((format!("{WORDS}_{at}"), word));
-            }
-            let env: Vec<(&str, &str)> = env
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()))
-                .collect();
+        let platform = crate::fis_support::process::PLATFORM;
+        for (role, code) in [("writable", 2), ("read-only", 120)] {
+            let env = [("KESTRIKE_HARDWARE_PLATFORM", platform)];
             let output = window(name, role, &[], &env);
             passed(role, &output);
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -359,26 +328,20 @@ fn the_tool_s_root_exits_120_where_descriptor_2_takes_no_write() {
                 stdout.contains(&format!("the root returned {code}\n")),
                 "{role}: {stdout}{stderr}"
             );
-            assert!(stdout.contains(verdict), "{role}: {stdout}");
+            assert!(stdout.contains(first), "{role}: {stdout}");
+            assert_eq!(stdout.contains(second), code == 2, "{role}: {stdout}");
             assert_eq!(stdout.contains(rejected), code == 120, "{role}: {stdout}");
-            assert_eq!(stderr.contains("receipt: "), code == 1, "{role}: {stderr}");
-            assert!(
-                fixture
-                    .at("artifacts/fis-fis-read-latency-e1.json")
-                    .is_file(),
-                "{role}: the receipt is written"
-            );
+            let lines = stderr.matches("receipt: ").count();
+            assert_eq!(lines, if code == 2 { 2 } else { 0 }, "{role}: {stderr}");
         }
         return;
     };
-    let word = |name: &str| std::env::var_os(name).expect("the window's words are named");
-    let count: usize = word(WORDS)
-        .to_str()
-        .and_then(|count| count.parse().ok())
-        .expect("a count");
-    let words: Vec<OsString> = (0..count)
-        .map(|at| word(&format!("{WORDS}_{at}")))
-        .collect();
+    let fixture = Fixture::new(&format!("tool-err-{role}"));
+    let mut inputs = Inputs::base();
+    inputs.names = ["fis-read-latency", "fis-write-latency"]
+        .map(kestrike_tools::json::Text::from)
+        .to_vec();
+    let words = table_args(&fixture, &inputs);
     let saved = (role == "read-only").then(read_only_standard_error);
     let code = run(&tree(), &words);
     drop(std::panic::take_hook());
@@ -388,4 +351,14 @@ fn the_tool_s_root_exits_120_where_descriptor_2_takes_no_write() {
         assert_eq!(placed, 2, "dup2: {}", std::io::Error::last_os_error());
     }
     println!("the root returned {code}");
+    let receipt = |profile: &str| {
+        let name = format!("artifacts/fis-{profile}-e1-{profile}.json");
+        fixture.at(&name).is_file()
+    };
+    assert!(receipt("fis-read-latency"), "the first receipt is written");
+    assert_eq!(
+        receipt("fis-write-latency"),
+        role == "writable",
+        "the second profile runs under a working standard error alone"
+    );
 }

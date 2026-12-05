@@ -840,11 +840,12 @@ ends the run as rejected input and starts no further profile. A run that
 writes nothing to standard error keeps its code. Either command also exits 120
 where a write of the help, of a held host's line or of the rejected input's
 line, or the last flush of standard output, fails. Exit 120 says nothing about
-the receipt or about custody: the receipt and the marker are those the same
-run leaves with working streams. Where that run would exit 4 for a custody
-marker it could not write, no marker need hold the host, and the receipt's
-`quarantine` member is the record of it. Before the template's creation the
-controller
+the receipt or about custody: for each episode that ran, the receipt and the
+marker are those the same episode leaves with working streams, and a campaign
+runs no profile behind the failed line. Where that episode would exit 4 for a
+custody marker it could not write, the host can lack a marker, and the
+receipt, where one was written, records the unwritten marker in its
+`quarantine` member. Before the template's creation the controller
 writes the custody marker `<custody>/fis-<episode>.json`, which names the
 creation's tag and the start's token. It removes the marker once the template
 is confirmed gone, the experiment ended and the volume reads ok, or when no

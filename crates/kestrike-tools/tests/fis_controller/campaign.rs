@@ -905,11 +905,8 @@ fn a_receipt_line_standard_error_refuses_exits_120_as_rejected_input_with_the_co
     for (name, code, verdict, arrange) in rows {
         let control = left(&format!("err-{name}"), None, &EPISODE, "e1", arrange);
         assert_eq!((control.ran.code, control.out.as_str()), (code, verdict));
-        assert!(
-            control.ran.err.starts_with("receipt: ") && control.ran.err.ends_with(".json\n"),
-            "{name}: {}",
-            control.ran.err
-        );
+        let line = format!("receipt: {}\n", control.scene.receipt_path().display());
+        assert_eq!(control.ran.err, line, "{name}: one receipt line");
         assert!(control.receipt().is_some(), "{name}: the control's receipt");
         assert_eq!(control.marker().is_some(), code == 4, "{name}: the marker");
         let label = format!("err-{name}-refused");

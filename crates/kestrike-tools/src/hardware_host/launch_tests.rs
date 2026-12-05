@@ -145,8 +145,7 @@ fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
 }
 
 /// A `git` of a case, pinned while the case held it unreaped, so the pin names that process
-/// alone. The drop sends SIGKILL through the pin and reaps the process through it once it has
-/// ended, for which it waits at most [`BOUND`].
+/// alone. The drop makes the cleanup of [`Held::cleaned`] and reads none of its results.
 struct Held(Pinned);
 
 /// What a [`Held`] reads of its process.
@@ -191,26 +190,37 @@ impl Held {
     }
 }
 
-impl Drop for Held {
-    fn drop(&mut self) {
-        let _ = self.0.signal(libc::SIGKILL);
-        let Ok(id) = libc::id_t::try_from(self.0.as_fd().as_raw_fd()) else {
-            return;
-        };
-        if self.ends() {
+impl Held {
+    /// Sends SIGKILL through the pin, waits at most [`BOUND`] for the process's end and reaps
+    /// it through the pin, with a wait that returns at once and is made again while a signal
+    /// interrupts it. Returns whether the process then reads as reaped; a process that the
+    /// wait under test reaped answers the wait with `ECHILD` and reads so too.
+    fn cleaned(&self) -> io::Result<bool> {
+        self.0.signal(libc::SIGKILL)?;
+        let id = libc::id_t::try_from(self.0.as_fd().as_raw_fd()).map_err(io::Error::other)?;
+        if !self.ends() {
+            return Ok(false);
+        }
+        loop {
             // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills and
-            // nothing reads. The call returns at once and its result is unread: a process that
-            // the wait under test reaped answers `ECHILD`.
-            unsafe {
+            // nothing reads.
+            let waited = unsafe {
                 let mut info: libc::siginfo_t = std::mem::zeroed();
-                libc::waitid(
-                    libc::P_PIDFD,
-                    id,
-                    &raw mut info,
-                    libc::WEXITED | libc::WNOHANG,
-                );
+                let options = libc::WEXITED | libc::WNOHANG;
+                libc::waitid(libc::P_PIDFD, id, &raw mut info, options)
+            };
+            let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            if waited == 0 || !interrupted {
+                break;
             }
         }
+        Ok(self.0.signal(0).is_ok_and(|took| !took))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.cleaned();
     }
 }
 
@@ -294,9 +304,12 @@ fn unkilled(branch: Branch, kill: Kill) -> Arm {
     };
     let close = || drop(gate.borrow_mut().take());
     let (ended, kills, behind) = released("the wait behind the kill", probe, close);
+    let stands = git.stands();
+    let cleaned = git.cleaned().expect("the case's own kill is sent");
+    assert!(cleaned, "the case reaps git behind its sample: {kill:?}");
     Arm {
         ended,
-        stands: git.stands(),
+        stands,
         kills,
         behind,
     }
