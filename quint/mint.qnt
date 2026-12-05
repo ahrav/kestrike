@@ -181,7 +181,8 @@ module mint {
   /// a restart read the version the bump was issued at, and the store then committed the bump.
   val witnessLostCommit = SLOTS.exists(a => SLOTS.exists(b => {
     val (lost, later) = (st.incs.get(a), st.incs.get(b))
-    a != b and lost.end == "Unknown" and lost.bump == "committed" and st.commits.contains((a, lost.e)) and
-      later.phase != "idle" and not(fresh(later)) and later.ver == lost.ver and not(minted(st, a))
+    a != b and lost.end == "Unknown" and lost.bump == "committed" and lost.sent == 0 and
+      st.commits.contains((a, lost.e)) and later.phase != "idle" and not(fresh(later)) and later.ver == lost.ver and
+      not(minted(st, a))
   }))
 }
