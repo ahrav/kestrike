@@ -15,12 +15,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    ExactChild, FDINFO_LIMIT, Outcome, ROOT_FLAGS, STATUS_LIMIT, Word, bounded, child_of, credited,
-    entered, enters, in_own_namespace, in_proc, is_child, names_pid, names_process,
+    ExactChild, FDINFO_LIMIT, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, Word, bounded, child_of,
+    credited, entered, enters, in_own_namespace, in_proc, is_child, names_pid, names_process,
     open_descriptor, opened, proc_numbers_caller, proc_root, raw, record, regular, report, run,
     send, signals_sent, waits,
 };
 use crate::detaches::detaches;
+use crate::forget_payload;
 
 const CONTROL: &str = "child::tests::a_control_child";
 const SCENARIO: &str = "EXACT_CHILD_SCENARIO";
@@ -1995,6 +1996,18 @@ fn unspawned(_: &mut Command) -> io::Result<Child> {
 
 const PROBE: (Duration, Duration) = (Duration::from_secs(15), Duration::from_secs(5));
 
+/// On early return, `KeptReader` transfers the probe's stderr reader handle
+/// to [`READERS`].
+struct KeptReader(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for KeptReader {
+    fn drop(&mut self) {
+        if let Some(reader) = self.0.take() {
+            READERS.keep_and_join_finished([reader], forget_payload);
+        }
+    }
+}
+
 fn probed(program: &Path, unshared: &[&str], bounds: (Duration, Duration)) -> Result<bool, String> {
     let (ends, killed) = bounds;
     let mut probe = Command::new("timeout")
@@ -2013,11 +2026,11 @@ fn probed(program: &Path, unshared: &[&str], bounds: (Duration, Duration)) -> Re
         .take()
         .expect("the probe's standard error is piped");
     let (told, read) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let mut reader = KeptReader(Some(std::thread::spawn(move || {
         let mut text = Vec::new();
         let _ = pipe.read_to_end(&mut text);
         let _ = told.send(text);
-    });
+    })));
     let until = Instant::now() + ends + killed + killed;
     let status = loop {
         let polled = probe
@@ -2040,6 +2053,9 @@ fn probed(program: &Path, unshared: &[&str], bounds: (Duration, Duration)) -> Re
         .map_err(|_| {
             format!("premise: the output of the probe of {program:?} closes inside its bound")
         })?;
+    if let Some(sent) = reader.0.take() {
+        forget_payload(sent.join());
+    }
     let refusal = String::from_utf8_lossy(&refusal);
     match status.code() {
         Some(0) => Ok(true),
@@ -2065,6 +2081,7 @@ fn unshares(unshared: &[&str]) -> bool {
 #[test]
 fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() {
     let scratch = Scratch::new("probe", &["stubborn", "refusing", "odd"]);
+    let detached = detaches();
     let bounds = (Duration::from_secs(1), Duration::from_secs(1));
     let script = |name: &str, text: &str| {
         let path = scratch.dir.join(name);
@@ -2098,6 +2115,7 @@ fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() 
     );
     assert_eq!(probed(Path::new("true"), &[], bounds), Ok(true));
     assert_eq!(probed(&scratch.dir.join("absent"), &[], bounds), Ok(false));
+    assert_eq!(detaches() - detached, 0, "a probe detaches its reader");
 }
 
 /// The case's child runs under `unshare` in a new PID namespace with its
