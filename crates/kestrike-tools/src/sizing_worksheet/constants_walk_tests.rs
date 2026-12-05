@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use super::super::kept;
 use super::*;
 use crate::fixtures::tests::script;
 
@@ -125,6 +126,13 @@ fn refuse(planted: &Planted, path: &str, sentence: &str) {
 #[test]
 fn a_parent_outside_the_crate_s_scan_that_is_not_utf_8_refuses_the_lookup() {
     assert_eq!(middle(&checkout(&AREA, &[]), AREA_ASKED), Ok(None));
+    let replaced: Edit = (
+        "pkg/src/area.rs",
+        "mod leaf;\n// \u{fffd}\n".as_bytes(),
+        LEAF,
+    );
+    let decoded = checkout(&with(&AREA, &[replaced]), &[]);
+    assert_eq!(middle(&decoded, AREA_ASKED), Ok(None));
     let marred: Edit = ("pkg/src/area.rs", b"mod leaf;\n// \xff\n", LEAF);
     let planted = checkout(&with(&AREA, &[marred]), &[]);
     assert_eq!(
@@ -154,12 +162,26 @@ fn a_parent_of_a_linked_file_s_target_that_is_not_utf_8_refuses_the_lookup() {
     );
 }
 
-/// The anchor's check resolves the link `p/src/extra.rs` before it reads the source. The lookup
-/// refuses a target outside the checkout and a target whose name ends in `.txt`; `layout.rs`'s `B`
-/// counted alone would give 7. With the link of `LINKS`, both declarations of `B` count and
-/// `MIDDLE` has no value.
+/// `p/src/lib.rs` declares `extra`, so a build of `p` compiles the 9 of the link's target beside
+/// the 7 of `layout.rs`: two declarations of `B`. The anchor's check walks the target in its own
+/// tree, where `q/src/lib.rs` holds no `mod a;` line, so the lookup counts one `B` and returns 7.
+/// With `mod a;` in `q/src/lib.rs`, both count and `MIDDLE` has no value.
 #[test]
-fn a_linked_file_whose_target_the_anchor_s_check_does_not_take_refuses_the_lookup() {
+fn a_linked_file_whose_target_its_own_tree_does_not_place_is_left_out() {
+    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+    let undeclaring: Edit = ("q/src/lib.rs", b"// x\n", Some(""));
+    let planted = checkout(&with(&LINKED, &[undeclaring]), &LINKS);
+    assert_eq!(middle(&planted, LINKED_ASKED), Ok(Some(7)));
+}
+
+/// The anchor's check resolves `p/src/extra.rs` before reading the source. The check rejects
+/// `q/src/a.py` as a non-Rust target. The Rust lister reads `HASHED` as
+/// a constant and Python reads it as a comment. The lookup refuses a target outside the checkout,
+/// and a target named `a.txt` or `a.py` that holds `HASHED`; `layout.rs`'s `B` counted alone would
+/// give 7. With the link of `LINKS`, both declarations of `B` count and `MIDDLE` has no value.
+#[test]
+fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup() {
+    const HASHED: &[u8] = b"#[allow(dead_code)] pub const B: usize = 9;\n";
     assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
     let planted = checkout(&LINKED, &[]);
     let outside = planted.cargo.with_file_name("outside.rs");
@@ -169,18 +191,17 @@ fn a_linked_file_whose_target_the_anchor_s_check_does_not_take_refuses_the_looku
         refused_source(&planted, middle(&planted, LINKED_ASKED)),
         format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository")
     );
-    let text: Edit = ("q/src/a.txt", LINKED[5].1, None);
-    let planted = checkout(
-        &with(&LINKED, &[text]),
-        &[("p/src/extra.rs", "q/src/a.txt")],
-    );
-    assert_eq!(
-        refused_source(&planted, middle(&planted, LINKED_ASKED)),
-        format!(
-            "{LINKED_EXTRA}source <root>/p/src/extra.rs is neither Rust nor Python, the sources \
-             this check reads"
-        )
-    );
+    for target in ["q/src/a.txt", "q/src/a.py"] {
+        let held: Edit = (target, HASHED, Some(NINE));
+        let planted = checkout(&with(&LINKED, &[held]), &[("p/src/extra.rs", target)]);
+        assert_eq!(
+            refused_source(&planted, middle(&planted, LINKED_ASKED)),
+            format!(
+                "{LINKED_EXTRA}source <root>/p/src/extra.rs resolves to <root>/{target}, which is \
+                 no Rust file"
+            )
+        );
+    }
 }
 
 /// The crate's scan reads `lib.rs` and `inner.rs` below `p/src`. The walk of `inner.rs` reads
@@ -223,15 +244,16 @@ fn a_file_above_a_declaration_that_the_lister_refuses_or_that_passes_the_limit_r
     );
 }
 
-/// `Sources` gives each child three seconds. The first lookup lists each file and gives no value
-/// for `MIDDLE`. Changing `p/src.rs` forces `Sources` to request fresh rows. A missing lister
-/// executable or a lister timeout causes the ancestor walk for `inner.rs` to fail, so the lookup
-/// refuses. Once the restored lister has a reply for the changed `p/src.rs`, the lookup returns
-/// `Ok(None)` again.
+/// The first lookup lists each file under the default limit and gives no value for `MIDDLE`.
+/// Changing `p/src.rs` forces `Sources` to request fresh rows. A missing lister executable causes
+/// the ancestor walk for `inner.rs` to fail, so the lookup refuses. `limited` gives each child
+/// three seconds; it lists `lib.rs` and `inner.rs` through the replaying lister, and the lister
+/// that sleeps then times out on `p/src.rs`, so the lookup refuses. Once the restored lister has a
+/// reply for the changed `p/src.rs`, the lookup under the default limit returns `Ok(None)` again.
 #[test]
 fn a_lister_that_does_not_start_or_passes_its_limit_above_a_declaration_refuses_the_lookup() {
     let planted = checkout(&NAMED, &[]);
-    let mut sources = planted.sources().with_limit(Duration::from_secs(3));
+    let mut sources = planted.sources();
     assert_eq!(middle_under(&planted, &mut sources, NAMED_ASKED), Ok(None));
     fs::write(planted.root.join("p/src.rs"), "// y\n").expect("the file changes");
     let rows = planted
@@ -245,9 +267,22 @@ fn a_lister_that_does_not_start_or_passes_its_limit_above_a_declaration_refuses_
         refused_source(&planted, middle_under(&planted, &mut sources, NAMED_ASKED)),
         unrun("No such file or directory (os error 2)")
     );
+    fs::rename(&aside, &lister).expect("the lister is put back");
+    let mut limited = planted.sources().with_limit(Duration::from_secs(3));
+    let (lib, inner) = (planted.path(NAMED_ASKED), planted.path("p/src/inner.rs"));
+    let listed = declared(
+        &mut limited,
+        &mut Constants::new(),
+        &lib,
+        &Text::from("MIDDLE"),
+    );
+    assert_eq!(listed.map(|found| found.len()), Ok(1));
+    let listed = rust_constants(&mut limited, &mut Constants::new(), &inner);
+    assert_eq!(listed.map(|items| items.len()), Ok(1));
+    fs::rename(&lister, &aside).expect("the lister is moved away");
     script(&lister, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
     assert_eq!(
-        refused_source(&planted, middle_under(&planted, &mut sources, NAMED_ASKED)),
+        refused_source(&planted, middle_under(&planted, &mut limited, NAMED_ASKED)),
         unrun("timed out after 3 seconds")
     );
     fs::rename(&aside, &lister).expect("the lister is put back");
@@ -478,13 +513,15 @@ fn declaring(lines: &str, rows: &str, added: &[Edit]) -> Result<Option<u128>, Re
     middle(&planted, "c/src/lib.rs")
 }
 
-/// A build compiles a file that a `mod` line inside an inline module declares, and one that a
-/// `#[path]` line names in another directory. The walk reads the files above and beside a file,
-/// finds neither declaration and ends at `no file above ... declares it`, so the lookup skips the
-/// second `B` and returns 7. The same `B` in a file that a `mod` line of a file above declares
-/// counts, and `MIDDLE` has no value.
+/// A build compiles a file that a `mod` line inside an inline module declares and one that a
+/// `#[path]` line names in another directory, so it compiles two declarations of `B` in each of
+/// those trees. The walk lists candidates above each target and scans sibling files for targets
+/// other than `mod.rs`. It finds
+/// neither declaration and ends at an absence end, so the lookup counts one `B` and returns 7. The
+/// same `B` in a file that a `mod` line of a file above declares, or that a `#[path]` line of its
+/// own directory names in the case of `far/leaf.rs`, counts, and `MIDDLE` has no value.
 #[test]
-fn a_file_that_an_inline_module_or_a_path_line_of_another_directory_declares_is_left_out() {
+fn a_compiled_file_whose_declaration_the_walk_skips_is_left_out() {
     let nine = |path: &'static str| -> Edit { (path, b"pub const B: usize = 9;\n", Some(NINE)) };
     let module = "production\tmodule\tmod ";
     let shelf: Edit = (
@@ -507,10 +544,137 @@ fn a_file_that_an_inline_module_or_a_path_line_of_another_directory_declares_is_
         &[nine("c/src/leaf.rs")],
     );
     assert_eq!(placed, Ok(None));
-    let pathed = declaring(
-        "#[path = \"../far/leaf.rs\"]\nmod leaf;\n",
-        "production\titem\tmod leaf\nproduction\tpath\tmod leaf = ../far/leaf.rs\n",
-        &[nine("c/far/leaf.rs")],
-    );
+    let far = "#[path = \"../far/leaf.rs\"]\nmod leaf;\n";
+    let listed = "production\titem\tmod leaf\nproduction\tpath\tmod leaf = ../far/leaf.rs\n";
+    let pathed = declaring(far, listed, &[nine("c/far/leaf.rs")]);
     assert_eq!(pathed, Ok(Some(7)));
+    let near: [Edit; 3] = [
+        nine("c/far/leaf.rs"),
+        (
+            "c/far.rs",
+            b"mod near;\n",
+            Some("production\tmodule\tmod near\n"),
+        ),
+        (
+            "c/far/near.rs",
+            b"#[path = \"leaf.rs\"]\nmod held;\n",
+            Some("production\titem\tmod held\nproduction\tpath\tmod held = leaf.rs\n"),
+        ),
+    ];
+    assert_eq!(declaring(far, listed, &near), Ok(None));
+}
+
+/// `lib.rs` declares `deep/side.rs` by a `#[path]` line, and `side.rs` declares `mod.rs` of its
+/// own directory by another, so a build compiles two declarations of `B`. For a target named
+/// `mod.rs`, the walk checks only ancestor files for `mod deep;`. When `lib.rs` declares `side`,
+/// the walk ends at an absence end, and the lookup counts one `B` and returns 7. With `mod deep;`
+/// in `lib.rs`, both count and `MIDDLE` has no value.
+#[test]
+fn a_mod_rs_that_a_path_line_of_its_own_directory_declares_is_left_out() {
+    let side: Edit = (
+        "c/src/deep/side.rs",
+        b"#[path = \"mod.rs\"]\nmod held;\n",
+        Some("production\titem\tmod held\nproduction\tpath\tmod held = mod.rs\n"),
+    );
+    let deep: [Edit; 2] = [
+        side,
+        (
+            "c/src/deep/mod.rs",
+            b"pub const B: usize = 9;\n",
+            Some(NINE),
+        ),
+    ];
+    let placed = declaring("mod deep;\n", "production\tmodule\tmod deep\n", &deep);
+    assert_eq!(placed, Ok(None));
+    let beside = declaring(
+        "#[path = \"deep/side.rs\"]\nmod side;\n",
+        "production\titem\tmod side\nproduction\tpath\tmod side = deep/side.rs\n",
+        &deep,
+    );
+    assert_eq!(beside, Ok(Some(7)));
+}
+
+/// `p/src/first.rs` and `p/src/side.rs` each hold the ungated line that names `helper.rs`, which
+/// holds the second `B`. `p/src/lib.rs` declares `side`, and `p/src/mod.rs` declares `first`, so
+/// the walk above `first.rs` reaches `p/lib.rs`, outside the crate's scan of `p/src`. With
+/// `p/lib.rs` in UTF-8, both declarations of `B` count and `MIDDLE` has no value. With the byte
+/// 0xFF in `p/lib.rs`, the lookup refuses.
+#[test]
+fn a_file_above_a_file_beside_a_declaring_file_that_is_not_utf_8_refuses_the_lookup() {
+    let line: &[u8] = b"#[path = \"helper.rs\"]\nmod support;\n";
+    let listed = Some("production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n");
+    let above = Some("production\tmodule\tmod src\n");
+    let files: [Edit; 8] = [
+        ("p/Cargo.toml", b"", None),
+        ("p/lib.rs", b"mod src;\n// x\n", above),
+        ("p/src/Cargo.toml", b"", None),
+        (
+            "p/src/mod.rs",
+            b"mod first;\n",
+            Some("production\tmodule\tmod first\n"),
+        ),
+        (
+            "p/src/lib.rs",
+            b"mod side;\npub const B: usize = 7;\npub const MIDDLE: usize = crate::B;\n",
+            Some(
+                "production\tmodule\tmod side\nproduction\titem\tpub const B\n\
+                 production\tvalue\tpub const B = 7\nproduction\titem\tpub const MIDDLE\n\
+                 production\tvalue\tpub const MIDDLE = crate::B\n",
+            ),
+        ),
+        ("p/src/first.rs", line, listed),
+        ("p/src/side.rs", line, listed),
+        ("p/src/helper.rs", b"pub const B: usize = 9;\n", Some(NINE)),
+    ];
+    assert_eq!(middle(&checkout(&files, &[]), "p/src/lib.rs"), Ok(None));
+    let marred: Edit = ("p/lib.rs", b"mod src;\n// \xff\n", above);
+    let planted = checkout(&with(&files, &[marred]), &[]);
+    assert_eq!(
+        refused_source(&planted, middle(&planted, "p/src/lib.rs")),
+        "Rust source <root>/p/src/helper.rs: source <root>/p/src/helper.rs: its parent module \
+         p/lib.rs: the bytes are not UTF-8 from byte 12"
+    );
+}
+
+/// The table of `Constants` keeps the kind of each anchor of `B`: `outer/inner.rs` is declared,
+/// `stray.rs` has no declaring line in `lib.rs`, `tests/held.rs` is test code by its path, and
+/// `orphan/part.rs` is declared by `orphan.rs` alone, whose own walk ends undeclared.
+#[test]
+fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
+    let second = |path: &'static str| -> Edit { (path, b"pub const B: usize = 7;\n", Some(SEVEN)) };
+    let orphan: Edit = (
+        "crate/src/orphan.rs",
+        b"mod part;\n",
+        Some("production\tmodule\tmod part\n"),
+    );
+    let (planted, _) = rooted(&[
+        second("crate/src/stray.rs"),
+        second("crate/src/tests/held.rs"),
+        orphan,
+        second("crate/src/orphan/part.rs"),
+    ]);
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let symbol = Text::from("pub const B");
+    let mut kind = |file: &str| {
+        let path = planted.path(&format!("crate/src/{file}"));
+        let anchor = kept(&mut sources, &mut constants, &path, &symbol);
+        let shown = |text: Text| word(&planted.shown(&text)).to_owned();
+        match anchor.expect("the anchor is judged") {
+            Anchor::Production => ("production", String::new()),
+            Anchor::Excluded(text) => ("excluded", shown(text)),
+            Anchor::Unplaced(text) => ("unplaced", shown(text)),
+            Anchor::Refused(text) => ("refused", shown(text)),
+        }
+    };
+    assert_eq!(kind("outer/inner.rs"), ("production", String::new()));
+    let source = |file: &str| format!("source <root>/crate/src/{file}: no `mod ");
+    let stray = "stray;` line in crate/src/lib.rs declares crate/src/stray.rs";
+    assert_eq!(kind("stray.rs"), ("unplaced", source("stray.rs") + stray));
+    let tested = "producer <root>/crate/src/tests/held.rs is test code";
+    assert_eq!(kind("tests/held.rs"), ("excluded", tested.to_owned()));
+    let part = "orphan;` line in crate/src/lib.rs declares crate/src/orphan.rs";
+    assert_eq!(
+        kind("orphan/part.rs"),
+        ("refused", source("orphan/part.rs") + part)
+    );
 }

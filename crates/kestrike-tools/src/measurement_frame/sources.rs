@@ -20,6 +20,11 @@ use crate::text::{Text, text};
 
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
+///
+/// The check judges a link by its target: by the target's path and by the target's place in its
+/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
+/// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
+/// directory, though the crate that holds the link compiles each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Anchor {
     /// The anchor resolves to a declaration. For a producer, the declaration belongs to the
@@ -30,10 +35,14 @@ pub enum Anchor {
     /// outside test items, or the symbol has a form the anchor's pattern does not read. A
     /// constant under `pub(in path)` has such a form, though a build compiles it.
     Excluded(Text),
-    /// The walk above a producer's source read and listed every file above and beside the source
-    /// and found no placement for it among the declarations and crate roots the walk checks. A
-    /// source that an inline module or a `#[path]` line of a file in another directory declares
-    /// is `Unplaced` too, though a build compiles it.
+    /// The walk listed the tracked regular files above the producer's source, scanned the tracked
+    /// regular `.rs` files beside a source other than `mod.rs`, and found no placement for the
+    /// source among the declarations and crate roots the walk checks. For a source named `mod.rs`
+    /// the walk reads the files above alone. Four sources are
+    /// `Unplaced`, though a build compiles each: one that an inline module declares, one that a
+    /// `#[path]` line of a file in another directory declares, a `mod.rs` that a `#[path]` line
+    /// of a file in its own directory declares, and one whose declaring file is a tracked symbolic
+    /// link.
     Unplaced(Text),
     /// The check could not judge the anchor: the source's read, its listing or the walk above it
     /// was refused, the anchor names no path and symbol, the path does not resolve below the
@@ -225,7 +234,9 @@ pub fn classed(
                 Ok(true) => return Ok(Anchor::Excluded(tested())),
                 Ok(false) => {}
                 Err(Stopped::Absent(end)) => return Ok(Anchor::Unplaced(named(": ", &end))),
-                Err(Stopped::Other(refusal)) => return wrapped(refusal),
+                Err(Stopped::Undecoded(refusal) | Stopped::Other(refusal)) => {
+                    return wrapped(refusal);
+                }
             }
         }
         found

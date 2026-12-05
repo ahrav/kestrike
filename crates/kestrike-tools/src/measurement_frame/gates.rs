@@ -270,30 +270,38 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
 /// `Absent` holds the refusal of the walk's own target at one of its two absence ends: the files
 /// above it hold no `mod` line that declares it, or no file stands above it and it is no crate
 /// root. `gates` builds `Absent` at those two ends alone and only for the target that no trail
-/// stands below, once it has read and listed every file above and beside that target and kept no
-/// refusal. `Other` holds every other refusal and every fault. The refusal of the walk above a
-/// file that stands above or beside the target is `Other`, whichever end of that walk gave it.
+/// stands below, after `gates` has listed the tracked regular files above that target, scanned
+/// the tracked regular `.rs` files beside a target other than `mod.rs`, and kept no refusal.
+/// `Undecoded` holds the
+/// refusal that `decoded` wraps in `Stopped::Undecoded` when a file above or beside a walked file
+/// is not UTF-8. The walk propagates `Undecoded` immediately from any depth: the scan of the
+/// files beside, which retains a sibling's parent-walk refusal, returns `Undecoded` instead.
+/// `Other` holds every other refusal and every fault. Either absence end yields `Other` when the
+/// walk is recursive.
 ///
 /// A target that only an undeclared file declares ends as `Other`, though it is part of no crate.
-/// A target that an inline module or a `#[path]` line of a file in another directory declares
-/// ends as `Absent`, though a build compiles it: the walk reads neither declaration.
+/// Four targets end as `Absent`, though a build compiles each: one that an inline module
+/// declares, one that a `#[path]` line of a file in another directory declares, a `mod.rs`
+/// that a `#[path]` line of a file in its own directory declares, and one whose declaring file is
+/// a tracked symbolic link, which `held` passes over. The walk skips all four declarations.
 #[derive(Debug)]
 pub(super) enum Stopped {
     Absent(Refusal),
+    Undecoded(Refusal),
     Other(Refusal),
+}
+
+impl Stopped {
+    fn refusal(self) -> Refusal {
+        match self {
+            Self::Absent(refusal) | Self::Undecoded(refusal) | Self::Other(refusal) => refusal,
+        }
+    }
 }
 
 impl From<Refusal> for Stopped {
     fn from(refusal: Refusal) -> Self {
         Self::Other(refusal)
-    }
-}
-
-impl From<Stopped> for Refusal {
-    fn from(stopped: Stopped) -> Self {
-        match stopped {
-            Stopped::Absent(refusal) | Stopped::Other(refusal) => refusal,
-        }
     }
 }
 
@@ -368,13 +376,13 @@ impl Walk<'_> {
     ///
     /// `decoded` refuses `data` that is not UTF-8 with `its parent module <path>: the bytes are
     /// not UTF-8 from byte <offset>`, where `<path>` is the file's path below the walk's root and
-    /// the offset is the length of the longest UTF-8 prefix of `data`. `gates` and `beside` each
-    /// return that refusal at once.
-    fn decoded<'d>(&self, path: &Place, data: &'d [u8]) -> Result<&'d str, Refusal> {
+    /// the offset is the length of the longest UTF-8 prefix of `data`. The refusal is a
+    /// [`Stopped::Undecoded`], which `gates` and `beside` each return at once.
+    fn decoded<'d>(&self, path: &Place, data: &'d [u8]) -> Result<&'d str, Stopped> {
         std::str::from_utf8(data).map_err(|error| {
             let offset = error.valid_up_to();
             let undecoded = Refusal::refused(text!("the bytes are not UTF-8 from byte ", offset));
-            self.wrapped("its parent module ", path, undecoded)
+            Stopped::Undecoded(self.wrapped("its parent module ", path, undecoded))
         })
     }
 
@@ -478,7 +486,7 @@ impl Walk<'_> {
 }
 
 impl Walk<'_> {
-    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Refusal> {
+    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Stopped> {
         let target = walked.file;
         let folder = target.parent();
         let listed = Arc::clone(&self.listed);
@@ -517,7 +525,7 @@ impl Walk<'_> {
                     unplaced.get_or_insert(error);
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             let mut found = Vec::new();
             let mut refused = None;
@@ -529,13 +537,13 @@ impl Walk<'_> {
                     found.push(true);
                     continue;
                 }
-                match self.gates(&beside, Some(walked)).map_err(Refusal::from) {
+                match self.gates(&beside, Some(walked)) {
                     Ok(gate) => found.push(gate),
-                    Err(error) if error.kind() == Kind::Refused => {
+                    Err(Stopped::Other(error)) if error.kind() == Kind::Refused => {
                         refused = Some(error);
                         break;
                     }
-                    Err(error) => return Err(error),
+                    Err(stopped) => return Err(stopped),
                 }
             }
             match refused {
@@ -548,7 +556,7 @@ impl Walk<'_> {
                 return Ok(false);
             }
         }
-        unplaced.map_or(Ok(true), Err)
+        unplaced.map_or(Ok(true), |error| Err(error.into()))
     }
 }
 
@@ -573,9 +581,10 @@ impl Walk<'_> {
 /// into, the walk decodes every tracked candidate above that file, declaring or not, and each file
 /// beside it that [`PATHED`] matches; the walk reads the files beside a file other than `mod.rs`
 /// while every declaring line above it is gated. A refusal of a file above ends that file's walk
-/// at once, and so does a file beside that is not UTF-8. A scan of the files beside keeps the
-/// first refusal it meets of a read, of the lister or of the walk above a file beside, and returns
-/// it if the scan
+/// at once. A file that is not UTF-8 ends the whole walk at once, whether the target's own walk
+/// decodes it or the walk above a file beside does, ahead of any refusal a scan kept. A scan of
+/// the files beside keeps the first other refusal it meets of a read, of the lister or of the
+/// walk above a file beside, and returns that refusal if the scan
 /// finishes with every placement gated. If the scan encounters a fault first, it returns the
 /// fault. `<path>` is the file's path below `sources.root()`, and `<offset>` is the length of its
 /// longest UTF-8 prefix.
@@ -595,7 +604,7 @@ pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusa
 ///
 /// `spelled_gates` returns the refusals and the faults of [`parent_gates`].
 pub(super) fn spelled_gates(sources: &mut Sources, target: &Text) -> Result<bool, Refusal> {
-    Ok(stopped_gates(sources, target)?)
+    stopped_gates(sources, target).map_err(Stopped::refusal)
 }
 
 /// `stopped_gates` is [`spelled_gates`] with each refusal and each fault in a [`Stopped`], which

@@ -34,7 +34,7 @@ use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
 #[cfg(doc)]
 use crate::measurement_frame::resolve;
-use crate::measurement_frame::{Anchor, Sources, classed, rust_declarations};
+use crate::measurement_frame::{Anchor, Sources, classed, rust_declarations, spelled_path};
 use crate::ownership::is_file;
 use crate::python::{WORD, continues_identifier, is_word, starts_identifier};
 use crate::text::{Text, is_space, text};
@@ -269,7 +269,10 @@ fn rust_constants(
 /// `production` pairs `path` with the value text of each `const` item of the file at `path` under
 /// `name` whose anchor is [`Anchor::Production`], in the lister's row order. It skips an item
 /// whose anchor is [`Anchor::Excluded`] or [`Anchor::Unplaced`], and refuses an item whose anchor
-/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`. An item's value text is the
+/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`. It refuses the same way, ahead of
+/// the anchor's check, an item of a file whose path resolves to a name that does not end in `.rs`:
+/// the items are the Rust lister's, and the anchor's check lists a `.py` name as Python. An item's
+/// value text is the
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
 /// row text, or `None` without such a row. When a matching row exists, items with the same row text
 /// share the same `Arc<Text>`.
@@ -280,14 +283,25 @@ fn production(
     name: &Text,
 ) -> Result<Found, Refusal> {
     let items = rust_constants(sources, constants, path)?;
+    let refused = |problem: Text| Refusal::refused(text!("Rust source ", path, ": ", problem));
     let mut found = Vec::new();
     for item in items.get(name).into_iter().flatten() {
+        if let Ok((_, target)) = spelled_path(sources.root(), path)
+            && !target.as_bytes().ends_with(b".rs")
+        {
+            let other = text!(
+                "source ",
+                path,
+                " resolves to ",
+                target,
+                ", which is no Rust file"
+            );
+            return Err(refused(other));
+        }
         match kept(sources, constants, path, &item.symbol)? {
             Anchor::Production => found.push((path.clone(), item.value.clone())),
             Anchor::Excluded(_) | Anchor::Unplaced(_) => {}
-            Anchor::Refused(problem) => {
-                return Err(Refusal::refused(text!("Rust source ", path, ": ", problem)));
-            }
+            Anchor::Refused(problem) => return Err(refused(problem)),
         }
     }
     Ok(found)

@@ -834,6 +834,59 @@ fn a_file_beside_that_is_not_utf_8_ends_the_walk_ahead_of_every_later_file_besid
     }
 }
 
+/// `src/first.rs` and `src/side.rs` each hold the ungated line that names the target, and
+/// `src/lib.rs` declares `side` alone. The walk above `src/first.rs` scans the files beside
+/// `src/first.rs` and meets `src/zz.rs`, which `PATHED` matches. With `src/zz.rs` in UTF-8, the
+/// walk above `src/first.rs` ends undeclared and `src/side.rs` answers ungated. With the byte 0xFF
+/// in `src/zz.rs`, the target's walk rejects `src/zz.rs` at byte 21.
+#[test]
+fn a_file_beside_a_file_beside_that_is_not_utf_8_ends_the_walk_ahead_of_a_later_ungated_line() {
+    let name = "beside_placed";
+    let mut files = recorded_files(name);
+    let line = files[3].1.clone();
+    files.push((b"src/first.rs".to_vec(), line));
+    let listed = b"// path = nothing\n// x\n";
+    let with = |last: &[u8]| {
+        let mut files = files.clone();
+        files.push((b"src/zz.rs".to_vec(), last.to_vec()));
+        walked(name, &files, &[(&listed[..], "")]).found
+    };
+    assert_eq!(with(listed), Outcome::Value(false));
+    assert_eq!(
+        with(b"// path = nothing\n// \xff\n"),
+        refused("its parent module src/zz.rs: the bytes are not UTF-8 from byte 21")
+    );
+}
+
+/// `src/mod.rs` declares `first`, and `lib.rs` beside the manifest declares `src`, so the walk
+/// above `src/first.rs` reaches the manifest-level `lib.rs` through `src/mod.rs`. With
+/// `lib.rs` in UTF-8, `src/first.rs` places the target ungated. With the byte 0xFF in `lib.rs`,
+/// the target's walk rejects `lib.rs` at byte 12; `src/side.rs` behind
+/// `src/first.rs` would answer ungated.
+#[test]
+fn a_file_above_a_file_beside_that_is_not_utf_8_ends_the_walk_ahead_of_a_later_ungated_line() {
+    let name = "beside_placed";
+    let mut files = recorded_files(name);
+    let line = files[3].1.clone();
+    files.push((b"src/first.rs".to_vec(), line));
+    files.push((b"src/mod.rs".to_vec(), b"mod first;\n".to_vec()));
+    let listed = b"mod src;\n// x\n";
+    let rows = [
+        (&b"mod first;\n"[..], "production\tmodule\tmod first\n"),
+        (&listed[..], "production\tmodule\tmod src\n"),
+    ];
+    let with = |above: &[u8]| {
+        let mut files = files.clone();
+        files.push((b"lib.rs".to_vec(), above.to_vec()));
+        walked(name, &files, &rows).found
+    };
+    assert_eq!(with(listed), Outcome::Value(false));
+    assert_eq!(
+        with(b"mod src;\n// \xff\n"),
+        refused("its parent module lib.rs: the bytes are not UTF-8 from byte 12")
+    );
+}
+
 #[test]
 fn a_file_beside_that_is_not_utf_8_is_the_answer_behind_a_kept_refusal_and_ahead_of_a_later_one() {
     let unparsed = b"// path = nothing\nfn (\n";
@@ -1711,7 +1764,7 @@ fn stopped(name: &str) -> Result<bool, (bool, Outcome)> {
     reads_of(&built.root);
     found.map_err(|stopped| {
         let absent = matches!(stopped, Stopped::Absent(_));
-        (absent, outcome(Err(stopped.into()), &built.root))
+        (absent, outcome(Err(stopped.refusal()), &built.root))
     })
 }
 
