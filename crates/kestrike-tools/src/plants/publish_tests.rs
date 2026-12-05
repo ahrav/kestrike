@@ -226,6 +226,55 @@ fn a_score_that_cannot_be_renamed_leaves_no_staging_file() {
     assert_eq!(staged(&scratch.0), 0);
 }
 
+/// `publish` creates `target` and `target/plants` with mode 0777 less the umask, stages the score in
+/// `target/plants`, and replaces the score there on a second call. `publish_with` returns an error when
+/// the parent directory is missing.
+#[test]
+fn a_score_s_missing_directories_are_made_at_the_publish() {
+    let scratch = Scratch::new("publish-made");
+    let plants = scratch.0.join("target/plants");
+    let target = plants.join("score.json");
+    publish(&target, "{}\n", 0o022).expect("the score is written");
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "{}\n");
+    assert_eq!(names_in(&plants), ["score.json"]);
+    assert_eq!(names_in(&scratch.0), ["target"]);
+    for made in [&scratch.0.join("target"), &plants] {
+        let status = fs::symlink_metadata(made).expect("stats");
+        assert!(status.is_dir());
+        assert_eq!(status.permissions().mode() & 0o7777, 0o777 & !umask());
+    }
+    publish(&target, "[]\n", 0o022).expect("the score is replaced");
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "[]\n");
+    assert_eq!(names_in(&plants), ["score.json"]);
+    let absent = scratch.0.join("absent/report.json");
+    publish_with(&absent, "{}\n", Creation::Mode(0o666)).expect_err("no directory stands");
+    assert_eq!(names_in(&scratch.0), ["target"]);
+}
+
+/// If a regular file occupies `target` or `target/plants`, `publish` reports the score's parent
+/// directory with the operating system's error, and the file keeps its bytes.
+#[test]
+fn a_file_where_a_directory_of_the_score_belongs_fails_the_publish() {
+    let scratch = Scratch::new("publish-file");
+    let rows = [
+        ("target", "Not a directory (os error 20)"),
+        ("target/plants", "File exists (os error 17)"),
+    ];
+    for (taken, why) in rows {
+        let taken = scratch.0.join(taken);
+        fs::create_dir_all(taken.parent().expect("a directory")).expect("made");
+        fs::write(&taken, "a file\n").expect("written");
+        let plants = scratch.0.join("target/plants");
+        let error =
+            publish(&plants.join("score.json"), "{}\n", 0o022).expect_err("a file is no directory");
+        assert_eq!(error.to_string(), format!("{}: {why}", plants.display()));
+        assert_eq!(fs::read_to_string(&taken).expect("reads"), "a file\n");
+        fs::remove_file(&taken).expect("removed");
+    }
+    assert_eq!(names_in(&scratch.0), ["target"]);
+    assert!(names_in(&scratch.0.join("target")).is_empty());
+}
+
 struct Refusing;
 
 impl Write for Refusing {

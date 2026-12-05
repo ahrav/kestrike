@@ -1,6 +1,7 @@
 //! The score's file: the run's settings, and the bytes written to a staging file beside
-//! `verification/plants/score.json` and renamed over it. [`publish_with`] writes another tool's file,
-//! such as `mutants-diff`'s `report.json`, the same way.
+//! `target/plants/score.json` of the checkout and renamed over it; [`publish`] first creates each missing
+//! directory on the score's path. [`publish_with`] writes another tool's file,
+//! such as `mutants-diff`'s `report.json`, through a staging file beside it in an existing directory.
 //!
 //! The staging file is `.NAME.`, eight letters and the [`Staging`]'s suffix, empty for the score, beside
 //! the target. The score's is created new with mode 0600 and then given mode 0666 less the umask the
@@ -228,13 +229,19 @@ fn staging_with(
     })
 }
 
-/// `publish` replaces `target` with `written` as [`publish_with`] does with [`Creation::Masked`] of
-/// `mask`, so the file takes mode 0666 less `mask`.
+/// `publish` creates each missing directory above `target` and then replaces `target` with `written`
+/// as [`publish_with`] does with [`Creation::Masked`] of `mask`, so the file takes mode 0666 less
+/// `mask`.
 ///
 /// # Errors
 ///
-/// As [`publish_with`].
+/// A directory above `target` cannot be created, or an entry other than a directory stands at its
+/// path; the error names `target`'s immediate parent even when creation fails at an ancestor. Other
+/// errors follow [`publish_with`].
 pub fn publish(target: &Path, written: &str, mask: u32) -> Result<(), PathError> {
+    if let Some(directory) = target.parent() {
+        fs::create_dir_all(directory).map_err(|error| PathError::new(directory, error))?;
+    }
     publish_with(target, written, Creation::Masked(mask))
 }
 

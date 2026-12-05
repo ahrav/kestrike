@@ -550,7 +550,7 @@ impl Fixture {
         executable(&stand_in, &wrapper("campaign", &standins));
         let store = repo.join("verification").join("plants");
         let mut fixture = Self {
-            score: store.join("score.json"),
+            score: repo.join("target/plants/score.json"),
             work: scratch.join("work"),
             log: scratch.join("calls.jsonl"),
             proofs: scratch.join("proofs.jsonl"),
@@ -975,6 +975,22 @@ pub fn which(program: &str, path: &str) -> String {
         .unwrap_or_else(|| panic!("no {program} on {path}"))
         .to_string_lossy()
         .into_owned()
+}
+
+/// `names_in` lists the names of the entries of `directory` in sorted order.
+pub fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+        .map(|entry| {
+            entry
+                .expect("an entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// `text_of` is a JSON string's text, or its JSON text otherwise.
