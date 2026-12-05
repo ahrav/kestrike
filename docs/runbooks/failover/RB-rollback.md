@@ -209,8 +209,8 @@ generations only rise across it.
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. That
   read excludes no later writer. A controller's hold, taken before the last read of the two lists ahead of a send
-  and standing until the wave reads `Done` or is stopped with every unreleased restart toward the artifact
-  accounted for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
+  and standing until the end this action states for it, is `TBD - BLOCKS EXECUTION`: on runs against
+  `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the earlier artifact's set declares, and on
   attaches by builds that declare
   writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out. The
@@ -218,13 +218,18 @@ generations only rise across it.
   run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
   zone that was admitted before the hold can complete behind the read. That read counts for a send only where
   each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
-  of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold. Where the procedure ends on a refusal with no wave of this rollback
-  installed, the hold ends with that refusal: no wave is left to finish or stop. A `Done` ends the hold only once
-  no host of the color that owns no shard is left for the controller to move outside the gate (step 3).
-  A stop ends the hold only once each abandoned restart toward the artifact holds one of the three proofs of
-  [RB-emergency-stop](RB-emergency-stop.md) step 4. An `Abandon` cancels no request: a copy still in transit is
-  taken whenever it reaches its owner at the action's tenure, and it then restarts that host toward the artifact.
-  While such a proof is missing, or waits on a read that runbook marks `TBD - BLOCKS EXECUTION`, the hold stands.
+  of that is `TBD - BLOCKS EXECUTION`; without it, do not send. The hold has one end where a wave of this
+  rollback is installed, and both of its parts must hold: the wave reads `Done` with no host of the color that
+  owns no shard left for the controller to move outside the gate (step 3), or it is stopped with no restart
+  toward the artifact left unreleased; and each abandoned restart toward the artifact holds one of the three
+  proofs of [RB-emergency-stop](RB-emergency-stop.md) step 4. An `Accepted` decision does not end the hold, and
+  neither does a `Done` or a stop that meets one part alone. Where the procedure ends on a refusal with no wave
+  of this rollback installed, no wave is left to finish or stop, and the hold ends with that refusal. An
+  `Abandon` cancels no request: a copy still in transit can reach its owner at the action's tenure, where the
+  owner's ledger accepts an operation the tenure has not taken and answers a copy of one it has taken as a repeat
+  or as consumed, which starts nothing (`Ledger::admit`, [RB-wave](RB-wave.md) step 7); an accepted copy restarts
+  that host toward the artifact. While such a proof is missing, or waits on a read that runbook marks
+  `TBD - BLOCKS EXECUTION`, the hold stands.
   Example: an accepted rollback is stopped, and one abandoned restart shows none of the three proofs; a host
   whose build declares writes of `0x8005` is then about to attach a device of the zone. The hold still stops that
   attach: the abandoned request can yet move its owner to an artifact that decodes no `0x8005` root.
@@ -308,9 +313,8 @@ generations only rise across it.
 - **Precondition:** step 2's command reads `Accepted`, whatever state the gate reads.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
-  admits and delivers restarts: the hold of step 2's action stands until the wave reads `Done` or is
-  stopped with every unreleased restart toward the artifact accounted for, the two ends that step 2's action
-  states. Ahead of a `Resume` of this wave,
+  admits and delivers restarts: the hold of step 2's action stands until the end that step 2's action states for
+  it. Ahead of a `Resume` of this wave,
   alone or in a batch, read both lists of step 1 again and apply both of its stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
   the halt latched and escalate to `{escalation_owner}`.
