@@ -1901,7 +1901,7 @@ pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {
 }
 
 #[test]
-fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_record_and_every_device()
+fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_record_and_restores_nothing_by_the_copy()
  {
     #[derive(Clone, Copy)]
     enum Swap {
@@ -2003,6 +2003,16 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED), "{row}");
         drop(locked(&bound.state));
     }
+
+    let moved = Bound::on("vfio-pci");
+    let record = moved.record();
+    let refused = through_a_release_from_vfio(&moved, "pci-stub").unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(format!("release: override failed: {refused}"), unfit);
+    assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
+    let link = std::fs::read_link(moved.restored.with_file_name("driver")).unwrap();
+    assert_eq!(link.file_name(), Some("nvme".as_ref()));
+    assert!(record.is_some() && moved.record() == record);
 }
 
 #[test]
@@ -2212,6 +2222,51 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
 }
 
 #[test]
+fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no_other_value() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    restated(
+        &mappings_path(&bound.state),
+        "nvme.original_override",
+        "pci-stub",
+    );
+    let lock = locked(&bound.state);
+    let (saved, current) = held(&lock, bound.mappings.pair()).unwrap().unwrap();
+    assert!(current && saved != bound.recorded);
+    drop(lock);
+    let guard = Restoring::of(&bound.host, &saved);
+    for value in [RESTORED, "nvme", "pci-stubs"] {
+        let refused = guard.written(&bound.restored, value).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{value:?}"
+        );
+    }
+    let binder = bound.binder();
+    let released = freed(|| binder.release(SERIAL, None));
+    assert_eq!(released.as_ref(), Ok(&saved));
+    assert_eq!(bound.record(), None);
+    assert_eq!(bound.overrides(), overrides("pci-stub", UNRESTORED));
+    drop(locked(&bound.state));
+}
+
+fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
+    let bdf = moved.recorded.bdf();
+    let link = moved.restored.with_file_name("driver");
+    let files = moved.host.sys().join("bus/pci/drivers");
+    let guard = Restoring::of(&moved.host, &moved.recorded);
+    guard.written(&files.join("vfio-pci/unbind"), bdf).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    guard.written(&moved.restored, "nvme").unwrap();
+    guard.written(&files.join("nvme/bind"), bdf).unwrap();
+    symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+    assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
+    guard.written(&moved.restored, last)
+}
+
+#[test]
 fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_the_record_s_values()
  {
     let bound = Bound::on("nvme");
@@ -2219,6 +2274,10 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let drivers = bound.host.sys().join("bus/pci/drivers");
     let (bind, unbind) = (drivers.join("nvme/bind"), drivers.join("vfio-pci/unbind"));
     stated(&bound.host, "nvme1", THIRD_SERIAL);
+
+    let moved = Bound::on("vfio-pci");
+    through_a_release_from_vfio(&moved, RESTORED).unwrap();
+    assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
     let found = Restoring::of(&bound.host, &bound.recorded);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
@@ -2247,10 +2306,16 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     found.written(&bind, bdf).unwrap();
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
     for value in ["nvme", "pci-stub", UNRESTORED] {
+        std::fs::write(&bound.restored, UNRESTORED).unwrap();
         let refused = found.written(&bound.restored, value).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
+        assert_eq!(
+            bound.overrides(),
+            overrides(RESTORED, UNRESTORED),
+            "{value:?}"
+        );
     }
-    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+    std::fs::write(&bound.restored, UNRESTORED).unwrap();
     found.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 

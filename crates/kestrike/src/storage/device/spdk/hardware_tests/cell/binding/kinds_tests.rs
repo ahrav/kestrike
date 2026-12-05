@@ -1949,7 +1949,8 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                  Some(None)=>(!self.bound.get()&&value==KERNEL_DRIVER,false),\
                  Some(Some(KERNEL_DRIVER))=>(value==saved,true),_=>(false,false),};\
                  ifoverrides&&!fits\
-                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidData,why));}\
+                 {ifon_kernel&&self.bound.get(){self.kernel.write(path,saved)?;}\
+                 letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidData,why));}\
                  letstanding=overrides&&!self.bound.get()&&on_kernel;\
                  ifstanding&&!self.host.holds(self.record){",
                 "letshown=||matchhost.0.driver_link(bdf){\
