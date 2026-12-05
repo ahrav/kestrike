@@ -229,8 +229,6 @@ mod verification {
     fn spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail()
     {
         let logical: [u8; UNIT] = kani::any();
-        let header: usize = kani::any();
-        kani::assume(header < SECTOR);
         let mut unit = logical;
         spread(&mut unit);
         let q: usize = kani::any();
@@ -249,9 +247,12 @@ mod verification {
         let i: usize = kani::any();
         kani::assume(i < UNIT);
         let want = if i < LOGICAL { logical[i] } else { 0 };
+        let header: usize = kani::any();
+        kani::assume(header < SECTOR);
         kani::cover!(q < SECTOR && to == q);
         kani::cover!(q == SECTOR && to == SECTOR + TAG);
         kani::cover!(q == LOGICAL - 1 && to == UNIT - 1);
+        kani::cover!(SECTOR <= i && i < LOGICAL);
         kani::cover!(i >= LOGICAL && logical[i] != 0);
         kani::cover!(header == 0);
         kani::cover!(header == SECTOR - 1);

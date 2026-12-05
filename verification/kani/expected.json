@@ -25,7 +25,7 @@
     "storage::recovery::sector_kani::verification::the_stamp_predicate_refuses_every_slice_of_another_length": 5,
     "storage::recovery::sector_kani::verification::of_the_landings_of_two_stamped_writes_only_the_two_pure_landings_are_admitted": 4,
     "storage::recovery::sector_kani::verification::each_planted_reading_of_the_stamp_predicate_admits_a_landing_the_reference_refuses": 4,
-    "storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail": 6,
+    "storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail": 7,
     "storage::volume::ready_kani::verification::next_is_the_lowest_member_in_its_range_and_any_reports_a_member": 6,
     "storage::grace_kani::verification::a_split_pass_certifies_the_minimum_of_its_start_era_and_every_active_pin": 6,
     "storage::device::area_kani::verification::a_split_covers_the_view_exactly_or_returns_it_unchanged": 3,
