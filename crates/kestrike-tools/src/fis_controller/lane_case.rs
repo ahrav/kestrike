@@ -15,7 +15,7 @@
 //! thread that starts it. A signal the controller ignores stays ignored in the case and one it
 //! catches is at its default there; the standard library sets SIGPIPE back to its default.
 //!
-//! Each start registers the hook of [`exec_last`](crate::process::exec_last) last, which calls
+//! Each start registers a last `pre_exec` hook, `process::exec_last`, which calls
 //! `execve` on each candidate along the `PATH` of the case's environment. A program file with no
 //! interpreter line that the system refuses to execute fails the start with `ENOEXEC`, with and
 //! without the reservation, named by a path or as a bare name found on that `PATH`.

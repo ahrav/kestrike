@@ -661,10 +661,8 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
 
 #[test]
 fn a_test_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
-    let (present, _) = std::env::vars_os()
-        .next()
-        .expect("the test process has a variable");
-    let present = present.to_str().expect("a UTF-8 name");
+    let (name, held) = crate::process::tests::ambient();
+    let probe = crate::process::tests::probe(&name);
     for (interpreter, cleared) in [(false, true), (false, false), (true, true), (true, false)] {
         let scratch = Scratch::new("execute-refused");
         let bin = scratch.0.join("bin");
@@ -673,7 +671,7 @@ fn a_test_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_
         let text = format!(
             "{line}echo ran > \"${{0%/*}}/ran\"\nread -r _ _ _ _ _ session _ < /proc/$$/stat\n\
              [ \"$session\" = \"$$\" ] && echo leads\n\
-             if env | grep -q '^{present}='; then echo present; else echo absent; fi\n"
+             {probe}\n"
         );
         crate::fixtures::tests::script(&bin.join("tool"), &text);
         let env = [(
@@ -703,7 +701,11 @@ fn a_test_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_
         if interpreter {
             let (code, _) = ran.unwrap_or_else(|_| panic!("the program runs: {cleared}"));
             assert_eq!(code, Some(0), "{cleared}");
-            let found = if cleared { "absent" } else { "present" };
+            let found = if cleared || !held {
+                "absent"
+            } else {
+                "present"
+            };
             assert_eq!(
                 std::fs::read_to_string(&output).expect("the output reads"),
                 format!("leads\n{found}\n")

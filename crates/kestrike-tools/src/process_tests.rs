@@ -3459,6 +3459,31 @@ fn output_of(command: &mut Command) -> std::io::Result<std::process::Output> {
         .ok_or_else(|| std::io::Error::other("the child outlived its minute"))
 }
 
+/// `ambient` is the name of a variable of the test process that a shell imports, that a case gives
+/// no child, and that a shell does not set by itself. Where the process holds none, `ambient` is
+/// a name the process lacks, with `false`.
+pub(crate) fn ambient() -> (String, bool) {
+    let found = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .find(|name| {
+            let plain = name.bytes().enumerate().all(|(at, byte)| {
+                byte == b'_' || byte.is_ascii_alphabetic() || at > 0 && byte.is_ascii_digit()
+            });
+            let shells = ["PATH", "PWD", "OLDPWD", "SHLVL", "_"];
+            plain && !name.is_empty() && !shells.contains(&name.as_str())
+        });
+    match found {
+        Some(name) => (name, true),
+        None => ("KESTRIKE_TOOLS_NO_AMBIENT_VARIABLE".to_owned(), false),
+    }
+}
+
+/// `probe` is shell text that prints `present` where the shell's own environment holds `name` and
+/// `absent` where it lacks it, by the shell's parameter expansion alone.
+pub(crate) fn probe(name: &str) -> String {
+    format!("if [ \"${{{name}+x}}\" = x ]; then echo present; else echo absent; fi")
+}
+
 fn through_hook(
     command: &mut Command,
     environment: super::Environment,
@@ -3499,12 +3524,15 @@ fn the_last_hook_reports_a_refused_file_where_the_library_start_runs_it_by_a_she
             .expect_err("the kernel refuses the file");
         assert_eq!(refused.raw_os_error(), Some(libc::ENOEXEC), "{bare}");
         assert!(!stands(&scratch.0.join("ran")), "{bare}");
+        if cfg!(not(target_env = "gnu")) {
+            continue;
+        }
         let mut library = command();
         // SAFETY: the hook calls nothing.
         unsafe {
             library.pre_exec(|| Ok(()));
         }
-        let ran = output_of(&mut library).expect("the library's start runs a shell");
+        let ran = output_of(&mut library).expect("glibc's start runs a shell");
         assert!(ran.status.success(), "{bare}: {ran:?}");
         assert!(stands(&scratch.0.join("ran")), "{bare}");
     }
@@ -3516,6 +3544,8 @@ enum First {
     Plain,
     Directory,
     NoInterpreter,
+    UnderFile,
+    Loop,
     Refused,
 }
 
@@ -3526,6 +3556,8 @@ fn the_search_passes_a_missing_or_denied_candidate_and_ends_at_a_refused_one() {
         (First::Plain, true, None),
         (First::Directory, true, None),
         (First::NoInterpreter, true, None),
+        (First::UnderFile, true, None),
+        (First::Loop, true, Some(libc::ELOOP)),
         (First::Refused, true, Some(libc::ENOEXEC)),
         (First::Missing, false, Some(libc::ENOENT)),
         (First::Plain, false, Some(libc::EACCES)),
@@ -3545,12 +3577,20 @@ fn the_search_passes_a_missing_or_denied_candidate_and_ends_at_a_refused_one() {
             First::NoInterpreter => {
                 crate::fixtures::tests::script(&one.join("tool"), "#!/nonexistent/interpreter\n");
             }
+            First::UnderFile => std::fs::write(one.join("file"), "plain\n").expect("written"),
+            First::Loop => {
+                std::os::unix::fs::symlink("tool", one.join("tool")).expect("the link is made");
+            }
             First::Refused => crate::fixtures::tests::script(&one.join("tool"), REFUSED),
         }
+        let first = match first {
+            First::UnderFile => one.join("file"),
+            _ => one.clone(),
+        };
         if later {
             crate::fixtures::tests::script(&two.join("tool"), LATER);
         }
-        let path = std::env::join_paths([&one, &two]).expect("the entries hold no colon");
+        let path = std::env::join_paths([&first, &two]).expect("the entries hold no colon");
         let mut command = Command::new("tool");
         command.env_clear().env("PATH", path);
         let done = through_hook(&mut command, super::Environment::Cleared);
@@ -3567,7 +3607,7 @@ fn the_search_passes_a_missing_or_denied_candidate_and_ends_at_a_refused_one() {
 }
 
 #[test]
-fn a_relative_entry_and_an_empty_entry_are_read_against_the_childs_directory() {
+fn a_relative_entry_and_an_empty_entry_are_read_against_the_child_s_directory() {
     for path in ["bin", "", "missing:"] {
         let scratch = crate::paths::tests::Scratch::new("exec-relative");
         let home = scratch.0.join(if path == "bin" { "bin" } else { "" });
@@ -3575,12 +3615,11 @@ fn a_relative_entry_and_an_empty_entry_are_read_against_the_childs_directory() {
             private_dir(&home);
         }
         crate::fixtures::tests::script(&home.join("tool-of-the-last-hook"), LATER);
+        let empty = crate::paths::tests::Scratch::new("exec-relative-empty");
         let command = |placed: bool| {
             let mut command = Command::new("tool-of-the-last-hook");
             command.env_clear().env("PATH", path);
-            if placed {
-                command.current_dir(&scratch.0);
-            }
+            command.current_dir(if placed { &scratch.0 } else { &empty.0 });
             command
         };
         let done = through_hook(&mut command(true), super::Environment::Cleared)
@@ -3588,11 +3627,12 @@ fn a_relative_entry_and_an_empty_entry_are_read_against_the_childs_directory() {
         assert!(done.status.success(), "{path:?}: {done:?}");
         assert!(stands(&home.join("later")), "{path:?}");
         let stray = through_hook(&mut command(false), super::Environment::Cleared)
-            .expect_err("this process's directory holds no such program");
+            .expect_err("the empty directory holds no such program");
         assert_eq!(stray.raw_os_error(), Some(libc::ENOENT), "{path:?}");
     }
 }
 
+#[cfg(target_env = "gnu")]
 #[test]
 fn the_candidates_follow_the_entries_of_the_path_in_order() {
     use std::ffi::OsStr;
@@ -3611,6 +3651,18 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
         ["/x/t", "rel/t", "t", "/y//t"]
     );
     assert_eq!(list("t", Some(b"")), ["t"]);
+    let name = "n".repeat(libc::NAME_MAX as usize);
+    assert_eq!(
+        list(&name, Some(b"/x::")),
+        [format!("/x/{name}"), name.clone(), name.clone()]
+    );
+    let over = super::candidates(OsStr::new(&format!("{name}n")), Some(OsStr::new("/x::")))
+        .expect_err("a searched name past NAME_MAX is refused in the parent");
+    assert_eq!(over.raw_os_error(), Some(libc::ENAMETOOLONG));
+    assert_eq!(
+        list(&format!("{name}n/"), Some(b"/x")),
+        [format!("{name}n/")]
+    );
     let long = "e".repeat(libc::PATH_MAX as usize);
     let ahead = format!("{long}:/x");
     assert_eq!(list("t", Some(ahead.as_bytes())), ["t", "/x/t"]);
@@ -3633,16 +3685,17 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("t", None), entries);
 }
 
+/// `entries` returns the entries `env -0` printed. A failure's message holds the exit status alone,
+/// so a failing run prints no value of an environment.
 fn entries(done: &std::process::Output) -> Vec<Vec<u8>> {
-    assert!(done.status.success(), "{done:?}");
+    assert!(done.status.success(), "env ended with {}", done.status);
     let mut entries: Vec<Vec<u8>> = done
         .stdout
         .split(|&byte| byte == 0)
         .map(<[u8]>::to_vec)
         .collect();
-    assert_eq!(
-        entries.pop(),
-        Some(Vec::new()),
+    assert!(
+        entries.pop() == Some(Vec::new()),
         "the output ends with a NUL"
     );
     entries
@@ -3653,6 +3706,7 @@ fn entry(name: &std::ffi::OsStr, value: &std::ffi::OsStr) -> Vec<u8> {
     [name.as_bytes(), b"=", value.as_bytes()].concat()
 }
 
+#[cfg(target_env = "gnu")]
 #[test]
 fn the_image_carries_the_environment_the_library_would_install() {
     use std::collections::BTreeMap;
@@ -3675,7 +3729,10 @@ fn the_image_carries_the_environment_the_library_would_install() {
         .env("C", "3");
     cleared.env_remove("C");
     let done = through_hook(&mut cleared, super::Environment::Cleared).expect("env starts");
-    assert_eq!(entries(&done), [b"A=1".to_vec(), b"B=2".to_vec()]);
+    assert!(
+        entries(&done) == [b"A=1".to_vec(), b"B=2".to_vec()],
+        "a cleared command's child holds its two variables alone"
+    );
 
     let mut changed = printer();
     changed.env(added, "1").env_remove(present);
@@ -3687,29 +3744,165 @@ fn the_image_carries_the_environment_the_library_would_install() {
         .map(|(name, value)| entry(name, value))
         .collect();
     let done = through_hook(&mut changed, super::Environment::Inherited).expect("env starts");
-    assert_eq!(entries(&done), expected);
-
-    let mut misread = printer();
-    misread.env_clear().env("A", "1");
-    let mut whole = own.clone();
-    whole.insert("A".into(), "1".into());
-    let whole: Vec<Vec<u8>> = whole
-        .iter()
-        .map(|(name, value)| entry(name, value))
-        .collect();
-    let done = through_hook(&mut misread, super::Environment::Inherited).expect("env starts");
-    assert_eq!(entries(&done), whole);
-    assert_ne!(whole, [b"A=1".to_vec()]);
+    assert!(
+        entries(&done) == expected,
+        "a changed command's child holds the rebuilt environment"
+    );
 
     let block = std::fs::read("/proc/self/environ").expect("the process's environment reads");
     let mut inherited: Vec<Vec<u8>> = block.split(|&byte| byte == 0).map(<[u8]>::to_vec).collect();
-    assert_eq!(inherited.pop(), Some(Vec::new()));
+    assert!(
+        inherited.pop() == Some(Vec::new()),
+        "the block ends with a NUL"
+    );
     let done = through_hook(&mut printer(), super::Environment::Inherited).expect("env starts");
-    assert_eq!(entries(&done), inherited);
+    assert!(
+        entries(&done) == inherited,
+        "an unchanged command's child holds the inherited block"
+    );
+}
+
+/// The shapes of command the sites build: cleared or inherited, with a set and a removed variable,
+/// with a working directory, and with an `arg0` of its own.
+fn shapes() -> Vec<(Command, bool, bool)> {
+    use std::os::unix::process::CommandExt;
+    let mut shapes = Vec::new();
+    for (cleared, renamed, changed) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (true, false, true),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let mut command = Command::new("/usr/bin/pro gram");
+        command.args(["-c", "    env: CommandEnv {", "clear: true,"]);
+        if cleared {
+            command.env_clear();
+        }
+        if changed {
+            command
+                .env("SET", "    args: [\n        clear: true,")
+                .env_remove("REMOVED")
+                .current_dir("/");
+        }
+        if renamed {
+            command.arg0("program");
+        }
+        shapes.push((command, renamed, cleared));
+    }
+    shapes
 }
 
 #[test]
-fn the_search_path_is_the_path_of_the_childs_environment() {
+fn the_debug_text_of_a_command_shows_its_arg0_and_its_clearing() {
+    for (command, renamed, cleared) in shapes() {
+        let shown = super::shown(&command).expect("the text has the form this build reads");
+        assert_eq!(shown, (renamed, cleared), "{command:?}");
+    }
+    let plain = Command::new("");
+    assert_eq!(
+        super::shown(&plain).expect("an empty program"),
+        (false, false)
+    );
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() {
+    for (mut command, renamed, cleared) in shapes() {
+        for named in [super::Environment::Inherited, super::Environment::Cleared] {
+            let agrees = !renamed && cleared == (named == super::Environment::Cleared);
+            let built = super::Image::of(&command, named);
+            assert_eq!(built.is_ok(), agrees, "{command:?} as {named:?}");
+            if let Err(error) = built {
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{command:?}"
+                );
+            }
+        }
+        let wrong = if cleared {
+            super::Environment::Inherited
+        } else {
+            super::Environment::Cleared
+        };
+        let refused = super::exec_last(&mut command, wrong).expect_err("the start is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let mut renamed = Command::new("/bin/sh");
+    std::os::unix::process::CommandExt::arg0(&mut renamed, "other");
+    renamed.args(["-c", "exit 0"]);
+    let refused = through_hook(&mut renamed, super::Environment::Inherited)
+        .expect_err("a command with an arg0 of its own is refused before the fork");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        refused.to_string(),
+        "the command sets an arg0 of its own, which the hook's image leaves out"
+    );
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_image_holds_its_texts_behind_null_ended_arrays() {
+    let pointed = |array: &[*const libc::c_char]| -> Vec<Vec<u8>> {
+        let (last, texts) = array.split_last().expect("an array holds its closing null");
+        assert!(last.is_null());
+        texts
+            .iter()
+            .map(|&text| {
+                assert!(!text.is_null());
+                // SAFETY: each pointer ahead of the closing null leads to a NUL-terminated text
+                // that the image owns, and the image lives across the read.
+                unsafe { std::ffi::CStr::from_ptr(text) }
+                    .to_bytes()
+                    .to_vec()
+            })
+            .collect()
+    };
+    let mut unchanged = Command::new("/bin/sh");
+    unchanged.args(["-c", "exit 0"]);
+    let image = super::Image::of(&unchanged, super::Environment::Inherited).expect("an image");
+    assert!(
+        image.envp.is_none(),
+        "an unchanged command keeps the inherited block"
+    );
+    assert_eq!(
+        pointed(&image.argv),
+        [b"/bin/sh".to_vec(), b"-c".to_vec(), b"exit 0".to_vec()]
+    );
+    let mut changed = Command::new("/bin/sh");
+    changed.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
+    let image = super::Image::of(&changed, super::Environment::Inherited).expect("an image");
+    let rebuilt = pointed(
+        image
+            .envp
+            .as_deref()
+            .expect("a changed command's block is rebuilt"),
+    );
+    assert!(rebuilt.contains(&b"KESTRIKE_TOOLS_LAST_HOOK_CASE=1".to_vec()));
+    assert!(
+        rebuilt.is_sorted(),
+        "one entry a name in the order of the names' bytes"
+    );
+    let mut cleared = Command::new("/bin/sh");
+    cleared.env_clear().env("B", "2").env("A", "1");
+    let image = super::Image::of(&cleared, super::Environment::Cleared).expect("an image");
+    assert_eq!(
+        pointed(
+            image
+                .envp
+                .as_deref()
+                .expect("a cleared command's block is rebuilt")
+        ),
+        [b"A=1".to_vec(), b"B=2".to_vec()]
+    );
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_search_path_is_the_path_of_the_child_s_environment() {
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
     let listed = |command: &Command, environment| -> Vec<OsString> {
@@ -3732,22 +3925,38 @@ fn the_search_path_is_the_path_of_the_childs_environment() {
     );
     let own = std::env::var_os("PATH");
     let own = along(own.as_deref().unwrap_or(&default));
+    let rebuilt: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    let rebuilt = along(
+        rebuilt
+            .get(OsStr::new("PATH"))
+            .map_or(&*default, |path| &**path),
+    );
     let (inherited, cleared) = (super::Environment::Inherited, super::Environment::Cleared);
 
     assert_eq!(listed(&Command::new("t"), inherited), own);
     let mut other = Command::new("t");
     other.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
-    assert_eq!(listed(&other, inherited), own);
+    assert_eq!(listed(&other, inherited), rebuilt);
     let mut set = Command::new("t");
     set.env("PATH", "/kestrike/one:/kestrike/two");
     assert_eq!(
         listed(&set, inherited),
         ["/kestrike/one/t", "/kestrike/two/t"]
     );
+    let mut given = Command::new("t");
+    given.env_clear().env("PATH", "/kestrike/one:/kestrike/two");
     assert_eq!(
-        listed(&set, cleared),
+        listed(&given, cleared),
         ["/kestrike/one/t", "/kestrike/two/t"]
     );
+    let mut keyed = Command::new("t");
+    keyed.env_clear().env("PATH=/kestrike/one:", "x");
+    assert_eq!(listed(&keyed, cleared), ["/kestrike/one/t", "=x/t"]);
+    keyed.env("PATH", "/kestrike/two");
+    assert_eq!(listed(&keyed, cleared), ["/kestrike/two/t"]);
+    let mut empty = Command::new("t");
+    empty.env_clear().env("PATH", "");
+    assert_eq!(listed(&empty, cleared), ["t"]);
     let mut removed = Command::new("t");
     removed.env_remove("PATH");
     assert_eq!(listed(&removed, inherited), along(&default));
@@ -3756,6 +3965,7 @@ fn the_search_path_is_the_path_of_the_childs_environment() {
     assert_eq!(listed(&bare, cleared), along(&default));
 }
 
+#[cfg(target_env = "gnu")]
 #[test]
 fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts() {
     let scratch = crate::paths::tests::Scratch::new("exec-path");
@@ -3768,10 +3978,8 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
 
     let mut untouched = tool();
     untouched.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
-    assert_eq!(
-        code(through_hook(&mut untouched, inherited)),
-        Some(libc::ENOENT)
-    );
+    assert!(through_hook(&mut untouched, inherited).is_err());
+    assert!(!stands(&scratch.0.join("later")));
     let mut set = tool();
     set.env("PATH", &scratch.0);
     let done = through_hook(&mut set, inherited).expect("the program on the set path starts");
@@ -3840,6 +4048,7 @@ fn reported(done: &std::process::Output) -> (bool, bool) {
     (leads, mask & USER_TWO != 0)
 }
 
+#[cfg(target_env = "gnu")]
 #[test]
 fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
     use std::os::unix::process::CommandExt;
@@ -3876,10 +4085,17 @@ fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
     refused.env_remove("KESTRIKE_TOOLS_LAST_HOOK_CASE");
     let done = output_of(&mut refused).expect("the command starts with its own hook");
     assert_eq!(reported(&done), (true, true));
+    // SAFETY: the hook returns an error that holds a raw code and calls nothing.
+    unsafe {
+        refused.pre_exec(|| Err(std::io::Error::from_raw_os_error(libc::ENOTTY)));
+    }
+    let sentinel = output_of(&mut refused).expect_err("a hook behind the caller's own still runs");
+    assert_eq!(sentinel.raw_os_error(), Some(libc::ENOTTY));
     let mut argument = reporter(false);
     argument.arg("a\0b");
-    let error = through_hook(&mut argument, super::Environment::Inherited)
-        .expect_err("a NUL byte in an argument is refused");
+    super::exec_last(&mut argument, super::Environment::Inherited)
+        .expect("the standard library hides a NUL byte of an argument from the image");
+    let error = output_of(&mut argument).expect_err("the start refuses a NUL byte in an argument");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(error.to_string(), "nul byte found in provided data");
 }

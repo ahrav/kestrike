@@ -1267,8 +1267,9 @@ fn a_git_or_a_tar_without_an_interpreter_line_fails_its_start_and_no_shell_runs_
                 assert!(ran.report.is_some(), "{arm}");
             } else {
                 assert_eq!(ran.code(), Some(1), "{arm}");
-                assert!(
-                    ran.stderr.contains("Exec format error (os error 8)"),
+                assert_eq!(
+                    ran.stderr.lines().last(),
+                    Some("weaken-orderings: Exec format error (os error 8)"),
                     "{arm}"
                 );
                 assert!(ran.report.is_none(), "{arm}");

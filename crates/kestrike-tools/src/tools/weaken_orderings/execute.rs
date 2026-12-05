@@ -70,7 +70,8 @@ impl<'a> Launch<'a> {
 ///
 /// # Errors
 ///
-/// As [`exec_last`].
+/// `with_defaults` returns the errors of [`exec_last`]. After an error `command` keeps the signal
+/// hook this call registered, so the caller drops the command.
 pub(super) fn with_defaults(command: &mut Command, environment: Environment) -> io::Result<()> {
     let handled = handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls only `sigaction`, `sigprocmask`
@@ -89,7 +90,8 @@ pub(super) fn with_defaults(command: &mut Command, environment: Environment) -> 
 ///
 /// # Errors
 ///
-/// As [`with_defaults`].
+/// `lead_session` returns the errors of [`exec_last`]. After an error `command` keeps the session
+/// hook and the signal hook this call registered, so the caller drops the command.
 fn lead_session(command: &mut Command, environment: Environment) -> io::Result<()> {
     // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`, which is
     // async-signal-safe.

@@ -94,7 +94,11 @@ pub struct Facts<'a> {
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
-    /// directory, environment, streams and session. The child it returns is unwaited, and the run is its
+    /// directory, environment, streams and session. `command` arrives with a final `pre_exec` hook
+    /// whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
+    /// run gave, so a spawner's change of one of them, or a hook it registers, stays out of the runner,
+    /// while its change of a stream, the directory or the process group takes effect. The child it
+    /// returns is unwaited, and the run is its
     /// only waiter: the run sends it SIGTERM by its process ID only while `try_wait` reports it running.
     pub spawn: &'a dyn Fn(&mut Command) -> io::Result<Child>,
     /// The record into which the handlers write the first of the handled signals.

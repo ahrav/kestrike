@@ -717,13 +717,11 @@ fn a_python3_without_an_interpreter_line_makes_the_receipt_unreplayable_and_no_s
 /// the same entry of the directory that took the name starts no judge.
 #[test]
 fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
-    let (present, _) = std::env::vars_os()
-        .find(|(name, _)| name != "PATH")
-        .expect("the test process has a variable beside PATH");
-    let present = present.to_str().expect("a UTF-8 name");
+    let (name, _) = crate::process::tests::ambient();
+    let probe = crate::process::tests::probe(&name);
     let text = format!(
         "#!/bin/sh\n/bin/pwd -P > \"$0.where\"\n\
-         if /usr/bin/env | /usr/bin/grep -q '^{present}='; then echo present; else echo absent; fi\n"
+         {probe}\n"
     );
     for (replaced, in_held) in [(false, true), (true, true), (true, false)] {
         let tree = Tree::new("replay-relative-path");

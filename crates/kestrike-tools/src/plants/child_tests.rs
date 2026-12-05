@@ -741,14 +741,10 @@ fn the_host_s_python_serves_a_resolved_path_by_the_load_s_role() {
 /// The text of a stand-in that writes `ran` beside itself and prints the name of the first variable
 /// of this test process's environment, or `absent` where its own environment lacks that name.
 fn marking(interpreter: bool) -> String {
-    let (present, _) = std::env::vars_os()
-        .next()
-        .expect("the test process has a variable");
-    let present = present.to_str().expect("a UTF-8 name").to_owned();
+    let (name, _) = crate::process::tests::ambient();
+    let probe = crate::process::tests::probe(&name);
     let line = if interpreter { "#!/bin/sh\n" } else { "" };
-    format!(
-        "{line}echo ran > \"${{0%/*}}/ran\"\nif env | grep -q '^{present}='; then echo {present}; else echo absent; fi\n"
-    )
+    format!("{line}echo ran > \"${{0%/*}}/ran\"\n{probe}\n")
 }
 
 #[test]
@@ -791,14 +787,11 @@ fn a_python3_without_an_interpreter_line_answers_no_question_and_no_shell_runs_i
         let scratch = Scratch::new("question-refused");
         let bin = scratch.0.join("bin");
         std::fs::create_dir(&bin).expect("the directory is made");
-        let (present, _) = std::env::vars_os()
-            .find(|(name, _)| name != "PATH")
-            .expect("the test process has a variable beside PATH");
-        let present = present.to_str().expect("a UTF-8 name");
+        let (name, _) = crate::process::tests::ambient();
         let line = if interpreter { "#!/bin/sh\n" } else { "" };
         let script = format!(
             "{line}echo ran > \"${{0%/*}}/ran\"\n\
-             if /usr/bin/env | /usr/bin/grep -q '^{present}='; then exit 9; fi\n\
+             if [ \"${{{name}+x}}\" = x ]; then exit 9; fi\n\
              read -r held < \"/dev/fd/$4\" && echo \"[\\\"$held\\\", \\\"failed\\\"]\"\n"
         );
         let env = stand_in(&bin, &script);

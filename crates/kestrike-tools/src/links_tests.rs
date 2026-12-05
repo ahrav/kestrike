@@ -669,8 +669,12 @@ fn a_python3_without_an_interpreter_line_is_a_failed_start_and_no_shell_runs_it(
     assert!(!scratch.0.join("ran").exists(), "no shell ran the text");
     let stand = Stand::new("links-marked", &format!("{mark}{ANSWERS}"), &[LOADED]);
     let (links, _, _) = stand.loaded();
-    assert_eq!(links.close(), Ok(()));
     assert_eq!(stand.read("ran"), "ran\n");
+    drop(links);
+    assert!(
+        stand.left(),
+        "the dropped handle stops and reaps the stand-in"
+    );
 }
 
 #[test]

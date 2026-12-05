@@ -323,12 +323,13 @@ fn a_locked_check_starts_from_the_first_path_read_against_its_own_directory() {
     for environ in [searched(&fx, &[&bare, &b]), searched(&fx, &[&bare])] {
         let run = push(&fx, &environ, &plain, &held);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
-        assert!(
-            run.stderr
-                .ends_with("pre-push-checks: cargo: Exec format error (os error 8)\n"),
+        assert_eq!(
+            run.stderr.lines().last(),
+            Some("pre-push-checks: cargo: Exec format error (os error 8)"),
             "{}",
             run.stderr
         );
+        assert!(run.stderr.ends_with('\n'), "{}", run.stderr);
         assert_eq!(which_log(&fx), Vec::<String>::new());
         assert!(!cargo_ran(&fx), "{:?}", fx.ran());
     }

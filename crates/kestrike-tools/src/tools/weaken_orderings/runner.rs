@@ -310,11 +310,11 @@ impl<'l> Runner<'l> {
         let interrupt = launch.interrupt;
         let mut parse = git(top);
         parse.args(["rev-parse", "HEAD"]);
-        with_defaults(&mut parse, Environment::Inherited)?;
         let shown = format!(
             "['git', '-C', {}, 'rev-parse', 'HEAD']",
             text_of(top).repr()
         );
+        with_defaults(&mut parse, Environment::Inherited)?;
         let parsed = crate::process::capture(&mut parse, interrupt)??;
         let code = returncode(parsed.status);
         if code != 0 {

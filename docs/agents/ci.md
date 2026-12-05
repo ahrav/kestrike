@@ -3060,7 +3060,8 @@ entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with
 `pre-push-checks: cargo: Exec format error (os error 8)` and exit 1, with no
-shell started (measured on Linux with glibc 2.34). The scan started alone starts Git by the rule of the first paragraph,
+shell started (measured on Linux with glibc 2.34). The scan started alone starts Git as the tool starts
+Git, by the lookup along the `PATH` its child receives that this section's first sentences state,
 and a refused file ends it with exit 2.
 
 Any other Rust change runs no worktree check here, with three exceptions: a

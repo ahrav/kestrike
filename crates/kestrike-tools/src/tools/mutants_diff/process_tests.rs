@@ -130,10 +130,8 @@ fn a_supervised_run_concludes_from_its_wait_and_then_its_stop() {
 #[test]
 fn a_supervised_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
     use std::ffi::{OsStr, OsString};
-    let (present, _) = std::env::vars_os()
-        .next()
-        .expect("the test process has a variable");
-    let present = present.to_str().expect("a UTF-8 name");
+    let (name, _) = crate::process::tests::ambient();
+    let probe = crate::process::tests::probe(&name);
     for interpreter in [false, true] {
         let scratch = crate::paths::tests::Scratch::new("supervise-refused");
         let bin = scratch.0.join("bin");
@@ -142,7 +140,7 @@ fn a_supervised_program_without_an_interpreter_line_fails_its_start_and_no_shell
         let text = format!(
             "{line}echo ran > \"${{0%/*}}/ran\"\nread -r _ _ _ _ _ session _ < /proc/$$/stat\n\
              [ \"$session\" = \"$$\" ] && echo leads\n\
-             if env | grep -q '^{present}='; then echo {present}; else echo absent; fi\n"
+             {probe}\n"
         );
         crate::fixtures::tests::script(&bin.join("tool"), &text);
         let path = std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()])
