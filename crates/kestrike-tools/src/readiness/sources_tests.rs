@@ -1442,7 +1442,7 @@ fn each_recorded_fault_passes_on_beside_its_control() {
         Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
         Text::from("scripts/hit-gate.py"),
     ];
-    let direct = super::source_citations(
+    let direct = crate::readiness::source_citations(
         readme,
         &anchored,
         "docs/runbooks/failover",
@@ -1580,7 +1580,7 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
         &mut built(&root, &tools),
     )
     .expect_err("an untracked tree has no listing");
-    let direct = super::source_citations(
+    let direct = crate::readiness::source_citations(
         readme,
         &[Text::from("scripts/hit-gate.py")],
         "docs/runbooks/failover",
@@ -2260,4 +2260,53 @@ fn a_stand_in_that_cannot_log_its_start_runs_no_body() {
     fs::remove_file(scratch.0.join("tool.log")).expect("the log's path is removed");
     assert_eq!(ran(&tool), (Some(97), String::new()));
     assert_eq!(starts(&log), ["tool"]);
+}
+
+/// A requirement of the README's check that one reading alone meets stays unmet. The README leads
+/// with a code span ahead of an anchor, so its visible lines handle fences only with the span taken
+/// out, and the check reads it twice. Its first section cites its anchored file inside a fenced
+/// block alone. With the path spelled with emphasis marks, the reading of every line as plain text
+/// cites the file and the reading with fences, which takes the fenced line as written, cites none:
+/// the sections list then anchors a source that the section does not cite. With the path as the
+/// `id` of a leading anchor it is the other way round, and the list is refused as well. With the
+/// path as written in the fence, both readings cite it and the list holds.
+#[test]
+fn a_listed_source_that_one_reading_alone_cites_is_refused() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a list that anchors each cited source under its section",
+    );
+    let planted = planted(row);
+    let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
+    let cited = "The check is `scripts/hit-gate.py`.";
+    assert_eq!(readme.matches(cited).count(), 1);
+    let fenced = |path: &str| {
+        let block = format!("`x`<a id=\"t\"></a>\n\n~~~\n{path}\n~~~");
+        readme.replace(cited, &block)
+    };
+    let checked = |readme: &str| {
+        check_sections(
+            member(row.args, "sections"),
+            Some(readme),
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        )
+    };
+    let held = checked(&fenced("scripts/hit-gate.py")).expect("both readings cite the file");
+    assert!(held.contains_key(&Text::from("scripts/hit-gate.py")));
+    // The first path is cited by the plain reading alone, the second by the reading with fences alone:
+    // the `id` of a leading anchor is taken out ahead of the plain reading's match.
+    for path in [
+        "scripts/hit-*gate*.py",
+        "<a id=\"scripts/hit-gate.py\"></a>",
+    ] {
+        let refusal = checked(&fenced(path)).expect_err("one reading cites none");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            "malformed runbook index: the sections list anchors scripts/hit-gate.py for section \
+             'runbooks' of docs/runbooks/failover/README.md, which cites no such source",
+            "{path}"
+        );
+    }
 }

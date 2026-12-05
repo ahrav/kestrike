@@ -4,8 +4,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{
-    ADDRESS, CLOSED, DESTINATION, FOOTNOTE, UNSHOWN, bare, inset, outside, spans, tagged, unled,
-    unlinked, unspanned, unspanned_beside,
+    ADDRESS, CLOSED, DESTINATION, FOOTNOTE, UNSHOWN, bare, inset, joined_tagged, outside, spans,
+    tagged, unled, unlinked, unspanned, unspanned_beside,
 };
 use crate::classes;
 use crate::json::{Object, Value};
@@ -328,6 +328,21 @@ fn a_span_walk_over_many_runs_keeps_each_length_s_runs_in_order() {
     assert_eq!(found[0], 0..3);
     assert_eq!(found[50_000], 200_000..200_005);
     assert_eq!(found[149_999], 799_994..799_999);
+}
+
+/// The fence gate before a span took the letter: each visible line that holds `<` has its spans told
+/// and satisfies `tagged` with each span's two sides joined.
+#[test]
+fn the_visible_lines_read_as_tagged_with_their_spans_taken_out() {
+    let gate = |lines: &[&str]| {
+        let shown: Vec<(usize, &str)> = lines.iter().copied().enumerate().collect();
+        joined_tagged(shown.iter().copied(), &unspanned(shown.iter().copied()))
+    };
+    assert!(gate(&["`x`<a id=\"t\"></a>", "plain"]));
+    assert!(gate(&["- `--dry-run` <a id=\"dry-run\"></a>"]));
+    assert!(gate(&["no mark", "`a` b"]));
+    assert!(!gate(&["`x` <b>"]));
+    assert!(!gate(&["a `b", "c <a id=\"t\"></a> `d`"]));
 }
 
 /// A line is read with the letter in each span's place where that text and the text with the span's

@@ -17,7 +17,7 @@ use regex::Regex;
 use super::reads::Walk;
 use super::{
     INPUT_LIMIT, README, RUNBOOK_INDEX, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines,
-    need_index, open_beneath, section_spans, sectioned, source_citations,
+    need_index, open_beneath, section_spans, sectioned, source_readings,
 };
 use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
@@ -557,63 +557,70 @@ fn sections_with(
     }
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
     let folder = README.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let citations = source_citations(readme, &anchored_paths, folder, sources)?;
-    cited_in_full(&citations)?;
-    let mut cited: BTreeMap<Text, BTreeSet<usize>> = BTreeMap::new();
-    for (path, held) in citations.found.values() {
-        cited.entry(path.clone()).or_default().extend(held);
-    }
-    let mut declared = BTreeMap::<Text, Vec<Declaration>>::new();
-    for (anchor, pairs) in &listed {
-        let span = span_of(anchor).unwrap_or_else(|| whole.clone());
-        for &(path, symbol) in pairs {
-            let shown = python::str_of(path);
-            let held = cited.get(&shown);
-            need_index(
-                held.is_some_and(|held| held.range(span.clone()).next().is_some()),
-                || {
-                    text!(
-                        "the sections list anchors ",
-                        &shown,
-                        " for section ",
-                        anchor.repr(),
-                        " of ",
-                        README,
-                        ", which cites no such source"
-                    )
-                },
-            )?;
-            declared.entry(shown).or_default().push((
-                (*anchor).clone(),
-                span.start,
-                span.end,
-                python::str_of(symbol),
-            ));
+    // The README's rule holds under each reading of its citations; the sections bound are the first
+    // reading's.
+    let (first, second) = source_readings(readme, &anchored_paths, folder, sources)?;
+    let mut kept = None;
+    for citations in std::iter::once(first).chain(second) {
+        cited_in_full(&citations)?;
+        let mut cited: BTreeMap<Text, BTreeSet<usize>> = BTreeMap::new();
+        for (path, held) in citations.found.values() {
+            cited.entry(path.clone()).or_default().extend(held);
         }
+        let mut declared = BTreeMap::<Text, Vec<Declaration>>::new();
+        for (anchor, pairs) in &listed {
+            let span = span_of(anchor).unwrap_or_else(|| whole.clone());
+            for &(path, symbol) in pairs {
+                let shown = python::str_of(path);
+                let held = cited.get(&shown);
+                need_index(
+                    held.is_some_and(|held| held.range(span.clone()).next().is_some()),
+                    || {
+                        text!(
+                            "the sections list anchors ",
+                            &shown,
+                            " for section ",
+                            anchor.repr(),
+                            " of ",
+                            README,
+                            ", which cites no such source"
+                        )
+                    },
+                )?;
+                declared.entry(shown).or_default().push((
+                    (*anchor).clone(),
+                    span.start,
+                    span.end,
+                    python::str_of(symbol),
+                ));
+            }
+        }
+        let loose = loose_lines(&cited, &declared);
+        need_index(loose.is_empty(), || {
+            text!(
+                README,
+                " cites the production sources ",
+                texts(&loose),
+                ", which the sections list of the index anchors for no section that holds the line: a ",
+                "change that cites a production source in the README anchors one declaration of it in ",
+                "that list"
+            )
+        })?;
+        let mut bound = Sections::new();
+        for (path, held) in cited {
+            let (Some(digest), Some(anchored)) = (digests.get(&path), declared.remove(&path))
+            else {
+                return Err(Refusal::fault(text!(
+                    "the cited source ",
+                    path,
+                    " has no listed anchor"
+                )));
+            };
+            bound.insert(path, (digest.clone(), held.into_iter().collect(), anchored));
+        }
+        kept.get_or_insert(bound);
     }
-    let loose = loose_lines(&cited, &declared);
-    need_index(loose.is_empty(), || {
-        text!(
-            README,
-            " cites the production sources ",
-            texts(&loose),
-            ", which the sections list of the index anchors for no section that holds the line: a ",
-            "change that cites a production source in the README anchors one declaration of it in ",
-            "that list"
-        )
-    })?;
-    let mut bound = Sections::new();
-    for (path, held) in cited {
-        let (Some(digest), Some(anchored)) = (digests.get(&path), declared.remove(&path)) else {
-            return Err(Refusal::fault(text!(
-                "the cited source ",
-                path,
-                " has no listed anchor"
-            )));
-        };
-        bound.insert(path, (digest.clone(), held.into_iter().collect(), anchored));
-    }
-    Ok(bound)
+    Ok(kept.unwrap_or_default())
 }
 
 fn loose_lines(
