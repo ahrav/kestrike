@@ -1916,7 +1916,8 @@ impl Host {
             return true;
         };
         let real = root.join(&named);
-        if fs::canonicalize(base).ok().as_ref() != Some(&real) {
+        let own_base = base == self.sys || base == self.proc;
+        if !own_base && fs::canonicalize(base).ok().as_ref() != Some(&real) {
             return true;
         }
         let Ok(inside) = resolved.strip_prefix(&real) else {
@@ -2003,18 +2004,23 @@ impl Host {
     /// for `mounts`. `None` when the root or a base cannot be resolved, a
     /// base resolves outside the root, or `base` lies under neither base.
     fn placed<'m>(&self, mounts: &'m Mounts<'_>, base: &Path) -> Option<(&'m Path, PathBuf)> {
-        let bases = mounts.bases.get_or_init(|| {
-            let root = fs::canonicalize(&self.root).ok()?;
-            let inside = |base: &Path| {
-                let real = fs::canonicalize(base).ok()?;
-                Some(real.strip_prefix(&root).ok()?.to_path_buf())
+        let [root, sys, proc] = &mounts.bases;
+        let root = (root.get_or_init(|| fs::canonicalize(&self.root).ok())).as_deref()?;
+        let inside = |cell: &'m OnceCell<Option<PathBuf>>, base: &Path| {
+            let real = || {
+                Some(
+                    fs::canonicalize(base)
+                        .ok()?
+                        .strip_prefix(root)
+                        .ok()?
+                        .to_owned(),
+                )
             };
-            Some([inside(&self.sys)?, inside(&self.proc)?, root])
-        });
-        let [sys, proc, root] = bases.as_ref()?;
+            cell.get_or_init(real).as_deref()
+        };
         let named = match base.strip_prefix(&self.proc) {
-            Ok(below) => proc.join(below),
-            Err(_) => sys.join(base.strip_prefix(&self.sys).ok()?),
+            Ok(below) => inside(proc, &self.proc)?.join(below),
+            Err(_) => inside(sys, &self.sys)?.join(base.strip_prefix(&self.sys).ok()?),
         };
         Some((root, named))
     }
@@ -2755,10 +2761,10 @@ pub(super) struct Mounts<'a> {
     /// record at a mount point other than `/`, an omitted parent ID
     /// identifies a mount that holds the thread's root directory.
     root_holders: Vec<u64>,
-    /// The host's `sys` and `proc` bases relative to its resolved root, and
-    /// that root, in that order. `None` caches a failed resolution or
-    /// containment check.
-    bases: OnceCell<Option<[PathBuf; 3]>>,
+    /// The host's resolved root, then its `sys` and `proc` bases relative to
+    /// that root, each resolved at its first use. `None` caches a failed
+    /// resolution or containment check.
+    bases: [OnceCell<Option<PathBuf>>; 3],
 }
 
 impl<'a> Mounts<'a> {
@@ -2785,7 +2791,7 @@ impl<'a> Mounts<'a> {
             table,
             links,
             root_holders: Vec::new(),
-            bases: OnceCell::new(),
+            bases: Default::default(),
         };
         let count = mounts.table.len();
         let (mut walked, mut done) = (vec![false; count], vec![false; count]);
