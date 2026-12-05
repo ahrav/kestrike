@@ -1630,8 +1630,8 @@ impl Host {
         let conventional = self.sys.join("kernel/config");
         let mut listed = false;
         for (index, mount) in mounts.table.iter().enumerate() {
-            listed |= self.under_root(&unescaped(mount.at)?) == conventional
-                && mounts.reachable(index);
+            listed |=
+                self.under_root(&unescaped(mount.at)?) == conventional && mounts.reachable(index);
         }
         let mut dirs = Vec::new();
         if !listed && !self.sysfs_covered(mounts, &conventional) {
@@ -2677,10 +2677,13 @@ impl<'a> Mounts<'a> {
                     found => break found,
                 }
             };
-            chain.into_iter().for_each(|row| decoded_above[row] = Some(above));
-            if let (Some(child), Some(above)) =
-                (unescaped(mount.at), above.and_then(|row| unescaped(mounts.table[row].at)))
-                && !child.starts_with(&above)
+            chain
+                .into_iter()
+                .for_each(|row| decoded_above[row] = Some(above));
+            if let (Some(child), Some(above)) = (
+                unescaped(mount.at),
+                above.and_then(|row| unescaped(mounts.table[row].at)),
+            ) && !child.starts_with(&above)
             {
                 return Err(malformed());
             }
