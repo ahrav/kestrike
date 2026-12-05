@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::tests::{Wire, attachment, content, endpoint_on, host_over, inline, warm_volume};
-use super::{Attachment, Served, Teardown, bring_up, recovery_line, serve, teardown};
+use super::{
+    Attachment, Custody, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown,
+};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
@@ -29,7 +31,8 @@ use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
-    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, RecoveryPhase, RecoveryReport, Storage,
+    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, MetadataOutcome, RecoveryPhase,
+    RecoveryReport, Storage,
 };
 
 /// The microseconds one round lasts.
@@ -227,7 +230,7 @@ fn staged_clocked<R>(
         volume,
         || storage(1),
         (ahead_us, TRUSTED),
-        body,
+        |stage| body(live(stage)),
     )
 }
 
@@ -239,16 +242,24 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(Role::Restart, registry, volume, make, (0, TRUSTED), body)
+    staged_as(
+        Role::Restart,
+        registry,
+        volume,
+        make,
+        (0, TRUSTED),
+        |stage| body(live(stage)),
+    )
 }
 
 /// [`staged_over_on`] whose volume's clock provider reads `reading` from the bring-up's warm load on, until a test
-/// queues another reading.
+/// queues another reading. `body` runs over the stage, or over the [`Short`] end of a bring-up that ended short of
+/// `Live`.
 pub(crate) fn staged_over_reading<R>(
     (volume, registry): ((Shared, Media), Control),
     make: fn() -> Storage<TestPlatform>,
     reading: Reading,
-    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
     staged_as(Role::Restart, registry, volume, make, (0, reading), body)
 }
@@ -272,20 +283,29 @@ pub(crate) fn staged_fresh_on<R>(
         (store, media),
         make,
         (0, TRUSTED),
-        body,
+        |stage| body(live(stage)),
     )
+}
+
+/// A bring-up that ended short of `Live`: its exit and the volume's metadata outcome, which names a refused warm
+/// load's refusal, `None` for a bring-up that returned its driver.
+pub(crate) type Short = (Exit, Option<MetadataOutcome>);
+
+/// The stage of a bring-up that reached `Live`; one that ended short of it panics with its exit.
+fn live(stage: Result<Stage<'_>, Short>) -> Stage<'_> {
+    stage.unwrap_or_else(|(exit, _)| panic!("the bring-up ended {exit:?}"))
 }
 
 /// The stage of `role` over `registry`, the store and media and the storage `make` builds, under a serving clock
 /// that reads `ahead_us` above the turn clock and a physical-clock provider that reads `reading` from the bring-up
-/// on.
+/// on, or the [`Short`] end of its bring-up.
 fn staged_as<R>(
     role: Role,
     registry: Control,
     (store, media): (Shared, Media),
     make: fn() -> Storage<TestPlatform>,
     (ahead_us, reading): (u64, Reading),
-    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
     let recovered = store.clone();
     let pair = crate::host::recover_tests::role_pair(role, &store);
@@ -358,11 +378,14 @@ pub(crate) fn staged_by<R>(
     ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_reading(table, volume, (make, ahead_us, TRUSTED), recover, body)
+    staged_reading(table, volume, (make, ahead_us, TRUSTED), recover, |stage| {
+        body(live(stage))
+    })
 }
 
 /// [`staged_by`] whose volume's physical-clock provider reads `reading` from the bring-up on, its warm load's
-/// recovery sample included, until a test queues another reading.
+/// recovery sample included, until a test queues another reading. A bring-up that ends short of `Live` releases
+/// its custody through that custody's own teardown, and `body` runs over its [`Short`] end.
 fn staged_reading<R>(
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
@@ -373,7 +396,7 @@ fn staged_reading<R>(
         &'a dyn crate::storage::ServingClock,
         ServingClock,
     ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
-    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
     let (disk, control) = host_over(&registry, &media, own);
     let arena = arena_with(16, 9);
@@ -430,7 +453,7 @@ fn staged_reading<R>(
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
     let mut budget = EngineBudget::new(1 << 26);
-    let owner = inline(|| {
+    let brought = inline(|| {
         bring_up(
             &HostGate::qualified(),
             tenure,
@@ -444,13 +467,25 @@ fn staged_reading<R>(
             || rounds.round(),
             super::tests::unread(&crate::host::link::Link::default()),
         )
-    })
-    .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
+    });
+    let owner = match brought {
+        Ok(owner) => owner,
+        Err(unbrought) => {
+            let Unbrought { exit, custody, .. } = *unbrought;
+            let outcome = match &custody {
+                Custody::Driver { .. } => None,
+                Custody::Volume { volume, .. } => Some(volume.metadata_outcome()),
+                Custody::Owner(owner) => Some(owner.volume_metadata_outcome()),
+            };
+            drop(super::tests::release(custody, &rounds.control));
+            return body(Err((exit, outcome)));
+        }
+    };
     rounds
         .client
         .borrow_mut()
         .session(rounds.turn.get() * ROUND_US);
-    body(Stage {
+    body(Ok(Stage {
         owner: Some(owner),
         rounds,
         store,
@@ -459,7 +494,7 @@ fn staged_reading<R>(
         registry,
         clock: script,
         patience: u64::MAX,
-    })
+    }))
 }
 
 type TestTeardown<'w> = Teardown<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>;

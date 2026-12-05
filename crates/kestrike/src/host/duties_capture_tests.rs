@@ -15,7 +15,7 @@ use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
-    Rounds, Stage, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
+    Rounds, Short, Stage, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
     staged_over_reading,
 };
 use crate::host::serve::tests::warm_volume_certified;
@@ -956,7 +956,8 @@ fn expired_at_a_restart(lands: Option<Lands>) -> Expired {
         (first.volume, first.registry),
         || storage(1),
         LATER,
-        |mut stage| {
+        |stage| {
+            let mut stage = stage.unwrap_or_else(|short| panic!("A's bring-up ended {short:?}"));
             let storage = stage.storage;
             let found = (
                 resident(storage, slot),
@@ -1039,19 +1040,20 @@ struct Retired {
 /// return to the allocator before it reads the tables as they stand.
 const RETURN_TURNS: u32 = 400;
 
-/// A restart over `expired`'s volume under [`WIDER`]: the tables it holds once `Live`, then the GETs of objects 1 to
-/// 4, 9 and 10. With `retire`, the tenure runs capturing duties, whose open suffix log records a removal, and after
+/// A restart over `expired`'s volume under [`WIDER`], or the [`Short`] end of a bring-up that ended short of `Live`:
+/// the tables it holds once `Live`, then the GETs of objects 1 to 4, 9 and 10. With `retire`, the tenure runs capturing duties, whose open suffix log records a removal, and after
 /// the GETs one step of the expiry sweep, then turns that each seal the log's open block and run the grace
 /// certification and the return service until object 9's run reads free, at most [`RETURN_TURNS`], then a second
 /// step and one more such turn.
-fn reloaded(expired: &Expired, retire: bool) -> Reloaded {
+fn reloaded(expired: &Expired, retire: bool) -> Result<Reloaded, Short> {
     let (slot, units) = (expired.slot, expired.units);
     let volume = (expired.volume.0.clone(), expired.volume.1.clone());
     staged_over_reading(
         (volume, expired.registry.clone()),
         || storage(1),
         WIDER,
-        |mut stage| {
+        |stage| {
+            let mut stage = stage?;
             let storage = stage.storage;
             let warm = warm_counts(&stage);
             let (nine, held) = (resident(storage, slot), holders(storage, units));
@@ -1126,7 +1128,7 @@ fn reloaded(expired: &Expired, retire: bool) -> Reloaded {
                 },
             );
             assert_eq!(served.exit, Exit::Stopped);
-            Reloaded {
+            Ok(Reloaded {
                 warm,
                 nine,
                 held,
@@ -1135,7 +1137,7 @@ fn reloaded(expired: &Expired, retire: bool) -> Reloaded {
                 served: gets.done,
                 nine_after: nine_after.expect("the GETs ended"),
                 retired,
-            }
+            })
         },
     )
 }
@@ -1215,6 +1217,7 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
     assert_eq!(extents.collect::<Vec<_>>(), [units]);
 
     let loaded = reloaded(&expired, false);
+    let loaded = loaded.unwrap_or_else(|short| panic!("B's load ended short of Live: {short:?}"));
     assert_eq!(
         loaded.warm,
         (5, 0, 1),
@@ -1251,6 +1254,7 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
     );
 
     let loaded = reloaded(&expired, true);
+    let loaded = loaded.unwrap_or_else(|short| panic!("B's load ended short of Live: {short:?}"));
     assert_eq!(
         loaded.warm,
         (5, 0, 0),
