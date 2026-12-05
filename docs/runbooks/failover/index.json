@@ -1663,6 +1663,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn replacements",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn hold_due",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "fn unheld",
      "sha256": null

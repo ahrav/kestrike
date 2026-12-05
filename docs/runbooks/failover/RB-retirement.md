@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -236,7 +236,17 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   observations in a row, read again on later ticks as step 1 of RB-correlated-hold says. Until then the volume
   reads impaired: take neither exit and read the list again. With another impaired or
   lost volume in the list, or a held receipt: take neither exit yet, since a zone event can return the volumes
-  and exit B flips the record to the spare for good (step 6's Rollback row). Where RB-correlated-hold reaches
+  and exit B flips the record to the spare for good (step 6's Rollback row).
+  For a request that ended by itself, with no exit taken, read in each pass of the list taken while it stood
+  whether another volume of the zone read impaired or lost, and treat the shard's flip behind such a span as a
+  flip made with no release, since nothing carries the impairment forward: the plan gives the row no replace
+  step while the request stands, the latch of a correlated hold included, and behind the request's end it reads
+  each tick's own count of the other impaired and lost volumes (`assess`, `replacements` and `hold_due` in
+  `failover/zone_loop/plan.rs`), so once none reads impaired or lost the loop's own step goes on to the flip
+  with no hold, no release and no diagnosis of the zone; record the span and the flip, record the span as
+  unread where no pass of the list was taken, and escalate to `{escalation_owner}` with the lists and the shard
+  record.
+  Where RB-correlated-hold reaches
   its step 3 through its step 2, behind a held receipt whose request's generation is one above the shard
   record's, the zone's diagnosis is
   [RB-correlated-hold step 3](RB-correlated-hold.md#step-3-diagnose-the-zone). Where that procedure stops at its

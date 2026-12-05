@@ -1179,6 +1179,74 @@ class RouteGuides(unittest.TestCase):
             with self.subTest("the code the rule is written from", path=path, code=code):
                 self.assertEqual((failover / path).read_text(encoding="utf-8").count(code), 1)
 
+    def test_the_committed_retirement_procedure_reads_a_flip_behind_a_request_that_ended_by_itself_as_unreleased(
+            self):
+        # The plan reads a retirement request ahead of the receipt and gives a shard in that state no replace step,
+        # so the loop latches no correlated hold while the request stands. `hold_due` reads each tick's own count of
+        # the other impaired and lost volumes, so a request that ends by itself after the other volume recovered
+        # leaves nothing that carries the impairment forward, and the loop's own step flips the shard with no hold
+        # and no release. Step 3 has the operator read the lists taken while the request stood and treat the flip
+        # behind such a span as one made with no release, on the route of a loss beside another impaired volume.
+        exit_of = step_field(committed(f"{rd.RUNBOOKS}RB-retirement.md"), "3", "Action")
+        route = "With another impaired or lost volume in the list, or a held receipt: take neither exit yet"
+        act = ("For a request that ended by itself, with no exit taken, read in each pass of the list taken while it "
+               "stood whether another volume of the zone read impaired or lost, and treat the shard's flip behind "
+               "such a span as a flip made with no release")
+        why = ("since nothing carries the impairment forward: the plan gives the row no replace step while the "
+               "request stands, the latch of a correlated hold included")
+        count = ("behind the request's end it reads each tick's own count of the other impaired and lost volumes "
+                 "(`assess`, `replacements` and `hold_due` in `failover/zone_loop/plan.rs`)")
+        flip = ("so once none reads impaired or lost the loop's own step goes on to the flip with no hold, no "
+                "release and no diagnosis of the zone")
+        record = ("record the span and the flip, record the span as unread where no pass of the list was taken, and "
+                  "escalate to `{escalation_owner}` with the lists and the shard record.")
+        for mark in (route, act, why, count, flip, record):
+            with self.subTest("RB-retirement step 3, a request that ended by itself", mark=mark):
+                self.assertEqual(exit_of.count(mark), 1)
+        with self.subTest("the reading stands behind the route of a loss beside another volume, in order"):
+            places = [exit_of.find(mark) for mark in (route, act, why, count, flip, record)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        with self.subTest("the revision that brought the reading"):
+            self.assertLessEqual(15, int(header_row(committed(f"{rd.RUNBOOKS}RB-retirement.md"), "Revision")))
+        # The request stands ahead of the receipt in `assess`, each arm of `replacements` that plans a step reads
+        # `Replacing` or `ReplacementHeld`, and `hold_due` holds only beside another impaired or lost volume.
+        plan = (ROOT / "crates/kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        for code in ("        if owner.is_some_and(requests_retirement) {\n            return done(\n                "
+                     "ShardState::RetirementRequested,\n                Some(Blocker::RetirementRequested),\n"
+                     "            );\n        }\n        if let Some(receipt) = pending(records) {",
+                     "                (_, Some(receipt)) if receipt.held => false,\n"
+                     "                (ShardState::ReplacementHeld, None) => true,\n"
+                     "                (ShardState::Replacing { .. }, Some(_)) if hold_due(records) => true,\n"
+                     "                _ if held => false,",
+                     "    let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);\n"
+                     "    lost && judged.others > 0 && unheld"):
+            with self.subTest("the code the reading is written from", code=code):
+                self.assertEqual(plan.count(code), 1)
+        with self.subTest("no arm of `replacements` plans a step for another state"):
+            arms = plan[plan.index("            let advances = match (plan.state, receipt) {"):
+                        plan.index("            if !advances {")]
+            named = [line for line in arms.splitlines() if line.startswith(" " * 16 + "(")]
+            self.assertEqual(named[0], " " * 16 + "(_, Some(receipt)) if receipt.held => false,")
+            self.assertEqual(len(named), 7)
+            for line in named[1:]:
+                self.assertRegex(line, r"^ {16}\(ShardState::(Replacing \{ \.\. \}|ReplacementHeld), ")
+            self.assertEqual([line.strip() for line in arms.splitlines() if line.startswith(" " * 16 + "_ ")],
+                             ["_ if held => false,", "_ => false,"])
+        # The case of the zone loop's tests that runs the history: the request over a created receipt beside an
+        # impaired volume, and the flip behind the request's end with no hold and no release.
+        case = (ROOT / "crates/kestrike/src/failover/zone_loop_tests/replace.rs").read_text(encoding="utf-8")
+        for code in ("fn a_retirement_request_over_a_created_receipt_writes_no_hold_beside_an_impaired_volume() {",
+                     "\"the loop's own step flips the shard once the request has ended\"",
+                     "\"the receipt takes no hold, no release and no further attempt\""):
+            with self.subTest("the case that runs the history", code=code):
+                self.assertEqual(case.count(code), 1)
+        entries = {entry["id"]: entry for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+        for symbol in ("fn assess", "fn replacements", "pub(crate) fn hold_due"):
+            with self.subTest("the index anchors the declarations the reading names", symbol=symbol):
+                self.assertIn({"path": "crates/kestrike/src/failover/zone_loop/plan.rs", "symbol": symbol,
+                               "sha256": None}, entries["RB-retirement"]["actions"])
+
     def test_the_committed_device_guide_records_no_end_of_a_lost_volume_on_a_status_that_can_leave_it_uncounted(self):
         # The count leaves out the active volume of a shard the tick did not read, whose row reads `Unobserved`, and
         # the alarm row's guard holds a record whose store read was incomplete and whose count is not above 0. A
