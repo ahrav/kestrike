@@ -263,7 +263,9 @@ generations only rise across it.
   that host and installed the release. Do not go on to step 3: the drill ends there by the abort of its
   restoration, in the order the rehearsal states: the zone's dispatch and the reconciler's actuation stop first,
   each command the drill sent and each restart delivered is accounted for, and only then are the installed wave's
-  unreleased actions abandoned and accounted for by [RB-emergency-stop](RB-emergency-stop.md). For the drill's
+  unreleased actions abandoned and accounted for by [RB-emergency-stop](RB-emergency-stop.md). A command whose
+  decision stays unread stops that order ahead of the abandons: dispatch stays stopped and the operator escalates
+  (the rehearsal). For the drill's
   first artifact the same end holds for every other decision than `Refused` with `incompatible` and for a
   decision that cannot be read.
   `Accepted` with `Held` or `Halted`: the gate
@@ -404,9 +406,13 @@ command. Then each command the controller sent is listed with its decision, a co
 counting as queued, and each delivered request's outcome is read. Actuation starts again only after those reads,
 with no sent command left queued and the drill's authorization lapsed with dispatch still stopped. Only then are
 the unreleased actions of an installed wave abandoned (RB-emergency-stop step 2) and each accounted for (its
-step 4). RB-emergency-stop's step 2 by itself waits for the authorization's end with actuation running, where a
-restart can still be delivered: in the drill it runs only inside this order (step 2's deviation). Do not go on to
-step 3.
+step 4). Where a sent command's decision stays unread, that command counts as queued and the order stops there:
+actuation is not started again, also where a restart of the reconciler's process has emptied the loop's queue,
+and RB-emergency-stop's step 2, whose precondition asks the decision of every sent command read, is not entered.
+Dispatch stays stopped and the operator escalates to `{escalation_owner}`; what settles such a command without
+its decision is `TBD - BLOCKS EXECUTION`. RB-emergency-stop's step 2 by itself waits for the authorization's end
+with actuation running, where a restart can still be delivered: in the drill it runs only inside this order
+(step 2's deviation). Do not go on to step 3.
 The second, compatible artifact runs steps 1 to 3 as
 written. Outside this drill an operator never
 submits an artifact that step 1 shows incompatible.
