@@ -2603,7 +2603,8 @@ impl<'a> Mount<'a> {
 /// each mount ID's index. [`Mounts::of`] checks the table once for the cover
 /// and reachability readers: each record parses, each mount ID is listed
 /// once, the parent links are acyclic, and each mount point that decodes
-/// lies at or below the decoded mount point of its listed parent.
+/// lies at or below the decoded mount point of its nearest listed ancestor
+/// whose mount point decodes.
 pub(super) struct Mounts<'a> {
     table: Vec<Mount<'a>>,
     /// Each mount ID with its index in `table`, in ID order.
@@ -2659,24 +2660,35 @@ impl<'a> Mounts<'a> {
             path.drain(..).for_each(|index| done[index] = true);
         }
         let (mut root_holders, mut omitted_parents) = (Vec::new(), Vec::new());
+        let mut decoded_above: Vec<Option<Option<usize>>> = vec![None; count];
         for index in 0..count {
             let mount = mounts.table[index];
-            match mounts.parent(index) {
-                Some(parent) => {
-                    if let (Some(child), Some(above)) =
-                        (unescaped(mount.at), unescaped(mounts.table[parent].at))
-                        && !child.starts_with(&above)
-                    {
-                        return Err(malformed());
-                    }
-                }
-                None => {
-                    if let Some(omitted) = mount.attached() {
-                        omitted_parents.push(omitted);
-                        if mount.point() != Path::new("/") {
-                            root_holders.push(omitted);
+            let (mut chain, mut at) = (Vec::new(), mounts.parent(index));
+            let above = loop {
+                match at {
+                    Some(row) if unescaped(mounts.table[row].at).is_none() => {
+                        if let Some(known) = decoded_above[row] {
+                            break known;
                         }
+                        chain.push(row);
+                        at = mounts.parent(row);
                     }
+                    found => break found,
+                }
+            };
+            chain.into_iter().for_each(|row| decoded_above[row] = Some(above));
+            if let (Some(child), Some(above)) =
+                (unescaped(mount.at), above.and_then(|row| unescaped(mounts.table[row].at)))
+                && !child.starts_with(&above)
+            {
+                return Err(malformed());
+            }
+            if mounts.parent(index).is_none()
+                && let Some(omitted) = mount.attached()
+            {
+                omitted_parents.push(omitted);
+                if mount.point() != Path::new("/") {
+                    root_holders.push(omitted);
                 }
             }
         }
