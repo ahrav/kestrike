@@ -195,7 +195,7 @@ pub(crate) struct Peer<'c> {
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `former` to equal the lower open session and `successor` the higher. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after the boundary.
+/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `former` to equal the lower open session and `successor` the higher. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `histories` checks `last_seq` against that ledger when a participant's open session equals `former`, or equals `successor` and so leaves the other participant as the former. For a lone participant, equal open sessions, or two open sessions that both fall outside the pair, `histories` accepts a `last_seq` beyond every participant's ledger. `replies` records the former owner's reply outcomes after the boundary; `histories` checks `replies` in each of these states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     pub(crate) former: u64,
@@ -369,7 +369,7 @@ impl Case<'_> {
         ((pair.former, pair.successor) != (own.min(other), own.max(other))).then_some(pair)
     }
 
-    /// With a boundary, a participant whose open `session` equals `boundary.former` takes the former role; otherwise a participant whose open `session` equals `boundary.successor` gives the former role to the other participant. When `partners` returns a pair and `mismatched` returns `None`, `roles` selects the participant with the lower open `session` as former regardless of boundary presence.
+    /// With a peer and a boundary, `roles` assigns the former role to the participant whose open `session` equals `boundary.former`; otherwise a participant whose open `session` equals `boundary.successor` gives the former role to the other participant. For a lone participant, equal open sessions, or two open sessions that both fall outside the boundary's pair, `roles` returns `None`; `histories` accepts a `last_seq` beyond every participant's ledger and checks the boundary's replies.
     fn roles(&self) -> Option<Roles<'_>> {
         let Peer { open, ledger, .. } = self.peer?;
         let (own, other) = (self.open.session, open.session);
