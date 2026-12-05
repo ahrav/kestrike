@@ -737,31 +737,35 @@ is `{"rows": [...]}`, and a row has one of three forms:
   reads through `hand`.
 
 For a `document` whose path ends in `.md`, a row is held to text a reader of the rendered
-document sees, by a reading of lines and not by a Markdown parser. Ahead of every cut and key the
-reader leaves out each line of an HTML comment block as `blocked` of
-`crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens the block, the lines
-inside it and the line that closes it) and each comment inside one other line outside a fenced
-block as `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs` removes it, so an
-`in` mark that stands only in such a comment is absent and an `out` mark that stands only there
-passes. A fenced block is one `blocked` reads, its run of backquotes or tildes at a line's start
-behind at most three spaces: its lines stay as written, comment markers among them, and where
-`blocked` holds a fence open behind the page's own end of it, as behind the end of a list item,
-those lines stay as written too. A document of another kind is cut from its raw text.
+document sees, by a reading of lines and not by a Markdown parser. A comment stands on lines of
+its own. Ahead of every cut and key the reader drops each line of an HTML comment block as
+`blocked` of `crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens the
+block, the lines inside it and the line that closes it, which holds nothing but blanks behind its
+closer) and each comment line outside a fenced block: a line that starts with `<!--` behind at
+most three spaces and that `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs`
+leaves blank, so it holds one or more comments and nothing else, and none of `<!-->`, `<!--->`
+and `--!>`, where a page ends a comment early. An `in` mark that stands only in
+such a comment is absent and an `out` mark that stands only there passes. A fenced block is one
+`blocked` reads, its run of backquotes or tildes at a line's start behind at most three spaces:
+its lines stay as written, comment markers among them, and where `blocked` holds a fence open
+behind the page's own end of it, as behind the end of a list item, those lines stay as written
+too. A document of another kind is cut from its raw text.
 
 A case that compares its result with a result of the judge (`stated_effect`, `routed`,
 `cited_anchors`) hands that function the file's own text through `source`, with its comments. A
 case that asks which anchors the page holds for a hand row or a link reads the reader's text
-through `document`. The two readings give different anchors only where a heading's own line
-holds a comment.
+through `document`. A comment on a heading's own line refuses its document, so the two readings
+give the same anchors wherever the reader returns a text.
 
-The reader refuses a Markdown document, and every row of it fails with the line's number and the
-form, where a line outside a fenced block holds one of these: a comment's opener inside a code
-span or directly behind a backslash; an opener that no comment on its line closes, as a comment
-that opens behind other text and closes on a later line leaves one; text behind a comment that
-starts its line, on that line or behind the closer of a comment block; a fence run that the line
-shows only once its comment is removed; or a fence run that opens no fence for `blocked`, as one
-behind a block-quote marker, a list marker or an indentation of four or more spaces. A document
-that needs the literal opener writes it inside a fenced block.
+The reader refuses a Markdown document, and every row of it fails with the line's number and
+what a writer does about it, where a line outside a fenced block holds one of these: `<!--`
+beside other text, behind an indentation of four or more columns or behind a block-quote or list
+marker; text behind the closer of a comment block, or `--!>` inside one; or a fence run that
+opens no fence for `blocked`, as one behind a block-quote marker, a list marker or an
+indentation of four or more spaces. So a comment beside a sentence, inside a code span, behind a backslash or in an indented
+code block refuses its document: the writer moves the comment onto lines of its own, starting
+behind at most three spaces, and a document that needs the literal opener writes it inside a
+fenced block.
 
 The cuts, each a JSON object:
 

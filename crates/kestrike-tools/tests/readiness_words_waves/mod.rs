@@ -716,7 +716,7 @@ fn a_mild_runbook_that_gains_a_comment_reads_marked_over_its_source() {
     assert_eq!(stated(&index, &commented), expected);
     let shown = without_comments(mild, commented(mild))
         .unwrap_or_else(|failure| panic!("{mild}: {failure}"));
-    assert_eq!(shown, format!("{}\n\n", raw(mild)));
+    assert_eq!(shown, format!("{}\n", raw(mild)));
     assert_eq!(
         readiness::stated_effect(&shown).ok().flatten(),
         Some(Effect::Mild)

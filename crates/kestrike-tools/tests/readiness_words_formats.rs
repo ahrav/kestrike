@@ -191,7 +191,7 @@ fn a_sealed_literal_that_stands_in_a_comment_alone_leaves_its_runbook_unsealed()
     for hidden in [
         "<!-- `0x8006` -->\n",
         "<!--\n`0x8006`\n-->\n",
-        "The block <!-- `0x8006` --> is sealed.\n",
+        "The block\n<!-- `0x8006` -->\nis sealed.\n",
     ] {
         assert_eq!(over(hidden), Ok(vec![path.clone()]), "{hidden:?}");
     }
@@ -202,11 +202,18 @@ fn a_sealed_literal_that_stands_in_a_comment_alone_leaves_its_runbook_unsealed()
     ] {
         assert_eq!(over(shown), Ok(Vec::new()), "{shown:?}");
     }
-    let refused = over("`0x8006` <!-- opens\ncloses -->\n").expect_err("the reader refuses");
-    assert!(
-        refused.starts_with(&format!("{path}: line 1 holds a comment's opener")),
-        "{refused}"
-    );
+    for beside in [
+        "`0x8006` <!-- opens\ncloses -->\n",
+        "The block <!-- `0x8006` --> is sealed.\n",
+    ] {
+        let refused = over(beside).expect_err("the reader refuses");
+        assert!(
+            refused.starts_with(&format!(
+                "{path}: line 1 holds a comment's opener beside other text"
+            )),
+            "{refused}"
+        );
+    }
 }
 
 fn declarations(names: &HandRow, version: &str, sealed: &str) -> String {

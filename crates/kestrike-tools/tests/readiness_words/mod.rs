@@ -8,15 +8,17 @@
 //! against its document names the table, the row's index, its case, the document, the cut or key and
 //! the word.
 //!
-//! For a document whose path ends in `.md`, `document` strips the lines of HTML comment blocks and
-//! the comments inside the other lines outside fenced blocks, and the cuts and the keys evaluate the
-//! remaining text. When `held::without_comments` rejects a line, `held::document_in` returns an
-//! error that names the line, and `held` reports it for each row of the document.
+//! For a document whose path ends in `.md`, a comment stands on lines of its own. `document` drops
+//! the lines of HTML comment blocks and each line outside a fenced block that holds comments and
+//! nothing else, and the cuts and the keys evaluate the remaining text. Every other line outside a
+//! fenced block that holds `<!--` refuses the document: `held::document_in` returns an error that
+//! names the line, and `held` reports it for each row of the document.
 //!
 //! `source` preserves Markdown comments. A case that compares its result with a result of the judge
 //! (`stated_effect`, `routed`, `cited_anchors`) passes that function the text from `source`. A case
 //! that checks which anchors a page defines for a hand row or a link reads the text from `document`.
-//! The two texts give different anchors only where a heading's own line holds a comment.
+//! A comment on a heading's own line refuses its document, so the two texts give the same anchors
+//! wherever `document` returns a text.
 //!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.
