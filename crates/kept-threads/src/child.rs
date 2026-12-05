@@ -271,8 +271,9 @@ impl ExactChild {
     /// - If `/proc` numbers processes in a PID namespace other than the
     ///   caller's. `start` then returns before spawning a child.
     /// - If the child process fails to spawn.
-    /// - If opening the child's process descriptor fails, if `/proc` does not
-    ///   show the opened value as a process descriptor of the child, or if
+    /// - If opening the child's process descriptor fails, if `/proc`
+    ///   verification of the `pidfd_open` result as a process descriptor for
+    ///   the child fails, if the `waitid` through that result fails, or if
     ///   the first wait for the child fails. `start` then drops the child's
     ///   handle and returns the error, and a child still running continues
     ///   unsupervised.
@@ -504,16 +505,17 @@ fn setup_error(step: &str, pid: u32, error: &io::Error) -> io::Error {
 
 /// Opens a process descriptor for the process that holds `child`'s process
 /// ID at the call, and owns the value `pidfd_open` returns once
-/// [`names_process`] has read it as a process descriptor of that process.
+/// [`names_process`] has read it as a process descriptor of that process
+/// and [`waits`] has found a child of the caller through it.
 /// `pidfd_open` needs Linux 5.3 or later.
 ///
 /// # Errors
 ///
 /// - The `pidfd_open` error, including `ESRCH` when no process holds
 ///   `child`'s process ID.
-/// - The [`names_process`] error for a returned value that the check does
-///   not verify. `open_descriptor` neither owns nor closes that value, so a
-///   descriptor the kernel opened for it stays open in the process.
+/// - If either check fails, `open_descriptor` returns that check's error
+///   and leaves any descriptor opened by `pidfd_open` open and unowned in
+///   the caller.
 fn open_descriptor(child: &Child, root: &File, numbered: u64) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
@@ -628,10 +630,10 @@ const STATUS_LIMIT: u64 = 1 << 20;
 
 /// `record` opens `name` beneath `root` once, with `O_NONBLOCK` so that a FIFO opens
 /// without a writer, and returns the bytes and the device of a regular file
-/// on the process file system, provided the file contains at most `limit`
-/// bytes. It returns `InvalidData` if the opened file belongs to another
-/// file system, for a file of another kind, or if the read reaches
-/// `limit + 1` bytes.
+/// for which `fstatfs` reports the process file system's type, provided
+/// the file contains at most `limit` bytes. It returns `InvalidData` if
+/// `fstatfs` reports another type, for a file of another kind, or if the
+/// read reaches `limit + 1` bytes.
 fn record(root: &File, name: &Path, limit: u64) -> io::Result<(Vec<u8>, u64)> {
     let file = opened(root, name)?;
     let device = regular(&file)?;
