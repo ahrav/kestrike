@@ -741,6 +741,12 @@ is `{"rows": [...]}`, and a row has one of three forms:
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
+A Markdown document that the word tables read holds no HTML comment: for a `document` whose
+path ends in `.md`, the reader refuses one that holds the comment opener on any line, inside a
+fenced block or outside one, and every row of it fails with that line's number. The reader
+removes nothing, so a row is held to the lines the file holds. A document of another kind is
+read as its file stands.
+
 The cuts, each a JSON object:
 
 - `{"step": "7"}`: from the line that opens with `### Step 7: ` to the next line that opens with
