@@ -957,6 +957,8 @@ fn signals(
 /// For a leader that still runs it calls `kill(child)`, for which [`stop_group`] passes `Child::kill`,
 /// and enters the unbounded wait only if `kill` returns success. After `ESRCH` it calls
 /// `child.try_wait()` once more and returns an end or `ECHILD` as above.
+/// If either `child.try_wait()` yields an exit status or `ECHILD`, `reap_signalled` closes the child's
+/// piped stdin before returning `Reaped(status)` or `ReapedElsewhere`, respectively.
 ///
 /// # Errors
 ///
@@ -972,14 +974,20 @@ fn reap_signalled(
     }
     match reaped(child.try_wait())? {
         GroupStopped::Running => {}
-        ended => return Ok(ended),
+        ended => {
+            drop(child.stdin.take());
+            return Ok(ended);
+        }
     }
     match kill(child) {
         Ok(()) => reap(child, stop),
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
             match reaped(child.try_wait())? {
                 GroupStopped::Running => Err(error),
-                ended => Ok(ended),
+                ended => {
+                    drop(child.stdin.take());
+                    Ok(ended)
+                }
             }
         }
         Err(error) => Err(error),

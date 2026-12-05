@@ -3158,6 +3158,53 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     assert_eq!(kills, 0, "an exited leader gets no signal of its own");
 }
 
+fn piped(script: &str) -> Held {
+    use std::os::unix::process::CommandExt;
+    let leader = Command::new("sh")
+        .args(["-c", script])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn();
+    Held(leader.expect("the leader starts"))
+}
+
+/// An unbounded reap closes the child's piped stdin when `try_wait` returns the leader's exit status,
+/// matching `Child::wait`. The unbounded reap also closes stdin when the kill callback observes the
+/// leader's `SIGKILL` exit and then returns `ESRCH`. With a reap bound, the exited leader's handle
+/// retains stdin.
+#[test]
+fn an_unbounded_reap_that_finds_the_leader_ended_closes_its_piped_stdin() {
+    let procfs = Path::new("/proc");
+    let grace = Duration::from_millis(50);
+    for (reap, open) in [(None, false), (Some(WAIT), true)] {
+        let mut child = piped("exit 3");
+        assert_eq!(held_ended(child.id()), super::Held::Ended(3));
+        let stop = super::GroupStop::new(grace, None, reap, PAUSE);
+        let mut kill = |_: &mut std::process::Child| Ok(());
+        let stopped = super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill);
+        assert!(
+            matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.code() == Some(3)),
+            "{reap:?}: {stopped:?}"
+        );
+        assert_eq!(child.stdin.is_some(), open, "{reap:?}");
+    }
+
+    let mut child = piped("exec sleep 30");
+    let mut kill = |child: &mut std::process::Child| {
+        child.kill()?;
+        let ended = held_ended(child.id());
+        assert_eq!(ended, super::Held::Ended(-libc::SIGKILL));
+        Err(refusal(libc::ESRCH))
+    };
+    let stop = super::GroupStop::new(grace, None, None, PAUSE);
+    let stopped = super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill);
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+        "{stopped:?}"
+    );
+    assert!(child.stdin.is_none(), "behind ESRCH");
+}
+
 /// A signal that finds the group empty leads to the reap. With an unbounded reap, a leader that still
 /// runs after leaving its group receives `SIGKILL` at its own PID. The stop returns
 /// `GroupStopped::Reaped` with signal `SIGKILL` whether `SIGTERM` or the `SIGKILL` before the second
