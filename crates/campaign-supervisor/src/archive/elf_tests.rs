@@ -604,6 +604,41 @@ fn a_file_touched_during_a_verification_or_a_use_is_refused_as_changed() {
     );
 }
 
+#[test]
+fn a_file_touched_after_its_closing_status_call_is_refused_by_finish() {
+    let _processes = processes();
+    let case = Case::new();
+    let (_, output) = library_archive(&case, ":");
+    let touched = output.join("worker");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let (first, reached) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    // Each reading of the identities starts with `Step::Check`, and the
+    // last reading runs to the trace's end. `last` is the final step of
+    // the second reading, the one that closes the check.
+    let readings: Vec<usize> = (0..reached.len())
+        .filter(|&index| reached[index] == Step::Check)
+        .collect();
+    let reading = reached.len() - readings.last().expect("it reads the identities");
+    let last = readings[1] + reading - 1;
+    let mut index = 0;
+    let borrowed = &mut archive;
+    let approved = observed(
+        move |_| {
+            if index == last {
+                touch(&touched);
+            }
+            index += 1;
+        },
+        move || borrowed.verify(),
+    );
+    let refused = approved.expect("the verification passes").finish();
+    assert!(
+        matches!(refused, Err(Unfinished(Invalid::Changed))),
+        "the check after the use: {refused:?}"
+    );
+}
+
 /// An interpreter whose listing exits 0 but writes a diagnostic, such as a
 /// missing symbol version, refuses the publication before anything is
 /// written.
