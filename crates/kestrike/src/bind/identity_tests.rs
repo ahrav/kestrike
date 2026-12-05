@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
@@ -14,7 +15,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, mountinfo, release, ring_info,
+    BDF, ENI_BDF, ENI_NETDEV, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo,
+    mountinfo, release, ring_info,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
@@ -1177,6 +1179,59 @@ fn a_thread_sharing_the_leader_s_table_is_read_through_the_leader() {
             every.clone(),
             every
         ]
+    );
+}
+
+// The case runs in a fresh child of the test executable, so the descriptor
+// number it plants in the leader's table is free of every other test's files.
+#[test]
+fn a_network_device_opened_on_a_thread_with_its_own_table_is_read_through_that_table() {
+    exact_child::run(
+        "bind::identity_tests::a_network_device_opened_on_a_thread_with_its_own_table_is_read_through_that_table",
+        CHILD_DEADLINE,
+        a_network_device_is_read_through_the_calling_thread_s_table,
+    );
+}
+
+/// A thread with its own descriptor table opens the ENI's device directory
+/// at a number the leader's table holds for `ens5`, another function's
+/// device; the index read through that opened directory is the ENI's.
+fn a_network_device_is_read_through_the_calling_thread_s_table() {
+    let fixture = Fixture::new(4096);
+    let ((plant, planted), (place, placed)) = (mpsc::channel(), mpsc::channel::<()>());
+    let host = &fixture.host;
+    let index = thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            assert!(unshare_files(), "premise: the thread unshares its table");
+            let free = fs::File::open("/dev/null").unwrap().as_raw_fd();
+            plant.send(free).unwrap();
+            placed.recv().unwrap();
+            host.netdev_index_on(ENI_NETDEV, ENI_BDF)
+        });
+        let place = place;
+        let free = planted.recv().unwrap();
+        // SAFETY: `fcntl` with `F_GETFD` reads one descriptor's flags.
+        let taken = unsafe { libc::fcntl(free, libc::F_GETFD) } != -1;
+        assert!(!taken, "premise: {free} is free in the leader's table");
+        let other = fs::File::open(fixture.host.sys.join("class/net/ens5")).unwrap();
+        let _held = if other.as_raw_fd() == free {
+            other
+        } else {
+            // SAFETY: `free` names no open file of this table, so `dup2`
+            // closes none, and the returned `File` alone owns the copy.
+            unsafe {
+                assert_eq!(libc::dup2(other.as_raw_fd(), free), free);
+                fs::File::from_raw_fd(free)
+            }
+        };
+        place.send(()).unwrap();
+        let index = reader.join().unwrap();
+        index
+    });
+    assert_eq!(
+        index,
+        Some(6),
+        "the ENI's index, read through the thread's own table"
     );
 }
 

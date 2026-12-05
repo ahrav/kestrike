@@ -600,7 +600,7 @@ impl Host {
             self.shown(&mounts, &named.join(entry)).ok()?;
         }
         let device = File::open(named).ok()?;
-        let held = PathBuf::from(format!("/proc/self/fd/{}", device.as_raw_fd()));
+        let held = PathBuf::from(format!("/proc/thread-self/fd/{}", device.as_raw_fd()));
         let found = read(&held.join(attribute))?;
         let function = fs::read_link(held.join("device")).ok()?;
         (function.file_name()?.to_str()? == bdf).then_some(found)
