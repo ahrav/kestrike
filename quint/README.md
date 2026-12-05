@@ -8326,10 +8326,13 @@ detach and the release; a field no later step reads takes one value.
 ### Verdicts
 
 The verdicts at revision `9b0ef14ed2`; pull request #1527, which added the
-family, names the files read there with their blob ids. Each search of `L` and `D` covers F's held lock,
+family, names the files read there with their blob ids. The search behind
+each "not reached" of `L` and `D` covers F's held lock,
 a detached driver, a released lock and an ended process, a stall with a read
 in flight, a reply a stall held and handed over late, and one that lands after
-F's end; `U` covers the same states but the detach and the release. A verdict
+F's end; that of `U` covers the same states but the detach and the release.
+The search behind a "reached" stops at its first violation, so that cell rests
+on its trace alone. A verdict
 is named by its target, configuration, revision and the blob ids of the files
 read, which #1527 lists at that revision, and is not carried to
 another revision.
