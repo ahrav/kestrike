@@ -415,12 +415,12 @@ and approvals.
   deployment can start there. Confirm in the change that each process that seals a host's report takes its
   identity from `BuildIdentity::running` in that same process at each of its starts, the first, after a restart
   and after a replacement of its executable. A host's reference build is the build its report carries when the
-  gate accepts the release's first `Start` or `Rollback`, or, on a host whose deployment record shows that no
+  gate accepts a `Start` or a `Rollback` of the release, or, on a host whose deployment record shows that no
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
-  family at that acceptance, and, from that acceptance until the host's last such process has restarted under
+  family at each such acceptance, and, from it until the host's last such process has restarted under
   the release, runs the build it ran then or the release's target. An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
@@ -441,7 +441,8 @@ and approvals.
   its comparison. The record covers the first send and each resend of the release it names, by a `Start`
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
-  carries, and the deployment revision it runs under, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
+  carries, and the deployment revision, the listed hosts, their reported digests and their processes' builds at
+  that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
   authorization names the target digest alone,
   `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
   that release is installed). A release whose every entry matches lifts no other step's block.
