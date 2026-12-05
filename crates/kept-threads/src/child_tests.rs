@@ -177,12 +177,6 @@ fn a_finished_childs_readers_are_joined_at_its_end() {
 /// system call. If `prctl` or `seccomp` fails, `answered` panics with the
 /// failing call's OS error.
 fn answered(calls: &[libc::c_long], verdict: u32) {
-    let statement = |code: u32, k: u32| libc::sock_filter {
-        code: u16::try_from(code).unwrap(),
-        jt: 0,
-        jf: 0,
-        k,
-    };
     // `seccomp_data` holds the system call's number at offset 0. Each
     // comparison jumps to the last statement, which returns `verdict`, when
     // the number equals the comparison's `k` field.
@@ -196,6 +190,19 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
     }
     filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
     filter.push(statement(libc::BPF_RET, verdict));
+    install(&mut filter);
+}
+
+fn statement(code: u32, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn install(filter: &mut [libc::sock_filter]) {
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).unwrap(),
         filter: filter.as_mut_ptr(),
@@ -221,6 +228,36 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
         "premise: this thread installs a seccomp filter: {}",
         io::Error::last_os_error()
     );
+}
+
+/// The filter answers `pidfd_send_signal` with `EPERM` where the low word
+/// of the signal argument is 0 and allows every other system call.
+fn refuses_signal_zero() {
+    let equal = |k: u32, jf: u8| libc::sock_filter {
+        jf,
+        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+    };
+    // `seccomp_data` holds the second argument, the signal, as 8 bytes at
+    // offset 24. A big-endian target stores its low word 4 bytes further.
+    let signal = if cfg!(target_endian = "big") { 28 } else { 24 };
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        equal(u32::try_from(libc::SYS_pidfd_send_signal).unwrap(), 3),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, signal),
+        equal(0, 1),
+        statement(
+            libc::BPF_RET,
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        ),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+    ];
+    install(&mut filter);
+}
+
+fn open_descriptors() -> usize {
+    fs::read_dir("/proc/thread-self/fd")
+        .expect("premise: `/proc` lists the thread's descriptors")
+        .count()
 }
 
 fn descriptor_zero() -> (PathBuf, String) {
@@ -340,6 +377,48 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
         );
         assert_eq!(signals_sent() - sent, 1);
         assert!(!Path::new(&format!("/proc/{stalled_id}")).exists());
+    });
+}
+
+#[test]
+fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
+    let id = "child::tests::a_start_fails_where_its_descriptor_takes_no_signal_zero";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        refuses_signal_zero();
+        let probed = send(stalled.descriptor.as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            probed,
+            Err(Some(libc::EPERM)),
+            "premise: the filter refuses signal 0"
+        );
+
+        let before = (open_descriptors(), signals_sent());
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start owns a descriptor that takes no signal 0");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with("open a process descriptor for child ")
+                && text.contains(", which takes no signal for process "),
+            "{text}"
+        );
+        assert_eq!(after, (before.0 + 1, before.1));
+
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
     });
 }
 
@@ -669,6 +748,22 @@ fn a_record_outside_the_process_file_system_is_refused() {
     let genuine = format!("/proc/thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
     let (read, _) = record(Path::new(&genuine), FDINFO_LIMIT).unwrap();
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
+}
+
+#[test]
+fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
+    std::thread::scope(|scope| {
+        let renamed = scope.spawn(|| {
+            fs::write("/proc/thread-self/comm", b"\xff").expect("premise: a thread renames itself");
+            let status = fs::read("/proc/thread-self/status").unwrap();
+            assert!(
+                String::from_utf8(status).is_err(),
+                "premise: the thread's status holds its name's byte"
+            );
+            proc_numbers_caller().map(|_| ())
+        });
+        renamed.join().unwrap().unwrap();
+    });
 }
 
 fn unspawned(_: &mut Command) -> io::Result<Child> {
