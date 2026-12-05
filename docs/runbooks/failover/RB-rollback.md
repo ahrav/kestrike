@@ -144,9 +144,11 @@ generations only rise across it.
   has compared nothing for the host with no fresh report: wait for that host's fresh report and compare its set by
   this step before the controller moves a host of the color outside the gate, and move it only behind step 3's
   read of both lists under the hold. A family fails in
-  either direction: the gate will refuse; the procedure ends here with the current artifact in place. A wave in
+  either direction: the procedure ends here with the current artifact in place. The gate refuses that artifact
+  only at a tick that holds a fresh report of a host whose build fails the comparison. A wave in
   flight goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
-  The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that refusal.
+  The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that
+  refusal, behind its showing that such a report stays fresh through the tick that takes the command.
   An earlier artifact whose declared read range holds recovery block version `0x8005` passes the second list's
   stop whatever kinds it attaches; the comparison of that family must still pass in both directions. Where it
   attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
@@ -349,6 +351,12 @@ shows nothing of the formats.
 The gate decides on the reports that are fresh at the tick that takes the command, so
 that refusal holds only while the report of the host whose build fails the comparison is fresh at that tick;
 where it is not, the decision reads `Accepted`, the gate installs the drill's release and clears a latched halt.
+So the first artifact is submitted only behind a showing that the report of at least one host whose build fails
+the comparison stays fresh through the last tick that can take the command: for the report in hand, its age at
+the send, with each tick the command can wait in the loop's queue and one tick period more added, stays inside
+the loop's freshness bound (`fresh_periods` times `report_period_us`, [RB-wave](RB-wave.md)). That showing needs
+the host's identity, the bound on the queue's wait and the gate's clock at the deciding tick: it is
+`TBD - BLOCKS EXECUTION`, and without it the first artifact is not submitted and the drill ends at step 1.
 Only a decision read as `Refused(Incompatible)` completes the first submission. Every other outcome ends the
 drill there, with the first artifact not sent again and the second not submitted: an `Accepted`; a refusal for
 another reason, which is no refusal of the formats (`authorization` and `rebuilding` are decided ahead of the
@@ -358,7 +366,7 @@ the game-day catalog's entry GD-13 states: the controller's dispatch for the zon
 are stopped, each command sent counts as queued until its decision is read, and each delivered request's outcome
 is read before anything is sent again; an installed wave is stopped and its abandoned actions accounted for by
 [RB-emergency-stop](RB-emergency-stop.md) (step 2's deviation). Do not go on to step 3.
-While that report is fresh the
+Behind that showing the
 submission is safe to make: the gate checks the format sets before it installs the
 release, so the refused command admits nothing, no host restarts toward that artifact, and the gate's state, a
 latched halt and an installed wave included, stays as it was (`Gate::start` in `failover/rollout/gate.rs`).
