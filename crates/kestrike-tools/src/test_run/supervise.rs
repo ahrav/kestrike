@@ -117,12 +117,19 @@ pub(crate) fn supervised(
 /// environment name holds `=` after its first byte, with both files truncated and no child started.
 ///
 /// `start_leader` calls [`process::exec_last`] behind its session hook, directly ahead of the spawn.
-/// The child then searches a program named without a `/` along the `PATH` of `environ`, or along the
-/// C library's default path where `environ` holds none, and reads a relative entry against `cwd`. A
-/// file the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line,
-/// ends the search and fails the spawn with `Exec format error`. [`process::exec_last`] refuses a
-/// NUL byte in a variable's name or value and a searched program of more than `NAME_MAX` bytes
-/// before the spawn.
+/// On every C library but musl that call registers the crate's last hook, and the child then
+/// searches a program named without a `/` along the `PATH` of `environ`, or along the C library's
+/// default path where `environ` holds none, and reads a relative entry against `cwd`. A file the
+/// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, ends the
+/// search and fails the spawn with `Exec format error`. A program with a `#!` line that the search
+/// finds gets as its script operand the candidate the search tried, the entry, a `/` and the name:
+/// a relative path for a relative entry, the name alone for an empty entry, and a doubled `/` for
+/// an entry that ends in one. There [`process::exec_last`] refuses, before the spawn, a NUL byte in
+/// a variable's name or value and a searched program of more than `NAME_MAX` bytes. Under musl,
+/// whose `execvp` starts no shell, the call registers no hook: the standard library starts the
+/// program with musl's search, a file the kernel refuses with `ENOEXEC` fails the spawn there as
+/// well, and a NUL byte and an over-long name are errors of the standard library's own start. On
+/// each C library such an error comes back as `Ok(Err(error))`.
 ///
 /// The child's PID names its process group while the caller holds the child unreaped. A caller that
 /// signals that group must be permitted to signal the child and every member of its group, and must
