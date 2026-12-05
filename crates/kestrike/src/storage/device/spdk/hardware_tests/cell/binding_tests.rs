@@ -2562,15 +2562,36 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let (code, output) = ran(dir, made, &[]);
     assert_eq!((code, output.trim_end()), (Some(0), "forged"));
     let repo = dir.join("repo");
-    let top = &later[..later
-        .find("export CARGO_TERM_COLOR")
-        .expect("the first export")];
-    let top = top.strip_prefix("(\n").expect("the block's start");
-    assert!(top.ends_with("esac\n") && top.contains("export GIT_NO_REPLACE_OBJECTS=1\n"));
-    let script = [top, "git cat-file blob HEAD:file\n"].concat();
+    let scripts = [("the first block", first), ("the later block", later)].map(|(form, block)| {
+        let cut = block
+            .find("export CARGO_TERM_COLOR")
+            .expect("the first export");
+        let top = block[..cut].strip_prefix("(\n").expect("the block's start");
+        (form, [top, "git cat-file blob HEAD:file\n"].concat())
+    });
+    let rows = [
+        ("plain", "repo", Some(0), "real\n"),
+        (
+            "a brace",
+            "re{po}",
+            Some(1),
+            "the checkout's path holds a brace\n",
+        ),
+    ];
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (form, script) in &scripts {
+        for (row, at, code, text) in rows {
+            let (code_read, output) = ran(&dir.join(at), script, &[]);
+            observed.push((*form, row, code_read, output));
+            expected.push((*form, row, code, text.to_owned()));
+        }
+    }
+    assert_eq!(observed, expected);
+    let script = &scripts[1].1;
+    assert!(script.contains("export GIT_NO_REPLACE_OBJECTS=1\n"));
     let git_dir = repo.join(".git");
     for (row, at, set, code, text) in [
-        ("plain", "repo", vec![], Some(0), "real\n"),
         (
             "GIT_DIR",
             "repo",
@@ -2589,15 +2610,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "the environment sets GIT_NO_REPLACE_OBJECTS\n",
         ),
         ("a subdirectory", "repo/sub", vec![], Some(1), ""),
-        (
-            "a brace",
-            "re{po}",
-            vec![],
-            Some(1),
-            "the checkout's path holds a brace\n",
-        ),
     ] {
-        let (ended, output) = ran(&dir.join(at), &script, &set);
+        let (ended, output) = ran(&dir.join(at), script, &set);
         assert_eq!((ended, output.as_str()), (code, text), "{row}");
     }
 
