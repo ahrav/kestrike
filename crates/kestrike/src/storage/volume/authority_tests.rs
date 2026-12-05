@@ -3153,6 +3153,80 @@ fn a_report_refused_at_parse_after_the_boundary_withdraws_with_the_flip_request(
     }
 }
 
+/// A Report the parser refuses is judged against no pair: its registrant judgment is the parser's refusal. Every
+/// pair a row lists beside the own pair is recorded. A Report that lists the foreign pair parses and reads
+/// `Recorded`. With a second host ID listed under the foreign pair's key, in bytes the driver's check passes, the
+/// parser refuses `DuplicateKey` and the judgment reads `Refused(ForeignRegistrant)`, and so does the first row's
+/// Report when the driver's check refuses it with `Identity`. Each refused Report counts no own record and
+/// withdraws on the `ForeignRegistrant` trigger.
+#[test]
+fn a_report_the_parser_refuses_for_a_shared_key_or_an_identity_reads_foreign_registrant() {
+    use super::RegistrantJudgment;
+    use super::gate_fixture::{arena, attach_reserving, foreign};
+    use crate::failover::evidence::{NotSole, Pair, Registrant};
+    use crate::failover::identity::{Exhid, IdentityError};
+    use crate::failover::serving::ReportTrigger;
+    use crate::storage::device::ReportError;
+    let twin = Pair {
+        exhid: Exhid::new([3; 16]).unwrap(),
+        key: foreign().key,
+    };
+    let refused = (
+        Some(RegistrantJudgment::Refused(NotSole::ForeignRegistrant)),
+        None,
+        ReportTrigger::new(NotSole::ForeignRegistrant).map(Cause::Report),
+    );
+    let identity = ReportError::Identity(IdentityError::ExhidZero);
+    for (row, shared, check, expected) in [
+        (
+            "accepted",
+            false,
+            None,
+            (Some(RegistrantJudgment::Recorded), Some(1), None),
+        ),
+        ("one key under two host IDs", true, None, refused),
+        (
+            "an identity outside the codec",
+            false,
+            Some(identity),
+            refused,
+        ),
+    ] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(Box::new([foreign(), twin]));
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut volume, &control, 64);
+        assert!(
+            matches!(volume.authority_state(), State::Recovering | State::Serving),
+            "{row}: the gate passed"
+        );
+        {
+            let mut registry = registry.borrow_mut();
+            let listed = [foreign()].into_iter().chain(shared.then_some(twin));
+            for (cntlid, pair) in (20..).zip(listed) {
+                registry.entries.push(Registrant {
+                    cntlid,
+                    holder: false,
+                    pair,
+                });
+            }
+            registry.report_check = check;
+        }
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut volume, &control, 8);
+        let report = volume.authority_report();
+        assert_eq!(
+            (report.registrants, report.own_records, report.withdrawal),
+            expected,
+            "{row}"
+        );
+    }
+}
+
 /// `poll_report` copies the last Report the authority parsed: `Unreadable` before the first, the header and entries
 /// of a parsed Report, the refusal of a Report refused at parse, and `Unreadable` once an uncollected Report passes
 /// its deadline. A copy taken earlier keeps its contents.

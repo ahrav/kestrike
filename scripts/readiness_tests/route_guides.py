@@ -1341,9 +1341,12 @@ class RouteGuides(unittest.TestCase):
                 ("host/duties.rs",
                  "                owner.authority_event(Event::Withdraw(cause(retirement.trigger())), now);"),
                 (terminal, "                .retain(|(pair, _)| record.registrant(pair) == Registration::Unknown);"),
-                # The field's contract: the label reads the pairs of the last read, deferred or not.
+                # The field's contract: the label reads the pairs of the last read, deferred or not, and a Report
+                # the parser refuses in either way, with no registrant judged.
                 ("failover/report/contract.json", "a non-holding registrant outside those pairs that no such read "
-                 "admitted reads foreign-registrant when no earlier check refuses, deferred or not"),
+                 "admitted reads foreign-registrant when no earlier check refuses, deferred or not; a Report the "
+                 "parser refuses for one key under two host IDs or for a key or host ID outside the ownership "
+                 "identity codec reads foreign-registrant with no registrant judged against those pairs"),
                 # The cases that run the two histories with no read of a volume record.
                 ("storage/volume/authority_tests.rs",
                  "fn an_unrecorded_registrant_withdraws_after_one_window_or_without_the_own_holding() {"),
