@@ -534,7 +534,7 @@ fn a_leader_reaped_elsewhere_ends_the_stop_with_no_signal() {
 /// outlives the reap's bound stays unreaped as `Running`.
 #[test]
 fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
-    let mut child = ignoring_term();
+    let mut child = Held(ignoring_term());
     let pinned = Pinned::child(&child);
     let mut sent = Vec::new();
     let mut failing = |at: libc::pid_t, signal: i32| {
@@ -2819,7 +2819,11 @@ fn an_exited_leader_whose_state_file_is_hidden_still_gets_its_group_signalled() 
     let pid = pid_of(&child);
     let mut sent = Vec::new();
     let mut send = |group: libc::pid_t, signal: i32| {
-        sent.push((group, signal, waitable(pid, false)));
+        let unreaped = waitable(pid, false);
+        sent.push((group, signal, unreaped));
+        if group != pid || unreaped.is_none() {
+            return Err(refusal(libc::EPERM));
+        }
         super::signal_group(group, signal)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
@@ -3356,6 +3360,9 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         let (mut kills, mut freed) = (0, false);
         let closing = {
             let mut send = |group: libc::pid_t, signal: i32| {
+                if freed {
+                    return Err(refusal(libc::EPERM));
+                }
                 let delivered = super::signal_group(group, signal);
                 if signal == libc::SIGKILL {
                     reap_outside(pid);
@@ -3379,6 +3386,9 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         let unfound = {
             let mut kill = |child: &mut std::process::Child| {
                 asked += 1;
+                if freed {
+                    return Err(refusal(libc::EPERM));
+                }
                 child.kill()?;
                 reap_outside(pid_of(child));
                 freed = true;
