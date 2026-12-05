@@ -132,6 +132,11 @@
 //! undecided as production, a predicate no build satisfies included.
 //! The walk decodes each file it reads above a walked file and each file beside one that
 //! [`PATHED`] matches, and refuses bytes that are not UTF-8 at once and from any depth.
+//! The sizing worksheet's check leaves out a `const` item whose file the walk finds undeclared and
+//! refuses one whose file's only ungated declaring line stands in a file for which the walk above
+//! found no placement, though a build can compile that file.
+//! It refuses a `const` item in a crate source whose path resolves to a name that does not end in
+//! `.rs`.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target
