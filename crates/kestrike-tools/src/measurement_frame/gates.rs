@@ -266,6 +266,14 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
 }
 
 impl Walk<'_> {
+    /// `roots` returns the crate roots selected by the tracked `Cargo.toml` in `directory`, or
+    /// `Roots::none()` when `held` returns `Ok(None)`. It decodes the manifest's bytes as UTF-8 with
+    /// U+FFFD for each ill-formed sequence.
+    ///
+    /// # Errors
+    ///
+    /// `roots` prefixes a refusal of the manifest's read with `its manifest <path>: `. A fault of
+    /// `held` or of the read passes through.
     fn roots(&self, directory: &Place) -> Result<Roots, Refusal> {
         let manifest = directory.joined(&Text::from("Cargo.toml"));
         let Some(file) = self.held(&manifest)? else {
@@ -321,9 +329,24 @@ impl Walk<'_> {
         Ok(false)
     }
 
+    /// `declarations` lists the declarations of the parent module `path` from `data`, the bytes the
+    /// walk read from that file. `declarations` requires valid UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// `declarations` refuses `data` that is not UTF-8 with `its parent module <path>: the bytes are
+    /// not UTF-8 from byte <offset>`, where the offset is the length of the longest UTF-8 prefix of
+    /// `data`. Only valid UTF-8 reaches the lister. `declarations` prefixes a refusal of the lister
+    /// with `its parent module <path>: `, and a fault of the lister passes through.
     fn declarations(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {
-        rust_declarations(self.sources, &String::from_utf8_lossy(data))
-            .map_err(|error| self.wrapped("its parent module ", path, error))
+        let listed = match std::str::from_utf8(data) {
+            Ok(content) => rust_declarations(self.sources, content),
+            Err(error) => Err(Refusal::refused(text!(
+                "the bytes are not UTF-8 from byte ",
+                error.valid_up_to()
+            ))),
+        };
+        listed.map_err(|error| self.wrapped("its parent module ", path, error))
     }
 
     fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Refusal> {
@@ -499,11 +522,12 @@ impl Walk<'_> {
 /// # Errors
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
-/// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns a
-/// fault when `target` is outside the root, when the walk is deeper than [`DEPTH`] modules, when
-/// `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a NUL byte in
-/// the path, when the lister or the runner of Git's listing faults, and when the walk's thread
-/// fails to start.
+/// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
+/// refusal of `Walk::declarations` for a parent module whose bytes `std::str::from_utf8` rejects.
+/// It returns a fault when `target` is outside the root, when the walk is deeper than [`DEPTH`]
+/// modules, when `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a
+/// NUL byte in the path, when the lister or the runner of Git's listing faults, and when the walk's
+/// thread fails to start.
 pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
     spelled_gates(sources, &Text::from_os(target.as_os_str()))
 }
