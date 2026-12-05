@@ -22,7 +22,9 @@ use crate::text::{Text, newlines, strip_str};
 /// Why [`git_revision`] gave no revision.
 #[derive(Debug)]
 pub enum RevisionError {
-    /// `git` could not be started or waited on, or a name of the environment holds `=`.
+    /// `git` or a reader thread of its streams could not be started, `git` could not be waited
+    /// on, or an environment variable name contains `=` after its first byte. A `git` that
+    /// started can still run.
     Start(io::Error),
     /// `git` exited with `code`, the signal's number negated for a signal, and `stderr`, stripped.
     Exited { code: i32, stderr: String },
@@ -48,7 +50,9 @@ type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
 /// The revision of the checkout at `top`: `git -C <top>/scripts rev-parse HEAD` started with exactly
 /// the variables of `environ`, the program found on the `PATH` it holds, standard input inherited, both
-/// streams captured and the exit awaited with no limit. Each stream reads `\r\n` and `\r` as `\n`, and
+/// streams captured and the exit awaited with no limit. Where a reader thread cannot start, the
+/// call waits for `git` if SIGKILL succeeds and polls `git` once if SIGKILL fails.
+/// Each stream reads `\r\n` and `\r` as `\n`, and
 /// the revision is the standard output stripped of Python's whitespace.
 ///
 /// A name of `environ` that holds `=` after its first byte, which Python's `subprocess` refuses with
@@ -114,18 +118,22 @@ fn readers(child: &mut Child) -> io::Result<(Reader, Reader)> {
     drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)))
 }
 
-/// `readers` returns the reader of standard output first and the reader of standard error second.
+/// `waited` polls `child` to its exit and returns the revision it wrote. `start_readers` returns
+/// the reader of standard output first and the reader of standard error second. Behind an `Ok`
+/// of `kill`, `waited` waits for `child` with no bound.
 fn waited<E>(
     mut child: Child,
     mut raised: impl FnMut() -> Result<(), E>,
-    readers: impl FnOnce(&mut Child) -> io::Result<(Reader, Reader)>,
+    start_readers: impl FnOnce(&mut Child) -> io::Result<(Reader, Reader)>,
     kill: impl Fn(&mut Child) -> io::Result<()>,
 ) -> Result<Result<String, RevisionError>, E> {
-    let (out, err) = match readers(&mut child) {
+    let (out, err) = match start_readers(&mut child) {
         Ok(readers) => readers,
         Err(error) => {
-            let reaped = stopped(&mut child, &kill);
-            return Ok(Err(RevisionError::Start(reaped.err().unwrap_or(error))));
+            let stop_result = stopped(&mut child, &kill);
+            return Ok(Err(RevisionError::Start(
+                stop_result.err().unwrap_or(error),
+            )));
         }
     };
     let mut exited = None;
@@ -179,7 +187,10 @@ fn waited<E>(
 fn stopped(child: &mut Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -> io::Result<()> {
     match kill(child) {
         Ok(()) => child.wait().map(drop),
-        Err(_) => child.try_wait().map(drop).or(Ok(())),
+        Err(_) => {
+            let _ = child.try_wait();
+            Ok(())
+        }
     }
 }
 
