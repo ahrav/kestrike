@@ -114,14 +114,17 @@ fn tree_holds_lock(tree: &Path, lock: &[u8]) -> bool {
         .is_ok_and(|read| read.as_deref() == Some(lock))
 }
 
-/// `write_lock` creates `tree/Cargo.lock` new with the bytes of `lock`, and takes an entry that
-/// already stands there when [`tree_holds_lock`] holds for it.
+/// `write_lock` creates `tree/Cargo.lock` new with the bytes of `lock`. An entry that already stands
+/// there counts as written if it satisfies [`tree_holds_lock`]: a regular file of exactly those
+/// bytes, as a worktree of a head that tracks the checkout's `Cargo.lock` holds.
 ///
 /// # Errors
 ///
-/// An existing entry that fails the check gives one reason that names `what`. A create, size check or
-/// write of [`write_new`] that fails for another cause gives "the run's Cargo.lock cannot be written
-/// into" `what` with the operating system's text, and a file that the create made stays.
+/// Every other entry that stands there gives "`what` holds another Cargo.lock than the checkout's":
+/// a regular file with different bytes, a symlink (even to a matching file), a directory, a FIFO,
+/// and a file that cannot be opened or read. A create, size check or write of [`write_new`] that
+/// fails for another cause gives "the run's Cargo.lock cannot be written into" `what` with the
+/// operating system's text, and any newly created file remains.
 fn write_lock(tree: &Path, lock: &[u8], what: &str) -> Result<(), NoVerdict> {
     match write_new(&tree.join("Cargo.lock"), lock) {
         Ok(()) => Ok(()),
@@ -131,7 +134,7 @@ fn write_lock(tree: &Path, lock: &[u8], what: &str) -> Result<(), NoVerdict> {
             } else {
                 Err(NoVerdict::plain(text!(
                     what,
-                    " holds a Cargo.lock that is no regular file equal to the checkout's Cargo.lock"
+                    " holds another Cargo.lock than the checkout's"
                 )))
             }
         }

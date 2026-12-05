@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
@@ -103,8 +103,9 @@ pub(crate) struct Opens {
     owners: Option<File>,
 }
 
-/// `SETTLED` bounds the repeated passes of [`Opens::opened`] for a watch that [`Opens::own`] made,
-/// from the first pass in which the group holds an event.
+/// `SETTLED` bounds the repeated passes of [`settled`], which [`Opens::opened`] and
+/// [`Opens::present`] run for a watch that [`Opens::own`] made, from the first pass in which the
+/// group holds an event.
 const SETTLED: Duration = Duration::from_secs(10);
 
 pub(crate) const NEEDS: &str =
@@ -225,36 +226,76 @@ impl Opens {
     /// the queue holds one entry for the two, and the count can be one below the test process's
     /// opens. An open by another process whose two events fall on either side of the last reads of
     /// a call is split between two calls: the call that holds its group event alone can count one
-    /// below this process's opens, and the call that holds its inotify event alone one above.
+    /// below this process's opens, and the call that holds its inotify event alone one above. An
+    /// open by another process that overlaps an open of another file by this process can stand in
+    /// the two queues in opposite orders. The other process's entry then can lie outside the
+    /// fixed places that [`own_among`] reads around its event, where it stays and the count is one
+    /// above this process's opens. It can also lie between them beside an entry of this process,
+    /// where the count holds and the order can differ from this process's.
     ///
     /// # Panics
     ///
-    /// For a watch that [`Opens::own`] made, `opened` panics where the group's queue overflowed, and
-    /// where the group still holds an event at each pass for [`SETTLED`]. Each drain inside a pass
-    /// ends at the queue's `WouldBlock`.
+    /// For a watch that [`Opens::own`] made, `opened` panics where [`settled`] or [`own_among`]
+    /// panics.
     pub(crate) fn opened(&mut self) -> Vec<String> {
         let Some(group) = &mut self.owners else {
             return drained(&mut self.queue, opened_in);
         };
-        let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits in pid_t");
-        let (mut names, mut events) = (Vec::new(), Vec::new());
-        let mut end = None;
-        loop {
-            let mut read = drained(&mut self.queue, opened_in);
-            // An event of a file's own watch carries no name.
-            read.retain(|name| !name.is_empty());
-            names.extend(read);
-            let read = drained(group, |records| owners_in(records, own));
-            if read.is_empty() {
-                return own_among(names, &events);
-            }
-            events.extend(read);
-            let now = Instant::now();
-            assert!(
-                now < *end.get_or_insert(now + SETTLED),
-                "the group still holds an event at each read after {SETTLED:?}"
-            );
+        let (names, events) = settled(&mut self.queue, group);
+        own_among(names, &events)
+    }
+
+    /// `present` returns, sorted and each once, the names of the files that this process opened at
+    /// least once since the last read of the watch. It reads both queues as [`Opens::opened`] does,
+    /// so a later read of either kind starts behind the same opens. `present` returns
+    /// [`present_among`] of the group's events. Each event identifies whether this process opened
+    /// the file. The group's events determine membership even when [`Opens::opened`] panics over
+    /// an undecided order. Opens by other processes leave the result unchanged. Use
+    /// [`Opens::opened`] to assert a count or an order.
+    ///
+    /// # Panics
+    ///
+    /// `present` panics for a watch created by [`Opens::of`]. `present` propagates panics from
+    /// [`settled`] for either queue. A read that returns `WouldBlock` ends that drain normally.
+    pub(crate) fn present(&mut self) -> Vec<String> {
+        let group = self
+            .owners
+            .as_mut()
+            .expect("Opens::of names no opener, so present needs a watch that Opens::own made");
+        let (_, events) = settled(&mut self.queue, group);
+        present_among(&events)
+    }
+}
+
+/// `settled` drains the inotify queue `queue` and then the fanotify group `group`, and repeats
+/// both until a read of the group holds no event. It returns the names of the inotify queue's
+/// `IN_OPEN` events and the group's events, each in queue order.
+///
+/// # Panics
+///
+/// `settled` panics where a read of either queue fails other than with `WouldBlock` or returns
+/// no byte, where an event of either queue reports an overflow, where [`owners_in`] refuses an
+/// event of the group, and where the group still holds an event at each pass for [`SETTLED`].
+/// Each drain inside a pass ends at the queue's `WouldBlock`.
+fn settled(queue: &mut File, group: &mut File) -> (Vec<String>, Vec<(String, bool)>) {
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits in pid_t");
+    let (mut names, mut events) = (Vec::new(), Vec::new());
+    let mut end = None;
+    loop {
+        let mut read = drained(queue, opened_in);
+        // An event of a file's own watch carries no name.
+        read.retain(|name| !name.is_empty());
+        names.extend(read);
+        let read = drained(group, |records| owners_in(records, own));
+        if read.is_empty() {
+            return (names, events);
         }
+        events.extend(read);
+        let now = Instant::now();
+        assert!(
+            now < *end.get_or_insert(now + SETTLED),
+            "the group still holds an event at each read after {SETTLED:?}"
+        );
     }
 }
 
@@ -495,6 +536,16 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
     let kept = names.into_iter().zip(left_out);
     kept.filter_map(|(name, out)| (!out).then_some(name))
         .collect()
+}
+
+/// `present_among` returns the sorted, distinct file names from `true` events. A `true` flag
+/// marks an open by this process; `false` marks an open by another process.
+fn present_among(events: &[(String, bool)]) -> Vec<String> {
+    let own: BTreeSet<&str> = events
+        .iter()
+        .filter_map(|(name, mine)| mine.then_some(name.as_str()))
+        .collect();
+    own.into_iter().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
