@@ -2281,7 +2281,8 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
         }
         let fresh = Restoring::of(&bound.host, &bound.recorded);
         let refused = |value: &str| {
-            let refused = fresh.written(&bound.restored, value).unwrap_err();
+            let row = format!("{standing:?} {value:?}");
+            let refused = fresh.written(&bound.restored, value).expect_err(&row);
             assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{standing:?}");
             assert_eq!(refused.to_string(), unfit, "{standing:?} {value:?}");
         };
