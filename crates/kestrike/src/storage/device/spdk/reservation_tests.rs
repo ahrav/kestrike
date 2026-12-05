@@ -2207,8 +2207,10 @@ fn reservation_admission_refuses_before_report_time_quota_and_exhausted_buffers(
                         DeviceRange::new(0, 4096).unwrap(),
                     )
                     .unwrap_err();
-                assert!(
-                    matches!(rejected.refusal, Refusal::Device(r) if r.reason == RefusalReason::DeviceGone)
+                assert_eq!(
+                    rejected.refusal,
+                    Refusal::DeviceLost,
+                    "the failed poll relayed the loss"
                 );
             }
             "stopped" => {
@@ -2399,9 +2401,8 @@ fn reservation_submit_preserves_the_native_gone_errno() {
     table
         .submit_reservation(ReservationCommand::Acquire { current: key(1) }, 0)
         .unwrap();
-    SCRIPT.with_borrow_mut(|s| s.poll.push_back((-libc::ENXIO, false)));
+    SCRIPT.with_borrow_mut(|s| s.submit_rc.push_back(-libc::ENXIO));
     let mut out = Vec::with_capacity(8);
-    table.poll(&mut out);
     let refusal = table
         .submit_reservation(ReservationCommand::Acquire { current: key(1) }, 1)
         .unwrap_err();

@@ -15,6 +15,9 @@
 //! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
+//! [`dropped`] preserves `(g, owner, E)` while clearing the checkpoint, cut and ancestry, and requires the
+//! replacement to satisfy [`cleared`].
+//!
 //! [`transferred`] returns a record that keeps `g`, raises `E` by one, makes the standby the owner and clears the
 //! standby, as the takeover does.
 //!
@@ -23,12 +26,12 @@
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding,
-    VolumeRecord, VolumeState,
+    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
+    TenureBinding, VolumeRecord, VolumeState,
 };
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::FormatId;
+use crate::storage::{FormatId, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlipRefusal {
@@ -264,6 +267,59 @@ pub fn label_committed(
     })
 }
 
+/// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, `named`'s
+/// capturing epoch is a nonzero even number `2E`, and `after` holds an `E` above that `E`.
+///
+/// A clear requires a capturing session value that [`Session::activate`] can return.
+pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
+    #[cfg(test)]
+    if plant::planted(plant::Break::AdmitsUnnamed) {
+        return after.checkpoint.is_none();
+    }
+    let (generation, epoch) = (named.session >> 32, u64::from(named.session as u32));
+    after.checkpoint.is_none()
+        && after.cut == 0
+        && after.ancestry.as_slice().is_empty()
+        && Session::is_activated(named.session)
+        && generation == after.generation.get()
+        && 2 * u64::from(after.attempts) > epoch
+}
+
+/// On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field.
+///
+/// # Errors
+///
+/// [`TenureRefusal::Target`] when `read` holds another `(g, owner, E)` than `target` or holds `E = 0`. Any
+/// `read.checkpoint` value other than `Some(refused)` yields [`TenureRefusal::Target`], as does a replacement that
+/// fails [`cleared`].
+pub fn dropped(
+    read: &ShardRecord,
+    target: Target,
+    refused: NamedCheckpoint,
+) -> Result<ShardRecord, TenureRefusal> {
+    #[cfg(test)]
+    if plant::planted(plant::Break::KeepsCheckpoint) {
+        return Ok(ShardRecord {
+            ancestry: Ancestry::default(),
+            ..*read
+        });
+    }
+    let next = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..*read
+    };
+    if Target::of(read) != target
+        || read.attempts == 0
+        || read.checkpoint != Some(refused)
+        || !cleared(&refused, &next)
+    {
+        return Err(TenureRefusal::Target);
+    }
+    Ok(next)
+}
+
 /// A volume record that contradicts the shard record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeMismatch {
@@ -292,6 +348,31 @@ pub fn volume_state(
         state => Ok(state),
     }
 }
+
+#[cfg(test)]
+pub(crate) mod plant {
+    use std::cell::Cell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Break {
+        KeepsCheckpoint,
+        AdmitsUnnamed,
+        ErasesAdopted,
+        IgnoresPresence,
+    }
+
+    thread_local! {
+        pub(crate) static BREAK: Cell<Option<Break>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn planted(plant: Break) -> bool {
+        BREAK.with(Cell::get) == Some(plant)
+    }
+}
+
+#[cfg(test)]
+#[path = "flip_drop_tests.rs"]
+mod drop_tests;
 
 #[cfg(test)]
 mod tests {

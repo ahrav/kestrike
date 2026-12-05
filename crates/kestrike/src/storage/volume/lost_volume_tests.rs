@@ -235,7 +235,13 @@ fn script(
     match loss {
         Loss::Gone => {
             if fault {
-                script.dev.control.set_gone();
+                script
+                    .dev
+                    .control
+                    .refuse_next(crate::storage::SubmitRefusal {
+                        reason: crate::storage::RefusalReason::DeviceGone,
+                        code: None,
+                    });
             }
             // The call that takes the last payload byte keeps a refused segment staged and still counts the bytes.
             let _ = script

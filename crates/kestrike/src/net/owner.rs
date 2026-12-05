@@ -556,6 +556,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     poisoned: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
+    warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     /// The entries of INVALIDATEs whose removal ran and whose page write has not been acknowledged, at most [`INVALIDATIONS`].
@@ -1555,6 +1556,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             armed: false,
             poisoned: false,
             coverage: None,
+            warm_read: None,
             published_locally: false,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
@@ -1670,6 +1672,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.recovery_report()
     }
 
+    pub fn open_reason(&self) -> crate::storage::OpenReason {
+        self.volume.open_reason()
+    }
+
     /// The volume's metadata outcome; see [`Volume::metadata_outcome`](crate::storage::Volume::metadata_outcome).
     pub fn volume_metadata_outcome(&self) -> crate::storage::MetadataOutcome {
         self.volume.metadata_outcome()
@@ -1686,6 +1692,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         Some(crate::failover::report::RefusedLoad {
             refusal,
+            cause: self.volume.recovery_report().warm.cause,
             retention: self.retention(),
             served: self.volume.counters().complete,
         })
@@ -2188,7 +2195,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
     /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
     /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
-    /// The attach's counts restart with each tenure.
+    /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
+    /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
+    /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
+    /// (`RecoveryStatus::fallen_back_behind`).
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -2219,6 +2229,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
+        let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
+        let attach = self.volume.tenure().target();
+        let fell_back = (observed.recovery.filter(|_| cold))
+            .and_then(|status| status.fallen_back_behind(attach));
+        let (load_refusal, load_cause) = match metadata {
+            crate::storage::MetadataOutcome::Unloadable(refusal) => {
+                (Some(refusal), self.volume.recovery_report().warm.cause)
+            }
+            _ => (
+                fell_back.map(|fell_back| fell_back.refusal),
+                fell_back.map(|fell_back| fell_back.cause),
+            ),
+        };
         Some(VolumeEntry {
             volume: recorded.volume,
             shard: self.volume.tenure().shard(),
@@ -2261,10 +2284,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             hold: Some(Hold::from(authority.hold)),
             readiness: Some(self.readiness()),
             metadata: Some(Metadata::from(&metadata)),
-            load_refusal: match metadata {
-                crate::storage::MetadataOutcome::Unloadable(refusal) => Some(refusal),
-                _ => None,
-            },
+            load_refusal,
+            load_cause,
             recovery: observed
                 .recovery
                 .map_or(Recovery::UNAVAILABLE, |status| status.recovery(now_us)),
@@ -2390,6 +2411,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// the loss withdraws the storage's readiness attempt.
     pub fn lost(&self) -> bool {
         self.volume.is_lost()
+    }
+
+    pub(crate) fn observe_loss(&mut self) -> bool {
+        self.volume.observe_loss()
+    }
+
+    pub(crate) fn closing(&self) -> bool {
+        self.admission == Admission::Closed || self.volume.is_closed()
     }
 
     /// The serving machine's state, read without a clock sample.
@@ -4106,6 +4135,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.tenure()
     }
 
+    pub(crate) fn covered(&self) -> bool {
+        (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
+    }
+
+    pub(crate) fn warm_read(
+        &mut self,
+        _keeper: &crate::host::serve::Keeper,
+    ) -> &mut Option<crate::storage::store::Read<crate::failover::records::ShardRecord>> {
+        &mut self.warm_read
+    }
+
     pub(crate) fn storage(&self) -> &'s crate::storage::Storage<P> {
         self.volume.storage()
     }
@@ -4686,8 +4726,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Stops admission and sends at `now_us`, ends every request, cancels every running read while the volume still accepts cancellation, then closes the volume and returns its quiesce progress; later polls keep ticking storage and closing the volume until it quiesces, discard its chunks and release requests as their reads drain.
     pub fn close(&mut self, now_us: u64) -> crate::storage::QuiesceProgress {
-        self.observe_unwind();
         self.admission = Admission::Closed;
+        self.observe_unwind();
         self.sessions.end_sessions();
         self.invalidations.clear();
         for peer in 0..self.peers {

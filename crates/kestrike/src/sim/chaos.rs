@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 40] = [
+pub(crate) const DECLINED: [Candidate; 41] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -526,6 +526,14 @@ pub(crate) const DECLINED: [Candidate; 40] = [
         kind: Attempt::CompareExchange,
         outcome: "judges the event again against the value it saw; `ReadinessError` \
                   for a refused one",
+        disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "Word::withhold_loading",
+        file: "storage/readiness.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "retries on the value it saw; `false` once that value holds another \
+                  state than `Loading`",
         disposition: Disposition::Declined(RETRIES),
     },
     Candidate {
