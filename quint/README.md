@@ -8304,7 +8304,14 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 Eighteen mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
-case's scheduler and recipe; every other one holds on a completed search.
+case's scheduler and recipe; every other invariant held on a completed
+search of that run. A directed row's run steps its recipe. Of the
+fourteen free-scheduler rows, the runs of the two late-reply rows,
+`stopped-slot-mints` and `crossing-under-the-record` were made at
+`BOUND` 22 and at 28, and those of the other ten at `BOUND` 22 alone.
+For those ten, a violation within 22 steps is a history at 28 too, and
+a "none" or an unnamed invariant is a completed search at 22, which
+states nothing for 28.
 
 | Case | Change | Violation | Also violated |
 |---|---|---|---|
