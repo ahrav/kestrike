@@ -312,12 +312,13 @@ release and its escalation.
   whose volume the shard record names active or spare or whose volume's record reads retired or deleted. With a
   receipt at `Issued`, or at `Created` with another volume whose record is short of retired, take neither exit
   and escalate to `{escalation_owner}` with the receipt and the shard record. A held receipt at `Created` with
-  the spare makes the flip refuse `Held`. Where its request's generation is one above the shard record's,
-  [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) releases it, behind that
-  procedure's diagnosis: exit B follows the release. That step releases only a volume the diagnosis found lost.
-  Where no diagnosis found this volume lost, that procedure keeps the hold (its step 3) and no step of either
-  procedure clears it: take neither exit and escalate to `{escalation_owner}` with the receipt and the shard
-  record. Where its request's generation is at or below the record's,
+  the spare makes the flip refuse `Held`. On a shard of shared reach, where its request's generation is one
+  above the shard record's, wait for
+  [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold); behind the release, take exit B
+  only where the request still admits it. That step releases only the receipt of a shared-reach shard whose
+  active volume the diagnosis found lost. Where step 3 of that procedure does not find the shard's active volume
+  lost, leave the receipt held, take neither exit and escalate to `{escalation_owner}` with the receipt and the
+  shard record. Where its request's generation is at or below the record's,
   step 2 of that procedure releases nothing and no step of either procedure clears the hold: take neither exit
   and escalate to `{escalation_owner}` with the receipt and the shard record.
   Each exit B of this rule, on the list, on the provider's diagnosis and behind a released hold, is the exit of

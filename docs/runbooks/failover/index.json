@@ -1970,11 +1970,6 @@
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn volume_health",
      "sha256": null
-    },
-    {
-     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
-     "symbol": "fn error_run",
-     "sha256": null
     }
    ],
    "alarms": [

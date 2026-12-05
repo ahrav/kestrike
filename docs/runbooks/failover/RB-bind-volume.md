@@ -52,7 +52,9 @@ that answer and that write reads a process again. The check answers without a ho
   that moved onto the copy by `unshare`, copies its table again for a new task and closes the descriptor, and
   the host enters that new task behind the check's last listing of the process table. The last reading of the
   check lists the process table once behind its rounds (`closing` in `bind/walk.rs`, `ring_closing` in
-  `bind/rings.rs`) and reads nothing behind that listing. Where the first of the two copies is a new process,
+  `bind/rings.rs`) and does not list it again: behind that listing the closing pass reads the start ticks and
+  the tables of the processes it listed, and the reading for descriptors reads the host's last task ID once
+  more. Where the first of the two copies is a new process,
   that listing names it and the check refuses, as step 3's deviation states; it misses that hand-off too where
   the process ends before the listing reaches it and its child took a task ID the listing had passed, below
   its parent's. The reading for descriptors reads the host's last task ID and refuses where it fell behind
@@ -251,13 +253,15 @@ What the read does not see:
   no answer over the processes, and the controller is still on `nvme`, with the tool's record removed and its
   locks released. In the check before the move, each of the three readings of the processes waits 100 ms
   behind its rounds and lists the process table once more; the tool refuses so where that listing names a
-  process the rounds did not, one that started meanwhile and is still alive, where a process the rounds read
+  process the rounds did not, one that started meanwhile, whether it is still alive or has ended when the
+  listing reads its start tick (`taken` in `bind/walk.rs`), where a process the rounds read
   has ended when the listing reads its start, and where the host's last task ID fell behind the rounds of
   the reading for descriptors, the one reading that reads it (`closing` in `bind/walk.rs`, `ring_closing`
   in `bind/rings.rs`, `Host::check_unused_through` in `bind/identity.rs`). Tasks that start and are gone before that listing do not refuse it. Run step 2 and
   this step again; the refusal does not wait on the host's starts to stop. Beside one new process a second
   that stayed alive for five seconds, 37 of 100 binds were refused so, and each refused bind succeeded within
-  five runs (one measurement, pull request 2970). Where the refusal stays, escalate to `{escalation_owner}`
+  five runs (one measurement of this check's change, made outside this repository; no run of it was made
+  here). Where the refusal stays, escalate to `{escalation_owner}`
   with the output. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
