@@ -202,10 +202,12 @@ def subject_faults(text, harness_files, tracked):
     The rule. The code of a text is that text with its comments, strings and character literals blanked.
     R1, the text read: a harness file named `*_kani.rs` is read whole, and any other from its
     `mod verification { ... }` blocks alone (`r#verification` among them), or whole where it has none. A block
-    runs from the word `mod` to its closing brace, the braces of its code counted, or to the file's end where none
-    closes it. A harness file with no `src/` directory in its path names only the files its read text includes.
+    runs from the word `mod` to its closing brace, the braces of its code counted and comments allowed between the
+    name and the brace, or to the file's end where none closes it. A harness file with no `src/` directory in its
+    path names only the files its read text includes.
     R2, the paths: (a) each `use` declaration of the text, from the whole word `use` to its `;`, its tree expanded
-    into full paths, `x as y` read as `x`; (b) each path of the text that begins with the whole word `crate`,
+    into full paths, `x as y` read as `x`, a glob `*` and a `self` inside braces segments like a name; (b) each
+    path of the text that begins with the whole word `crate`,
     `super` or `self` and goes on with one or more `::` segments of word characters; (c) for each module `x` the
     code declares by `mod x;`, `self::x` and each path of the text that begins with the bare name `x`, read as
     `self::x::...`; (d) each file the code takes in by `include!`, `include_str!` or `include_bytes!` with a
@@ -216,7 +218,7 @@ def subject_faults(text, harness_files, tracked):
     `crate::p` is `p`. In a block's text `self::p` is `M::verification::p`, one `super` is M and each further one
     a module up. In a file read whole `self::p` is `M::p`, and a run of n `super` is read n modules up from M and
     n-1 up, both taken. A `self` directly ahead of `super` adds nothing. A reading climbs at most as many modules
-    as M has segments, or one where M is empty.
+    as M has segments, or one where M is empty; a reading that would climb further names nothing.
     R4, the files: the longest leading part of the module path, from all its segments down to none, that has a
     tracked file, `<src>/a/b.rs`, else `<src>/a/b/mod.rs`, and with no segment each of `<src>/lib.rs` and
     `<src>/main.rs` that exists, ends the search. A file found other than the harness file is named and, where
@@ -227,13 +229,22 @@ def subject_faults(text, harness_files, tracked):
     R6, a nested root: where a directory at or above the harness file and below `<src>` holds a `lib.rs` or
     `main.rs`, each path is also read from the nearest such directory, M being the path below it, and the row
     holds what either reading names.
-    The rule writes no list where it cannot place a construct: a path that a read of the code with blanks around
+    A row is what the rule names from the text, not what Rust resolves: the two readings of a `super` run can name a
+    file the harness does not reach, `lib.rs` among them, and a file the harness reaches can stand in no row, as the
+    module tree that `crates/kestrike/src/lib.rs` includes does at this list's writing. Such rows stand, and the
+    list makes no claim that no other file's change affects a harness. The rule reads no `#[path]` attribute: a
+    module it declares is read at its default place.
+    The list's program applies the rule and writes no list where it cannot place a construct, and an editor who
+    meets such a refusal, or a `#[path]` on a harness file's module or on a module its read text declares in code,
+    brings it to the maintainers. The refusals: a path that a read of the code with blanks around
     `::` finds and the text's read lacks, a `mod` item whose name it does not take or with no file at its place, an
     include it does not place, a path that begins with `crate`, `super`, `self` or a declared module, or a
     `mod x;`, in a harness file with no `src/` directory, a path that begins with a name that a `Cargo.toml`
-    gives by `name =` (a package or a target, `-` read as `_`), or a `kani::proof` that `HARNESS_LINE` does not
-    fit. A path of such a name, and an import inside an included `.rs` file (a path of R2 (b) or of such a name,
-    a `mod x;` or an include), pass where `by_hand` holds a row for the harness.
+    gives by `name =` (a package or a target, `-` read as `_`), or a tracked `.rs` file whose text holds
+    `kani::proof`, blanks allowed around `::`, with no line that `HARNESS_LINE` fits. A path of such a name, and
+    an import inside an included `.rs` file (a path of R2 (b) or of such a name, a `mod x;` or an include), pass
+    where `by_hand` holds a row for the harness; no hand row passes another refusal, and `subject_faults` checks
+    none of them.
 
     Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark included, or no object of `harnesses`
     and an optional `by_hand` each mapping strings to lists of strings; a harness file is no key; a key is no
@@ -262,15 +273,26 @@ def subject_faults(text, harness_files, tracked):
             if key in row:
                 faults.append(f"the {member} row of {key} holds its own key")
     form = {member: {key: sorted(set(table[key])) for key in sorted(table, key=lambda key: key[2:] if key.startswith("./") else key)}
-            for member, table in value.items() if member == "harnesses" or table}
-    if text != subject_text(dict(sorted(form.items(), key=lambda item: item[0] != "harnesses"))):
+            for member, table in (("harnesses", value["harnesses"]), ("by_hand", value.get("by_hand"))) if table}
+    if text != subject_text({"harnesses": {}, **form}):
         faults.append("the subject list is not its own value written in the form")
     return faults
 
 
 def subject_text(value):
-    """The subject list's text for `value`: `json.dumps` at one space of indent and one newline."""
     return json.dumps(value, indent=1) + "\n"
+
+
+def subject_list(path):
+    """The subject list's text at `path`: its bytes decoded as strict UTF-8, each line end as the file holds it."""
+    return Path(path).read_bytes().decode("utf-8")
+
+
+def harness_census(root, tracked):
+    """The files of `tracked` named `*.rs` whose text under `root` holds a line that fits `HARNESS_LINE`; a tracked
+    file that the work tree lacks is no harness file."""
+    return {name for name in tracked if name.endswith(".rs") and (Path(root) / name).is_file()
+            and HARNESS_LINE.search((Path(root) / name).read_text(encoding="utf-8", errors="replace"))}
 
 
 class JudgeKani(unittest.TestCase):
@@ -1237,13 +1259,19 @@ class JudgeKani(unittest.TestCase):
         """The committed subject list, the harness files and the tracked files, the tracked files from git's index."""
         listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
         tracked = {name for name in listing.decode("utf-8", "surrogateescape").split("\0") if name}
-        harnesses = {name for name in tracked if name.endswith(".rs") and (ROOT / name).is_file()
-                     and HARNESS_LINE.search((ROOT / name).read_text(encoding="utf-8", errors="replace"))}
-        return (ROOT / SUBJECTS).read_text(encoding="utf-8"), harnesses, tracked
+        return subject_list(ROOT / SUBJECTS), harness_census(ROOT, tracked), tracked
 
     def test_the_subject_list_keys_each_harness_file_and_names_only_tracked_files(self):
         text, harnesses, tracked = self.subject_inputs()
         self.assertEqual(subject_faults(text, harnesses, tracked), [])
+
+    def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
+        base = Path(self.temp.name)
+        texts = {"a.rs": "#[kani::proof]\n", "b.rs": "#[cfg_attr(kani,kani::proof)]\n", "c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
+                 "d.rs": "#[cfg_attr(not(kani), kani::proof)]\n", "e.txt": "#[kani::proof]\n", "untracked.rs": "#[kani::proof]\n"}
+        for name, line in texts.items():
+            (base / name).write_text(line, encoding="utf-8")
+        self.assertEqual(harness_census(base, {"a.rs", "b.rs", "c.rs", "d.rs", "e.txt", "gone.rs"}), {"a.rs", "b.rs", "c.rs"})
 
     def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(self):
         text, harnesses, tracked = self.subject_inputs()
@@ -1251,8 +1279,9 @@ class JudgeKani(unittest.TestCase):
         rows = value["harnesses"]
         # The unsorted-row plant reverses the row, which changes a row of two paths or more.
         key = next(name for name, row in rows.items() if len(row) >= 2)
+        second = next(name for name in rows if name != key)
         other = min(name for name in tracked - harnesses if name.endswith(".rs"))
-        shape, form = "the subject list is no object of `harnesses`", "the subject list is not its own value"
+        shape, form = "the subject list is no object of `harnesses`", "the subject list is not its own value written in the form"
 
         def written(table, **members):
             return subject_text({"harnesses": table, **members})
@@ -1266,6 +1295,8 @@ class JudgeKani(unittest.TestCase):
             "a row of one string": (json.dumps({"harnesses": {**rows, key: key}}), shape),
             "a path of no string": (json.dumps({"harnesses": {**rows, key: [1]}}), shape),
             "a removed key": (written({name: row for name, row in rows.items() if name != key}), f"the harness file {key} is no key of the list"),
+            "two removed keys": (written({name: row for name, row in rows.items() if name not in (key, second)}),
+                                 (f"the harness file {key} is no key of the list", f"the harness file {second} is no key of the list")),
             "a key kept by hand alone": (written({name: row for name, row in rows.items() if name != key}, by_hand={key: rows[key]}),
                                          f"the harness file {key} is no key of the list"),
             "a key of no harness file": (written({**rows, other: []}), f"the harnesses key {other} is no harness file"),
@@ -1273,6 +1304,8 @@ class JudgeKani(unittest.TestCase):
             "a key spelt from the root": (written({**rows, "./" + key: rows[key]}), f"the harnesses key ./{key} is no harness file"),
             "an untracked path": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs"])}),
                                   f"the harnesses row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
+            "two untracked paths": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs", "crates/kestrike/src/absent_too.rs"])}),
+                                    tuple(f"the harnesses row of {key} names crates/kestrike/src/{name}, no tracked file" for name in ("absent.rs", "absent_too.rs"))),
             "a path with its line": (written({**rows, key: [rows[key][0] + ":1"]}), f"the harnesses row of {key} names {rows[key][0]}:1"),
             "a root file without its dot": (written({**rows, key: sorted(rows[key] + ["Cargo.toml"])}),
                                             f"the harnesses row of {key} names Cargo.toml, no tracked file"),
@@ -1288,11 +1321,24 @@ class JudgeKani(unittest.TestCase):
             "an empty hand member": (written(rows, by_hand={}), form),
             "a missing final newline": (text[:-1], form),
         }
-        for name, (planted, fault) in plants.items():
+        for name, (planted, expected) in plants.items():
             with self.subTest(plant=name):
                 self.assertNotEqual(planted, text, "the plant left the list unchanged")
                 found = subject_faults(planted, harnesses, tracked)
-                self.assertTrue(any(entry.startswith(fault) for entry in found), found)
+                for fault in (expected,) if isinstance(expected, str) else expected:
+                    self.assertTrue(any(entry.startswith(fault) for entry in found), found)
+        # The key order compares `./z.rs` as `z.rs`, which sorts after the keys in `rows`.
+        last = {**rows, "./z.rs": []}
+        admitted = {"a root harness last": (written(last), []), "a root harness first": (written({"./z.rs": [], **rows}), [form]),
+                    "a hand row": (written(last, by_hand={key: [other]}), []),
+                    "a root file in a row": (written({**last, key: sorted(rows[key] + ["./Cargo.toml"])}), [])}
+        for name, (planted, expected) in admitted.items():
+            with self.subTest(admitted=name):
+                self.assertEqual(subject_faults(planted, harnesses | {"z.rs"}, tracked | {"z.rs"}), expected)
+        for end in ("\r\n", "\r"):
+            with self.subTest(line_end=repr(end)):
+                (Path(self.temp.name) / "subjects.json").write_bytes(text.replace("\n", end).encode("utf-8"))
+                self.assertEqual(subject_faults(subject_list(Path(self.temp.name) / "subjects.json"), harnesses, tracked), [form])
 
     def test_the_cargo_config_census_reads_every_tracked_entry(self):
         # `git ls-files -z` prints names unquoted and unterminated by newlines, so a name Git would quote, a name that
