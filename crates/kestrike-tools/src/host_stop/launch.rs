@@ -218,6 +218,7 @@ pub fn output(
     // The command above asks for both streams as pipes, so a spawned child holds both handles.
     let stdout = child.stdout.take().expect("a piped standard output");
     let stderr = child.stderr.take().expect("a piped standard error");
+    let finished = Arc::new(Finished::default());
     let prepared = Cancel::pipe().and_then(|cancel| {
         nonblocking(stdout.as_fd())?;
         nonblocking(stderr.as_fd())?;
@@ -227,27 +228,22 @@ pub fn output(
         Ok(cancel) => cancel,
         Err(error) => {
             drop((stdout, stderr));
-            let killed = child.kill();
-            let stopped = killed.and(child.wait().map(drop));
-            return Err(no_answer(&unstopped(error, stopped)));
+            return Err(unready(&mut child, None, [], &finished, argv, error));
         }
     };
-    let finished = Arc::new(Finished::default());
     let out = match read_all(stdout, cancel.reader(), Arc::clone(&finished)) {
         Ok(out) => out,
         Err(error) => {
             drop(stderr);
-            let stopped = stop(&mut child, &mut cancel);
-            return Err(no_answer(&unstopped(error, stopped)));
+            let cancel = Some(&mut cancel);
+            return Err(unready(&mut child, cancel, [], &finished, argv, error));
         }
     };
     let err = match read_all(stderr, cancel.reader(), Arc::clone(&finished)) {
         Ok(err) => err,
         Err(error) => {
-            let stopped = stop(&mut child, &mut cancel);
-            let reason = unstopped(error, stopped);
-            let joined = join_within([out], &finished, Instant::now);
-            return Err(no_answer(&unjoined(reason, joined)));
+            let cancel = Some(&mut cancel);
+            return Err(unready(&mut child, cancel, [out], &finished, argv, error));
         }
     };
     let waited = wait(
@@ -289,6 +285,28 @@ fn unstopped(reason: impl fmt::Display, stopped: io::Result<()>) -> String {
         Ok(()) => reason.to_string(),
         Err(error) => format!("{reason}, and the child was not stopped: {error}"),
     }
+}
+
+/// `unready` handles a setup error after the child starts. When `cancel` is `Some`, `unready`
+/// calls [`stop`]; when `cancel` is `None`, it calls `kill` and then `wait`. It then calls
+/// [`join_within`] on `readers` and returns `Ended::Failed` with `error` as the initial reason. The
+/// failure reason includes any error from stopping the child and reports the `LEAVE` timeout if
+/// [`join_within`] returns `false`.
+fn unready<const N: usize>(
+    child: &mut Child,
+    cancel: Option<&mut Cancel>,
+    readers: [Reader; N],
+    finished: &Finished,
+    argv: &[&str],
+    error: io::Error,
+) -> Ended {
+    let stopped = match cancel {
+        Some(cancel) => stop(child, cancel),
+        None => child.kill().and(child.wait().map(drop)),
+    };
+    let joined = join_within(readers, finished, Instant::now);
+    let reason = unjoined(unstopped(error, stopped), joined);
+    Ended::Failed(CallFailed::no_answer(argv, reason))
 }
 
 /// `unanswered` builds the wait error for `output` behind the cancel. It calls [`join_within`] with
