@@ -796,7 +796,8 @@ def recovery(name, settings=None, coverage=RECOVERY_ACTIONS, **fields):
 
 def recovery_cases():
     """Positive cases per configuration, witnesses of the terminals and of the states the invariants constrain,
-    and one mutation per invariant."""
+    one mutation per invariant, and a second mutation of `ExcludedStayOut` that breaks its first part and declares
+    `Exclude` as its counterexample's last step."""
     replacement = {"Replacement": "TRUE"}
     yield recovery("recovery")
     yield recovery("recovery-replacement", replacement)
@@ -864,6 +865,11 @@ def recovery_cases():
     ):
         yield recovery(name, settings, coverage=(), invariant=invariant, mutation=(old, new),
                        expected=violation(invariant))
+    yield recovery("exclude-keeps-binding", coverage=(), invariant="ExcludedStayOut",
+                   mutation=("    /\\ vol' = [vol EXCEPT !.index[r.l] = IF @ = r.g THEN 0 ELSE @]\n"
+                             "    /\\ UNCHANGED <<per, old, obs, fresh, issued, done>>",
+                             "    /\\ UNCHANGED <<vol, per, old, obs, fresh, issued, done>>"),
+                   expected=violation("ExcludedStayOut"), ends=("Exclude",))
 
 
 DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",

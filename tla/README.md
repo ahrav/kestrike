@@ -602,7 +602,15 @@ configurations; `recovery-replacement`, `recovery-fence`, `NoVisibleSuccessor`,
 `successor-before-exclusion`, `ack-before-exclusion`, `NoReleasedProtection`
 and `reuse-protected-extent` run as checked cases
 without catalog credit, since they rest on the replacement and
-exclusion decisions and the qualified persistence profile. Exhausting the
+exclusion decisions and the qualified persistence profile. `XBeforeV` has
+an instance under the replacement configuration alone; the default, the
+two-invalidation and the fence configurations check it vacuously (no bound
+label with a different published root is reachable there, as a probe
+showed); the positive run `recovery-replacement` reaches the conjunct and
+passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
+property while `Safety` is checked; the mutation `successor-before-exclusion`
+alone breaks `XBeforeV`. These three cases run without catalog credit until
+the replacement decision is accepted. Exhausting the
 generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
@@ -668,6 +676,13 @@ there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
 acknowledged entries from the feed: recovery then binds the invalidated
 record, and the ghost cursor catches it where the feed cannot.
+`ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
+`Exclude` keeps the excluded root's binding: it breaks the first part, that
+a bound root is not excluded, while `crash-clears-exclusions` breaks the
+second, that a bound root's exclusion was not acknowledged. The case
+declares `Exclude` as its counterexample's last step and fails before any
+crash, though `exclusions-survive-the-crash`, the record that cites it,
+speaks of a crash.
 
 Each action has one row in
 [the model links registry](../verification/models/links.json). A site row
@@ -693,7 +708,7 @@ mutation of the invariant it serves:
 | `PersistFence` | `recovery-fence` | none: at these bounds it reaches no state `Land` does not | none |
 | `Publish` | `recovery`, `recovery-replacement` | `NoLiveBinding`, `NoVisibleSuccessor` | `publish-without-evidence`, `successor-before-exclusion` |
 | `RequestExclude` | `recovery` | `NoObservedExclusion` | `live-invalidation-excludes` |
-| `Exclude` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions` |
+| `Exclude` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions`, `exclude-keeps-binding` |
 | `Ack` | `recovery` | `NoObservedExclusion` | `ack-before-exclusion` |
 | `Observe` | `recovery` | `NoObservedExclusion` | `ack-before-exclusion` |
 | `Lose` | `recovery` | `NoLostAcknowledgment` | `ack-before-exclusion` |
@@ -708,7 +723,7 @@ mutation of the invariant it serves:
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 42 cases take about a minute together
+Every case runs in the `pr` tier: the 43 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
 the lane's 105 minutes.
 
