@@ -2013,8 +2013,10 @@ fn a_loss_the_serving_clock_latches_at_any_reading_of_a_bring_up_keeps_the_check
             let before = shard_now(&store);
             let world = (&store, &registry, &media);
             let readings = Rc::new(Cell::new(0));
+            let link = crate::host::link::Link::default();
             let run = Run {
                 latch: Some((at, &readings)),
+                link: Some(&link),
                 ..Run::owner()
             };
             let ended = incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
@@ -2023,29 +2025,33 @@ fn a_loss_the_serving_clock_latches_at_any_reading_of_a_bring_up_keeps_the_check
                 };
                 let taken = readings.get();
                 let verdict = unbrought.verdict();
+                let handed = (
+                    unbrought.refused_load().is_some(),
+                    link.status.take().is_some(),
+                );
                 let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
                     crate::failover::report::RecoveryStatus::NO_ATTEMPT
                 });
                 let owner = owner(unbrought);
-                (
-                    taken,
-                    verdict,
-                    fallen,
-                    owner.recovery_report().warm.cold_root,
-                )
+                let answer = owner.recovery_report().warm.cold_root;
+                (taken, verdict, fallen, answer, handed)
             });
             (ended, before, shard_now(&store))
         };
-        let ((total, verdict, fallen, _), _, _) = latched_at(0);
+        let ((total, verdict, fallen, _, handed), _, _) = latched_at(0);
         assert!(
             verdict == Some(Verdict::Drop) && matches!(fallen, Fallback::Dropped(_)),
             "control: {area:?}: a clock that latches nothing drops: {verdict:?} {fallen:?}"
         );
+        assert_eq!(
+            handed,
+            (true, false),
+            "control: {area:?}: a verdict of drop keeps the refused load's held status out of the cell"
+        );
         assert!(total > 8, "premise: {area:?}: {total} readings");
-        let mut at_the_store_call = 0;
         for at in 1..=total {
             let row = format!("{area:?}, the loss latched at reading {at} of {total}");
-            let ((taken, verdict, fallen, answer), before, now) = latched_at(at);
+            let ((taken, verdict, fallen, answer, (refused, handed)), before, now) = latched_at(at);
             assert!(taken >= at, "premise: {row}: {taken} readings");
             assert!(
                 matches!(fallen, Fallback::Held(_)) && !answer,
@@ -2056,15 +2062,22 @@ fn a_loss_the_serving_clock_latches_at_any_reading_of_a_bring_up_keeps_the_check
                 ..before
             };
             assert_eq!(now, bumped, "{row}: the checkpoint stays named");
-            if verdict == Some(Verdict::Drop) {
-                assert_eq!(fallen, Fallback::Held(Held::Root), "{row}: the store call");
-                at_the_store_call += 1;
+            assert!(
+                matches!(verdict, Some(Verdict::Hold(_))),
+                "{row}: the verdict holds; it read {verdict:?} and the store call then gave {fallen:?}"
+            );
+            assert_eq!(
+                handed, refused,
+                "{row}: the held status of a refused load reaches the cell at the bring-up"
+            );
+            if at == total {
+                assert_eq!(
+                    (verdict, refused),
+                    (Some(Verdict::Hold(Held::Root)), true),
+                    "{row}: the bring-up's last reading, behind the refusal and its stored answer"
+                );
             }
         }
-        assert!(
-            at_the_store_call > 0,
-            "{area:?}: of {total} readings, none latched the loss behind the bring-up's last observation, where the verdict reads Drop and the store call's own observation holds"
-        );
     }
 }
 
