@@ -1784,20 +1784,19 @@ const BLOCKS: [&str; 17] = [
     "union", "trait", "extern", "async", "const",
 ];
 
-fn head_of(tokens: &[&str], open: usize) -> usize {
-    let mut nested = 0_usize;
-    let ends = |token: &&str| {
-        match *token {
+fn head_of(tokens: &[&str], open: usize) -> Option<usize> {
+    let (mut nested, mut ended) = (0_usize, None);
+    for at in (0..open).rev() {
+        match tokens[at] {
             ")" | "]" => nested += 1,
-            "(" | "[" => nested = nested.saturating_sub(1),
+            "(" | "[" if nested == 0 => return None,
+            "(" | "[" => nested -= 1,
+            ";" if nested == 0 && ended.is_none() => ended = Some(at + 1),
+            ";" | "{" | "}" if nested == 0 => return ended.or(Some(at + 1)),
             _ => {}
         }
-        nested == 0 && matches!(*token, ";" | "{" | "}")
-    };
-    tokens[..open]
-        .iter()
-        .rposition(ends)
-        .map_or(0, |end| end + 1)
+    }
+    ended.or(Some(0))
 }
 
 fn prefix(head: &[&str]) -> usize {
@@ -1843,12 +1842,15 @@ fn block_statement(tokens: &[&str], close: usize) -> bool {
     let Some(open) = tokens[..=close].iter().rposition(matched) else {
         return true;
     };
-    let from = head_of(tokens, open);
+    let Some(from) = head_of(tokens, open) else {
+        return false;
+    };
     let from = from + prefix(&tokens[from..open]);
     let named = |first: char| first.is_alphanumeric() || first == '_';
     match &tokens[from..open] {
         [] => true,
         ["else", ..] if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
+        arm if arm.windows(2).any(|pair| pair == ["=", ">"]) => false,
         ["const", _, ":", ..] => false,
         ["union", name, ..] if !name.starts_with(named) => false,
         [head, ..] => BLOCKS.contains(head),
@@ -2041,7 +2043,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 94] = [
+    let planted: [(&str, Read); 98] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2470,6 +2472,22 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case(a: bool) {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let n = if a { 1 } else { 2 } | b | usize::from(c.status().is_ok());\n}\n",
             &[(4, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if matches!(m, Mode::A { .. } | Mode::B) { y }\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "struct S([u8; { A } | B]);\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::Cycle { .. } if ready => a,\n        Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } => b,\n    }\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner<const N: usize = 4>() {}\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if n >= 4 { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false), (9, ".status()", false)],
         ),
     ];
     for (text, expected) in planted {
