@@ -626,15 +626,6 @@ impl OwnerScope {
 }
 
 impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
-    fn new(marks: Marks, (layout, shape): (Layout, Shape), volume: RigVolume<'s, 'a, D>) -> Self {
-        Self {
-            volume,
-            marks,
-            layout,
-            shape,
-        }
-    }
-
     pub(crate) fn volume(&self) -> &RigVolume<'s, 'a, D> {
         &self.volume
     }
@@ -972,7 +963,14 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            return Ok(Tenure::new(Marks::new(dir), (layout, carried), volume));
+                            let marks = Marks::new(dir);
+                            let shape = carried;
+                            return Ok(Tenure {
+                                volume,
+                                marks,
+                                layout,
+                                shape,
+                            });
                         }
                         Err(code) => record.reason_code = code,
                     }
@@ -1010,7 +1008,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
         }
-        Ok(Tenure::new(marks, (layout, carried), volume))
+        let shape = carried;
+        Ok(Tenure {
+            volume,
+            marks,
+            layout,
+            shape,
+        })
     })();
     match attempt {
         Ok(tenure) => (record, Some(tenure)),

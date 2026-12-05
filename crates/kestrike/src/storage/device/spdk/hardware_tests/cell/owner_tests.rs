@@ -7236,6 +7236,12 @@ fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_sessio
     ended.session = top << 32 | last;
     let unnamed = Err(Cut::new("warm-envelope Session"));
     assert_eq!(planned(&rig, &shape(), &ended), unnamed);
+    ended.session = top << 32 | (last - 2);
+    assert_eq!(
+        planned(&rig, &shape(), &ended),
+        Ok(Some(charge)),
+        "the last attempt that a later one of its generation follows"
+    );
     ended.session = (top - 1) << 32 | last;
     assert_eq!(planned(&rig, &shape(), &ended), Ok(Some(charge)));
     rig.stop_driver(disk).unwrap();
