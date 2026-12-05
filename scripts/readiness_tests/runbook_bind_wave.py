@@ -869,6 +869,158 @@ class Runbooks(RunbookCase):
         with self.subTest("step A1"):
             self.assertIn("`VolumeImpaired` on a row that left `Replacing`", watch)
 
+    def test_a_committed_hold_runbook_escalates_a_confirmed_lone_loss_to_the_provider_under_a_hold_and_under_none(
+            self):
+        # The plan gives a confirmed lone loss the row `Replacing` at `Open` with no read of a hold, and under each
+        # of the three holds it plans no create for that row. A volume lost alone passes no step 3, so the
+        # procedure has opened no provider case for it, and the hold's escalation goes to the owner alone. So
+        # the row's case in step A1 carries its own act for a hold that reads true and for all three false, the
+        # hold check ahead of the cases sends a row under a hold to that case, and the `LossUnconfirmed` case
+        # escalates its own reading.
+        name = "RB-correlated-hold.md"
+        hold = committed(f"{rd.RUNBOOKS}{name}")
+        watch = step_field(hold, "A1", "Deviation")
+        check = ("`Replacing` in any phase for many ticks or past the timeout: first read `holds.operator`, "
+                 "`holds.zone_host` and `holds.warm_up`, and while one of them reads true treat the stall as "
+                 "hold-driven as step 5's Deviation does. One `Replacing` case below is read under a hold as well, "
+                 "the row at `Open` or `Issued` whose loss is confirmed, and it states its act for a hold that reads "
+                 "true and for all three false; read the other `Replacing` cases below only while all three read "
+                 "false. Then, under a hold as under none, read `complete` and the active volume's health as step "
+                 "5's Deviation does. With all three holds false, while the loss is not confirmed on a complete view, "
+                 "the replace step sends no create, waits at `Open` and `Issued`, and at `Created` only retires a "
+                 "created volume that reads lost or that it rejected. Under a hold the plan gives the row of a volume "
+                 "lost alone no replace step, so the step takes none of these acts: `replacements` puts the operator "
+                 "hold and the zone host hold ahead of the arm of a loss not confirmed on a complete view, and `plan` "
+                 "returns ahead of `replacements` under the warm-up hold (`failover/zone_loop/plan.rs`). `Replacing` "
+                 "with `phase` `Issued` for many ticks:")
+        with self.subTest("the hold check sends a row under a hold to the case of a confirmed loss"):
+            self.assertTrue(watch.startswith(check), watch[:len(check)])
+            self.assertNotIn("read the `Replacing` cases below only", watch)
+        with self.subTest("the replace step's acts are stated for three holds that read false alone"):
+            self.assertNotIn("as step 5's Deviation does: while the loss is not confirmed", watch)
+            self.assertEqual(watch.count("at `Created` only retires a created volume"), 1)
+        opens = "`Replacing` at `Open` or `Issued` past the timeout with the loss confirmed"
+        case = watch.partition(opens)[2].partition("`Replacing` at `Created` past the timeout")[0]
+        reads = (", under a hold or under none: the replacement has not completed and the shard has no volume to "
+                 "serve from. `assess` returns `Replacing` at `Open` for a lone loss it confirmed and reads no hold, "
+                 "and `plan` calls it ahead of its return under the warm-up hold (`failover/zone_loop/plan.rs`), so "
+                 "the row reads the same under each of the three holds as under none. This procedure opens no "
+                 "provider case for a volume lost alone ahead of this step: step 3 opens one for a held "
+                 "replacement, and a lone loss does not pass step 3. So this case opens it on both sides.")
+        with self.subTest("the case states the row's reading and where the provider case is opened"):
+            self.assertTrue(case.startswith(reads), case[:len(reads)])
+        unheld_side = case.partition("With all three holds false:")[2].partition("With a hold true:")[0]
+        held_side = case.partition("With a hold true:")[2].partition("A row stays at `Open`")[0]
+        with self.subTest("the act with all three holds false"):
+            self.assertEqual(unheld_side.strip(),
+                             "escalate to `{escalation_provider}` with the zone's volumes and to "
+                             "`{escalation_owner}` with the rows, and record that the row read a confirmed loss "
+                             "whose replacement has not completed.")
+        with self.subTest("the act with a hold true"):
+            self.assertEqual(held_side.strip(),
+                             "the hold stops the create, as step 5's Deviation reads the three holds, and its "
+                             "escalation to `{escalation_owner}` does not stand in for the provider case, since the "
+                             "volume stays lost whatever the hold reads. Escalate to `{escalation_provider}` with "
+                             "the zone's volumes, and to `{escalation_owner}` with the rows and the hold, and record "
+                             "both readings: the stall as hold-driven, and the row as a confirmed loss whose "
+                             "replacement has not completed.")
+        for side, text in (("all three false", unheld_side), ("a hold true", held_side)):
+            with self.subTest("each side names both escalations", side=side):
+                self.assertEqual(sorted(set(ESCALATION.findall(text))),
+                                 ["{escalation_owner}", "{escalation_provider}"])
+        ends = ("A row stays at `Open` while the replacements in flight stand at their bound "
+                "(`replacements_inflight_max`). On this tree no production path issues a create, under a hold or "
+                "under none: the loop's actuation is behind `StandbyGate` (step 2's Deviation), so the end of a hold "
+                "issues none, and the warm-up hold stays on for a run whose every admitted directory listed a host "
+                "in the zone ([RB-route-control-plane](RB-route-control-plane.md)). So every confirmed lone loss "
+                "ends at this escalation, and none waits for a hold to end.")
+        with self.subTest("the case ends on what this tree issues"):
+            self.assertEqual(case[case.find("A row stays at `Open`"):].strip(), ends)
+        # The two steps the case names: step 3 opens the provider case of a held replacement, and step 5's hold
+        # check, which stands behind that case, escalates to the owner alone.
+        with self.subTest("step 3 opens the provider case the case names"):
+            self.assertTrue(step_field(hold, "3", "Action").startswith(
+                "open a case with `{escalation_provider}` naming every impaired or lost volume."))
+        with self.subTest("step 5's hold check escalates to the owner alone"):
+            self.assertIn("Record the stall as hold-driven and escalate to `{escalation_owner}` with the hold:",
+                          step_field(hold, "5", "Deviation"))
+        with self.subTest("step 2's Deviation names the gate"):
+            self.assertIn("on this tree no production path writes one, since the loop's actuation is behind "
+                          "`StandbyGate`", step_field(hold, "2", "Deviation"))
+        with self.subTest("the control-plane guide states the warm-up hold's stay"):
+            guide = " ".join(committed(f"{rd.RUNBOOKS}RB-route-control-plane.md").split())
+            self.assertIn("The warm-up hold stays on for a run whose every admitted directory listed a host in the "
+                          "zone", guide)
+        # The `LossUnconfirmed` case escalates unresolved evidence alone, and the sentences on a confirmed loss
+        # stand in the case of the row that reads one.
+        unconfirmed = watch.partition("`LossUnconfirmed` past the timeout, under a hold or under none:")[2].partition(
+            "`VolumeImpaired` on a row that left `Replacing`")[0]
+        with self.subTest("the `LossUnconfirmed` case escalates its own reading"):
+            self.assertTrue(unconfirmed.strip().endswith(
+                "The row fences nothing, and the owner may still serve from the recorded active volume. Escalate to "
+                "`{escalation_provider}` with the zone's volumes and to `{escalation_owner}` with the rows, and "
+                "record that the row read unresolved evidence."), unconfirmed[-260:])
+            for gone in ("a confirmed loss with no replacement", "every confirmed lone loss", "which of the two"):
+                self.assertNotIn(gone, unconfirmed)
+        with self.subTest("the header's Verification row names the hold of a row read under one"):
+            self.assertIn("and step A1's escalation is acknowledged with which of the three it read. For a row at "
+                          "`Open` or `Issued` that step A1 read under a hold, the escalation also names the hold, "
+                          "and the record states the stall as hold-driven beside the confirmed loss. At `Issued` the "
+                          "receipt records no outcome of its create", self.row(name, "Verification"))
+        # The code the case is written from. `assess` names no hold and gives a lone loss it confirmed the row at
+        # `Open`; `plan` calls it ahead of the warm-up return, and the replace steps are chosen behind that return,
+        # where the operator hold and the zone host hold stand ahead of each arm that advances the `Replacing` row of a
+        # volume lost alone. One arm stands ahead of the two holds, the latch of a due hold, and `hold_due` needs
+        # another impaired or lost volume of the zone, so it advances no lone loss.
+        crates = ROOT / "crates"
+        plan = (crates / "kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        loop = (crates / "kestrike/src/failover/zone_loop/mod.rs").read_text(encoding="utf-8")
+        service = (crates / "kestrike-reconciler/src/run.rs").read_text(encoding="utf-8")
+
+        def body(text, opening):
+            """The function of `text` that `opening` starts, up to the brace that closes a method."""
+            self.assertEqual(text.count(opening), 1, opening)
+            return text[text.index(opening):text.index("\n    }\n", text.index(opening))]
+        assess = body(plan, "    fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>) {")
+        with self.subTest("`assess` reads no hold and returns the row at `Open` for a loss it provisions"):
+            self.assertEqual(re.findall(r"\b[Hh]olds\b", assess), [])
+            self.assertEqual(assess.count("Decision::Provision(_) => {\n                        return done("
+                                          "ShardState::Replacing { phase: Phase::Open }, None);"), 1)
+        order = ("let (plan, work) = zone.assess(records, &ends);",
+                 "if holds.warm_up {\n        return idle(holds, shards, inflight);\n    }",
+                 "let replaces = zone.replacements(&ordered, &shards, (holds, &steps));")
+        with self.subTest("`plan` calls `assess`, then returns under the warm-up hold, then chooses replace steps"):
+            self.assertEqual([plan.count(code) for code in order], [1, 1, 1])
+            places = [plan.index(code) for code in order]
+            self.assertEqual(places, sorted(places))
+        for code in ("let held = holds.operator || holds.zone_host;",
+                     "(ShardState::Replacing { .. }, Some(_)) if hold_due(records) => true,\n"
+                     "                _ if held => false,\n"
+                     "                (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,\n"
+                     "                (ShardState::Replacing { .. }, Some(_)) "
+                     "if !complete_loss(judged, needed) => true,"):
+            with self.subTest("the two holds stand ahead of each arm that advances a lone loss's `Replacing` row, "
+                              "behind the latch of a due hold", code=code):
+                self.assertEqual(plan.count(code), 1)
+        with self.subTest("the latch of a due hold needs another impaired or lost volume"):
+            due = plan[plan.index("pub(crate) fn hold_due(records: &ShardRecords) -> bool {"):]
+            self.assertEqual(due[:due.index("\n}\n")].count("\n    lost && judged.others > 0 && unheld"), 1)
+        # No production path issues a create: the service calls the loop's `tick` and `deadline` alone, `tick`
+        # surveys and runs no step, and the call that runs a plan takes the gate, whose constructor is a test
+        # build's.
+        with self.subTest("the service calls `tick` and `deadline` alone"):
+            self.assertEqual(re.findall(r"\bzone_loop\s*\.\s*(\w+)\(", service), ["tick", "deadline"])
+        with self.subTest("`tick` surveys and runs no step"):
+            tick = body(loop, "    pub fn tick(")
+            self.assertEqual(tick.count("let survey = self.survey(directory, sources, now_us);"), 1)
+            self.assertNotIn("actuate", tick)
+        for path, code in (("kestrike/src/failover/zone_loop/actuate.rs",
+                            "pub fn actuate(\n        &mut self,\n        gate: &StandbyGate,"),
+                           ("kestrike/src/failover/reconcile.rs",
+                            "#[cfg(test)]\n    pub fn qualified() -> Self {\n        Self(())\n    }")):
+            with self.subTest("the gate the sentence names", path=path, code=code):
+                self.assertEqual((crates / path).read_text(encoding="utf-8").count(code), 1)
+
     def test_a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked(self):
         name = "RB-correlated-hold.md"
         kept = self.step(name, "X1").partition("**Evidence:**")[2]
