@@ -1976,3 +1976,261 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     );
     assert_eq!(between(kinds, "\n    fn held(", "\n    }\n"), held);
 }
+
+/// `Unbinding` answers each bind with `bind`'s result and records each release step that reaches the kind it wraps.
+struct Unbinding<'k> {
+    kind: &'k dyn Owner,
+    bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
+    steps: std::cell::RefCell<Vec<String>>,
+}
+
+impl Reads for Unbinding<'_> {
+    fn host(&self) -> &Host {
+        self.kind.host()
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        self.kind.held(lock, pair)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<super::super::Resolved, String> {
+        self.kind.resolved(serial)
+    }
+}
+
+impl Steps for Unbinding<'_> {
+    fn attached(&self, kind: &str) -> Result<(), String> {
+        self.kind.attached(kind)
+    }
+
+    fn state_dir(&self) -> &Path {
+        self.kind.state_dir()
+    }
+
+    fn bind(
+        &self,
+        _: &str,
+        _: &Manifest,
+        _: bool,
+    ) -> Result<Option<Recorded>, super::super::Unbound> {
+        (self.bind)()
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &Recorded,
+        boot: &str,
+        cpus: Option<super::super::super::owner::Cpus>,
+    ) -> Result<(OwnerLock, crate::native::Environment), super::super::super::measure::Untenured>
+    {
+        self.kind.bound(state, binding, boot, cpus)
+    }
+
+    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
+        let at = whole.map_or("by serial", Recorded::bdf);
+        self.steps.borrow_mut().push(format!("release {at}"));
+        self.kind.release(serial, whole)
+    }
+}
+
+impl Owner for Unbinding<'_> {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, Refused> {
+        self.kind.admitted(lock, pair, serial, whole)
+    }
+
+    fn case(&self) -> &'static str {
+        self.kind.case()
+    }
+
+    fn passed(&self) -> Vec<(String, String)> {
+        self.kind.passed()
+    }
+
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
+        self.kind.recorded_serial()
+    }
+
+    fn release_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
+        self.steps.borrow_mut().push("release_under".to_owned());
+        self.kind.release_under(lock, serial, whole)
+    }
+}
+
+const UNRECORDED: &str = "KESTRIKE_CELL_CASE_UNRECORDED";
+const UNRECORDED_ROW: &str = "KESTRIKE_CELL_CASE_UNRECORDED_ROW";
+
+fn standing(kind: &dyn Owner) -> Recorded {
+    let taken = || OwnerLock::acquire(kind.state_dir()).map_err(|_| "the owner lock".to_owned());
+    let lock = freed(taken).unwrap();
+    let (instance, boot) = kind.host().instance_and_boot().unwrap();
+    kind.held(&lock, (&instance, &boot)).unwrap().unwrap().0
+}
+
+fn unrecorded_start(
+    kind: &dyn Owner,
+    base: &super::super::super::inputs::Base,
+    (arm, replace): (&str, &dyn Fn() -> Recorded),
+    stands: &dyn Fn(),
+    ended: &Path,
+) {
+    use super::super::super::commands::{held_or_kept, prelaunch, released_by, settled_on};
+    use super::super::super::measure::{handed_serial, held_to};
+    use crate::bind::BindError;
+    let answer = || {
+        let replacement = replace();
+        let unrestored = BindError::Unrestored(Box::new((BindError::Changed, BindError::Posture)));
+        match arm {
+            "refused" => Err(super::super::Unbound {
+                why: unrestored.to_string(),
+                unrestored: true,
+                manifest: false,
+            }),
+            "empty" => Ok(None),
+            _ => Ok(Some(replacement)),
+        }
+    };
+    let told = Unbinding {
+        kind,
+        bind: &answer,
+        steps: std::cell::RefCell::default(),
+    };
+    let taken = || OwnerLock::acquire(&base.state).map_err(|_| "the owner lock".to_owned());
+    let lock = freed(taken).unwrap();
+    let device = probed(base, &told, &lock).unwrap();
+    assert_eq!(device.step, Binding::Bind, "a fresh bind");
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let bound = bind(
+        &device,
+        &Record::sample().manifest(),
+        &told,
+        lock,
+        limit,
+        base,
+    );
+    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
+    let read = |_: &dyn Reads, _: &str, whole: &Recorded| Some(whole.serial().to_owned());
+    let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+    let handed = |serial: &str, whole: Option<&Recorded>| {
+        let mut ticks = clock();
+        let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
+        released_by(settled, &mut Vec::new())
+    };
+    let release = |made: Option<&Recorded>| {
+        let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
+        held_or_kept(made.or(wrote.as_ref()), hand)
+    };
+    let exit = prelaunch(bound, || Ok(()), release);
+    let started = told.steps.take();
+    let written = |name: &str, text: String| {
+        let mut opened = std::fs::OpenOptions::new();
+        let mut file = (opened.write(true).create_new(true)).open(ended.join(name));
+        std::io::Write::write_all(file.as_mut().unwrap(), text.as_bytes()).unwrap();
+    };
+    written("started", format!("{exit:?} {started:?}"));
+    if arm != "misbound" {
+        stands();
+        handed(&device.serial, None);
+    }
+    let record = mappings_path(&base.state).exists();
+    written("stopped", format!("{:?} {record}", told.steps.take()));
+}
+
+#[test]
+fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing() {
+    use super::super::super::commands_tests::{replaced, replacement_stands};
+    use super::super::super::exercise_tests::base;
+    use std::process::{Command, Stdio};
+    let _quiet = spawn_quiet();
+    let row = std::env::var(UNRECORDED_ROW).ok();
+    if let (Some(dir), Some(row)) = (std::env::var_os(UNRECORDED), row) {
+        let (kind, arm) = row.split_once(' ').unwrap();
+        let ended = Path::new(&dir);
+        if kind == "ebs" {
+            let bound = super::super::super::binding_tests::Bound::on("nvme");
+            std::fs::remove_file(mappings_path(&bound.state)).unwrap();
+            let (binder, base) = (bound.binder(), base(&bound.state));
+            let swapped = std::cell::RefCell::new(None);
+            let replace = || {
+                swapped.replace(Some(replaced(&bound)));
+                standing(&binder)
+            };
+            let stands = || replacement_stands(&bound, swapped.take().unwrap());
+            return unrecorded_start(&binder, &base, (arm, &replace), &stands, ended);
+        }
+        let sample = Record::local();
+        let cell = Planted::new(&sample, LOCAL_SERIAL, INSTANCE_STORAGE);
+        let attribute = on_driver(&cell.host, BDF, "nvme");
+        let (local, base) = (cell.local(nvme()), cell.inputs("nvme1n1").base());
+        let replacement = changed(&sample.approved_on(&cell.host), |nvme| {
+            nvme.bdf = OTHER_BDF.to_owned();
+        });
+        let stood = || {
+            let attribute = std::fs::read_to_string(&attribute).unwrap();
+            (cell.record(), cell.driver(), attribute)
+        };
+        let planted = std::cell::RefCell::new(None);
+        let replace = || {
+            replacement.write(&cell.state);
+            planted.replace(Some(stood()));
+            standing(&local)
+        };
+        let stands = || assert_eq!(Some(stood()), planted.take(), "the replacement stands");
+        return unrecorded_start(&local, &base, (arm, &replace), &stands, ended);
+    }
+    assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
+        "a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing",
+    );
+    let held = "cell: start holds no record of its bind: it handed nothing back, and the binding stands for stop";
+    for (kind, at) in [("ebs", "0000:00:1d.0"), ("local", OTHER_BDF)] {
+        for arm in ["refused", "empty", "misbound"] {
+            let row = format!("{kind} {arm}");
+            let scratch = Scratch::new();
+            let ran = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", case, "--nocapture", "--test-threads=1"])
+                .env(UNRECORDED, scratch.path())
+                .env(UNRECORDED_ROW, &row)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let told = String::from_utf8_lossy(&ran.stderr);
+            let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
+            let release = format!("[\"release {at}\"]");
+            let kept = kind == "local";
+            let (started, stopped) = match arm {
+                "misbound" => (format!("Some(1) {release}"), format!("[] {kept}")),
+                _ => ("Some(1) []".to_owned(), format!("{release} {kept}")),
+            };
+            assert_eq!(read("started"), Some(started), "{row}: {told}");
+            assert!(ran.status.success(), "{row}: {told}");
+            assert_eq!(read("stopped"), Some(stopped), "{row}: {told}");
+            let count = |line: &str| told.lines().filter(|told| told.starts_with(line)).count();
+            let words = [
+                (held, arm != "misbound"),
+                ("cell: bind: Unrestored(", arm == "refused"),
+                ("cell: bind: no volume recorded", arm == "empty"),
+            ];
+            for (line, shown) in words {
+                assert_eq!(count(line), usize::from(shown), "{row}: {line}: {told}");
+            }
+        }
+    }
+}

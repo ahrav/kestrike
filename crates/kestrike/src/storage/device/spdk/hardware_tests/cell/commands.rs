@@ -1486,6 +1486,21 @@ pub(crate) fn start_by<U: Units>(
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
+/// `start` requires a record from its bind to hand the volume back. When `whole` is `None`, `held_or_kept` returns
+/// `false` and leaves the binding for `stop`.
+pub(crate) fn held_or_kept(
+    whole: Option<&Recorded>,
+    hand: impl FnOnce(Option<&Recorded>) -> bool,
+) -> bool {
+    if whole.is_none() {
+        told(format_args!(
+            "start holds no record of its bind: it handed nothing back, and the binding stands for stop"
+        ));
+        return false;
+    }
+    hand(whole)
+}
+
 pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<String> {
     path.ok()?.into_os_string().into_string().ok()
 }
@@ -1547,7 +1562,8 @@ fn launched(
     };
     let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let release = |made: Option<&Recorded>| {
-        handed(handed_serial(&device.serial, made), made.or(wrote.as_ref()))
+        let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
+        held_or_kept(made.or(wrote.as_ref()), hand)
     };
     if let Some(exit) = prelaunch(bound, custody, release) {
         return exit;

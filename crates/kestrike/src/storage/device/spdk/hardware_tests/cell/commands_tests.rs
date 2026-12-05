@@ -417,7 +417,7 @@ const REPLACED_AT: &str = "0000:00:1d.0";
 /// `replaced` changes the mapping for `SERIAL` to [`REPLACED_AT`], binds the replacement to `nvme`, and gives the
 /// admitted address another volume's serial. It returns the replacement record's bytes and the path of the driver
 /// override at [`REPLACED_AT`].
-fn replaced(bound: &Bound) -> (Vec<u8>, std::path::PathBuf) {
+pub(crate) fn replaced(bound: &Bound) -> (Vec<u8>, std::path::PathBuf) {
     let host = bound.binder().host().clone();
     planted(&host, "nvme3", REPLACED_AT, SERIAL, EBS);
     let moved = on_driver(&host, REPLACED_AT, "nvme");
@@ -5722,7 +5722,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "letheld=matchstate_held(dir,0){",
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
-        "letrelease=|made:Option<&Recorded>|{handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))};",
+        "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
         "prelaunch(bound,custody,release)",
         "letSome(admitted)=wrote.as_ref()else{",
         "submitted(var,binder,(base,ordinal,&executable),admitted,units,&clock_us,)",
@@ -6257,7 +6257,10 @@ fn a_failed_launch_refuses_a_record_replaced_behind_its_admission() {
     replacement_stands(&bound, swapped.take().unwrap());
 }
 
-fn replacement_stands(bound: &Bound, (replacement, moved): (Vec<u8>, std::path::PathBuf)) {
+pub(crate) fn replacement_stands(
+    bound: &Bound,
+    (replacement, moved): (Vec<u8>, std::path::PathBuf),
+) {
     assert_eq!(bound.record(), Some(replacement), "the replacement stands");
     assert_eq!(std::fs::read_to_string(moved).unwrap(), UNRESTORED);
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
@@ -6339,6 +6342,90 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         printed, 0,
         "every diagnostic of the commands goes through told"
     );
+}
+
+#[test]
+fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device() {
+    const FULL: &str = "KESTRIKE_CELL_CASE_FULL_OWNER";
+    let _quiet = super::binding::spawn_quiet();
+    if super::binding::Host::system()
+        .in_initial_pid_namespace()
+        .ok()
+        != Some(true)
+    {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    if let Some(dir) = std::env::var_os(FULL) {
+        let ended = on_low_cpus(owner_cleanup);
+        let mut opened = std::fs::OpenOptions::new();
+        let mut file = (opened.write(true).create_new(true))
+            .open(Path::new(&dir).join("ended"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, ended.as_bytes()).unwrap();
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device",
+    );
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(FULL, scratch.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(full.unwrap())
+        .status()
+        .unwrap();
+    let read = std::fs::read_to_string(scratch.path().join("ended"));
+    let cleaned = "1 1 false true true";
+    assert_eq!(
+        read.as_deref().ok(),
+        Some(cleaned),
+        "the child's end: {ended}"
+    );
+    assert!(ended.success(), "{ended}");
+}
+
+fn owner_cleanup() -> String {
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("state");
+    let base = {
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        super::inputs::Reader(&var).base().unwrap()
+    };
+    let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let (took, end) = (record_name("took", 1), record_name("end", 1));
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let mut served = 0;
+    let exit = owner_as(&var, (euid(), (0, &host)), |exercise, ordinal, _, _| {
+        served += 1;
+        owned(&exercise.base, ordinal, |lock| {
+            let dir = exercise.base.state.as_path();
+            for blocked in [&took, &end] {
+                std::fs::create_dir(dir.join(blocked)).unwrap();
+            }
+            let refused = taken(dir, ordinal, BOOT, true).unwrap_err();
+            let unbound = Err("the environment stayed up".to_owned());
+            assert!(relinquished(dir, (ordinal, BOOT, true), &refused, unbound));
+            drop(lock);
+            false
+        })
+    });
+    let (mark, took, end) = (
+        custody_held(&state, BOOT),
+        state.join(took).is_dir(),
+        state.join(end).is_dir(),
+    );
+    format!("{exit} {served} {mark} {took} {end}")
 }
 
 #[test]
