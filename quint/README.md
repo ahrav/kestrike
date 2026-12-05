@@ -8246,11 +8246,12 @@ premises below. The configurations are the constant `CONFIG`:
 
 In configuration D, which drops the premise that a former owner admits no hit
 once its driver is detached, the bounded search reaches H4. In L, with that
-premise held, H2 to H4 are excluded. The premise is read, not checked, at the
-revision named for the explicit detach and device-lock release paths in the
-tree (`connect::stop` and the configure-rollback detach). It does not cover
-device removal inside SPDK/DPDK, or controller-loss events that keep the lock
-held.
+premise held, H2 to H4 are excluded within the model's bounds; L's cells for
+them read incomplete, since the premise's source is read on the explicit paths
+alone. The premise is read, not checked, at revision `9b0ef14ed2` for the
+explicit detach and device-lock release paths in the tree (`connect::stop` and
+the configure-rollback detach). It does not cover device removal inside
+SPDK/DPDK, or controller-loss events that keep the lock held.
 
 `DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
 (`P + 2 * DELTA`); F sends three reads after the seeded naming read of tick 0
@@ -8347,9 +8348,11 @@ device address, a stable lock entry and ordinary descriptor custody until the
 process ends; the second premise was read, not checked, at the revision named,
 on the explicit detach and lock boundary (`connect::stop` through the soak's
 drive and through an inspected disk's stop, the table's stop, which has no
-caller outside tests, and the native detach on a refused configuration);
+caller outside tests, and the native detach on a refused configuration, which
+runs before any volume exists);
 removal of a device inside the native libraries was not read; a
-controller-loss event that keeps the lock held is outside the premise; no
+controller-loss event can leave a live volume able to take a waiting read
+while the lock stays held, which is outside the premise; no
 replay of the trace against the code has run.
 
 A target not reached lands as a passing target case, the hunt's safety case,
