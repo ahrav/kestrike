@@ -1150,10 +1150,7 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
             refused(found),
             (
                 Kind::Fault,
-                format!(
-                    "`{}`: it cannot be waited for: {text}",
-                    bin.0.join("git").display()
-                )
+                format!("`git`: it cannot be waited for: {text}")
             )
         );
         if number == libc::ECHILD {

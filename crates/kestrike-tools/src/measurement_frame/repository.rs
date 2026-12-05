@@ -258,6 +258,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     let mut git = git::git_command(&sources.environ);
     git.args(args);
+    git::ready(&mut git).map_err(|error| unlisted(Text::from(error.to_string())))?;
     let limit = sources.limit;
     let done = match command_within(git, limit)? {
         Ended::Exited(done) => done,
