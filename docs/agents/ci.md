@@ -8,9 +8,10 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script and workflow contract tests, hardware smoke checks,
-   lane cancellation tests, and pinned stable rustfmt over every tracked Rust
-   file, including the Verus, GenMC, and fuzz sources outside the workspace.
+1. Comment policy, script contract tests, hardware smoke checks, lane
+   cancellation tests, and pinned stable rustfmt over every tracked Rust file,
+   including the Verus, GenMC, and fuzz sources outside the workspace. The
+   review workflow's contract cases run in the workspace suite of step 3.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
