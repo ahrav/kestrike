@@ -712,6 +712,12 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     let refused = run(short);
     let cut = refused.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!(cut, Some("open refused Envelope"));
+    let first = run(0);
+    let first_cut = first.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!(
+        (first_cut, first.opens.len()),
+        (Some("open refused Envelope"), 1)
+    );
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let depth = plan.shape.values().table_depth;
     let io = io_shape(&plan.shape.storage(true).unwrap(), &arena, depth).unwrap();
