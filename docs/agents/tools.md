@@ -646,9 +646,12 @@ ends in `.md`, the reader leaves out, ahead of every cut and key, each line of a
 block as `blocked` of `crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens
 the block, the lines inside it and the line that closes it) and each comment inside one other line
 outside a fenced block as `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs`
-removes it. The lines of a fenced block stay as written, a comment that opens behind other text on
-its line and closes on a later line stays in the region, and a document of another kind is cut from
-its raw text.
+removes it. The lines of a fenced block stay as written and a document of another kind is cut from
+its raw text; a line outside a fenced block that still holds a comment's opener behind the two
+rules (a comment that opens behind other text and closes on a later line, or an opener written as
+text with no closer on its line, a backquoted one included) refuses the document, so that every row
+of it fails with the line's number, and a document that needs the literal opener writes it inside a
+fenced block.
 
 The cuts, each a JSON object:
 

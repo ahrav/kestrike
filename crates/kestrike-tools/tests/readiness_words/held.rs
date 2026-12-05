@@ -21,8 +21,8 @@ use super::{shown, top};
 ///
 /// # Errors
 ///
-/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, and invalid
-/// UTF-8.
+/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
+/// UTF-8, and a refusal of [`without_comments`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
 }
@@ -40,7 +40,7 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     }
     read_file(&root.join(relative))
         .map(text::newlines)
-        .map(|text| without_comments(path, text))
+        .and_then(|text| without_comments(path, text))
 }
 
 /// For a `path` that ends in `.md`, `without_comments` drops each line of `text` that
@@ -48,19 +48,35 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
 /// remaining line outside a fenced block and joins the remaining lines with line feeds, so each line
 /// of a fenced block stays as written. For every other `path` it returns `text` unchanged. `text`
 /// ends its lines with line feeds.
-pub(super) fn without_comments(path: &str, text: String) -> String {
+///
+/// # Errors
+///
+/// A line outside a fenced block that holds `<!--` after [`readiness::uncommented`] refuses the
+/// document: the opener marks a comment that extends beyond the line. The error names the line,
+/// counted from 1.
+pub(super) fn without_comments(path: &str, text: String) -> Result<String, String> {
     if !path.ends_with(".md") {
-        return text;
+        return Ok(text);
     }
-    let shown: Vec<Cow<'_, str>> = readiness::blocked(&text)
-        .into_iter()
-        .filter_map(|(_, line, block)| match block {
-            Some(Block::Comment) => None,
-            Some(Block::Fence) => Some(Cow::Borrowed(line)),
-            None => Some(Cow::Owned(readiness::uncommented(line))),
-        })
-        .collect();
-    shown.join("\n")
+    let mut shown: Vec<Cow<'_, str>> = Vec::new();
+    for (number, line, block) in readiness::blocked(&text) {
+        match block {
+            Some(Block::Comment) => {}
+            Some(Block::Fence) => shown.push(Cow::Borrowed(line)),
+            None => {
+                let kept = readiness::uncommented(line);
+                if kept.contains("<!--") {
+                    return Err(format!(
+                        "line {} opens a comment that does not close on that line; the reader \
+                         takes a comment block that starts its line and a comment inside one line",
+                        number + 1
+                    ));
+                }
+                shown.push(Cow::Owned(kept));
+            }
+        }
+    }
+    Ok(shown.join("\n"))
 }
 
 struct Read {

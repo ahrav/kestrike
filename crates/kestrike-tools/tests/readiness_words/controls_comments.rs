@@ -195,11 +195,16 @@ const INLINE: &str = "## Notes
 The gate holds. <!-- a note --> It stays.
 Run `detach <volume-id>` <!-- a note --> and wait for <state>.
 A span `<!--` opens what the next `-->` closes, here.
-A span `<!--` stays where its line holds no closer.
 ";
 
 fn row_of(document: &str, region: &str, keys: &str) -> String {
     format!(r#"{{"case": "c", "document": "{document}", "region": {region}, {keys}}}"#)
+}
+
+fn reported(document: &str, reason: &str) -> Vec<String> {
+    vec![format!(
+        "tables/t.json row 0 case c: document {document}: {reason}"
+    )]
 }
 
 /// For an `in` mark found only inside a comment on one line, the reader reports the mark absent
@@ -216,16 +221,11 @@ fn a_comment_inside_a_line_is_left_out_and_the_rest_of_the_line_is_read() {
         .replace("<!-- alone on its line -->", "alone on its line")
         .replace("<!-- indented and alone -->", "indented and alone");
     tree.write("shown.md", shown.as_bytes());
-    let line = |document: &str, reason: &str| {
-        vec![format!(
-            "tables/t.json row 0 case c: document {document}: {reason}"
-        )]
-    };
     for mark in ["alone on its line", "indented and alone"] {
         let keys = format!(r#""in": ["{mark}"]"#);
         assert_eq!(
             tree.row(&row_of("doc.md", "[]", &keys)),
-            line("doc.md", &absent(mark))
+            reported("doc.md", &absent(mark))
         );
         assert_eq!(tree.row(&row_of("doc.txt", "[]", &keys)), NONE);
         assert_eq!(tree.row(&row_of("shown.md", "[]", &keys)), NONE);
@@ -234,16 +234,12 @@ fn a_comment_inside_a_line_is_left_out_and_the_rest_of_the_line_is_read() {
     assert_eq!(tree.row(&row_of("doc.md", "[]", note)), NONE);
     assert_eq!(
         tree.row(&row_of("doc.txt", "[]", note)),
-        line("doc.txt", "key out \"a note\": present in the region")
+        reported("doc.txt", "key out \"a note\": present in the region")
     );
     for (lead, whole) in [
         ("The gate", "The gate holds.  It stays."),
         ("Run", "Run `detach <volume-id>`  and wait for <state>."),
         ("A span `` closes", "A span `` closes, here."),
-        (
-            "A span `<!--` stays",
-            "A span `<!--` stays where its line holds no closer.",
-        ),
     ] {
         let region = format!(r#"[{{"line": {}}}]"#, quoted(lead));
         let keys = format!(r#""equals": {}"#, quoted(whole));
@@ -396,9 +392,8 @@ fn a_hand_case_s_read_gives_cut_and_table_lines_the_text_without_the_comment_blo
 }
 
 /// For `doc.md`, `without_comments` drops a multiline block's entire closing line and treats a
-/// block with no closing line as running to the document's end. It keeps a comment that opens after
-/// other text on its line and closes on a later line, and marker lines indented by four spaces,
-/// which `readiness::blocked` reads as lines outside a block.
+/// block with no closing line as running to the document's end. A `-->` on a line outside a block
+/// stays as text.
 #[test]
 fn the_reader_drops_each_line_of_a_comment_block_and_keeps_the_lines_outside_one() {
     for (text, shown) in [
@@ -406,17 +401,109 @@ fn the_reader_drops_each_line_of_a_comment_block_and_keeps_the_lines_outside_one
         ("a\n<!-- b\nc\n", "a"),
         ("<!--\na\n-->", ""),
         ("<!-- a --> b\n", " b\n"),
-        ("a <!-- b\nc --> d\n", "a <!-- b\nc --> d\n"),
-        ("    <!--\n    b\n    -->\n", "    <!--\n    b\n    -->\n"),
+        ("a --> b\n", "a --> b\n"),
     ] {
         assert_eq!(
-            without_comments("doc.md", text.to_owned()),
-            shown,
+            without_comments("doc.md", text.to_owned()).as_deref(),
+            Ok(shown),
             "{text:?}"
         );
         assert_eq!(
-            without_comments("doc.rs", text.to_owned()),
-            text,
+            without_comments("doc.rs", text.to_owned()).as_deref(),
+            Ok(text),
+            "{text:?}"
+        );
+    }
+}
+
+const SPANNING: &str = "## Notes
+
+The gate holds. <!-- opens after text
+a hidden sentence
+closes here --> It stays.
+";
+
+fn refusal(line: usize) -> String {
+    format!(
+        "line {line} opens a comment that does not close on that line; the reader takes a comment \
+         block that starts its line and a comment inside one line"
+    )
+}
+
+/// A comment that opens after other text and closes on a later line is hidden text that
+/// `readiness::blocked` and `readiness::uncommented` leave in place, so the reader refuses the
+/// document and each row of it fails with the line's number, whether its mark stands inside the
+/// comment or outside. Where the same comment opens at the start of a line of its own, the mark
+/// outside holds and the mark inside is absent. Inside a fenced block the three lines hold their
+/// marks as written.
+#[test]
+fn a_comment_that_opens_after_text_and_closes_on_a_later_line_refuses_its_document() {
+    let block = SPANNING
+        .replace(
+            "holds. <!-- opens after text",
+            "holds.\n<!-- opens its line",
+        )
+        .replace("closes here --> It stays.", "closes here -->\nIt stays.");
+    assert_eq!(block.lines().count(), SPANNING.lines().count() + 2);
+    let tree = Tree::new();
+    tree.write("doc.md", SPANNING.as_bytes());
+    tree.write("block.md", block.as_bytes());
+    tree.write("fenced.md", format!("```text\n{SPANNING}```\n").as_bytes());
+    let within = |mark: &str| format!(r#""in": ["{mark}"]"#);
+    for mark in ["a hidden sentence", "The gate holds."] {
+        assert_eq!(
+            tree.row(&row_of("doc.md", "[]", &within(mark))),
+            reported("doc.md", &refusal(3)),
+            "{mark}"
+        );
+    }
+    assert_eq!(tree.document("doc.md"), Err(refusal(3)));
+    for mark in ["The gate holds.", "It stays."] {
+        assert_eq!(tree.row(&row_of("block.md", "[]", &within(mark))), NONE);
+    }
+    assert_eq!(
+        tree.row(&row_of("block.md", "[]", &within("a hidden sentence"))),
+        reported("block.md", &absent("a hidden sentence"))
+    );
+    for mark in [
+        "a hidden sentence",
+        "The gate holds. <!-- opens after text",
+        "closes here --> It stays.",
+    ] {
+        assert_eq!(tree.row(&row_of("fenced.md", "[]", &within(mark))), NONE);
+    }
+}
+
+/// The reader rejects the Markdown document when `<!--` remains outside a fenced block after
+/// comment stripping and reports the opener's 1-based line number, counting dropped lines: an
+/// opener in a code span with no `-->` on its line, marker lines indented by four spaces, an opener
+/// immediately followed by `>`, an opener inside a tag's quoted value, and an opener after a comment
+/// that closes. The same lines under `doc.rs`, and inside a fenced block of `doc.md`, read as
+/// written.
+#[test]
+fn an_opener_that_no_rule_takes_refuses_its_document_with_the_line_s_number() {
+    for (text, number) in [
+        ("a\nA span `<!--` with no closer on its line.\n", 2),
+        ("a\nb\n    <!--\n    c\n    -->\n", 3),
+        ("<!-->\n", 1),
+        ("<a title=\"<!--\">x</a>\n", 1),
+        ("<!-- a --> b <!-- c\n", 1),
+        ("a\n<!--\nb\n-->\nc <!-- d\n", 5),
+    ] {
+        assert_eq!(
+            without_comments("doc.md", text.to_owned()),
+            Err(refusal(number)),
+            "{text:?}"
+        );
+        assert_eq!(
+            without_comments("doc.rs", text.to_owned()).as_deref(),
+            Ok(text),
+            "{text:?}"
+        );
+        let fenced = format!("~~~\n{text}~~~\n");
+        assert_eq!(
+            without_comments("doc.md", fenced.clone()),
+            Ok(fenced),
             "{text:?}"
         );
     }

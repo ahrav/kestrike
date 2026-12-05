@@ -10,7 +10,8 @@
 //!
 //! For a document whose path ends in `.md`, `document` strips the lines of HTML comment blocks and
 //! the comments inside the other lines outside fenced blocks, and the cuts and the keys evaluate the
-//! remaining text.
+//! remaining text. Where a line outside a fenced block holds `<!--` after that, `held::document_in`
+//! returns an error that names the line, and `held` reports it for each row of the document.
 //!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.
