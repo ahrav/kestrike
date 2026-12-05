@@ -2138,7 +2138,7 @@ fn unrecorded_start(
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
         held_or_kept(made.or(wrote.as_ref()), hand)
     };
-    let exit = prelaunch(bound, || Ok(()), release);
+    let exit = prelaunch(bound, || Ok(()), release).err();
     let started = told.steps.take();
     let written = |name: &str, text: String| {
         let mut opened = std::fs::OpenOptions::new();

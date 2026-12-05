@@ -1367,16 +1367,16 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
 
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
 /// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
-/// wrote.
+/// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
     release: impl FnOnce(Option<&Recorded>) -> bool,
-) -> Option<i32> {
-    match bound.map(drop) {
-        Ok(()) => {
+) -> Result<T, i32> {
+    match bound {
+        Ok(bound) => {
             let Err(why) = custody() else {
-                return None;
+                return Ok(bound);
             };
             told(format_args!("{why}"));
             release(None);
@@ -1386,7 +1386,7 @@ pub(crate) fn prelaunch<T>(
             let _ = handed_back(standing, |wrote| Ok(release(wrote)));
         }
     }
-    Some(1)
+    Err(1)
 }
 
 /// `opened_by` returns `true` exactly when `tagged` writes and flushes the `OPEN` line to `out` successfully and
@@ -1565,17 +1565,15 @@ fn launched(
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
         held_or_kept(made.or(wrote.as_ref()), hand)
     };
-    if let Some(exit) = prelaunch(bound, custody, release) {
-        return exit;
-    }
-    let Some(admitted) = wrote.as_ref() else {
-        return failed("start holds no record of its bind: the binding stands for stop");
+    let admitted = match prelaunch(bound, custody, release) {
+        Ok(admitted) => admitted,
+        Err(exit) => return exit,
     };
     submitted(
         var,
         binder,
         (base, ordinal, &executable),
-        admitted,
+        &admitted,
         units,
         &clock_us,
     )

@@ -2672,7 +2672,7 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     let unasked = |_: Option<&super::binding::Recorded>| -> bool {
         panic!("a bind that moved nothing asks no release")
     };
-    assert_eq!(prelaunch(bound, || Ok(()), unasked), Some(1));
+    assert_eq!(prelaunch(bound, || Ok(()), unasked), Err(1));
     for name in ["cell-record", "cell-samples"] {
         let kept = std::fs::read(dir.join(name)).unwrap();
         assert_eq!(kept, b"an earlier measure's file\n", "{name}");
@@ -2691,21 +2691,21 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
 
 #[test]
 fn a_start_that_cannot_launch_hands_a_moved_volume_back() {
-    let refused = |standing| Err::<(), _>(("bind: refused".to_owned(), standing));
+    let refused = |standing| Err::<&str, _>(("bind: refused".to_owned(), standing));
     let (wrote, _) = (Record::sample().standing(super::binding::Check::Current)).unwrap();
     let misbound = Standing::Misbound(Box::new(wrote.clone()));
     for (bound, custody, exit, released) in [
-        (Ok(()), Ok(()), None, None),
-        (Ok(()), Err("cell-unstopped: Other"), Some(1), Some(None)),
-        (refused(Standing::Unrestored), Ok(()), Some(1), Some(None)),
+        (Ok("the bind's value"), Ok(()), Ok("the bind's value"), None),
         (
-            refused(misbound),
-            Ok(()),
-            Some(1),
-            Some(Some(wrote.clone())),
+            Ok("the bind's value"),
+            Err("cell-unstopped: Other"),
+            Err(1),
+            Some(None),
         ),
-        (refused(Standing::Published), Ok(()), Some(1), None),
-        (refused(Standing::None), Ok(()), Some(1), None),
+        (refused(Standing::Unrestored), Ok(()), Err(1), Some(None)),
+        (refused(misbound), Ok(()), Err(1), Some(Some(wrote.clone()))),
+        (refused(Standing::Published), Ok(()), Err(1), None),
+        (refused(Standing::None), Ok(()), Err(1), None),
     ] {
         let mut asked = None;
         let custody = || custody.map_err(str::to_owned);
@@ -3611,10 +3611,20 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     }
 }
 
+/// With character device 1:7 as stderr, the child's diagnostic writes fail with `ENOSPC`.
+fn full_device() -> std::fs::File {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let mut opened = std::fs::OpenOptions::new();
+    let full = opened.write(true).open("/dev/full").unwrap();
+    let meta = full.metadata().unwrap();
+    assert!(meta.file_type().is_char_device(), "{meta:?}");
+    assert_eq!(meta.rdev(), libc::makedev(1, 7), "the full device");
+    full
+}
+
 /// `--nocapture` lets stderr writes reach `/dev/full`; a panic on a failed write gives the child exit code 101.
 #[test]
 fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let executable = std::env::current_exe().unwrap();
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
@@ -3625,14 +3635,10 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
         let written = scratch.path().join(format!("stderr-{row}"));
-        let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
-        let meta = full.as_ref().unwrap().metadata().unwrap();
-        assert!(meta.file_type().is_char_device(), "{meta:?}");
-        assert_eq!(meta.rdev(), libc::makedev(1, 7), "the full device");
-        let streams = [full, std::fs::File::create_new(&written)];
+        let streams = [full_device(), std::fs::File::create_new(&written).unwrap()];
         for (stream, kept) in streams.into_iter().zip([false, true]) {
             let mut command = std::process::Command::new(&executable);
-            command.args(lane).stderr(stream.unwrap());
+            command.args(lane).stderr(stream);
             for (name, _) in std::env::vars_os() {
                 if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
                     command.env_remove(name);
@@ -5861,9 +5867,8 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
-        "prelaunch(bound,custody,release)",
-        "letSome(admitted)=wrote.as_ref()else{",
-        "submitted(var,binder,(base,ordinal,&executable),admitted,units,&clock_us,)",
+        "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(exit)=>returnexit,};",
+        "submitted(var,binder,(base,ordinal,&executable),&admitted,units,&clock_us,)",
     ];
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
     assert!(
@@ -6437,13 +6442,8 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         std::io::Write::write_all(&mut file, ended.as_bytes()).unwrap();
         return;
     }
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
-    let meta = full.as_ref().unwrap().metadata().unwrap();
-    assert!(meta.file_type().is_char_device(), "{meta:?}");
-    assert_eq!(meta.rdev(), libc::makedev(1, 7), "the full device");
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device",
@@ -6453,7 +6453,7 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         .env(FULL, scratch.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(full.unwrap())
+        .stderr(full_device())
         .status()
         .unwrap();
     let read = std::fs::read_to_string(scratch.path().join("ended"));
@@ -6514,7 +6514,6 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device",
@@ -6524,7 +6523,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         .env(FULL, scratch.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(full.unwrap())
+        .stderr(full_device())
         .status()
         .unwrap();
     let read = std::fs::read_to_string(scratch.path().join("ended"));
