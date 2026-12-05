@@ -3367,7 +3367,7 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
     let b = opening(Opened::Cold, session(3, 6));
     let answers = misses();
     let named = (session(3, 2), session(3, 6));
-    let judge = |a: &Opening, last_seq, replies| {
+    let judge = |a: &Opening, b: &Opening, last_seq, replies| {
         let boundary = Boundary {
             last_seq,
             replies,
@@ -3387,8 +3387,8 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
             (case.history(), case.successor().map_err(drop))
         };
         [
-            read(&based, &b, &empty, a, &former),
-            read(&pattern, a, &former, &b, &empty),
+            read(&based, b, &empty, a, &former),
+            read(&pattern, a, &former, b, &empty),
         ]
     };
     let reopened = opening(Opened::Refused, session(3, 8));
@@ -3400,17 +3400,29 @@ fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
         ]
     };
     assert_eq!(
-        judge(&reopened, Some(1), &[]),
+        judge(&reopened, &b, Some(1), &[]),
         [(Ok(()), Ok(Err(Six::Peer))), (Ok(()), Ok(Err(Six::Peer)))],
         "the former reopened under a refused open above its successor"
     );
+    let mark = "the takeover boundary marks a line the former's ledger does not hold";
     assert_eq!(
-        judge(&gone, Some(9), &[]),
-        marked("the takeover boundary marks a line the former's ledger does not hold"),
+        judge(&gone, &b, Some(9), &[]),
+        marked(mark),
         "a mark past the named former's ledger"
     );
+    let shut = Opening {
+        generation: None,
+        session: None,
+        ..opening(Opened::Refused, session(3, 6))
+    };
+    let tenured = opening(Opened::Cold, session(3, 2));
     assert_eq!(
-        judge(&gone, Some(1), &[(Op::Get, Outcome::Acked)]),
+        judge(&tenured, &shut, Some(9), &[]),
+        marked(mark),
+        "a mark past the named former's ledger beside a refused open with no session"
+    );
+    assert_eq!(
+        judge(&gone, &b, Some(1), &[(Op::Get, Outcome::Acked)]),
         marked("the takeover boundary holds a reply no operation produces"),
         "a reply no operation produces"
     );

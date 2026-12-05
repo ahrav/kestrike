@@ -372,15 +372,15 @@ impl Case<'_> {
     /// When `partners` returns a pair and `mismatched` returns `None`, `roles` selects the participant with the lower open `session` as former regardless of boundary presence.
     fn roles(&self) -> Option<Roles<'_>> {
         let Peer { open, ledger, .. } = self.peer?;
-        let (own, other) = self.open.session.zip(open.session)?;
+        let (own, other) = (self.open.session, open.session);
         if own == other {
             return None;
         }
         let here = match self.boundary {
-            Some(boundary) if own == boundary.former => true,
-            Some(boundary) if other == boundary.former => false,
+            Some(boundary) if own == Some(boundary.former) => true,
+            Some(boundary) if other == Some(boundary.former) => false,
             Some(_) => return None,
-            None => own < other,
+            None => own? < other?,
         };
         let (formers, successors) = if here {
             (self.ledger, ledger)
