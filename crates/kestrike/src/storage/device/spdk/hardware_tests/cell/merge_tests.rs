@@ -151,10 +151,12 @@ struct Pair {
     run: Scratch,
     units: [Scratch; 2],
     records: [Value; 2],
+    _quiet: std::sync::MutexGuard<'static, u32>,
 }
 
 impl Pair {
     fn golden() -> Self {
+        let quiet = super::binding::spawn_quiet();
         let units = [Scratch::new(), Scratch::new()];
         let records = [
             planted(units[0].path(), SAMPLES, "vol0a", 0),
@@ -164,6 +166,7 @@ impl Pair {
             run: Scratch::new(),
             units,
             records,
+            _quiet: quiet,
         }
     }
 
@@ -741,6 +744,7 @@ fn unit_parts(dir: &Path) -> Vec<Part> {
 
 #[test]
 fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
+    let _quiet = super::binding::spawn_quiet();
     let permitted = four_cpus();
     let (run, units) = (Scratch::new(), [Scratch::new(), Scratch::new()]);
     let dirs = [units[0].path(), units[1].path()];
@@ -804,6 +808,7 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
 
 #[test]
 fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no_samples_file() {
+    let _quiet = super::binding::spawn_quiet();
     let permitted = four_cpus();
     let (run, units) = (Scratch::new(), [Scratch::new(), Scratch::new()]);
     let dirs = [units[0].path(), units[1].path()];
@@ -830,6 +835,7 @@ fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no
 
 #[test]
 fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
+    let _quiet = super::binding::spawn_quiet();
     let permitted = four_cpus();
     let (run, units) = (Scratch::new(), [Scratch::new(), Scratch::new()]);
     let dirs = [units[0].path(), units[1].path()];
