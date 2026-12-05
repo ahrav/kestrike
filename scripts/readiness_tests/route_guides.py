@@ -1377,64 +1377,78 @@ class RouteGuides(unittest.TestCase):
         # The restart's parse refuses a Report of reservation type 1 or 3 to 6, and one that holds a key under two
         # host IDs, at its Report #1 and ahead of its bump, and the restart asks for the retirement again. It
         # refuses the second also where the volume record lists one of the two pairs and classes the other
-        # `Registration::Ended`, a table the record's own tests admit. So each of the five places that send a
-        # registrant cause to the requester's own next tenure names a type-2 reservation and one host ID a key
-        # among its conditions, and says where a Report that fails either goes.
+        # `Registration::Ended`, a table the record's own tests admit. It refuses a row outside the identity codec
+        # the same way: an all-zero host ID, also where the row stands alone under an ended attach's key, which the
+        # record's membership test would class as ended, and a key whose epoch or incarnation is 0 or the reserved
+        # `0xFFFF_FFFF`. So each of the five places that send a registrant cause to the requester's own next tenure
+        # names a type-2 reservation, one host ID a key and rows inside the codec among its conditions, and says
+        # where a Report that fails one of them goes.
         retirement = committed(f"{rd.RUNBOOKS}RB-retirement.md")
         hold = committed(f"{rd.RUNBOOKS}RB-hold-device.md")
         table = re.search(r"^## A full registrant table\n(.*?)(?=^#)", hold, re.M | re.S)
         self.assertIsNotNone(table)
         refused = "A Report of reservation type 1 or 3 to 6"
+        codec = "no row carries an all-zero host ID or a key whose epoch or incarnation is 0 or `0xFFFF_FFFF`"
         sites = (
             ("RB-retirement step 2", step_field(retirement, "2", "Action"),
              "For a `foreign-registrant` request step 4's Action names the tenure that removes the registrant, once "
              "the volume record classes it as an ended attach's, the Report shows a type-2 reservation with this "
-             "owner's pair the one holder, and no key stands under two host IDs.",
-             "Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, that tenure does "
+             f"owner's pair the one holder, no key stands under two host IDs, and {codec}.",
+             "Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, an all-zero host "
+             "ID or such a key, that tenure does "
              "not start: this owner's restart refuses such a Report at its Report #1, ahead of its bump (step 5's "
              "Precondition), and the request stands at step 3's escalation."),
             ("RB-retirement step 4, the first case", step_field(retirement, r"4 \(exit A\)", "Action"),
              "At or below `owner.registrant_max`, where the Report shows a type-2 reservation that this owner's pair "
-             "holds, no other row carries this owner's host ID, no key stands under two host IDs, and every other "
+             f"holds, no other row carries this owner's host ID, no key stands under two host IDs, {codec}, and "
+             "every other "
              "registrant holds nothing and is a pair the volume record lists or one it classes "
              "`Registration::Ended`: the issuer is this owner's own next tenure.",
-             f"{refused}, or one with a key under two host IDs, is outside this case: this owner's restart refuses "
+             f"{refused}, or one with a key under two host IDs, an all-zero host ID or a key whose epoch or "
+             "incarnation is 0 or `0xFFFF_FFFF`, is outside this case: this owner's restart refuses "
              "it at its Report #1, ahead of its bump (step 5's Precondition), and the request takes the rule for "
              "every other case below."),
             ("RB-retirement step 5", step_field(retirement, r"5 \(exit A\)", "Precondition"),
              "both issued right before the restart, show a type-2 reservation, at most `owner.registrant_max` "
              "registrants, this owner's pair the one holder, this owner's host ID on the row of that pair and on no "
-             "other, no key under two host IDs, and every other registrant a pair the volume record lists or one "
+             "other, no key under two host IDs, no row with an all-zero host ID, no key whose epoch or incarnation "
+             "is 0 or `0xFFFF_FFFF`, and every other registrant a pair the volume record lists or one "
              "that test 4 of "
              "[RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key) classes "
              "`Registration::Ended`.",
              f"{refused} puts the table outside this case, and so does one key under two host IDs, also where the "
-             "volume record lists one of the two pairs and test 4 classes the other `Registration::Ended`: the "
-             "restart's parse refuses such a Report at its Report #1, ahead of its bump, and the restart asks for "
-             "the retirement again as `not-holding` (`ReportError::ReservationType` and `ReportError::DuplicateKey` "
-             "in `storage/device/reservation.rs`; `parse_first` in `failover/restart.rs`). With either, the request "
-             "stands at step 3's escalation: no operator act changes a device's reservation or its registrants "
-             "(step 4's Action)."),
+             "volume record lists one of the two pairs and test 4 classes the other `Registration::Ended`. So does "
+             "a row outside the identity codec: one whose host ID is all zeros, also where it stands alone under an "
+             "ended attach's key and test 4 classes it `Registration::Ended`, and one whose key holds 0 or "
+             "`0xFFFF_FFFF` in its epoch, bits 63 to 32, or in its incarnation, bits 31 to 0 (`Key::decode` in "
+             "`failover/identity.rs`). The restart's parse refuses each such Report at its Report #1, ahead of its "
+             "bump, and the restart asks for the retirement again as `not-holding` (`ReportError::ReservationType`, "
+             "`ReportError::DuplicateKey` and `ReportError::Identity` in `storage/device/reservation.rs`; "
+             "`parse_first` in `failover/restart.rs`). With any of them, the request stands at step 3's "
+             "escalation: no operator act changes a device's reservation or its registrants (step 4's Action)."),
             ("RB-hold-device, a full registrant table", " ".join(table.group(1).split()),
              "At or below `N_reg`, where the Report shows a type-2 reservation that its pair still holds, its host "
-             "ID stands on no second row, no key stands under two host IDs, and every other registrant is a "
-             "recorded pair or a registration under an ended key and holds nothing, that owner's own next tenure is "
-             "the issuer, and RB-retirement step 5 starts it on step F1's classification.",
-             "Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, that owner's "
+             f"ID stands on no second row, no key stands under two host IDs, {codec}, and every other registrant is "
+             "a recorded pair or a registration under an ended key and holds nothing, that owner's own next tenure "
+             "is the issuer, and RB-retirement step 5 starts it on step F1's classification.",
+             "Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, an all-zero host "
+             "ID or such a key, that owner's "
              "restart refuses at its Report #1, ahead of its bump, and asks for the retirement again (RB-retirement "
              "step 5's Precondition)."),
             ("RB-hold-device step F2", step_field(hold, "F2", "Deviation"),
              "Where the Report shows a type-2 reservation and counts at most `N_reg`, the owner's pair holds, no "
-             "other row carries the owner's host ID, no key stands under two host IDs, and step F1 reads every "
+             f"other row carries the owner's host ID, no key stands under two host IDs, {codec}, and step F1 reads "
+             "every "
              "other registrant as a pair the record lists or as `Registration::Ended`, none of them holding, the "
              "owner's own next tenure is the issuer:",
-             "Where the Report shows a reservation of type 1 or 3 to 6, or a key under two host IDs, the owner's "
+             "Where the Report shows a reservation of type 1 or 3 to 6, a key under two host IDs, an all-zero host "
+             "ID or a key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, the owner's "
              "restart refuses it at its Report #1, ahead of its bump, and asks for the retirement again "
              "(RB-retirement step 5's Precondition): stop, and the request stands at that escalation as well."))
         for site, text, conditions, refusal in sites:
-            with self.subTest("the two conditions stand once among the site's conditions", site=site):
+            with self.subTest("the conditions stand once among the site's conditions", site=site):
                 self.assertEqual(text.count(conditions), 1)
-            with self.subTest("the site says once where a Report that fails either goes", site=site):
+            with self.subTest("the site says once where a Report that fails one of them goes", site=site):
                 self.assertEqual(text.count(refusal), 1)
             with self.subTest("the conditions stand ahead of the refused Reports", site=site):
                 self.assertLess(-1, text.find(conditions))
@@ -1444,11 +1458,12 @@ class RouteGuides(unittest.TestCase):
             own_row = "under that step's rule for a `duplicate-own-record` cause. "
             blocked = " That Report's read is `TBD - BLOCKS EXECUTION` (step F1)"
             self.assertEqual(gate.count(own_row + sites[2][3] + blocked), 1)
-        for name, text, revision in (("RB-retirement", retirement, 17), ("RB-hold-device", hold, 14)):
+        for name, text, revision in (("RB-retirement", retirement, 18), ("RB-hold-device", hold, 15)):
             with self.subTest("the revision that brought the conditions", runbook=name):
                 self.assertLessEqual(revision, int(header_row(text, "Revision")))
         source = ROOT / "crates/kestrike/src"
         parser, restart, rows = "storage/device/reservation.rs", "failover/restart.rs", "failover/restart_tests.rs"
+        codec_source = "failover/identity.rs"
         for path, code in (
                 # The parse reads types 0 and 2 and refuses every other type byte. The refusal of a type NVMe defines
                 # rests on an observed Report, and so does the refusal of one key under two host IDs.
@@ -1459,6 +1474,16 @@ class RouteGuides(unittest.TestCase):
                  "        pair[0].pair.key == pair[1].pair.key && pair[0].pair.exhid != pair[1].pair.exhid\n"
                  "    }) {\n        return Err(ReportError::DuplicateKey);\n    }"),
                 (parser, "            Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,"),
+                # The parse decodes each row's key and host ID through the identity codec and refuses the Report on
+                # the first value outside it: a key's epoch, bits 63 to 32, then its incarnation, bits 31 to 0,
+                # each at 0 or `0xFFFF_FFFF`, and an all-zero host ID.
+                (parser, "        let key = Key::decode(raw).map_err(ReportError::Identity)?;"),
+                (parser, "        if exhid == [0; 16] {\n"
+                 "            return Err(ReportError::Identity(IdentityError::ExhidZero));\n        }"),
+                (codec_source, "        0 => Err(IdentityError::Zero(field)),\n"
+                 "        0xFFFF_FFFF => Err(IdentityError::Reserved(field)),"),
+                (codec_source, "        let epoch = Epoch::new((raw >> 32) as u32)?;\n"
+                 "        let incarnation = Incarnation::new(raw as u32)?;"),
                 ("failover/evidence.rs", "            Self::Unreadable => false,\n            Self::Excess\n"
                  "            | Self::ReservationType\n            | Self::DuplicateOwnRecord\n"
                  "            | Self::ForeignHolder\n            | Self::ForeignRegistrant\n"
@@ -1484,12 +1509,33 @@ class RouteGuides(unittest.TestCase):
                  "        row.card.rtype = rtype;"),
                 (rows, "fn each_host_id_under_an_ended_key_alone_passes_the_restart() {"),
                 (rows, "    assert_eq!(record.registrant(&late), Registration::Recorded);\n"
-                 "    assert_eq!(record.registrant(&twin), Registration::Ended);")):
+                 "    assert_eq!(record.registrant(&twin), Registration::Ended);"),
+                # The rows that run a Report outside the codec at the restart, each over the table of the own pair
+                # holding beside one late Register under an ended key, and the case that ties each row to its
+                # identity error.
+                (rows, '    ("Report #1 all-zero host ID under an ended key", |bytes| {\n'
+                 "        bytes[144..160].fill(0)\n    }),"),
+                (rows, '    ("Report #1 key with epoch 0", |bytes| {\n        bytes[140..144].fill(0)\n    }),'),
+                (rows, '    ("Report #1 key with epoch 0xFFFF_FFFF", |bytes| {\n'
+                 "        bytes[140..144].fill(0xFF)\n    }),"),
+                (rows, '    ("Report #1 key with incarnation 0", |bytes| {\n'
+                 "        bytes[136..140].fill(0)\n    }),"),
+                (rows, '    ("Report #1 key with incarnation 0xFFFF_FFFF", |bytes| {\n'
+                 "        bytes[136..140].fill(0xFF)\n    }),"),
+                (rows, "    for (name, raw) in OUTSIDE_THE_CODEC {\n"
+                 "        let mut row = report_row(name, Some(NotSole::ForeignRegistrant), ReportStep::First);\n"
+                 "        let (ended, late) = with_ended_late();\n        row.volume = ended;"),
+                (rows, "        row.card.raw = Some(raw);"),
+                (rows, "fn each_row_outside_the_codec_refuses_the_parse_with_its_identity_error() {"),
+                (rows, "            Some(ReportError::Identity(error)),")):
             with self.subTest("the code the sentences are written from", path=path, code=code):
                 self.assertEqual((source / path).read_text(encoding="utf-8").count(code), 1)
         entries = {entry["id"]: entry for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
         with self.subTest("the index anchors the declaration step 5 names in the parser"):
             self.assertIn({"path": f"crates/kestrike/src/{parser}", "symbol": "pub enum ReportError",
+                           "sha256": None}, entries["RB-retirement"]["actions"])
+        with self.subTest("the index anchors the declaration step 5 names in the identity codec"):
+            self.assertIn({"path": f"crates/kestrike/src/{codec_source}", "symbol": "pub fn decode",
                            "sha256": None}, entries["RB-retirement"]["actions"])
 
     def test_the_committed_device_guide_records_no_end_of_a_lost_volume_on_a_status_that_can_leave_it_uncounted(self):

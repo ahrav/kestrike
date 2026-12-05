@@ -1691,6 +1691,11 @@
      "path": "crates/kestrike/src/storage/device/reservation.rs",
      "symbol": "pub enum ReportError",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/identity.rs",
+     "symbol": "pub fn decode",
+     "sha256": null
     }
    ],
    "alarms": [

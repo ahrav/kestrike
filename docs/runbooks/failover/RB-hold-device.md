@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -219,10 +219,12 @@ boundary: no tenure issues it there either. A fourth path comes in from
 [RB-retirement](RB-retirement.md#step-4-exit-a-remove-the-cause): a serving owner that withdrew with a retirement
 request on a registrant issues nothing, since it is withdrawn and its process parks. At or below `N_reg`, where
 the Report shows a type-2 reservation that its pair still holds, its host ID stands on no second row, no key
-stands under two host IDs, and every other registrant is a recorded pair or a
+stands under two host IDs, no row carries an all-zero host ID or a key whose epoch or incarnation is 0 or
+`0xFFFF_FFFF`, and every other registrant is a recorded pair or a
 registration under an ended key and holds nothing, that owner's own next tenure is the issuer, and RB-retirement
 step 5 starts it on step F1's
-classification. Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, that
+classification. Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, an
+all-zero host ID or such a key, that
 owner's restart refuses at its Report #1, ahead of its bump, and asks for the retirement again (RB-retirement
 step 5's Precondition).
 Above `N_reg`, the request on `Excess`, that owner's restart joins the `unobserved` path where
@@ -372,14 +374,16 @@ request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip
   lost. The record-named owner's entry reads a retirement request, `entries.flip` on a withdrawn owner or
   `entries.recovery.next` `flip` on a parked restart: that owner issues nothing, and the count decides. Where
   the Report shows a type-2 reservation and counts at most `N_reg`, the owner's pair holds, no other row carries
-  the owner's host ID, no key stands under two host IDs, and step
+  the owner's host ID, no key stands under two host IDs, no row carries an all-zero host ID or a key whose
+  epoch or incarnation is 0 or `0xFFFF_FFFF`, and step
   F1 reads every other registrant as a pair the record lists or as `Registration::Ended`, none of them holding,
   the owner's own next tenure is the issuer:
   go to [RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner-unit), whose restart serves, and
   the polls of that tenure remove the registrations under each key that qualifies. Where the Report counts above
   `N_reg`, the request on `excess`, no tenure issues the removal: stop, and the request stands at the escalation
   of [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit). Where the Report shows a reservation of
-  type 1 or 3 to 6, or a key under two host IDs, the owner's restart refuses it at its Report #1, ahead of its
+  type 1 or 3 to 6, a key under two host IDs, an all-zero host ID or a key whose epoch or incarnation is 0 or
+  `0xFFFF_FFFF`, the owner's restart refuses it at its Report #1, ahead of its
   bump, and asks for the retirement again (RB-retirement step 5's Precondition): stop, and the request stands at
   that escalation as well. The restart still refuses after a removal:
   return to step F1.

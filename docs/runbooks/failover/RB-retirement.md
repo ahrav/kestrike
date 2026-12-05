@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -70,8 +70,10 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
     where a row inside the bound carries the own host ID a second time or under another key. So a request
     under either label stands inside the bound, and the two part there. For a `foreign-registrant` request
     step 4's Action names the tenure that removes the registrant, once the volume record classes it as an ended
-    attach's, the Report shows a type-2 reservation with this owner's pair the one holder, and no key stands
-    under two host IDs. Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs,
+    attach's, the Report shows a type-2 reservation with this owner's pair the one holder, no key stands
+    under two host IDs, and no row carries an all-zero host ID or a key whose epoch or incarnation is 0 or
+    `0xFFFF_FFFF`. Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, an
+    all-zero host ID or such a key,
     that tenure does not start: this owner's restart refuses such a Report at its Report #1, ahead of its bump
     (step 5's Precondition), and the request stands at step 3's escalation. A `foreign-holder` request names a
     pair other than this
@@ -447,7 +449,8 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   serving owner's entry the label stands in for it: `excess` reads a count above `owner.registrant_max`, and
   `foreign-holder` and `foreign-registrant` one at or below it (step 2).
   - At or below `owner.registrant_max`, where the Report shows a type-2 reservation that this owner's pair
-    holds, no other row carries this owner's host ID, no key stands under two host IDs, and every other
+    holds, no other row carries this owner's host ID, no key stands under two host IDs, no row carries an
+    all-zero host ID or a key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, and every other
     registrant holds nothing and is a pair the volume record lists or one it classes
     `Registration::Ended`: the issuer is this owner's own next tenure. Its restart admits those registrants at
     its Report #1 (`admit` in `failover/restart.rs`),
@@ -458,7 +461,8 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
     pair is the sole holder, and the volume record ties the key to ended entries only. Remove nothing here and
     go to step 5 on that classification (step 5's Precondition). Its restart leaves the record at the next `E`,
     so step 1 then reads the request stale, and the removal is step F2's, under that step's own proof. A
-    Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, is outside this case: this
+    Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, an all-zero host ID or a
+    key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, is outside this case: this
     owner's restart refuses it at its Report #1, ahead of its bump (step 5's Precondition), and the request
     takes the rule for every other case below.
   - Above `owner.registrant_max`, the `excess` request of step 2: no issuer exists under any tenure. The
@@ -489,7 +493,8 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   and the reads of step 4's first case hold: a Report of the device and a read of the volume record after it,
   both issued right before the restart, show a type-2 reservation, at most `owner.registrant_max` registrants,
   this owner's pair the one holder, this owner's host ID on the row of that pair and on no other, no key under
-  two host IDs, and every other registrant a pair
+  two host IDs, no row with an all-zero host ID, no key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, and
+  every other registrant a pair
   the volume record lists or one that test 4 of
   [RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key) classes
   `Registration::Ended`. A second row with this owner's host ID puts the table outside this case, also where its
@@ -501,11 +506,14 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   3's escalation, under that step's rule for a `duplicate-own-record` cause.
   A Report of reservation type 1 or 3 to 6 puts the table outside this case, and so does one key under two host
   IDs, also where the volume record lists one of the two pairs and test 4 classes the other
-  `Registration::Ended`: the restart's parse refuses such a Report at its Report #1, ahead of its bump, and the
-  restart asks for the retirement again as `not-holding` (`ReportError::ReservationType` and
-  `ReportError::DuplicateKey` in `storage/device/reservation.rs`; `parse_first` in `failover/restart.rs`). With
-  either, the request stands at step 3's escalation: no operator act changes a device's reservation or its
-  registrants (step 4's Action).
+  `Registration::Ended`. So does a row outside the identity codec: one whose host ID is all zeros, also where
+  it stands alone under an ended attach's key and test 4 classes it `Registration::Ended`, and one whose key
+  holds 0 or `0xFFFF_FFFF` in its epoch, bits 63 to 32, or in its incarnation, bits 31 to 0 (`Key::decode` in
+  `failover/identity.rs`). The restart's parse refuses each such Report at its Report #1, ahead of its bump,
+  and the restart asks for the retirement again as `not-holding` (`ReportError::ReservationType`,
+  `ReportError::DuplicateKey` and `ReportError::Identity` in `storage/device/reservation.rs`; `parse_first` in
+  `failover/restart.rs`). With any of them, the request stands at step 3's escalation: no operator act changes
+  a device's reservation or its registrants (step 4's Action).
   That Report's read is `TBD - BLOCKS EXECUTION` (step F1): until it exists the second
   case does not start, and the request stands at step 3's escalation. `{approver}`, who approved step 4 or
   checked those two reads, agrees to the restart.
