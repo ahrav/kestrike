@@ -19,7 +19,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -32,9 +32,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{
-    Host, MOUNT_TABLE_BYTES, STATUS_BYTES, device_number, is_cache_volume, serial_of,
-};
+use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::{Directory, Node, RECORDS};
 use crate::failover::records::Reach;
@@ -1759,26 +1757,9 @@ impl Host {
             let planted = format!("/proc/thread-self/fd/{}/.mount-id", held.as_raw_fd());
             return Self::read(Path::new(&planted))?.parse().ok();
         }
-        let mut found = MaybeUninit::<libc::statx>::uninit();
-        // SAFETY: the empty path is NUL-terminated and `found` is writable
-        // for one `statx` record.
-        let result = unsafe {
-            libc::statx(
-                held.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH,
-                libc::STATX_MNT_ID,
-                found.as_mut_ptr(),
-            )
-        };
-        if result != 0 {
-            return None;
-        }
-        // SAFETY: a zero result means the kernel filled the whole record.
-        let found = unsafe { found.assume_init() };
+        let found = mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
         let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
-        let reported =
-            found.stx_mask & libc::STATX_MNT_ID != 0 && found.stx_attributes_mask & root != 0;
+        let reported = found.stx_attributes_mask & root != 0;
         (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
     }
 
@@ -1825,25 +1806,21 @@ impl Host {
     }
 
     pub(super) fn root_mount(&self) -> Option<u64> {
-        let held = (OpenOptions::new().read(true))
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(&self.root)
-            .ok()?;
-        let entry = format!("thread-self/fdinfo/{}", held.as_raw_fd());
         #[cfg(test)]
-        let entry = match self.file_nodes {
-            true => PLANTED_ROOT.to_owned(),
-            false => entry,
-        };
-        let text = Self::bytes_of(&self.proc.join(entry), STATUS_BYTES)?;
-        let mut ids =
-            (text.split(|&byte| byte == b'\n')).filter_map(|line| line.strip_prefix(b"mnt_id:\t"));
-        match (ids.next(), ids.next()) {
-            (Some(id), None) if !id.is_empty() && id.iter().all(u8::is_ascii_digit) => {
-                std::str::from_utf8(id).ok()?.parse().ok()
-            }
-            _ => None,
+        if self.file_nodes {
+            let planted = self.proc.join(PLANTED_ROOT);
+            let text = Self::bytes_of(&planted, super::host::STATUS_BYTES)?;
+            let mut ids = (text.split(|&byte| byte == b'\n'))
+                .filter_map(|line| line.strip_prefix(b"mnt_id:\t"));
+            return match (ids.next(), ids.next()) {
+                (Some(id), None) if !id.is_empty() && id.iter().all(u8::is_ascii_digit) => {
+                    std::str::from_utf8(id).ok()?.parse().ok()
+                }
+                _ => None,
+            };
         }
+        let root = CString::new(self.root.as_os_str().as_bytes()).ok()?;
+        mount_id(libc::AT_FDCWD, &root, 0).map(|found| found.stx_mnt_id)
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -2648,6 +2625,27 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
     // SAFETY: a non-negative result is a descriptor the kernel opened for
     // this call, which nothing else owns.
     Ok(unsafe { File::from_raw_fd(opened) })
+}
+
+fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
+    let mut found = MaybeUninit::<libc::statx>::uninit();
+    // SAFETY: `path` is NUL-terminated and `found` is writable for one
+    // `statx` record.
+    let result = unsafe {
+        libc::statx(
+            at,
+            path.as_ptr(),
+            flags,
+            libc::STATX_MNT_ID,
+            found.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
 }
 
 /// Whether `opened` is a block device whose device number is `number`.
