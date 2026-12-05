@@ -160,7 +160,7 @@
 //! bracket and refund logic on every schedule it reached, while the
 //! total-order argument in the sequence module rests on that module's
 //! proof. Run with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release lookup_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release lookup_model`.
 
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
