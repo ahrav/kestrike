@@ -1628,7 +1628,17 @@ pub(crate) fn generator(
     samples: &Samples,
     buffer_bytes: u32,
     seed: u64,
+    clock: Clock<'_>,
+) -> serde_json::Value {
+    generated(samples, buffer_bytes, seed, clock, Pattern::matches)
+}
+
+pub(crate) fn generated(
+    samples: &Samples,
+    buffer_bytes: u32,
+    seed: u64,
     (clock, limit_us): Clock<'_>,
+    mut matches: impl FnMut(&mut Pattern, &[u8]) -> bool,
 ) -> serde_json::Value {
     let null = serde_json::Value::Null;
     let Some(saturation) = samples.spanned("saturation") else {
@@ -1649,17 +1659,17 @@ pub(crate) fn generator(
     let Some(bytes) = super::ops::try_content(seed, 0, 1, PATTERN_BYTES) else {
         return null;
     };
-    let Some(first) = clock() else {
+    let Some(first) = clock().filter(|&at| at < limit_us) else {
         return null;
     };
     let mut pattern = Pattern::new(seed, 0, 1);
     let mut matched = true;
     let mut covered = 0usize;
     for piece in bytes.chunks(piece) {
-        matched &= pattern.matches(piece);
+        matched &= matches(&mut pattern, piece);
         covered += piece.len();
     }
-    let last = clock();
+    let last = clock().filter(|&at| at < limit_us);
     let (Some(last), true, PATTERN_BYTES) = (last, std::hint::black_box(matched), covered) else {
         return null;
     };

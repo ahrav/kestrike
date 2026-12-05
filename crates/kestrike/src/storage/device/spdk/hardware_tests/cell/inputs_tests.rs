@@ -13,7 +13,7 @@ use super::measure::checked;
 use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
-use super::phases_tests::TAPE;
+use super::phases_tests::{TAPE, held_on};
 use super::sim::Sim;
 use super::tape::Tape;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1156,7 +1156,7 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let form = Some("KESTRIKE_CELL_STEP".to_owned());
@@ -1226,20 +1226,12 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
             assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
         }
         assert!(checked.step.is_some());
-        for end in [&go as &dyn AsRawFd, &ready] {
-            let placed = |fd: i32| {
-                let meta = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?;
-                Some((meta.dev(), meta.ino()))
-            };
-            let pipe = placed(end.as_raw_fd());
-            let open = std::fs::read_dir("/proc/self/fd").unwrap();
-            let open =
-                open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok());
-            let on_pipe: Vec<i32> = open.filter(|&fd| placed(fd) == pipe).collect();
+        for on_pipe in [held_on(&go), held_on(&ready)] {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
             for fd in on_pipe {
                 // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                assert!(flags >= 0, "{fd}");
                 assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{fd}");
             }
         }
@@ -1251,8 +1243,8 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     (&ready).write_all(b"r").unwrap();
     word.read_exact(&mut heard).unwrap();
     drop((go, ready));
-    assert_eq!(word.read(&mut heard).unwrap(), 0);
-    assert!(release.write_all(b"load\n").is_err());
+    assert_eq!(held_on(&release), [release.as_raw_fd()]);
+    assert_eq!(held_on(&word), [word.as_raw_fd()]);
     assert!(!scratch.path().join("state").exists());
 }
 
