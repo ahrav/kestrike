@@ -1241,46 +1241,72 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
     );
 }
 
+/// The copy's two children with a pidfd pin of each. The drop sends SIGKILL through each pin and,
+/// when `pin.signal` returns `Ok(true)`, waits on the matching `Child`. The PID still identifies
+/// the child during `wait` because the pin found the child unreaped and the test is its only
+/// waiter.
+struct Copies {
+    children: [std::process::Child; 2],
+    pins: [Pinned; 2],
+}
+
+impl Drop for Copies {
+    fn drop(&mut self) {
+        for (child, pin) in self.children.iter_mut().zip(&self.pins) {
+            if matches!(pin.signal(libc::SIGKILL), Ok(true)) {
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
 /// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
 /// status identifies SIGKILL as the terminating signal. That the wait reaped a child is read from the
 /// child's own process record, opened while the child ran, which reads as released once the child is
 /// reaped; in the control a child killed with no wait behind it has ended, is held unreaped and its
-/// record still reads. Each pin keeps cleanup signals targeted at the original child if its PID is
-/// reused.
+/// record still reads. Taking the snapshot before `Child::try_wait` and `Copies::drop` lets the
+/// test attribute reaping to `waited`. Each child leads a process group, and `_seconds` holds a
+/// second member of each group to the end of the test, which keeps each child's id in use.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
-    use std::os::unix::process::ExitStatusExt;
-    let spawn = || {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    crate::process::refuse_ignored_sigchld().expect("SIGCHLD leaves an ended child waitable");
+    let spawn = |group: libc::pid_t| {
         std::process::Command::new("sleep")
             .arg("120")
+            .process_group(group)
             .spawn()
             .expect("the child starts")
     };
-    let mut control = Held::new(spawn());
+    let mut control = Held::new(spawn(0));
     let kept = open_record(pid_of(&control));
     control.kill().expect("killed");
     assert_eq!(waitable(pid_of(&control), true), Some(true));
     assert!(!released(&kept), "the control is unreaped");
     drop(control);
-    let mut children = [spawn(), spawn()];
+    assert!(released(&kept), "the guard reaped the control");
+    let children = [spawn(0), spawn(0)];
     let pins = children.each_ref().map(Pinned::child);
-    let records = children.each_ref().map(|child| open_record(pid_of(child)));
+    let mut copies = Copies { children, pins };
+    let _seconds = copies
+        .children
+        .each_ref()
+        .map(|child| Held::new(spawn(pid_of(child))));
+    let records = copies
+        .children
+        .each_ref()
+        .map(|child| open_record(pid_of(child)));
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
-    let waited = super::waited(&mut children, &interrupt);
+    let waited = super::waited(&mut copies.children, &interrupt);
     let reaped = records.each_ref().map(released);
-    for (child, pin) in children.iter_mut().zip(&pins) {
-        if matches!(pin.signal(libc::SIGKILL), Ok(true)) {
-            let _ = child.wait();
-        }
-    }
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    for (mut child, reaped) in children.into_iter().zip(reaped) {
-        let pid = pid_of(&child);
+    for (child, reaped) in copies.children.iter_mut().zip(reaped) {
+        let pid = pid_of(child);
         assert!(reaped, "the wait reaped the child {pid}");
         let ended = child.try_wait().expect("the kept status reads");
         assert_eq!(
