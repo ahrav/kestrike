@@ -48,6 +48,16 @@ UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+')
 # step fails here, with its figure, while the compiler still fits a runner, and the growth of a target that passes
 # it asks for the move of another module's unit tests to a target of their own.
 COMPILER_PEAK_MIB=11264
+# The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
+# library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
+# lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
+# the compiler of the library test target, which holds the module tree and every unit test, passed 23 GiB on an
+# aarch64 host and did not finish inside 24 GiB; at 16 it peaks near 13 GiB, as it did before the profile named a
+# count. The instrumented worker ships nowhere and builds on a runner whose step ends at 12288 MiB, so it keeps
+# the count it had before the profile named one. Each of these lanes sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS at
+# this count on its build and records it: the loom and fuzz lanes as a line of pins.txt, the tag comparison in
+# its build identity.
+LIBRARY_TEST_UNITS=16
 # The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
 # The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
 # namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
@@ -639,7 +649,9 @@ loom() {
   version=$("${STABLE_CARGO[@]}" tree --locked -p "$crate" -i loom --target all --depth 0 \
     --prefix none | awk '{print $2; exit}')
   [ "$version" = "v$LOOM" ] || fail "loom $version, pinned $LOOM"
-  printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- loom $version" > "$EVIDENCE/pins.txt"
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
+  printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- loom $version" \
+    "- release codegen units $CARGO_PROFILE_RELEASE_CODEGEN_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)" > "$EVIDENCE/pins.txt"
   export RUSTFLAGS="--cfg loom"
   unset CARGO_ENCODED_RUSTFLAGS
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p "$crate" --lib --release "$module")
@@ -1668,11 +1680,35 @@ quint_tools() {
   [ -x "$prefix/npm/node_modules/.bin/quint" ] || quint_install "$prefix"
 }
 
-# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py.
+# Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
+quint_judge() {
+  local verdict=0
+  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+}
+
+# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py. With a shard's index it runs
+# that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
+# leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
+# evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
+# environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 verdict=0 shard=$1 names name
-  local -a argv identity=()
+  local prefix workers code=0 shard=$1 names name
+  local -a argv identity=() artifact=()
+  if [ "$shard" = join ]; then
+    # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
+    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
+    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
+    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    quint_judge
+    return
+  fi
   if [ -n "$shard" ]; then
+    # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
+    # ahead of the tools, with the judge's line.
+    judged artifact python3 scripts/judge-quint.py artifact --shard "$shard"
+    echo "Quint shard $shard's evidence joins as shards/${artifact[0]}"
     names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
@@ -1706,9 +1742,7 @@ quint() {
     [ "$code" -eq 0 ] || fail "Quint shard $shard's runner exited $code"
     return
   fi
-  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
-  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  quint_judge
 }
 
 # The fuzz lane $1, `fuzz` or `fuzz-smoke`: the frame target, then the worker's
@@ -1719,7 +1753,9 @@ fuzz() {
 seconds = {row["target"]: row["seconds"] for row in json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]["rows"]}
 print(*(seconds[target] for target in ("frame", "campaign", "record", "wire")))' "$1")
   toolchain_pins
-  printf '%s\n' "${TOOLCHAIN_PINS[@]}" > "$EVIDENCE/pins.txt"
+  printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
+    "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
+    > "$EVIDENCE/pins.txt"
   target_dir fuzz
   mkdir -p "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   git -C "$dir" ls-files -z corpus/frame | (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/")
@@ -1744,11 +1780,13 @@ print(*(seconds[target] for target in ("frame", "campaign", "record", "wire")))'
 # The worker's fuzz targets run in the simulation worker itself, built on
 # the pinned nightly with AddressSanitizer and libFuzzer's coverage. The
 # build proof comes first: it must instrument and link with the native pins
-# before any input runs. Each target's seeds then each pass once. The
-# planted target, run over the upload seed, is the wrong-byte control and
-# must report its audit before it aborts nonzero. A timed run per target
-# loads its seeds, must run past them and fail no input; a failure leaves
-# its input, claim and any bundle in TARGET-artifacts/.
+# before any input runs. The build runs at LIBRARY_TEST_UNITS codegen units,
+# the count the lane's pins name, whatever count the step's environment
+# names. Each target's seeds then each pass once. The planted target, run
+# over the upload seed, is the wrong-byte control and must report its audit
+# before it aborts nonzero. A timed run per target loads its seeds, must run
+# past them and fail no input; a failure leaves its input, claim and any
+# bundle in TARGET-artifacts/.
 campaign_fuzz() {
   local exe code
   local flags="-Zsanitizer=address -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4"
@@ -1757,7 +1795,8 @@ campaign_fuzz() {
   rm -rf "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
-  deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" cargo "+$NIGHTLY" test --locked --release -p kestrike \
+  deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
+    cargo "+$NIGHTLY" test --locked --release -p kestrike \
     --test sim_worker --no-run --target x86_64-unknown-linux-gnu --message-format=json \
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1937,7 +1976,8 @@ PY
 }
 
 # The tag comparison inspection on lane $1's native host: one library-test
-# build with the release profile and v0 symbol names, the declared callers run
+# build with the release profile at LIBRARY_TEST_UNITS codegen units, without
+# LTO and with v0 symbol names, the declared callers run
 # by exact ID, then scripts/scan-tag-compare.py decodes each site of
 # verification/tag-compare/expected.json with the pinned LLVM objdump and
 # judges its dependency on the two tags; the judgment writes the receipt the
@@ -1952,7 +1992,7 @@ tag_compare() {
     || fail "llvm-objdump-${LLVM%%.*} is missing from PATH; provision LLVM $LLVM on the runner"
   version=$("$objdump" --version 2>&1) || fail "$objdump --version failed; provision LLVM $LLVM on the runner"
   [[ "$version" == *"LLVM version $LLVM"* ]] || fail "$objdump reports '$version'; the runner requires LLVM $LLVM"
-  export CARGO_PROFILE_RELEASE_LTO=false
+  export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
   unset CARGO_ENCODED_RUSTFLAGS
   # RUSTFLAGS replaces the flags of .cargo/config.toml, so the aarch64 lane carries its LSE flag itself.
   export RUSTFLAGS="-C symbol-mangling-version=v0"
@@ -2674,7 +2714,7 @@ case "${1:-}" in
       *) echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [SHARD]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
 

@@ -90,6 +90,9 @@ static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static OPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\](?:\(|:)[ \t]*\n?\z"));
+/// `UNOPENED` matches at the start of a text that holds `]:` with no unescaped `[` ahead of it. A
+/// backslash and the character behind it count as one escaped character.
+static UNOPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:[^\[\\]|\\.)*?\]:"));
 static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(
         r"(?:\.{1,2}/)*([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+\.(?:rs|py))\.*(?:[^A-Za-z0-9_./\-]|\z)",
@@ -289,8 +292,39 @@ fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
     Ok(Cow::Owned(read))
 }
 
+/// `unopened` returns whether a code span of `line` holds `]:` with no unescaped `[` of that span
+/// ahead of it ([`UNOPENED`]). The page reads a link definition ahead of the code spans of its line, so
+/// a label that opens ahead of the span's first backtick can end there. A label holds no unescaped `[`,
+/// so none ends behind one inside the span, and a span that holds the bracket and the `]:` stays code.
+fn unopened(line: &str) -> bool {
+    line.contains('`')
+        && spans(line)
+            .into_iter()
+            .any(|span| UNOPENED.is_match(&line[span]))
+}
+
+/// `escaped` writes each character of `target` from U+0000 to U+0020 as a percent escape of two
+/// uppercase hexadecimal digits, as the page writes it into a link's address.
+fn escaped(target: &str) -> Cow<'_, str> {
+    if !target.contains(|c: char| c <= ' ') {
+        return Cow::Borrowed(target);
+    }
+    let mut written = String::with_capacity(target.len());
+    for c in target.chars() {
+        if c <= ' ' {
+            written.push_str(&format!("%{:02X}", u32::from(c)));
+        } else {
+            written.push(c);
+        }
+    }
+    Cow::Owned(written)
+}
+
 /// `linked_source` resolves a local link to a `.rs` or `.py` file against `folder`, the directory
-/// that holds the document. It applies [`spelled`] to `target`, then calls [`urlsplit`]. It returns
+/// that holds the document. It applies [`spelled`] to `target`, then [`escaped`], so a space and a
+/// control character of the destination each stay a character of the path, where [`urlsplit`] strips
+/// them at the head and drops a tab, a line feed and a carriage return anywhere. It then calls
+/// [`urlsplit`]. It returns
 /// `Ok(None)` for a destination with a scheme or a host, or when the path decoded by [`unquote`] lacks
 /// a `.rs` or `.py` suffix. Otherwise it joins the path to `folder` and normalizes the result, which
 /// can be root-relative or point outside the repository.
@@ -299,7 +333,7 @@ fn spelled(target: &str) -> Result<Cow<'_, str>, Refusal> {
 ///
 /// `linked_source` propagates errors from [`unescape`].
 pub fn linked_source(target: &str, folder: &str) -> Result<Option<String>, Refusal> {
-    let Some(path) = urlsplit(&spelled(target)?) else {
+    let Some(path) = urlsplit(&escaped(&spelled(target)?)) else {
         return Ok(None);
     };
     let path = unquote(&path);
@@ -935,8 +969,9 @@ fn built(
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
 /// line that names a source file holds citations only where it is ASCII, its text outside code spans
-/// satisfies [`bare`], the line above it ends in no open link ([`OPENED`]), and its text outside code
-/// spans holds no `]:` unless [`DEFINED`] matches at the line's start. A line that fails these checks,
+/// satisfies [`bare`], the line above it ends in no open link ([`OPENED`]), and neither its text outside
+/// code spans holds `]:` nor [`unopened`] holds for it, unless [`DEFINED`] matches at the line's start.
+/// A line that fails these checks,
 /// or whose entry from [`unspanned`] is `None`, gives no citation, and its one-based number goes to
 /// `unread`. Where fence handling is off and `content` holds `<`, [`hidden`] adds to `unread` the
 /// one-based opening line number of a multiline comment or tag when the prefix on the opening line
@@ -1026,7 +1061,7 @@ pub fn source_citations(
                     .as_ref()
                     .is_none_or(|outside| outside.contains(&(at - 1)))
                 && OPENED.is_match(lines[at - 1]))
-            && !(stripped.contains("]:") && !DEFINED.is_match(line))
+            && !((stripped.contains("]:") || unopened(line)) && !DEFINED.is_match(line))
         {
             let cut = linked(line, folder, &listing, &mut held, &mut links)?;
             let whole = if decodable(&cut) {

@@ -18,7 +18,7 @@
 //! listed, and it reads the last task ID before the first round and after
 //! each one. The tests run [`Late`] through `settled` as
 //! `task_change_tests::walk` does, so they judge the answer the rounds of
-//! `Host::opened` give, which its closing passes only add nodes to. The
+//! `Host::opened` give, which its closing pass only adds nodes to. The
 //! process keeps its ID and its leader's start tick, so the
 //! later rounds list it as one they have walked, and the last task ID never
 //! falls, so no round is repeated for it.
