@@ -379,6 +379,50 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         let rule = hosts::expected(&altered(edit)).rule();
         assert_eq!(rule, Some(checkpoint), "{name}");
     }
+    let clearing = versions(&legal)[2];
+    let (g, epoch) = (clearing.generation.get(), u64::from(clearing.attempts) * 2);
+    assert_eq!((seed.session >> 32, seed.session as u32 % 2), (g, 0));
+    assert!(u64::from(seed.session as u32) < epoch);
+    let resessioned = |session: u64| {
+        altered(&|report| {
+            let renamed = crate::failover::records::NamedCheckpoint { session, ..seed };
+            for at in [0, 1] {
+                record(report, at, &|named| named.checkpoint = Some(renamed));
+            }
+            drop(report, &|drop| drop.checkpoint = renamed);
+        })
+    };
+    let both = |reached: bool| {
+        [
+            (reached, hosts::CHECKPOINT_DROPPED),
+            (reached, hosts::COLD_REOPENED),
+        ]
+    };
+    assert_eq!(hosts::situations(&legal), both(true));
+    assert_eq!(hosts::fallback_witnesses(&legal, true), both(true));
+    let earlier = seed.session - 2;
+    assert!(earlier as u32 > 0);
+    let admitted = resessioned(earlier);
+    assert_eq!(hosts::expected(&admitted), Verdict::Pass);
+    assert_eq!(hosts::fallback_witnesses(&admitted, true), both(true));
+    for (name, session) in [
+        ("the clearing attempt's own session", (g << 32) | epoch),
+        ("a session of a later attempt", (g << 32) | (epoch + 2)),
+        (
+            "a session of another generation",
+            ((g + 1) << 32) | u64::from(seed.session as u32),
+        ),
+        ("a value no session activates", seed.session + 1),
+    ] {
+        let refused = resessioned(session);
+        let rule = hosts::expected(&refused).rule();
+        assert_eq!(rule, Some(checkpoint), "a cleared checkpoint of {name}");
+        assert_eq!(
+            hosts::fallback_witnesses(&refused, true),
+            both(false),
+            "a cleared checkpoint of {name}"
+        );
+    }
     let uncertified: Edit<'_> = &|report| {
         record(report, 1, &|bump| {
             let mut suffix = bump.ancestry.as_slice()[0];
@@ -393,6 +437,10 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     );
     let intact = run_shared(&Config::cold_fallback(1, false)).expect("a run that ends");
     assert_eq!(hosts::expected(&intact), Verdict::Pass);
+    assert_eq!(
+        hosts::fallback_witnesses(&intact, false),
+        [(true, hosts::SUFFIX_RESTORED)]
+    );
     let mut unserved = intact.clone();
     unserved.shards[FAULTED].recoveries[0].sweep = Some((0, 0));
     unserved.verdicts = unserved.judged();

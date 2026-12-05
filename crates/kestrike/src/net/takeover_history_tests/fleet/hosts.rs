@@ -3228,7 +3228,10 @@ pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
 /// drop spans two consecutive versions with the same tenure: the first names a checkpoint and a suffix with
 /// `certified > start`, and the second names no checkpoint. The cold reopening is the shard's last recovery, on
 /// `shard.owner`, in the same generation one attempt after the drop, with a sweep of `(0, 0)`.
-fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'static str)> {
+pub(super) fn fallback_witnesses(
+    report: &super::Report,
+    damaged: bool,
+) -> Vec<(bool, &'static str)> {
     let unreached = match damaged {
         true => vec![(false, CHECKPOINT_DROPPED), (false, COLD_REOPENED)],
         false => vec![(false, SUFFIX_RESTORED)],
@@ -3315,6 +3318,8 @@ fn fallback_witnesses(report: &super::Report, damaged: bool) -> Vec<(bool, &'sta
 /// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
 /// shard's seeded generation. Later checkpoint-free versions skip the publication check, but a second drop violates
 /// checkpoint ordering.
+///
+/// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
 fn drop_of<'d>(
     (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
     named: &ShardRecord,
@@ -3322,7 +3327,13 @@ fn drop_of<'d>(
     version: Option<u64>,
 ) -> Option<&'d super::Dropped> {
     let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(cleared));
-    if named.checkpoint.is_none() || *cleared != emptied(named) {
+    let earlier = named.checkpoint.is_some_and(|captured| {
+        let (generation, epoch) = (captured.session >> 32, captured.session as u32);
+        crate::storage::Session::is_activated(captured.session)
+            && generation == cleared.generation.get()
+            && u64::from(epoch) < u64::from(cleared.attempts) * 2
+    });
+    if !earlier || *cleared != emptied(named) {
         return None;
     }
     let refused = row.is_some_and(|row| {
