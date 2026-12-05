@@ -55,7 +55,6 @@ use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
@@ -621,15 +620,15 @@ fn opened(path: &Path) -> io::Result<File> {
 /// `PROC_SUPER_MAGIC` as the file-system type of the open `file`. If
 /// `fstatfs` fails, `in_proc` returns `io::Error::last_os_error()`.
 fn in_proc(file: &File) -> io::Result<()> {
-    let mut found = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `statfs` holds integers alone, so all-zero bytes are a value
+    // of it.
+    let mut found: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `file` keeps its descriptor open across the call, and `found`
     // is writable storage for one `statfs`.
-    let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+    let read = unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut found) };
     if read != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: a `fstatfs` that returned 0 wrote the whole `statfs`.
-    let found = unsafe { found.assume_init() };
     if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

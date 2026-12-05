@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
     ExactChild, FDINFO_LIMIT, Outcome, bounded, credited, entered, enters, in_own_namespace,
-    is_child, names_pid, names_process, opened, proc_numbers_caller, record, report, run, send,
-    signals_sent,
+    in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller, record, report, run,
+    send, signals_sent,
 };
 use crate::detaches::detaches;
 
@@ -821,6 +821,58 @@ fn a_record_outside_the_process_file_system_is_refused() {
     let genuine = format!("/proc/thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
     let (read, _) = record(Path::new(&genuine), FDINFO_LIMIT).unwrap();
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
+}
+
+/// `stained` writes the process file system's type across 512 words of the
+/// stack below its caller so the next call can reuse those words.
+#[inline(never)]
+fn stained() {
+    std::hint::black_box([libc::PROC_SUPER_MAGIC; 512]);
+}
+
+/// The seccomp filter returns 0 for `fstatfs` and leaves the output buffer
+/// unchanged. The filter binds the case's thread, so the case runs alone in
+/// a child process.
+#[test]
+fn a_statfs_answer_that_writes_nothing_is_refused() {
+    let id = "child::tests::a_statfs_answer_that_writes_nothing_is_refused";
+    run(id, DEADLINE, || {
+        let outside = fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let inside = fs::File::open("/proc/thread-self/comm").unwrap();
+        let check: fn(&fs::File) -> io::Result<()> = std::hint::black_box(in_proc);
+        let refused = |file: &fs::File| {
+            stained();
+            check(file).map_err(|error| (error.kind(), error.to_string()))
+        };
+        let elsewhere = Err((
+            io::ErrorKind::InvalidData,
+            "the entry stands outside the process file system".to_owned(),
+        ));
+        assert_eq!(
+            refused(&inside),
+            Ok(()),
+            "premise: `/proc` shows the thread's name"
+        );
+        assert_eq!(
+            refused(&outside),
+            elsewhere,
+            "premise: the test executable stands outside the process file system"
+        );
+
+        answered(&[libc::SYS_fstatfs], libc::SECCOMP_RET_ERRNO);
+        let mut marked = [0xa5_u8; size_of::<libc::statfs>()];
+        // SAFETY: `inside` keeps its descriptor open across the call, and
+        // `marked` provides writable storage the size of one `statfs`.
+        let answer = unsafe { libc::fstatfs(inside.as_raw_fd(), marked.as_mut_ptr().cast()) };
+        assert_eq!(
+            (answer, marked),
+            (0, [0xa5; size_of::<libc::statfs>()]),
+            "premise: the filter answers `fstatfs` with 0 and nothing is written"
+        );
+
+        assert_eq!(refused(&outside), elsewhere);
+        assert_eq!(refused(&inside), elsewhere);
+    });
 }
 
 #[test]
