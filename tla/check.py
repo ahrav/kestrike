@@ -274,10 +274,28 @@ def step(line, text):
     return match[1] if match and nested(match["arguments"] or "") else None
 
 
+# TLC's final state-count summary; behind a safety counterexample it closes the counterexample's block.
+SUMMARY = re.compile(r"\d+ states generated, \d+ distinct states found, \d+ states left on queue\.")
+
+
+def counterexample(tlc_log):
+    """The lines of the counterexample block of `tlc_log`, cut at `\\n`, and the lines behind it. The block opens
+    behind the log's last line of `TRACE_HEADINGS` and ends before the first `SUMMARY` line behind that heading. A
+    trace the checker prints behind its final summary, as a liveness check under `-lncheck final` does, opens
+    behind its own heading and is read whole. A log without a heading has an empty block."""
+    lines = tlc_log.split("\n")
+    headings = [at for at, line in enumerate(lines) if line.removesuffix("\r") in TRACE_HEADINGS]
+    if not headings:
+        return [], lines
+    body = lines[headings[-1] + 1:]
+    end = next((at for at, line in enumerate(body) if SUMMARY.fullmatch(line.removesuffix("\r"))), len(body))
+    return body[:end], body[end:]
+
+
 def steps(tlc_log):
-    """The actions the counterexample's steps take, in order, one per state line `step` reads. Lines are cut at
-    `\\n`; the initial state names no action."""
-    return [action for line in tlc_log.split("\n") if (action := step(line, masked(line)))]
+    """The actions the counterexample's steps take, in order, one per state line of its block that `step` reads;
+    the initial state names no action."""
+    return [action for line in counterexample(tlc_log)[0] if (action := step(line, masked(line)))]
 
 
 def takes_step(tlc_log, actions):
@@ -289,14 +307,18 @@ def ends_with(tlc_log, actions):
     """Whether the last header candidate of the counterexample of `tlc_log` is a step `step` reads that names one
     of the action names in the tuple `actions`. Each line is masked once, and the candidate test and `step` read
     that text, so header text inside a quoted action argument is argument data. The reader takes the last
-    candidate of the whole log and cuts lines at `\\n` alone, so a header behind another line break stays on the
+    candidate of the counterexample's block, which `counterexample` gives, and refuses a log with a candidate
+    behind that block; lines are cut at `\\n` alone, so a header behind another line break stays on the
     line before it. The last candidate fails when it is the
     initial state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, a
     line with an open string or two headers or two locations, or a step whose arguments do not nest; a log
     without a candidate fails. A bare string for `actions` raises TypeError."""
     if isinstance(actions, str):
         raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
-    candidates = [(line, text) for line in tlc_log.split("\n") if STATE_HEADER.search(text := masked(line))]
+    trace, behind = counterexample(tlc_log)
+    if any(STATE_HEADER.search(masked(line)) for line in behind):
+        return False
+    candidates = [(line, text) for line in trace if STATE_HEADER.search(text := masked(line))]
     return bool(candidates) and step(*candidates[-1]) in actions
 
 

@@ -54,8 +54,13 @@ than a field's, or the line's end, or TLC's `Back to state` marker, to be one
 well-formed step of one of them; the runner and the judge refuse a trace whose
 last candidate is another action's step, a lasso's back edge, a header they
 cannot read, a line with an open string, or a line that holds two headers.
-The reader takes the last candidate of the whole log and cuts lines at LF
-alone, so a header behind another line break stays on the line before it. A
+The reader takes the last candidate of the counterexample's block, the lines
+behind the log's last trace heading up to the state-count summary, refuses a
+log with a candidate behind that block, and cuts lines at LF alone, so a
+header behind another line break stays on the line before it; the check that
+a kill takes a step of its mutated action reads the same block. A trace the
+checker prints behind its final summary opens behind its own heading and is
+read whole. A
 trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
 trace is complete. A liveness case or a case whose

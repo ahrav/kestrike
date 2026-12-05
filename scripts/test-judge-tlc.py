@@ -525,6 +525,22 @@ class JudgeTlc(unittest.TestCase):
         self.written[name, "tlc.log"] = planted
         self.refused(2, f"{name}'s tlc.log is not UTF-8", write=False)
 
+    def test_a_header_behind_the_counterexample_is_a_mismatch(self):
+        """`exclude-keeps-binding`'s trace ends with `Ack`, and a well-formed `Exclude` header stands behind the
+        state-count summary, alone or behind a `Finished` line; each, with the result's digest rebound, is refused
+        at the last-step rule, since the reader reads its candidates from the counterexample's block."""
+        name = "exclude-keeps-binding"
+        exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        ack = exclude.replace("<Exclude", "<Ack")
+        for label, tail in (("behind the summary", exclude), ("behind a Finished line", "Finished in 00s at (2026-12-05)\n" + exclude)):
+            with self.subTest(label):
+                original = self.logs[name]["tlc.log"]
+                self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, ack) + tail)
+                try:
+                    self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
+                finally:
+                    self.rewrite(name, "tlc.log", lambda text: original)
+
     def test_a_kill_whose_last_header_is_another_step_is_a_mismatch(self):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
@@ -2177,7 +2193,7 @@ class LogReaders(unittest.TestCase):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step cut at a
         carriage return and two headers joined on one line name no action; an action whose name ends in `State`
-        is read whole."""
+        is read whole; a step behind the state-count summary, outside the counterexample's block, names no action."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
         for name, log, actions in (
@@ -2188,9 +2204,11 @@ class LogReaders(unittest.TestCase):
             ("a step cut at a carriage return", f"{step}\r\n", []),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
+            ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
+             ["OData"]),
         ):
             with self.subTest(name):
-                self.assertEqual(CHECK.steps(log), actions)
+                self.assertEqual(CHECK.steps(f"{TRACE}\n{log}"), actions)
 
     def test_an_unterminated_string_masks_in_linear_time(self):
         """A step line and a value line that open a string, hold 16,000 escaped quotes and never close it are each
@@ -2200,7 +2218,7 @@ class LogReaders(unittest.TestCase):
                             ("a value line", '/\\ x = "' + '\\"' * 16000)):
             with self.subTest(label):
                 started = time.perf_counter()
-                self.assertFalse(CHECK.ends_with(f"State 1: <Initial predicate>\n{line}\n", ("Exclude",)))
+                self.assertFalse(CHECK.ends_with(f"{TRACE}\nState 1: <Initial predicate>\n{line}\n", ("Exclude",)))
                 self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
@@ -2221,7 +2239,7 @@ class LogReaders(unittest.TestCase):
         `ends` is a bare string, holds an empty name or is a list, and a liveness case or a case of a temporal
         outcome that declares `ends`, are refused at construction. The models of every case that declares `ends`
         hold `State` and `Back to state` in no identifier, so their state values print no header candidate."""
-        initial = "State 1: <Initial predicate>\n"
+        initial = f"{TRACE}\nState 1: <Initial predicate>\n"
         exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
         location = " line 160, col 5 to line 167, col 60 of module Recovery>"
