@@ -512,14 +512,14 @@ fn check_shape(entry: &Object, name: &Text, budgets: &Object, fis: &Value) -> Re
 }
 
 fn check_items<'a>(
-    listed: &[(&'a Text, &'a Object)],
+    items: &[(&'a Text, &'a Object)],
     name: &Text,
     entry: &'a Object,
     cite: &Text,
 ) -> Result<(Vec<&'a Text>, BTreeSet<&'a Text>), Refusal> {
     let cited = Value::String(cite.clone());
     let mut citing = Vec::new();
-    for (id, item) in listed {
+    for (id, item) in items {
         let source = held(item, "source", "an item")?;
         if !matches!(source, Value::Null | Value::String(_)) {
             return Err(fault("an item's source is neither null nor a text"));
@@ -534,8 +534,8 @@ fn check_items<'a>(
     let mut sorted = grades.clone();
     sorted.sort();
     required!(sorted == graded, SUBJECT; "package ", name, " grades ",
-        record::listed(sorted.iter().copied()), ", but the items citing it are ",
-        record::listed(graded.iter().copied()))?;
+        listed(sorted.iter().copied()), ", but the items citing it are ",
+        listed(graded.iter().copied()))?;
     let mut classes = BTreeSet::new();
     for (_, item) in &citing {
         match held(item, "class", "an item")? {
@@ -553,7 +553,7 @@ fn check_items<'a>(
         _ => return Err(fault("a package's class is neither null nor a text")),
     };
     required!(classed, SUBJECT; name, " names class ", python::str_of(class),
-        ", but its items grade the classes ", record::listed(classes.iter().copied()))?;
+        ", but its items grade the classes ", listed(classes.iter().copied()))?;
     Ok((grades, classes))
 }
 
