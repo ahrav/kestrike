@@ -7550,6 +7550,21 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
         covered,
         "a whole sysfs under a mount over the root"
     );
+    let child =
+        "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    fixture.file("sys/class/nvme/state", "1\n");
+    assert_eq!(
+        resolve(&format!("{root}{child}")),
+        covered,
+        "every candidate hidden under a mount over the root, so nothing proves a whole sysfs"
+    );
+    let listed = fixture.host.sys.join("class/nvme/state");
+    assert_eq!(
+        fixture.host.kernel_text(&listed),
+        None,
+        "a reader under the hidden child"
+    );
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
     let state = fixture.host.sys.join("kernel/debug/state");
     let debug = |tmpfs: &str, debugfs: u32| {
         let debugfs = format!("24 {debugfs} 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
