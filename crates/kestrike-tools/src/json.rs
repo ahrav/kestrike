@@ -1420,8 +1420,8 @@ impl From<Unfit> for Unwritten {
 ///
 /// `write_items` calls `write` for each array element and `write_member` for each object member,
 /// and `write_member` calls `write` for the member's value. The key, separator, closing-bracket
-/// and primitive writers borrow the layout and return before the next nested call, so their
-/// temporaries live in their own frames.
+/// and primitive writers return before the next nested call, so their temporaries live in their
+/// own frames.
 fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
         Value::Object(object) if layout.sort_keys => match in_key_order(object) {
@@ -1432,7 +1432,7 @@ fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritte
         },
         Value::Object(object) => write_items(&object.0, ("{", "}"), layout, out, write_member),
         Value::Array(items) => write_items(items, ("[", "]"), layout, out, write),
-        _ => write_primitive(value, out, &layout),
+        _ => write_primitive(value, out, layout),
     }
 }
 
@@ -1450,7 +1450,7 @@ fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
 
 /// Appends the text of a string, a number, a boolean or null. `write_primitive` expects `value` to
 /// be one of these.
-fn write_primitive(value: &Value, out: &mut String, layout: &Layout) -> Result<(), Unwritten> {
+fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
         Value::Object(_) | Value::Array(_) => {
             unreachable!("`write` writes each object and each array itself")
@@ -1511,7 +1511,7 @@ fn write_items<T>(
         write_separator(at, out, &inner)?;
         each(item, out, inner)?;
     }
-    write_close(close, out, &layout, items.is_empty())?;
+    write_close(close, out, layout.depth, items.is_empty())?;
     Ok(())
 }
 
@@ -1528,8 +1528,13 @@ fn write_separator(at: usize, out: &mut String, inner: &Layout) -> Result<(), Un
     }
 }
 
-fn write_close(close: &str, out: &mut String, layout: &Layout, empty: bool) -> Result<(), Unfit> {
-    if let (Some(depth), false) = (layout.depth, empty) {
+fn write_close(
+    close: &str,
+    out: &mut String,
+    depth: Option<usize>,
+    empty: bool,
+) -> Result<(), Unfit> {
+    if let (Some(depth), false) = (depth, empty) {
         write_line(out, depth)?;
     }
     push(out, close)
