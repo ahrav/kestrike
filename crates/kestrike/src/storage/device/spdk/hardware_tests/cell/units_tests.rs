@@ -976,7 +976,28 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         .unwrap()..];
     let ready = &ready[..ready.find("\n    }\n").unwrap()];
     assert!(ready.contains("opened = true;"), "{ready}");
-    assert!(body.contains("if ended_now || opened {"), "{body}");
+    assert_eq!(claim.matches("return ").count(), 2, "{claim}");
+    assert!(!claim.contains("ordinals("), "{claim}");
+    assert!(body.ends_with("    Ok(i32::from(opened))"), "{body}");
+
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    for ordinal in [1, 2] {
+        let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+        publish(dir, "start", ordinal, &start);
+    }
+    publish(dir, "open", 1, "{\n");
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Cold)),
+    );
+    publish(dir, "ready", 2, &ready_record(&base, 2, &"ab".repeat(32)));
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "the scan still reads every open record behind a ready record's"
+    );
 }
 
 /// The stop error reports unnamed rows and failed stops in census order.

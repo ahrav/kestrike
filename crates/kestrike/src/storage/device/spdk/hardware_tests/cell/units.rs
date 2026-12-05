@@ -797,7 +797,7 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
             return Ok(i32::from(status != 0));
         }
     }
-    if ended_now || opened {
+    if ended_now {
         return Ok(1);
     }
     for ordinal in ordinals(dir, "open").map_err(unread)? {
@@ -805,5 +805,5 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
             return Ok(1);
         }
     }
-    Ok(0)
+    Ok(i32::from(opened))
 }

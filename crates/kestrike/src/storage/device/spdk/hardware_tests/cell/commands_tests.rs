@@ -3840,7 +3840,12 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
 /// connecting; check returns empty output. LEDGER and cell-pattern remain absent after both commands.
 #[test]
 fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_refused_open() {
-    for (digest, exits) in [("ab".repeat(32), (2, 2)), (loaded_digest(), (1, 0))] {
+    let other = super::tools::sha256_of(
+        include_str!("fixtures/workload.json")
+            .replace("[64, 256]", "[128, 256]")
+            .as_bytes(),
+    );
+    for (digest, exits, probes) in [(other, (2, 2), 0), (loaded_digest(), (1, 0), 1)] {
         let cell = Cell::new(Opened::Refused);
         let base = &cell.exercise.base;
         let pending = pending_ready_record(base, 1, &digest);
@@ -3849,8 +3854,22 @@ fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_re
             panic!("fill connected behind a refused open")
         };
         assert_eq!(filled(&cell.exercise, refused), exits.0, "{digest}");
-        let (exit, out) = cell.check(&seen("b1", true), None);
-        assert_eq!(exit, exits.1, "{digest}: {out}");
+        let probed = std::cell::Cell::new(0);
+        let listening = |_: &Path| -> Result<bool, String> {
+            probed.set(probed.get() + 1);
+            Ok(false)
+        };
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let seen = seen("b1", true);
+        let exit = checked(
+            &cell.exercise,
+            &seen,
+            (listening, refused),
+            &mut clock,
+            &mut out,
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!((exit, probed.get()), (exits.1, probes), "{digest}: {out}");
         if exits.1 == 2 {
             assert!(out.is_empty(), "{out}");
             for written in [LEDGER, "cell-pattern"] {
