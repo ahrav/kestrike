@@ -33,7 +33,10 @@
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
 //! code point order; and `credited`. A seventh member, `stop`, stands between `excluded` and
 //! `credited` only when the crate's sources contain a construct that stops all file exclusions:
-//! one line with the first construct's place and name, and `excluded` is then empty. `credited`
+//! one line with the first construct's place and name, and `excluded` is then empty. A member
+//! `record` stands directly ahead of `credited` only when the caller gave [`check_built`] a build
+//! record: the line of [`Record::line`], the record's path as given and, for a stale record, the
+//! sentence that the check does not use it. `credited`
 //! is true exactly when both `refusals` and `unrun` are
 //! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one.
 //!
@@ -70,6 +73,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::built::{Record, Refusal as Unrecorded};
 use super::check_guard::{self, Guard};
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
@@ -84,7 +88,7 @@ use crate::ownership::status;
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
 use crate::python::{self, repr, str_of};
-use crate::text::{newlines, text, words};
+use crate::text::{Piece, newlines, text, words};
 
 /// The check reads `CATALOG`, `GENMC`, `RC11` and `OBLIGATIONS` in that order.
 pub const CATALOG: &str = "verification/orderings/expected.json";
@@ -1201,10 +1205,12 @@ pub(crate) fn lookup_name(test: &Text) -> Option<String> {
 const UNREADABLE: &str = "unreadable catalog or declaration: ";
 /// What leads the `error` of a kernel package that cannot be walked or resolved.
 const UNREADABLE_PACKAGE: &str = "unreadable kernel package: ";
+/// What leads the `error` of a build record that [`Record::read`] refuses as unreadable.
+const UNREADABLE_RECORD: &str = "unreadable build record: ";
 /// What leads the `error` of a path that names no file under the checkout.
 pub(crate) const OUTSIDE: &str = "a path outside the checkout: ";
 
-fn failed(prefix: &str, reason: &str) -> (Value, u8) {
+fn failed<R: Piece + ?Sized>(prefix: &str, reason: &R) -> (Value, u8) {
     let mut report = Object::new();
     report.insert("error", Value::String(text!(prefix, reason)));
     (Value::Object(report), 2)
@@ -1394,17 +1400,41 @@ pub fn check_models(
     package_walk: PackageWalk<'_>,
 ) -> (Value, u8, Models) {
     let models = RefCell::new(Models::new());
-    let (report, code) = judged(read, root, tree, pins, package_walk, &models);
+    let (report, code) = judged(read, root, tree, pins, package_walk, None, &models);
     (report, code, models.into_inner())
 }
 
-/// [`check`], with each model source it holds a loom test to kept in `models`.
+/// [`check`] with the compiler's record of a build of the kernel crate's library, as
+/// [`Record::read`] gave it. `check_built` refuses each file that the declarations exclude and the
+/// record lists, as a `scope file` refusal. Only files the declarations exclude are candidates for
+/// record lookup. A stale record lists zero files, so its check gives the refusals of [`check`].
+/// The report includes `record` when `judged` completes the record checks. A refused record ends
+/// the check with exit 2 and a report of one member, `error`, before any other input is read.
+pub fn check_built(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+    record: &Result<Record, Unrecorded>,
+) -> (Value, u8) {
+    let models = RefCell::new(Models::new());
+    match record {
+        Ok(record) => judged(read, root, tree, pins, package_walk, Some(record), &models),
+        Err(Unrecorded::Unreadable(reason)) => failed(UNREADABLE_RECORD, reason),
+        Err(Unrecorded::Outside(outside)) => failed(OUTSIDE, &outside.to_string()),
+    }
+}
+
+/// `judged` applies [`check_built`]'s record checks when `record` is `Some`. It stores the model
+/// source used to validate each loom test in `models`.
 fn judged(
     read: Reader<'_>,
     root: &Path,
     tree: &Path,
     pins: &[Pin],
     package_walk: PackageWalk<'_>,
+    record: Option<&Record>,
     models: &RefCell<Models>,
 ) -> (Value, u8) {
     let Inputs {
@@ -1488,6 +1518,17 @@ fn judged(
         refusals.refuse(refusal.name(), Text::from(refusal.message()));
     }
     refusals.sources.extend(scope.unread().iter().cloned());
+    let refuted = |path: &&String| record.is_some_and(|record| record.lists(path));
+    for path in scope.excluded().iter().filter(refuted) {
+        refusals.refuse(
+            "scope file",
+            text!(
+                path,
+                " is excluded as a file that test-only items alone load, and the build record \
+                 lists it: a build outside cfg(test) loads it"
+            ),
+        );
+    }
     let included: BTreeSet<&str> = scope.included().iter().map(String::as_str).collect();
     for path in &included {
         if !files.iter().any(|file| file == path) {
@@ -1664,6 +1705,9 @@ fn judged(
     report.insert("excluded", strings(excluded.iter().map(String::as_str)));
     if let Some(line) = scope.stop() {
         report.insert("stop", Value::String(Text::from(line)));
+    }
+    if let Some(record) = record {
+        report.insert("record", Value::String(record.line()));
     }
     report.insert("credited", Value::Bool(credited));
     (Value::Object(report), code)

@@ -2,7 +2,7 @@ Check the ordering catalog in verification/orderings/expected.json against the s
 row's weakening against its model tests in a copy of the checkout.
 
 Usage:
-  weaken-orderings check
+  weaken-orderings check [--record FILE]
   weaken-orderings run --work DIR [--row ID]...
 
 The catalog names the scoped `files`, the production files the GenMC kernel
@@ -469,6 +469,45 @@ nothing. A module name may be a raw identifier. A module file is refused
 where it declares a module whose name, or the name of an inline module
 around it, holds a character outside letters, numbers and `_`, or U+212A.
 
+`check --record FILE` takes the compiler's record of a build of the
+kernel crate's library: the dependency file rustc writes beside the
+library, `kestrike-<hex>.d` in the `deps` directory of a Cargo target
+directory. The record speaks against an exclusion and for none. For each
+file the classification excludes, `check` refuses the file as a
+`scope file` where the record lists it, since a build outside
+`cfg(test)` loads it. A file the record does not list keeps the
+classification's answer, a file the classification counts as production
+is not looked up, and under a `stop` no file is excluded, so the record
+changes nothing there. `check` takes a record only where one of its
+rules names `libkestrike-<hex>.rlib` as its target, the library as a
+build writes it: a test build links an executable and `cargo check`
+writes metadata alone, so the record of either is refused, as is the
+record of another crate. The record's sources are the paths behind
+those rules. FILE may stand anywhere, read against the working
+directory `check` starts in: `check` trusts the file its caller names,
+opens it once, requires a regular file of at most 16777216 bytes and
+reads it through that one descriptor. A listed path is read from the checkout's top, where Cargo
+starts the compiler, with `\ ` as a space, and is taken by the place
+it leads to, each link followed; `check` opens no listed file. A path
+whose place is outside `crates/kestrike/src` is skipped, a relative one
+and an absolute one alike; one whose text starts with `crates/kestrike/src/` and that
+leaves the checkout, by `..` or through a link, ends the check with
+exit 2. A record is stale where a source it lists under
+`crates/kestrike/src` has a later modification time than the record
+or cannot be inspected, as a source removed since the build cannot:
+a stale record is not used, the check gives the classification's
+answer, and the report names the first such source. The limits of a
+record: its freshness is otherwise Cargo's, and the record's time is
+later than the compiler's start by a part of the build, so a source
+written inside that interval reads as older; the refutation holds for
+the target the record was built for (64-bit Linux for the files this
+catalog lists) and for the features of the unit that left it, so a
+file absent from it is not thereby test-only; the record's form cannot
+tell an escaped space from a name that ends in a backslash ahead of the
+next path, and a line feed in a name breaks its line, either of which
+can make the record contradict one exclusion fewer. With no `--record`
+the result is the classification's alone.
+
 `check` refuses, each by name:
 
 - `unrowed site`: a site that no accepted row's `find` holds; `site rows`:
@@ -532,7 +571,8 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   text on one line; and, where the token comparison reads at least one
   source of the package, a GenMC case whose `expect` is other than
   `positive` whose `file` is no source the token comparison reads, or
-  names a file whose name another compared source shares; the
+  names a file whose name another compared source shares; a file the
+  classification excludes that the record of `--record` lists; the
   report lists the files declared only in test-only items under
   `excluded`; a module file on a loom test's path that the token reader
   refuses is listed once, the comparison of the entry's `failure` with
@@ -662,14 +702,25 @@ own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
 unrun rows, the site count, the excluded files, `stop`, present only
 where a construct stops every exclusion, as one line with the
-construct's place and name, and `credited`, true
+construct's place and name, `record`, present only where `--record`
+names one, as the record's path as given, followed for a stale record
+by `: stale and not used, since`, the first listed source that is
+newer than the record or cannot be inspected and those words, and
+`credited`, true
 exactly when `check` refuses nothing, no row is unrun and the files hold
 at least one site. Exit 0 is a catalog without refusals, unrun rows
 included; 1 is a refusal; 2 is a catalog, declaration or package that
 cannot be read, a package whose path, with links followed, names no
-directory, a path that leaves the checkout or a GenMC case name of
+directory, a build record that is refused, a path that leaves the
+checkout or a GenMC case name of
 another shape than a case name has,
-reported as `{"error": ...}` on standard output. A path leaves the
+reported as `{"error": ...}` on standard output. A build record is
+refused, before any other input is read, where FILE names no regular
+file, cannot be read, is larger than the bound, is empty, is no UTF-8 text
+without a NUL, holds a line that is neither empty, a `#` line nor a
+rule (a target, `: ` and its paths, or a target and `:` at the line's
+end), holds no rule whose target is `libkestrike-<hex>.rlib`, or lists
+no source under `crates/kestrike/src`. A path leaves the
 checkout, and its file is not read, where the declared kernel package is
 absolute, holds a `..` component or is a link out of the checkout; where
 an entry of that package, `crates/kestrike/src` or a directory above it, a
@@ -765,7 +816,7 @@ Both Git calls pass `-c core.fsmonitor=false`, which turns a file-system
 monitor off in Git 2.36.0 and later, and the status passes
 `--ignore-submodules=none`, so a submodule under one of these paths
 that is checked out at another commit is a change whatever
-`submodule.NAME.ignore` says. Under `core.ignoreStat` true, or in a
+`submodule.NAME.ignore` says. In a clone made under `core.ignoreStat` true, or in a
 sparse checkout that leaves one of these paths out, a clean checkout is
 refused, since its entries carry such a mark.
 It compares no bytes: a file that a filter or an end-of-line conversion

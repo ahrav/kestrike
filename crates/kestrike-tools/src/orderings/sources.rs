@@ -128,7 +128,7 @@ use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Token
 use crate::text::{lone_return, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
-const CRATE: &str = "crates/kestrike/src";
+pub(super) const CRATE: &str = "crates/kestrike/src";
 
 /// The name of every refusal this module gives.
 const SCOPE_FILE: &str = "scope file";
@@ -289,7 +289,7 @@ fn sibling(directory: &str) -> io::Result<String> {
 
 /// The lexical normal form of `path`: each `..` drops the component before it, and a `..` that leads
 /// an absolute path is dropped.
-fn normpath(path: &str) -> String {
+pub(super) fn normpath(path: &str) -> String {
     String::from_utf8(normalize(path.as_bytes())).expect("a UTF-8 path normalizes to UTF-8")
 }
 

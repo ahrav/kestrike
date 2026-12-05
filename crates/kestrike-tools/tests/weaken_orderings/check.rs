@@ -8,7 +8,8 @@ use std::time::SystemTime;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::orderings::check::check;
+use kestrike_tools::orderings::built::Record;
+use kestrike_tools::orderings::check::{check, check_built};
 use kestrike_tools::orderings::sites::EXTERNAL;
 use kestrike_tools::python::hexdigest;
 
@@ -84,9 +85,43 @@ fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     found
 }
 
-fn agreed(run: &Output, root: &Path, label: &str) -> u8 {
+/// `built_record` returns the newest file `kestrike-<16 hex>.d` of `deps` that holds a rule for
+/// `libkestrike-<the same hex>.rlib`: the record Cargo leaves there when it builds the kernel
+/// crate's library. A build of the tools crate alone leaves none.
+fn built_record(deps: &Path) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(deps).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let digits = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("kestrike-"));
+        let Some(digits) = digits.and_then(|name| name.strip_suffix(".d")) else {
+            continue;
+        };
+        let hex = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+        if digits.len() != 16 || !digits.bytes().all(hex) {
+            continue;
+        }
+        let library = format!("/libkestrike-{digits}.rlib: ");
+        let names = |text: String| text.lines().any(|line| line.contains(&library));
+        let written = entry.metadata().and_then(|status| status.modified());
+        if let (Ok(true), Ok(written)) = (fs::read_to_string(&path).map(names), written) {
+            found.push((written, path));
+        }
+    }
+    found.into_iter().max().map(|(_, path)| path)
+}
+
+fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
     let read = |path: &str| read_decoded(root, path);
-    let (expected, code) = check(&read, root, root, EXTERNAL, &package_sources);
+    let (expected, code) = match record {
+        None => check(&read, root, root, EXTERNAL, &package_sources),
+        Some(record) => {
+            let record = Record::read(root, record);
+            check_built(&read, root, root, EXTERNAL, &package_sources, &record)
+        }
+    };
     assert_eq!(run.status.code(), Some(i32::from(code)), "{label}: {run:?}");
     let printed = std::str::from_utf8(&run.stdout).expect("UTF-8");
     assert_eq!(
@@ -114,8 +149,25 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
     let empty = listing(&scratch.0);
-    let run = tool(&top, &["check"], &start);
-    assert_eq!(agreed(&run, &top, "on the checkout"), 0, "{run:?}");
+    let deps = Path::new(super::BINARY).with_file_name("deps");
+    let record = built_record(&deps);
+    let mut args = vec!["check"];
+    match &record {
+        Some(record) => {
+            println!("check takes the build record {}", record.display());
+            args.extend(["--record", record.to_str().expect("UTF-8")]);
+        }
+        None => println!(
+            "{} holds no record of a build of the kernel crate's library: check runs with none",
+            deps.display()
+        ),
+    }
+    let run = tool(&top, &args, &start);
+    assert_eq!(
+        agreed(&run, &top, record.as_deref(), "on the checkout"),
+        0,
+        "{run:?}"
+    );
     assert_eq!(listing(&scratch.0), empty);
 
     let tree = exported(&top, &scratch.0);
@@ -125,7 +177,7 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let changed: Vec<_> = ahead.symmetric_difference(&behind).collect();
     assert!(changed.is_empty(), "the run changed {changed:?}");
     let label = format!("on `HEAD` under {READ:?}");
-    assert_ne!(agreed(&run, &tree, &label), 2, "{label}: {run:?}");
+    assert_ne!(agreed(&run, &tree, None, &label), 2, "{label}: {run:?}");
     let made = tree.join("made");
     fs::File::create_new(&made).expect("made");
     let planted = listing(&scratch.0);
