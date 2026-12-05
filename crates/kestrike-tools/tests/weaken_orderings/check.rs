@@ -1,16 +1,19 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::SystemTime;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::orderings::built::Record;
-use kestrike_tools::orderings::check::{CATALOG, check, check_built};
+use kestrike_tools::orderings::check::{check, check_built};
 use kestrike_tools::orderings::sites::EXTERNAL;
+use kestrike_tools::python::hexdigest;
 
-use super::fixture::{Fixture, head_bytes, own_git, replace_entry, sha256_of};
+use super::fixture::{Fixture, head_bytes, own_git, replace_entry};
 use super::standins::scoped_files;
 use super::{Scratch, tool, top};
 
@@ -18,47 +21,66 @@ use super::{Scratch, tool, top};
 /// catalog, the declarations and the kernel package.
 const READ: [&str; 2] = ["crates/kestrike/src", "verification"];
 
-/// `exported` makes the directory `tree` in `scratch`, writes into it what `HEAD` of the checkout `top`
-/// holds under [`READ`] and returns it. `git archive` reads the commit's objects and writes one file in
-/// `scratch`, which `tar` unpacks and this function removes.
+/// `exported` makes the directory `tree` in `scratch`, unpacks into it the archive `git archive` writes
+/// for `HEAD` of the checkout `top` under [`READ`], and returns the path to `tree`. Git reads the
+/// commit's objects with lazy fetching off and writes one file in `scratch`, which this function
+/// removes. The archive's mask keeps each directory writable by its owner, and `tar` runs without
+/// `TAR_OPTIONS`. `tree` gets the epoch as its modification time, so an entry made in it later moves
+/// that time on a clock of any resolution.
 fn exported(top: &Path, scratch: &Path) -> PathBuf {
     let (packed, tree) = (scratch.join("tree.tar"), scratch.join("tree"));
     fs::create_dir(&tree).expect("made");
     let mut archive = Command::new("git");
-    archive.arg("-C").arg(top);
+    archive.arg("-C").arg(top).args(["-c", "tar.umask=0002"]);
     archive.args(["archive", "--format=tar", "-o"]).arg(&packed);
     archive.args(["HEAD", "--"]).args(READ);
-    let archived = own_git(&mut archive).output().expect("git starts");
+    let archive = own_git(&mut archive).env("GIT_NO_LAZY_FETCH", "1");
+    let archived = archive.output().expect("git starts");
     assert!(archived.status.success(), "{archived:?}");
     let mut unpack = Command::new("tar");
     unpack.arg("-xf").arg(&packed).arg("-C").arg(&tree);
-    let unpacked = unpack.output().expect("tar starts");
+    let unpacked = unpack.env_remove("TAR_OPTIONS").output();
+    let unpacked = unpacked.expect("tar starts");
     assert!(unpacked.status.success(), "{unpacked:?}");
     fs::remove_file(&packed).expect("removed");
+    let holder = fs::File::open(&tree).expect("opens");
+    holder.set_modified(SystemTime::UNIX_EPOCH).expect("set");
     tree
 }
 
 /// `listing` holds `root` and every entry under it, each with its path, its mode, which names its kind,
-/// and its modification time; a regular file also with its size and the SHA-256 digest of its bytes, and
-/// a link with its target text. `listing` treats each link as a leaf.
+/// and its modification and change times; a regular file also with its size and the SHA-256 digest of
+/// its bytes, and a link with its target text. `listing` treats each link as a leaf, and takes a regular
+/// file's status and bytes from one descriptor. A write can change the recorded times while preserving
+/// the same entries and bytes, as a file made and removed again does to its directory.
 fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     let mut found = BTreeSet::new();
     let mut pending = vec![root.to_owned()];
     while let Some(path) = pending.pop() {
-        let status = fs::symlink_metadata(&path).expect("stats");
+        let mut status = fs::symlink_metadata(&path).expect("stats");
         let held = if status.is_dir() {
             let entries = fs::read_dir(&path).expect("lists");
             pending.extend(entries.map(|entry| entry.expect("lists").path()));
             String::new()
         } else if status.is_file() {
-            format!("{} bytes {}", status.len(), sha256_of(&path))
+            let mut open = fs::OpenOptions::new();
+            open.read(true);
+            open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            let mut file = open.open(&path).expect("opens");
+            status = file.metadata().expect("stats");
+            assert!(status.is_file(), "{} stays a file", path.display());
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).expect("reads");
+            format!("{} bytes {}", bytes.len(), hexdigest(&bytes))
         } else if status.is_symlink() {
             format!("{:?}", fs::read_link(&path).expect("reads"))
         } else {
             String::new()
         };
-        let (mode, seconds, nanos) = (status.mode(), status.mtime(), status.mtime_nsec());
-        found.insert((path, format!("{mode:o} {seconds}.{nanos:09} {held}")));
+        let modified = (status.mtime(), status.mtime_nsec());
+        let changed = (status.ctime(), status.ctime_nsec());
+        let mode = status.mode();
+        found.insert((path, format!("{mode:o} {modified:?} {changed:?} {held}")));
     }
     found
 }
@@ -91,20 +113,42 @@ fn built_record(deps: &Path) -> Option<PathBuf> {
     found.into_iter().max().map(|(_, path)| path)
 }
 
+fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
+    let read = |path: &str| read_decoded(root, path);
+    let (expected, code) = match record {
+        None => check(&read, root, root, EXTERNAL, &package_sources),
+        Some(record) => {
+            let record = Record::read(root, record);
+            check_built(&read, root, root, EXTERNAL, &package_sources, &record)
+        }
+    };
+    assert_eq!(run.status.code(), Some(i32::from(code)), "{label}: {run:?}");
+    let printed = std::str::from_utf8(&run.stdout).expect("UTF-8");
+    assert_eq!(
+        json::parse(printed).expect("one JSON report"),
+        expected,
+        "{label}"
+    );
+    let report = format!("{}\n", json::indented_in_order(&expected));
+    assert_eq!(printed, report, "{label}");
+    code
+}
+
 /// `check` on the checkout exits 0, prints the report the library's check gives for the same tree and
-/// leaves its working directory empty. The case passes the record [`built_record`] finds in the
-/// `deps` directory beside the tool's binary to both. Before invoking `check`, the test prints the
-/// selected path or reports that `built_record` found no record.
-/// On a tree exported from `HEAD` under [`READ`], `check` exits 0
-/// and preserves the listing of the scratch directory, which holds the exported tree and the command's
-/// working directory. In the control the case makes one empty file in the tree, and the listing differs
-/// by that file and its parent directory.
+/// preserves the listing of its working directory. Other processes write in the checkout, so the case
+/// compares listings around a second run, on a tree exported from `HEAD` under [`READ`]: `check`
+/// preserves the listing of the scratch directory, which holds the exported tree and the command's
+/// working directory, and gives the code and the report of the library's check for that tree. The
+/// working tree's binary can refuse the data of `HEAD` with code 1; code 2 fails the case, since the
+/// tree then lacks an input. In the control the case makes one empty file in the tree, and the two
+/// listings differ at that file and at the tree's directory alone.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
     let scratch = Scratch::new("check");
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
+    let empty = listing(&scratch.0);
     let deps = Path::new(super::BINARY).with_file_name("deps");
     let record = built_record(&deps);
     let mut args = vec!["check"];
@@ -120,46 +164,26 @@ fn the_command_prints_the_report_and_writes_nothing() {
     }
     let run = tool(&top, &args, &start);
     assert_eq!(
-        run.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
+        agreed(&run, &top, record.as_deref(), "on the checkout"),
+        0,
+        "{run:?}"
     );
-    let read = |path: &str| read_decoded(&top, path);
-    let (expected, code) = match &record {
-        None => check(&read, &top, &top, EXTERNAL, &package_sources),
-        Some(record) => {
-            let record = Record::read(&top, record);
-            check_built(&read, &top, &top, EXTERNAL, &package_sources, &record)
-        }
-    };
-    assert_eq!(code, 0);
-    let printed = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(json::parse(&printed).expect("one JSON report"), expected);
-    assert_eq!(printed, format!("{}\n", json::indented_in_order(&expected)));
-    assert_eq!(fs::read_dir(&start).expect("lists").count(), 0);
+    assert_eq!(listing(&scratch.0), empty);
 
     let tree = exported(&top, &scratch.0);
     let ahead = listing(&scratch.0);
     let run = tool(&tree, &["check"], &start);
-    assert_eq!(
-        run.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
     let behind = listing(&scratch.0);
     let changed: Vec<_> = ahead.symmetric_difference(&behind).collect();
     assert!(changed.is_empty(), "the run changed {changed:?}");
-    let made = tree.join(CATALOG).with_file_name("made");
-    fs::write(&made, "").expect("written");
+    let label = format!("on `HEAD` under {READ:?}");
+    assert_ne!(agreed(&run, &tree, None, &label), 2, "{label}: {run:?}");
+    let made = tree.join("made");
+    fs::File::create_new(&made).expect("made");
     let planted = listing(&scratch.0);
-    let changed: BTreeSet<&Path> = ahead
-        .symmetric_difference(&planted)
-        .map(|(path, _)| path.as_path())
-        .collect();
-    let holder = made.parent().expect("a parent");
-    assert_eq!(changed, BTreeSet::from([holder, made.as_path()]));
+    let differing = planted.symmetric_difference(&ahead);
+    let differing: BTreeSet<&Path> = differing.map(|(path, _)| path.as_path()).collect();
+    assert_eq!(differing, BTreeSet::from([tree.as_path(), made.as_path()]));
 }
 
 /// A tree that holds none of the check's inputs exits 2 with the report of one member, `error`, naming
