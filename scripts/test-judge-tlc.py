@@ -2168,7 +2168,8 @@ class LogReaders(unittest.TestCase):
         counts and no header, a later header without its location, cut after its colon, after its number or before
         its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
         header behind a CR, an FF or U+2028 on the step's line, a header joined to the step's line with no
-        separator, a space or a VT, a header behind a letter, a header without the space after `State`, a later
+        separator, a space or a VT, a second header inside a string that opens in the arguments or behind the
+        location, a string left open in the arguments, arguments that close twice, a header behind a letter, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
         CRLF line endings, and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` is a bare string, holds an empty name or is a list, and a liveness case or a case of a temporal
@@ -2177,6 +2178,7 @@ class LogReaders(unittest.TestCase):
         initial = "State 1: <Initial predicate>\n"
         exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
+        location = " line 160, col 5 to line 167, col 60 of module Recovery>"
         for label, log, actions in (
             ("a plain argument", initial + exclude, ("Exclude",)),
             ("a record argument", initial + exclude.replace("(1)", "([l |-> 1, g |-> 1])"), ("Exclude",)),
@@ -2209,6 +2211,12 @@ class LogReaders(unittest.TestCase):
                            ("a header joined with no separator", initial + joined + ack),
                            ("a header joined behind a space", initial + joined + " " + ack),
                            ("a header joined behind a VT", initial + joined + "\v" + ack),
+                           ("a second header inside a string that opens in the arguments",
+                            initial + f'State 2: <Exclude("x){location}State 3: <Ack("){location}\n'),
+                           ("a second header inside a string that opens behind the location",
+                            initial + f'State 2: <Exclude(1){location}" State 3: <Ack("){location}\n'),
+                           ("a string left open in the arguments", initial + f'State 2: <Exclude("x){location}\n'),
+                           ("arguments that close twice", initial + f"State 2: <Exclude(1)){location}\n"),
                            ("a header behind a letter", initial + exclude + "x" + ack),
                            ("a header without the space after State", initial + exclude + ack.replace("State 3", "State3")),
                            ("a later step of another action", initial + exclude + ack),
@@ -2239,7 +2247,7 @@ class LogReaders(unittest.TestCase):
                     dataclasses.replace(changed, ends=("Exclude",))
         for module in sorted({name for case in CASES.values() if case.ends for name in (case.target, f"{case.module}.tla")}):
             with self.subTest(f"identifiers of {module}"):
-                text = CHECK.QUOTED.sub('""', CHECK.uncommented((ROOT / "tla" / module).read_text()))
+                text = CHECK.unquoted(CHECK.uncommented((ROOT / "tla" / module).read_text()))
                 self.assertEqual(CHECK.STATE_HEADER.findall(text), [])
 
     def test_configuration_words_keep_strings_whole(self):
