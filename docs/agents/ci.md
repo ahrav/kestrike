@@ -832,7 +832,20 @@ reservation. `campaign` exits 2 for rejected input, else with the most severe
 episode's code, held custody first, and starts no profile after one that left
 custody held, was interrupted or left its fault's end unconfirmed. The
 launcher's own failure exits 127, and a panic that leaves the controller's
-entry exits 101 with one line. Before the template's creation the controller
+entry exits 101 with one line. Either command exits 120 in place of each code
+above from 0 to 5 once a write to its standard error has failed: the text of a
+refused command line, the line of an error the controller does not catch, or
+the receipt's line `receipt: ` or `receipt unwritten: `, whose failure also
+ends the run as rejected input and starts no further profile. A run that
+writes nothing to standard error keeps its code. Either command also exits 120
+where a write of the help, of a held host's line or of the rejected input's
+line, or the last flush of standard output, fails. Exit 120 says nothing about
+the receipt or about custody: for each episode that ran, the receipt and the
+marker are those the same episode leaves with working streams, and a campaign
+runs no profile behind the failed line. Where that episode would exit 4 for a
+custody marker it could not write, the host can lack a marker, and the
+receipt, where one was written, records the unwritten marker in its
+`quarantine` member. Before the template's creation the controller
 writes the custody marker `<custody>/fis-<episode>.json`, which names the
 creation's tag and the start's token. It removes the marker once the template
 is confirmed gone, the experiment ended and the volume reads ok, or when no

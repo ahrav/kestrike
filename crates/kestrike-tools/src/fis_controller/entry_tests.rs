@@ -1,8 +1,8 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
-use super::{Ended, NESTING, bound, custody_failure, input, nested, parsed, stopped};
+use super::{Ended, NESTING, Tracked, bound, custody_failure, input, nested, parsed, stopped};
 use crate::fis_controller::episode::Stopped;
 use crate::fis_controller::error::{Error, Rejected};
 use crate::fis_controller::failure::{Failure, SystemError};
@@ -30,6 +30,14 @@ fn each_error_of_an_episode_ends_the_run_as_the_script_s_handler_or_its_tracebac
             ))),
             Ended::Rejected(Text::from(
                 "Unreadable: the FIS profiles file holds no action",
+            )),
+        ),
+        (
+            Stopped::Failed(Failure::Value(Text::from(
+                "cannot convert float NaN to integer",
+            ))),
+            Ended::Rejected(Text::from(
+                "ValueError: cannot convert float NaN to integer",
             )),
         ),
         (
@@ -186,4 +194,122 @@ fn an_input_is_read_only_where_its_read_and_its_close_both_succeed() {
     assert_eq!(input(&scratch.0, close), unread);
     let unclosed = refused("OSError", "[Errno 5] Input/output error", &scratch.0);
     assert_eq!(input(&scratch.0, failing), unclosed);
+}
+
+/// A writer that takes `room` bytes over its writes and then returns each error of `errors` in
+/// turn, and takes every write behind them. Its flush fails where `unflushed` is set.
+struct Short {
+    room: usize,
+    errors: Vec<io::ErrorKind>,
+    unflushed: bool,
+    taken: Vec<u8>,
+}
+
+impl Write for Short {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = bytes.len().min(self.room);
+        if count == 0 && !self.errors.is_empty() {
+            return Err(io::Error::from(self.errors.remove(0)));
+        }
+        let count = if self.errors.is_empty() {
+            bytes.len()
+        } else {
+            count
+        };
+        self.room -= count.min(self.room);
+        self.taken.extend_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.unflushed {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_record_of_standard_error_passes_each_write_on_and_keeps_a_failure_that_no_retry_takes() {
+    let short = |errors: &[io::ErrorKind]| Short {
+        room: 3,
+        errors: errors.to_vec(),
+        unflushed: false,
+        taken: Vec::new(),
+    };
+    let mut sink = short(&[io::ErrorKind::BrokenPipe]);
+    let mut tracked = Tracked {
+        err: &mut sink,
+        failed: false,
+    };
+    assert_eq!(tracked.write(b"abcdef").ok(), Some(3), "the short count");
+    assert!(!tracked.failed, "a short write is no failure");
+    let suffix = tracked.write(b"def").map_err(|error| error.kind());
+    assert_eq!(suffix, Err(io::ErrorKind::BrokenPipe));
+    assert!(tracked.failed, "the suffix's error is kept");
+    assert!(tracked.write_all(b"ghi").is_ok());
+    assert!(
+        tracked.failed,
+        "a write that succeeds later leaves the record"
+    );
+    assert_eq!(sink.taken, b"abcghi", "each byte reached the writer once");
+
+    let mut sink = short(&[io::ErrorKind::Interrupted]);
+    let mut tracked = Tracked {
+        err: &mut sink,
+        failed: false,
+    };
+    assert_eq!(tracked.write(b"abc").ok(), Some(3));
+    let again = tracked.write(b"def").map_err(|error| error.kind());
+    assert_eq!(again, Err(io::ErrorKind::Interrupted));
+    assert!(
+        !tracked.failed,
+        "an interrupted write is the caller's to retry"
+    );
+    assert!(
+        tracked.flush().is_ok() && !tracked.failed,
+        "a flush that succeeds"
+    );
+
+    let mut sink = short(&[io::ErrorKind::Interrupted]);
+    let mut tracked = Tracked {
+        err: &mut sink,
+        failed: false,
+    };
+    let suffix = "def";
+    assert!(writeln!(tracked, "abc{suffix}").is_ok());
+    assert!(
+        !tracked.failed,
+        "the writer's own retry took the interruption"
+    );
+    assert_eq!(sink.taken, b"abcdef\n");
+
+    let mut sink = short(&[io::ErrorKind::BrokenPipe]);
+    let mut tracked = Tracked {
+        err: &mut sink,
+        failed: false,
+    };
+    assert!(tracked.write_all(b"abcdef").is_err());
+    assert!(tracked.failed, "a whole write that fails behind a prefix");
+    assert_eq!(sink.taken, b"abc");
+}
+
+#[test]
+fn a_flush_that_fails_behind_a_line_the_writer_took_is_a_failure_of_the_line() {
+    let mut sink = Short {
+        room: 0,
+        errors: Vec::new(),
+        unflushed: true,
+        taken: Vec::new(),
+    };
+    let mut tracked = Tracked {
+        err: &mut sink,
+        failed: false,
+    };
+    let line = writeln!(tracked, "abc").map_err(|error| error.kind());
+    assert_eq!(line, Err(io::ErrorKind::BrokenPipe));
+    assert!(tracked.failed, "the flush behind the line is kept");
+    tracked.failed = false;
+    assert!(tracked.flush().is_err() && tracked.failed, "a flush alone");
+    assert_eq!(sink.taken, b"abc\n", "the writer took the line once");
 }
