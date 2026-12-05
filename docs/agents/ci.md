@@ -128,17 +128,22 @@ Pull requests and pushes to `main` run, in dependency order:
    command: its name, the whole seconds the command took and the
    deadline it ran under, as `build took 897 s of its 31m deadline`. A
    step's own output stays in its evidence file, so these lines are what
-   a job's log holds of a step's time on the runner that ran it. Only
-   `step` writes the line. The suite runs from `judge` under its
-   60-minute watchdog, and the probe of the suite's hold runs in
-   `suite_hold` under its 30 seconds, neither through `step`, so a
+   a job's log holds of a step's time on the runner that ran it. In
+   this lane only `step` writes the line. The suite runs from `judge`
+   under its 60-minute watchdog, and the probe of the suite's hold runs
+   in `suite_hold` under its 30 seconds, neither through `step`, so a
    job's log holds no line for those 60.5 of the lane's 159.5 minutes
-   of deadlines. The figures above are an aarch64 host's under a runner
-   service's limits. Judge a step's deadline, and change one, against
-   the lines of the runner class that runs the job: for this lane
-   `kestrike-vm-build` on a push or a pull request and
-   `kestrike-ci-heavy` on the schedule and a dispatch, as
-   [Runner roles](#runner-roles) lists them.
+   of deadlines. The TLC run and a Kani batch are no steps either,
+   since their exit statuses are the judges' to read, and their lanes
+   write the same line behind each: `tlc` beside the limit the tool
+   check and the identity left the run, and `kani-1`, `kani-2` and on
+   beside the seconds the total left each batch, then `kani-run`, the
+   seconds of all batches beside the total. The figures above are an
+   aarch64 host's under a runner service's limits. Judge a step's
+   deadline, and change one, against the lines of the runner class
+   that runs the job: for this lane `kestrike-vm-build` on a push or a
+   pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
+   as [Runner roles](#runner-roles) lists them.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -273,10 +278,46 @@ when the step's test selection or the nightly pin changes.
   are wider: a `scheduled` receipt credits both record sets and a `pr` receipt
   credits only the `pr` records. TLC's two profiles hold the same cases.
   `scripts/rust-lane.sh` holds the Kani run deadlines, 30 minutes for `pr`
-  and 210 for `scheduled`, and the measurement behind them. The lane runs
-  Kani at two workers for `pr` and three for `scheduled`, or at
+  and a measured total for `scheduled`, and the measurement behind them.
+  The two `scheduled` limits that span a whole run, the Kani total and the
+  TLC lane's allowance from its start, each hold twice a measure the script
+  declares beside its rule, `KANI_MEASURED_SECONDS` and
+  `TLC_MEASURED_SECONDS`: the seconds of the profile's longest scheduled
+  run on `kestrike-ci-heavy`, where a run that its limit stopped counts at
+  that limit. A scheduled job's log states the figure to compare, in the
+  lines `kani-run took` and `tlc-lane took`; the line `tlc took` states the
+  model check's seconds alone, without the tool check, the identity and
+  the judgment that the TLC measure holds. A run that takes longer than the
+  declared measure moves the measure, and the `timeout` of the lane's
+  workflow step and the job's `timeout-minutes` move with it. The lane
+  script's self-test holds each of the two steps to its lane's deadlines
+  and five minutes and no more, so a measure or a step that moves alone, up
+  or down, fails it; it holds a job's `timeout-minutes` to ten minutes or
+  more above the job's steps, so a job's limit raised alone passes. The lane runs
+  Kani at two workers for `pr` and four for `scheduled`, or at
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
+  Four is the CPU quota of a runner service, and a worker is one
+  single-threaded CBMC process. The count acts on the `scheduled` batches
+  of several harnesses alone: the declaration gives each proof it weighs a
+  batch of its own, where a second worker has no harness to take, and the
+  profile's peak, like that of the 35-batch cut at three workers below, is
+  one of those proofs'. The figures below of `pr` and of `scheduled` as one
+  `cargo kani` are of another shape: one `kani-driver` holds the results of
+  41 to 222 harnesses, and more of them at once with every worker, so there
+  the count acts on memory. The batches of several harnesses hold the
+  proofs of weight 1,
+  whose processes together stay far under the memory-high threshold at
+  four workers: each of the sixteen such batches of the 40-batch cut ran
+  at four workers in a scope of its own with the runner's limits and no
+  swap, on an aarch64 m8g.2xlarge (Neoverse V2, 8 CPUs), one reading a
+  batch, recorded on 2026-12-04, with self-tests running beside most of
+  them. Each exited 0 with no memory-high event, the largest peak was
+  3.25 GiB, and the sixteen took 9,453 seconds together without their
+  compiles. In such a scope
+  the profile's largest proof, alone in its batch, peaked at 9.38 GiB with
+  no memory-high event. No run on the x86-64 runner has measured the
+  profile at four workers; the first scheduled run there is that measure.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
@@ -327,12 +368,11 @@ when the step's test selection or the nightly pin changes.
   times with no memory-high event. Four runs that shared a 16-vCPU Graviton4 host
   peaked at 10.39 GiB in 263 to 288 minutes. One run alone on that host
   peaked at 10.51 GiB in 280 minutes, build included, with 32,736
-  CPU-seconds of verification. The 210-minute deadline is shorter than that
-  run, and than the 230 minutes the runner's 0.82 gives for it: a
-  `scheduled` run that reaches the deadline is judged a timeout and credits
+  CPU-seconds of verification. The scheduled total rests on no figure of
+  that host: it holds twice the longest scheduled run on the runner class.
+  A `scheduled` run that reaches the total is judged a timeout and credits
   no record. The declared cut is 40 batches now, since the four harnesses
-  over the standby credit of the pending count each run alone; no
-  `scheduled` run has measured it.
+  over the standby credit of the pending count each run alone.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The

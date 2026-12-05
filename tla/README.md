@@ -178,8 +178,10 @@ schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
 earns no TLC credit. No time bound applies to a case beyond the lane's
-deadline on the whole profile run, which ends 105 minutes after the lane
-starts.
+deadline on the whole profile run, which ends when the lane's allowance has
+passed since the lane started: twice the seconds of the `scheduled`
+profile's longest run on the runner class the schedule uses, which
+`scripts/rust-lane.sh` declares as `TLC_MEASURED_SECONDS`.
 
 ### Unreached spans
 
@@ -710,7 +712,7 @@ mutation of the invariant it serves:
 
 Every case runs in the `pr` tier: the 42 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
-the lane's 105 minutes.
+the lane's allowance.
 
 ## Device identity and generations
 

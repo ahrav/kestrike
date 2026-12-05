@@ -980,7 +980,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 300
+    timeout-minutes: 505
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       KANI_PROFILE: >-
@@ -995,7 +995,7 @@ jobs:
           bash scripts/rust-lane.sh toolchains
       - name: Kani profile
         run: >-
-          exec timeout --kill-after=60s 280m
+          exec timeout --kill-after=60s 485m
           bash scripts/rust-lane.sh kani "$KANI_PROFILE"
       - name: Summary
         if: always()
@@ -1023,7 +1023,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 130
+    timeout-minutes: 235
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       TLC_PROFILE: >-
@@ -1040,7 +1040,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          exec timeout --kill-after=60s 110m
+          exec timeout --kill-after=60s 215m
           bash scripts/rust-lane.sh tlc "$TLC_PROFILE"
       - name: Summary
         if: always()
