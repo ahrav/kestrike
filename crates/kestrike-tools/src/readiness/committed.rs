@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use super::record::pinned_bytes;
 use super::{Context, END, PINS, acceptance_cited};
 use crate::acceptance::{self, QUINT};
 use crate::hit_gate::{ObligationIds, Refusal};
@@ -14,8 +15,6 @@ use crate::json::Value;
 use crate::python;
 use crate::recovery_packages;
 use crate::text::{Text, text};
-
-type Files = Vec<(&'static str, Option<Vec<u8>>)>;
 
 /// `context` fills `document` and `context.catalog` with copies of `acceptance_ctx.document` and
 /// `acceptance_ctx.catalog`.
@@ -51,6 +50,13 @@ pub struct Committed {
 /// `root`, and `accepted` takes its digests from the bytes it parsed; `context` compares those two
 /// digests with the SHA-256 of the hardware manifest from `files` and of the Quint manifest from
 /// `quint`.
+///
+/// # Errors
+///
+/// `context` propagates the first [`Refusal`] it encounters, in the order of its reads. It returns
+/// [`Refusal::fault`] when a requested key is missing from `files` or occurs there more than once,
+/// or when the catalog lacks [`END`]. The Quint manifest must be an object; its `blocked` member may
+/// have any JSON type.
 pub fn context(
     root: &Path,
     files: impl FnOnce() -> Result<Vec<(&'static str, Option<Vec<u8>>)>, Refusal>,
@@ -61,7 +67,7 @@ pub fn context(
 ) -> Result<Committed, Refusal> {
     let files = files()?;
     let fis = parsed(
-        file(&files, "fis_profiles_sha256")?,
+        pinned_bytes(&files, "fis_profiles_sha256")?,
         "fault-injection profiles",
     )?;
     if !profiles(&fis) {
@@ -70,8 +76,11 @@ pub fn context(
             " holds no profiles map of profile objects"
         )));
     }
-    let acceptance = parsed(file(&files, "acceptance_sha256")?, "acceptance record")?;
-    let manifest = file(&files, "hardware_profiles_sha256")?;
+    let acceptance = parsed(
+        pinned_bytes(&files, "acceptance_sha256")?,
+        "acceptance record",
+    )?;
+    let manifest = pinned_bytes(&files, "hardware_profiles_sha256")?;
     parsed(manifest, "hardware manifest")?;
     let (acceptance_ctx, log) = accepted()?;
     if manifest.map(python::hexdigest).as_ref() != Some(&acceptance_ctx.manifest_sha256) {
@@ -87,7 +96,7 @@ pub fn context(
         .catalog
         .get(END)
         .ok_or_else(|| Refusal::fault(text!("the catalog holds no record ", END)))?;
-    let gamedays = file(&files, "gamedays_sha256")?;
+    let gamedays = pinned_bytes(&files, "gamedays_sha256")?;
     let acceptance_cited = acceptance_cited(&acceptance)?;
     let document = acceptance_ctx.document.clone();
     let ids: Vec<Value> = acceptance_ctx
@@ -131,22 +140,6 @@ fn path(key: &str) -> &'static str {
 
 fn changed(path: &str) -> Refusal {
     Refusal::refused(text!(path, " changed while the check read it"))
-}
-
-fn file<'f>(files: &'f Files, key: &str) -> Result<Option<&'f [u8]>, Refusal> {
-    let mut held = files.iter().filter(|(name, _)| *name == key);
-    match (held.next(), held.next()) {
-        (Some((_, data)), None) => Ok(data.as_deref()),
-        (None, _) => Err(Refusal::fault(text!(
-            "the pinned files hold no member ",
-            key
-        ))),
-        (Some(_), Some(_)) => Err(Refusal::fault(text!(
-            "the pinned files hold the member ",
-            key,
-            " twice"
-        ))),
-    }
 }
 
 fn parsed(data: Option<&[u8]>, what: &str) -> Result<Value, Refusal> {

@@ -1,7 +1,7 @@
 //! Publication and verification of archives of a small dynamically linked
 //! host executable, on the checkout's filesystem: what a published record
-//! names, the identity cache, refusals before a use, changes during and
-//! after a use, and kills at every step of a publication.
+//! names, every verification's reads, refusals before a use, changes
+//! during and after a use, and kills at every step of a publication.
 
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -64,11 +64,28 @@ fn sha256(path: &Path) -> Digest {
     Digest::of(&fs::read(path).expect("the file reads"))
 }
 
-/// How many reads `op` makes through the step seam.
-fn reads<T>(op: impl FnOnce() -> T) -> (T, usize) {
+/// `traced` returns `op`'s result and each step it takes through the
+/// step seam, in order.
+pub(super) fn traced<T>(op: impl FnOnce() -> T) -> (T, Vec<Step>) {
     let (value, reached) = scripted([], op);
-    let reads = reached.iter().filter(|&&step| step == Step::Read).count();
-    (value.expect("nothing is scripted"), reads)
+    (value.expect("nothing is scripted"), reached)
+}
+
+pub(super) fn reads(steps: &[Step]) -> usize {
+    steps.iter().filter(|&&step| step == Step::Read).count()
+}
+
+/// A verification that takes the steps of `first`, in order, runs the
+/// full check; `what` names the verification `later` traces.
+pub(super) fn assert_full(first: &[Step], later: &[Step], what: &str) {
+    assert!(
+        later == first,
+        "{what} takes {} steps with {} reads, the first {} with {}",
+        later.len(),
+        reads(later),
+        first.len(),
+        reads(first)
+    );
 }
 
 /// Makes `path` writable by its owner, as a tamperer would.
@@ -78,12 +95,11 @@ fn writable(path: &Path) {
 }
 
 /// Flips the last byte of `path` in place and restores its modification
-/// time, so only its status-change time tells the new version apart.
+/// time and its mode. The rewrite keeps the file's device, inode and
+/// size, so its status-change time tells the new version apart.
 pub(super) fn flip_keeping_mtime(path: &Path) {
-    let modified = fs::metadata(path)
-        .expect("it exists")
-        .modified()
-        .expect("it has an mtime");
+    let status = fs::metadata(path).expect("it exists");
+    let modified = status.modified().expect("it has an mtime");
     writable(path);
     let mut bytes = fs::read(path).expect("it reads");
     *bytes.last_mut().expect("it holds bytes") ^= 1;
@@ -91,6 +107,8 @@ pub(super) fn flip_keeping_mtime(path: &Path) {
     let file = File::options().write(true).open(path).expect("it opens");
     file.set_times(FileTimes::new().set_modified(modified))
         .expect("the mtime is restored");
+    file.set_permissions(status.permissions())
+        .expect("the mode is restored");
 }
 
 /// Replaces the archive's build record with `change` applied to it,
@@ -124,7 +142,7 @@ fn verified(output: &Path) -> Result<(), Invalid> {
 /// dirty state included; its `build` pin is the record's SHA-256, a view
 /// lists the archive's entries without the store's own, and the approved
 /// command runs the archived executable on the archived libraries, after
-/// which the next verification is a cache hit.
+/// which the next verification reads every file again.
 #[test]
 fn a_published_record_names_every_file_and_the_archive_verifies() {
     let _processes = processes();
@@ -189,6 +207,8 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
         format!("{}-linux", std::env::consts::ARCH)
     );
     assert_eq!(pins.toolchain.as_str(), "rustc 1.0.0 (fake)");
+    let (first, full) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
     let approved = archive.verify().expect("it verifies");
     let canonical = output.canonicalize().expect("it resolves");
     let mut command = approved.command();
@@ -199,19 +219,18 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
     let ran = command.status().expect("the archived executable runs");
     assert!(ran.success(), "{ran}");
     approved.finish().expect("it verifies after the use");
-    let (again, cached) = reads(|| archive.verify().map(drop));
+    let (again, after) = traced(|| archive.verify().map(drop));
     again.expect("it verifies again");
-    assert_eq!(cached, 0, "the verification after a finish is a cache hit");
+    assert_full(&full, &after, "the verification after a finish");
 }
 
-/// A second verification in one process is a cache hit that digests no
-/// archive file; only the interpreter's listing runs again. A same-size rewrite of the record, the
-/// executable, the lockfile or a library with its modification time
-/// restored still changes the file's status-change time, and a new file in
-/// the library directory changes the directory's; each breaks the cache,
-/// so the full check refuses the archive.
+/// A second verification in one process takes the steps of the first,
+/// file reads included.
+/// A same-size rewrite of the record, the executable, the lockfile or a
+/// library with its modification time restored fails the file's digest,
+/// and a new file in the library directory fails the library listing.
 #[test]
-fn a_cache_hit_is_witnessed_and_a_restored_mtime_still_breaks_it() {
+fn a_second_verification_reads_as_the_first_and_a_restored_mtime_is_refused() {
     let _processes = processes();
     for entry in [
         "build",
@@ -223,12 +242,12 @@ fn a_cache_hit_is_witnessed_and_a_restored_mtime_still_breaks_it() {
         let case = Case::new();
         let output = published(&case);
         let mut archive = Archive::load(&output).expect("it loads");
-        let (first, full) = reads(|| archive.verify().map(drop));
+        let (first, full) = traced(|| archive.verify().map(drop));
         first.expect("the first verification passes");
-        assert!(full > 0, "the first verification reads the files");
-        let (second, cached) = reads(|| archive.verify().map(drop));
+        assert!(reads(&full) > 0, "the first verification reads the files");
+        let (second, again) = traced(|| archive.verify().map(drop));
         second.expect("the second verification passes");
-        assert_eq!(cached, 0, "the second verification is a cache hit");
+        assert_full(&full, &again, "the second verification");
         let path = output.join(entry);
         if path.exists() {
             flip_keeping_mtime(&path);
@@ -342,9 +361,8 @@ fn every_altered_archive_is_refused_before_a_use() {
 }
 
 /// An archive valid before a use that changes during it fails the check
-/// after the use, exit 4, even when its bytes are restored; the failed
-/// check leaves no cached approval, so the next use runs the full check
-/// again.
+/// after the use, exit 4, even when its bytes are restored; the next use
+/// runs the full check again.
 #[test]
 fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     let _processes = processes();
@@ -352,18 +370,31 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     let output = published(&case);
     let library = output.join("lib/libc.so.6");
     let original = fs::read(&library).expect("it reads");
+    let modified = fs::metadata(&library)
+        .expect("it exists")
+        .modified()
+        .expect("it has an mtime");
     let mut archive = Archive::load(&output).expect("it loads");
+    let (first, baseline) = traced(|| archive.verify().map(drop));
+    first.expect("the first verification passes");
     let approved = archive.verify().expect("it verifies");
     writable(&library);
     fs::write(&library, b"changed").expect("it is rewritten");
     fs::write(&library, &original).expect("it is restored");
+    let later = modified + std::time::Duration::from_secs(1);
+    let file = File::options()
+        .write(true)
+        .open(&library)
+        .expect("it opens");
+    file.set_times(FileTimes::new().set_modified(later))
+        .expect("the mtime moves");
     let refused = approved.finish();
     assert!(matches!(refused, Err(Unfinished(Invalid::Changed))));
     let refused = Error::from(refused.expect_err("it is unfinished"));
     assert_eq!(Exit::Sim(refused.exit()).code(), 4);
-    let (again, full) = reads(|| archive.verify().map(drop));
+    let (again, full) = traced(|| archive.verify().map(drop));
     again.expect("the restored archive verifies in full");
-    assert!(full > 0);
+    assert_full(&baseline, &full, "the next use's verification");
     let approved = archive.verify().expect("it verifies");
     fs::write(&library, b"changed").expect("it is rewritten");
     let refused = approved.finish();
@@ -645,8 +676,7 @@ fn a_failed_closing_verification_makes_the_publication_incomplete() {
 }
 
 /// An archive directory replaced at its path after it was loaded fails the
-/// next verification, cached or not, since a use runs the files the path
-/// names.
+/// next verification, since a use runs the files the path names.
 #[test]
 fn an_archive_replaced_at_its_path_is_refused() {
     let _processes = processes();
@@ -781,7 +811,7 @@ fn a_refused_output_directory_is_removed() {
 }
 
 /// An archive directory whose mode widens after its load fails the next
-/// verification, cached or not, and a directory on another filesystem
+/// verification, and a directory on another filesystem
 /// type than ext4 or xfs is refused at its load.
 #[test]
 fn a_widened_or_foreign_directory_is_refused() {
