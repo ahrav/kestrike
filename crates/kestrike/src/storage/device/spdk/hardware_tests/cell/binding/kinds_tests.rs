@@ -2128,6 +2128,8 @@ fn unrecorded_start(
     let read = |_: &dyn Reads, _: &str, whole: &Recorded| Some(whole.serial().to_owned());
     let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
     let handed = |serial: &str, whole: Option<&Recorded>| {
+        let given = whole.map_or("no record", Recorded::bdf);
+        told.steps.borrow_mut().push(format!("handed {given}"));
         let mut ticks = clock();
         let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
         released_by(settled, &mut Vec::new())
@@ -2213,11 +2215,14 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 .unwrap();
             let told = String::from_utf8_lossy(&ran.stderr);
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
-            let release = format!("[\"release {at}\"]");
+            let handed = |given: &str| format!("[\"handed {given}\", \"release {at}\"]");
             let kept = kind == "local";
             let (started, stopped) = match arm {
-                "misbound" => (format!("Some(1) {release}"), format!("[] {kept}")),
-                _ => ("Some(1) []".to_owned(), format!("{release} {kept}")),
+                "misbound" => (format!("Some(1) {}", handed(at)), format!("[] {kept}")),
+                _ => (
+                    "Some(1) []".to_owned(),
+                    format!("{} {kept}", handed("no record")),
+                ),
             };
             assert_eq!(read("started"), Some(started), "{row}: {told}");
             assert!(ran.status.success(), "{row}: {told}");

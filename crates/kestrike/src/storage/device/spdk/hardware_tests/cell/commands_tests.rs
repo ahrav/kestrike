@@ -561,6 +561,40 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
 }
 
 #[test]
+fn a_hand_back_whose_window_s_opening_reading_fails_reads_no_node() {
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let binder = Told(
+        bound.binder(),
+        Ok(None),
+        Default::default(),
+        Seams::default(),
+    );
+    let readings = std::cell::Cell::new(0_u64);
+    let clock = || {
+        readings.set(readings.get() + 1);
+        match readings.get() {
+            1 => None,
+            2 => Some(1),
+            more => panic!("reading {more}: the wait went on behind a window that never opened"),
+        }
+    };
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &clock,
+    };
+    hand.back(locked(&bound.state), Some(&binding), false);
+    assert_eq!(bound.record(), None, "the release removed the record");
+    assert_eq!(readings.get(), 2, "the window's reading and the wait's one");
+    assert_eq!(*binder.2.borrow(), ["release_under"], "no read of the node");
+}
+
+#[test]
 fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
@@ -694,6 +728,43 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
             assert_eq!(bound.record(), None, "{code}: the control frees the record");
             assert_ne!(bound.overrides(), before.1, "{code}: the control restores");
         }
+    }
+
+    for (code, plant) in [("superseded", later), ("history", unreadable)] {
+        let bound = Bound::on("nvme");
+        let (state, (_, boot)) = (bound.state.as_path(), bound.mappings.pair());
+        started(state, 1);
+        taken(state, 1, boot, false).unwrap();
+        plant(state);
+        std::fs::create_dir(state.join(record_name("open", 1))).unwrap();
+        let base = base(state);
+        drop(locked(state));
+        let standing = || (bound.record(), bound.overrides(), tree(state));
+        let before = standing();
+        let teardowns = std::cell::Cell::new(0);
+        let teardown = |()| -> Result<(), String> {
+            let held = OwnerLock::acquire(state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            assert_eq!(
+                held,
+                Err(std::io::ErrorKind::WouldBlock),
+                "the lock is held"
+            );
+            teardowns.set(teardowns.get() + 1);
+            Ok(())
+        };
+        assert!(held_last(&base, 1, (locked(state), ()), teardown).is_none());
+        assert_eq!(
+            teardowns.get(),
+            1,
+            "{code}: one teardown behind a refused publication"
+        );
+        assert_eq!(standing(), before, "{code}: a refused publication");
+        assert!(
+            OwnerLock::acquire(state).is_ok(),
+            "{code}: the lock is free behind a refused publication"
+        );
     }
 
     let source = include_str!("commands.rs");
@@ -3082,6 +3153,65 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
     let owner = body("pub(crate) trait Owner: Steps {");
     assert!(owner.ends_with("->Result<Recorded,String>;"), "{owner}");
     assert!(!source.contains("releases_whole"));
+}
+
+#[test]
+fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() {
+    use super::binding::mappings_path;
+    use super::commands::settled_on;
+    use super::measure::Reads;
+    let _quiet = super::binding::spawn_quiet();
+    let fields = [
+        ("nvme.nsid", "2"),
+        ("nvme.sector_size", "4096"),
+        ("nvme.capacity", "1073741824"),
+        ("nvme.original_override", "vfio-pci"),
+        ("nvme.pci", "1d0f:8062"),
+    ];
+    for (field, value) in fields {
+        let bound = Bound::on("nvme");
+        let path = mappings_path(&bound.state);
+        let restate = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let own = |line: &&str| line.split_once('=').is_some_and(|(name, _)| name == field);
+            let stood: Vec<&str> = text.lines().filter(own).collect();
+            assert_eq!(stood.len(), 1, "{field}: {text}");
+            let restated = format!("{field}={value}");
+            assert_ne!(stood[0], restated, "{field}");
+            std::fs::write(&path, text.replace(stood[0], &restated)).unwrap();
+        };
+        let seams = Seams {
+            hook: Some(&restate),
+            ..Seams::default()
+        };
+        let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
+        let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
+        let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+        let mut clock = counting();
+        let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
+        assert_eq!(label, "Unopened", "{field}");
+        let why = settled.unwrap_err();
+        assert!(
+            why.contains("the mappings file: mappings-volume"),
+            "{field}: {why}"
+        );
+        let steps = [
+            "state_dir",
+            "held",
+            "release whole",
+            "refused mappings-volume",
+        ];
+        assert_eq!(*binder.2.borrow(), steps, "{field}");
+        let stands = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            stands
+                .lines()
+                .any(|line| line == format!("{field}={value}")),
+            "{field}: the replacement stands: {stands}"
+        );
+        let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
+        assert_eq!(bound.overrides(), unrestored, "{field}");
+    }
 }
 
 #[test]
@@ -5981,6 +6111,10 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     );
     assert_eq!(behind.matches(unwinding).count(), 1, "{behind}");
     assert_eq!(behind.matches("release").count(), 3, "{behind}");
+    let ends = "ifopened_by(opened,&mutstd::io::stdout().lock()){return0;}";
+    assert_eq!(behind.matches(ends).count(), 1, "{behind}");
+    assert_eq!(behind.matches("return").count(), 1, "{behind}");
+    assert!(behind.ends_with("{told(format_args!(\"\"));}1"), "{behind}");
 
     let scratch = Scratch::new();
     let base = base(scratch.path());
@@ -6174,6 +6308,11 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     );
     let released = released_steps(&steps);
     assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
+    assert_eq!(
+        now.get(),
+        7_000_000,
+        "the wait, the unwind and the release read the handed clock alone"
+    );
 
     let bound = Bound::on("nvme");
     let steps = Steps::default();
