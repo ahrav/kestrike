@@ -209,7 +209,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
     `entries.recovery.outcome` and `entries.ended` on the following reports. Where the writer is the target of a
     planned handoff whose action the
     deploy gate still holds and the record shows that its bump committed, the rerun completes its recovery one
-    `E` above the count the gate reads, which leaves the gate no release of the action: after this procedure go
+    `E` above the count the gate reads. Unless a tick of the gate made the reading of condition 6 before that
+    bump, this leaves the gate no release of the action: after this procedure go
     to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
   - The record names the writer owner at `E = 0`, which a fresh acquisition's unknown bump or enrollment write
     leaves: no restart follows. On a shard record of single reach the next incarnation runs the single-reach
