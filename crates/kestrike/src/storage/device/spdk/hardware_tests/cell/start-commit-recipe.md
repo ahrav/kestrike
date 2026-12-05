@@ -58,7 +58,8 @@ executable keeps the test build's publication run of 4 pairs and group bits of 2
 timing of a shipped build's warm open.
 
 The ignored case `storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick`, the probe,
-asserts that the tick reads `1 << 20` and names the tick it found when it fails; it opens no device. At that
+asserts that the tick reads `1 << 20` and names the tick it found when it fails; it opens no real device: the
+fixture attaches a simulated one. At that
 tick it then runs one install tick of a warm load over the simulated device, where one lane holds 23
 entries, and asserts that the tick makes all of them resident, leaves none pending and moves the load to its
 publication stage; it names the three counts when it fails. A block
@@ -66,8 +67,10 @@ starts it by its exact name on each of its three executables, with no build betw
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
 command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
 with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0; the
-exit is the probe's own status, which the block compares apart from the probe's output. A probe runs 300
-seconds at most and is killed five seconds later where it outlives its end signal. The block takes 65,536
+exit is the probe's own status, which the block compares apart from the probe's output. The probe and the
+capture of its output run together 300 seconds at most and are killed five seconds later where they outlive
+their end signal, so a process that the probe left behind with the output open ends the capture at that
+bound and the block ends there. The block takes 65,536
 bytes of its output at most, counts the bytes it took, and ends where that count reached the bound or where
 the output holds another count of result lines than one.
 
@@ -182,7 +185,8 @@ listing() {
 }
 reads() {
   local want="$1" file="$2" text code=0 line
-  text="$(timeout -k 5 300 "$file" --ignored --exact "$probe" 2>&1 | head -c 65536
+  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536' \
+      reads "$file" "$probe"
     code=$?; printf x; exit "$code")" || code=$?
   text="${text%x}"
   printf '%s\nexit %s\n' "$text" "$code" >&2
@@ -305,6 +309,7 @@ mv -f -T "$paired" "$kept"
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$summed" "$pair"
 trap - EXIT
+trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
@@ -358,7 +363,8 @@ clean() {
 }
 reads() {
   local want="$1" file="$2" text code=0 line
-  text="$(timeout -k 5 300 "$file" --ignored --exact "$probe" 2>&1 | head -c 65536
+  text="$(timeout -k 5 300 bash -c 'set -o pipefail; "$1" --ignored --exact "$2" 2>&1 | head -c 65536' \
+      reads "$file" "$probe"
     code=$?; printf x; exit "$code")" || code=$?
   text="${text%x}"
   printf '%s\nexit %s\n' "$text" "$code" >&2
@@ -473,6 +479,7 @@ mv -f -T "$paired" "$kept"
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$summed" "$pair"
 trap - EXIT
+trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
@@ -488,6 +495,7 @@ a command of its own, with `kind` set to the kind's directory, `trees` to the pa
 (
 set -e -o pipefail
 test -n "$kind"; test -n "$trees"; test -n "$into"
+case "$into" in /*) ;; *) into="./$into" ;; esac
 test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into"
 measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
 for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done
@@ -496,7 +504,8 @@ exec 9< "$kind/.publish.lock"
 flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
 rows="$(cat "$kind/$pair")"
 test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
-cp "$kind/$measure" "$kind/$binder" "$into/" && (cd "$into" && sha256sum --strict -c <<<"$rows") || {
+cp "$kind/$measure" "$kind/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
+  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
   rm -f -- "$into/$measure" "$into/$binder"; false; }
 )
 ```
@@ -509,7 +518,11 @@ the pair file once. It ends where the lock file or the pair file is missing, and
 anything but two rows, the measure copy's final name and then the binder's, each behind a SHA-256 value
 and two spaces; empty lines behind the second row are not read and end nothing. It copies both files into
 `$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
-either digest is not the value the pair file names. Behind a pass the reader uses the two files in `$into`.
+either digest is not the value the pair file names. It takes `into` as given: a relative value names a
+directory under the block's working directory, and the block puts `./` ahead of it, so that its checks, its
+copy, its `cd` for the digests and its cleanup name that one directory and `cd` searches no `CDPATH`. Behind
+the copy it sets both copies' mode to 0755, so they start under a caller's umask that strips execute bits;
+where that fails it removes both and ends. Behind a pass the reader uses the two files in `$into`.
 
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
 pair file, for as long as those files stand unchanged. It does not say which build a copy came from. It
@@ -693,9 +706,13 @@ nothing of a run's staged files, which a later run or a caller may remove.
   read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the
-  block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to its
-  end the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`, `XCPU`,
-  `XFSZ` and `PIPE`, and the commands it starts there inherit that. Where the block ends between the two
+  block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to the
+  pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
+  `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
+  block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
+  alone does not end bash while a child runs. Behind that rename and the
+  trap's disarm it restores the twelve, ahead of the lines that print the digests, so a block held at its
+  output ends at a signal. Where the block ends between the two
   renames by a failed rename, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. Where putting it back

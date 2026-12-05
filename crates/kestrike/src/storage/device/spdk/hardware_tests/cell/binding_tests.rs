@@ -965,6 +965,7 @@ const DEPENDS: [&str; 2] = [
     "depends kept-threads 'libc v0.2.191,loom v0.7.2'",
 ];
 const IGNORED: &str = "trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE";
+const UNIGNORED: &str = "trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE";
 const SECOND: &str = "  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\";
 const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"";
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
@@ -1214,6 +1215,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
         r#"mv -f -T "$summed" "$pair""#,
         "trap - EXIT",
+        UNIGNORED,
         r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
         ")",
@@ -1306,6 +1308,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let key = "the block's key lines";
     let between = "a command stands between";
     let ignored = format!("{IGNORED}\n");
+    let restored = format!("{UNIGNORED}\n");
     let binder = "mv -f -T \"$paired\" \"$kept\"\n";
     let keep = "test ! -e \"$copy\" || { earlier=\"$(mktemp \"$kind/measure.XXXXXX\")\"; ln -f \"$copy\" \"$earlier\"; }\n";
     let measure = "mv -f -T \"$staged\" \"$copy\"\n";
@@ -1403,6 +1406,12 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             between,
         ),
         (moved.0.as_str(), moved.1.as_str(), key),
+        (restored.as_str(), "", key),
+        (
+            restored.as_str(),
+            "trap - HUP INT QUIT USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE\n",
+            key,
+        ),
         ("plain \"$copy\" \"$kept\" \"$pair\"\n", "", key),
         (
             "  (cd \"$kind\" && sha256sum -c",
@@ -1677,7 +1686,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         &[
             "reads() {",
             r#"  local want="$1" file="$2" text code=0 line"#,
-            "  text=\"$(timeout -k 5 300 \"$file\" --ignored --exact \"$probe\" 2>&1 | head -c 65536",
+            "  text=\"$(timeout -k 5 300 bash -c 'set -o pipefail; \"$1\" --ignored --exact \"$2\" 2>&1 | head -c 65536' \\",
+            "      reads \"$file\" \"$probe\"",
             "    code=$?; printf x; exit \"$code\")\" || code=$?",
             r#"  text="${text%x}""#,
             r#"  printf '%s\nexit %s\n' "$text" "$code" >&2"#,
@@ -1689,7 +1699,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "}",
         ],
     );
-    assert_eq!(function(first, "reads").lines().count(), 12);
+    assert_eq!(function(first, "reads").lines().count(), 13);
     checks(
         first,
         "plain",
@@ -1741,6 +1751,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "(",
         "set -e -o pipefail",
         r#"test -n "$kind"; test -n "$trees"; test -n "$into""#,
+        r#"case "$into" in /*) ;; *) into="./$into" ;; esac"#,
         r#"test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into""#,
         r#"measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256""#,
         r#"for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done"#,
@@ -1749,7 +1760,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"flock -n -s 9 || { echo "a run holds $kind" >&2; false; }"#,
         r#"rows="$(cat "$kind/$pair")""#,
         "test \"$(sed -e 's/^[0-9a-f]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
-        r#"cp "$kind/$measure" "$kind/$binder" "$into/" && (cd "$into" && sha256sum --strict -c <<<"$rows") || {"#,
+        "cp \"$kind/$measure\" \"$kind/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
+        r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
         ")",
     ];
@@ -1772,8 +1784,10 @@ fn ran(
     script: &str,
     set: &[(&str, &std::ffi::OsStr)],
 ) -> (Option<i32>, String) {
-    let mut bash = std::process::Command::new("bash");
-    bash.arg("-c").arg(script).current_dir(dir);
+    let mut bash = std::process::Command::new("env");
+    let defaults = IGNORED.replacen("trap '' ", "--default-signal=", 1);
+    bash.arg(defaults.replace(' ', ","));
+    bash.args(["bash", "-c", script]).current_dir(dir);
     for (name, _) in std::env::vars_os() {
         let inherited = name.to_string_lossy();
         if inherited.starts_with("GIT_") || inherited == VARIABLE {
@@ -2260,6 +2274,70 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!(code, Some(1), "{output}");
     let kept = std::fs::read_to_string(into.join("measure-T-H")).unwrap();
     assert_eq!(kept, "the reader's own\n");
+    let (local, decoy) = (dir.join("local"), dir.join("decoy"));
+    for (row, wrong) in [
+        ("copies of other bytes", true),
+        ("the pair's copies", false),
+    ] {
+        for place in [local.join("into"), decoy.join("into")] {
+            let _ = std::fs::remove_dir_all(&place);
+            std::fs::create_dir_all(&place).unwrap();
+        }
+        for name in ["measure-T-H", "bind-T-H"] {
+            std::fs::copy(kind.join(name), decoy.join("into").join(name)).unwrap();
+        }
+        let measure = std::fs::read(kind.join("measure-T-H")).unwrap();
+        if wrong {
+            std::fs::write(kind.join("measure-T-H"), "other bytes\n").unwrap();
+        }
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os("T-H")),
+            ("into", os("into")),
+            ("CDPATH", decoy.as_os_str()),
+        ];
+        let (code, output) = ran(&local, &[reader(), "\n"].concat(), &set);
+        std::fs::write(kind.join("measure-T-H"), measure).unwrap();
+        let wanted = match wrong {
+            true => (Some(1), Vec::new()),
+            false => (Some(0), taken("twelfth")),
+        };
+        assert_eq!(
+            (code, held_by(&local.join("into"))),
+            wanted,
+            "{row}: {output}"
+        );
+        assert_eq!(held_by(&decoy.join("into")), taken("twelfth"), "{row}");
+    }
+    let execs = dir.join("execs");
+    std::fs::create_dir_all(execs.join("kind")).unwrap();
+    std::fs::create_dir(execs.join("into")).unwrap();
+    let mut receipt = String::new();
+    for (name, text) in [
+        ("measure-T-H", "#!/bin/sh\nexit 0\n"),
+        ("bind-T-H", "#!/bin/sh\ntrue\n"),
+    ] {
+        executable(&execs.join("kind").join(name), text);
+        receipt += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
+    }
+    std::fs::write(execs.join("kind/pair-T-H.sha256"), receipt).unwrap();
+    std::fs::write(execs.join("kind/.publish.lock"), "").unwrap();
+    let stood = execs.join("kind");
+    let given = [
+        ("kind", stood.as_os_str()),
+        ("trees", os("T-H")),
+        ("into", os("into")),
+    ];
+    let masked = ["umask 0133\n", reader(), "\n"].concat();
+    let (code, output) = ran(&execs, &masked, &given);
+    assert_eq!(code, Some(0), "{output}");
+    for name in ["measure-T-H", "bind-T-H"] {
+        let copy = execs.join("into").join(name);
+        let same = std::fs::read(&copy).ok() == std::fs::read(execs.join("kind").join(name)).ok();
+        let launched = output_quiet(&mut std::process::Command::new(&copy));
+        let started = launched.is_ok_and(|output| output.status.success());
+        assert!(same && started, "{name}: {output}");
+    }
     for unset in ["kind", "trees", "into"] {
         let _ = std::fs::remove_dir_all(&into);
         std::fs::create_dir(&into).unwrap();
@@ -2316,6 +2394,99 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert!(verifies(&kind));
     let (code, taken_files, output) = read();
     assert_eq!((code, taken_files), (Some(0), taken("one")), "{output}");
+
+    let cleared = || {
+        for left in ["waiting", "go", "ran-out", "leader"] {
+            let _ = std::fs::remove_file(gate.join(left));
+        }
+    };
+    let waited = |what: &str| {
+        let reached = (0..12_000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            gate.join("waiting").exists()
+        });
+        let leader = std::fs::read_to_string(gate.join("leader")).unwrap_or_default();
+        let leader = leader.trim().parse::<u32>().ok().filter(|&pid| pid > 1);
+        assert!(reached, "the wait of 120 seconds for {what} ran out");
+        leader.expect("the publisher's process id")
+    };
+    let led = "echo $$ > \"$GATE/leader\"\n";
+    for (build, tail) in [("int-first", tails[0]), ("int-later", tails[1])] {
+        fresh();
+        cleared();
+        let inner = [
+            strict,
+            &helpers,
+            locking,
+            staging,
+            &gated("bind"),
+            led,
+            tail,
+            "\n",
+        ]
+        .concat();
+        let set = [("BUILD", os(build)), ("INNER", os(&inner))];
+        let (one, sent) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| ran(&renames, "exec setsid bash -c \"$INNER\"\n", &set));
+            let leader = waited("the binder's gate");
+            let sent = ran(&renames, &format!("kill -INT -- -{leader}\n"), &[]);
+            std::fs::write(gate.join("go"), "").unwrap();
+            (one.join().unwrap(), sent)
+        });
+        assert_eq!(ran_out(), "", "{build}: this wait of 120 seconds ran out");
+        assert_eq!(sent.0, Some(0), "{build}: {}", sent.1);
+        let found = (one.0, copies(&kind));
+        assert_eq!(found, (Some(0), pair(build)), "{build}: {}", one.1);
+        assert!(verifies(&kind), "{build}: {}", one.1);
+    }
+    let held = concat!(
+        "printf() {\n",
+        "  if test -n \"$summed\" && test ! -e \"$summed\" && test -e \"$pair\"; then\n",
+        "    : > \"$GATE/waiting\"\n",
+        "    for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
+        "    test -e \"$GATE/go\" || echo \"the wait for the output's release\" > \"$GATE/ran-out\"\n",
+        "  fi\n  builtin printf \"$@\"\n}\n",
+    );
+    for (build, tail) in [("held-first", tails[0]), ("held-later", tails[1])] {
+        fresh();
+        cleared();
+        let script = [
+            strict,
+            &helpers,
+            locking,
+            staging,
+            &gated("none"),
+            led,
+            held,
+            tail,
+            "\n",
+        ]
+        .concat();
+        let (one, sent, ended) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| ran(&renames, &script, &[("BUILD", os(build))]));
+            let leader = waited("the held output");
+            let sent = ran(&renames, &format!("kill -TERM {leader}\n"), &[]);
+            let ended = (0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                one.is_finished()
+            });
+            std::fs::write(gate.join("go"), "").unwrap();
+            (one.join().unwrap(), sent, ended)
+        });
+        assert_eq!(sent.0, Some(0), "{build}: {}", sent.1);
+        assert!(
+            ended,
+            "{build}: the publisher held at its output outlived TERM by 2 seconds"
+        );
+        let printed = one
+            .1
+            .contains(&kind.join("measure-T-H").display().to_string());
+        assert_eq!((one.0, printed), (None, false), "{build}: {}", one.1);
+        assert_eq!(copies(&kind), pair(build), "{build}: {}", one.1);
+        assert!(verifies(&kind), "{build}: {}", one.1);
+        let free = "exec 9>> kind/.publish.lock\nflock -n 9\n";
+        assert_eq!(ran(&renames, free, &[]).0, Some(0), "{build}");
+    }
 
     for (row, setup, measure) in [
         ("no earlier copy, a failed rename", failing, None),
@@ -2573,6 +2744,37 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
         assert_eq!(std::fs::read(&written).unwrap(), b"kept\n", "{row}");
     }
+    let linked = dir.join("linked");
+    std::fs::create_dir_all(linked.join("kind")).unwrap();
+    for file in ["start-form.lock", "closure.txt"] {
+        std::fs::write(linked.join("kind").join(file), "kept\n").unwrap();
+    }
+    let committed = concat!(
+        "set -e\ngit init -q tree\ncd tree\n",
+        "printf kept.lock > kept.lock\nln -s kept.lock Cargo.lock\necho input > file\n",
+        "git add kept.lock Cargo.lock file\n",
+        "git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q -m linked\n",
+        "test -z \"$(git status --porcelain --untracked-files=all)\"\n",
+        "test -z \"$(git ls-files -v | awk '!/^H /')\"\n",
+        "test \"$(git hash-object --no-filters Cargo.lock)\" = \"$(git rev-parse HEAD:Cargo.lock)\"\n",
+    );
+    let (code, output) = ran(&linked, committed, &[]);
+    assert_eq!(code, Some(0), "{output}");
+    let seeded = [strict, &helpers, locking, staging, ":\n", segment, "\n"].concat();
+    let (code, output) = ran(&linked, &seeded, &[("BUILD", os("old"))]);
+    let stood = (Some(0), pair("old"));
+    assert_eq!((code, copies(&linked.join("kind"))), stood, "{output}");
+    let (code, output) = ran(&linked.join("tree"), &at_first, &[]);
+    let found = (code, output.contains(marker), output.contains("clean: "));
+    assert_eq!(found, (Some(1), false, false), "{output}");
+    let (code, output) = ran(&linked, &at_second, &[("BUILD", os("new"))]);
+    let found = (
+        code,
+        copies(&linked.join("kind")),
+        output.contains("clean: "),
+    );
+    assert_eq!(found, (Some(1), pair("old"), false), "{output}");
+    assert!(verifies(&linked.join("kind")), "{output}");
     let copied = "  (set -C; cat \"$kind/start-form.lock\" > Cargo.lock)\n";
     assert_eq!(first.matches(copied).count(), 1);
     let kept_form = dir.join("kept-form");
@@ -2662,7 +2864,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let stubs = fed.join("stubs");
     let started = "env KESTRIKE_MEASURE_INSTALL_RUN=set PATH=\"$STUBS:$PATH\" bash -c \"$BLOCK\"\n";
     for (row, placed, runs_on) in [
-        ("a command of its own", format!("{later}\n"), false),
+        (
+            "the first block, a command of its own",
+            format!("{first}\n"),
+            false,
+        ),
+        (
+            "the later block, a command of its own",
+            format!("{later}\n"),
+            false,
+        ),
         (
             "the condition of an if",
             format!("if {later}\nthen :\nfi\n"),
@@ -2677,8 +2888,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             ("STUBS", stubs.as_os_str()),
             ("LOG", log.as_os_str()),
         ];
-        let (_, output) = ran(&fed.join("work"), started, &set);
+        let (code, output) = ran(&fed.join("work"), started, &set);
         assert_eq!(log.exists(), runs_on, "{row}: {output}");
+        if !runs_on {
+            assert!(
+                code.is_some_and(|code| code != 0),
+                "{row}: {code:?} {output}"
+            );
+            let made = ["kestrike-kind", "kestrike-start"].map(|name| fed.join(name).exists());
+            assert_eq!(made, [false, false], "{row}");
+        }
     }
 
     let locked = [
