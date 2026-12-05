@@ -98,6 +98,9 @@ LIMITS = [
     "call; a callee's result carries the bytes of as many arguments as the declaration gives it",
     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other "
     "sites that inline it are outside the judgment",
+    "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and "
+    "the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit "
+    "build has been inspected (#1593)",
     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and "
     "refuses a backward branch",
     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand "
