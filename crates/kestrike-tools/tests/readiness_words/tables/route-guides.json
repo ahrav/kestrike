@@ -170,7 +170,7 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "3", "field": "Action"}],
    "in": ["This rule applies only where the request's volume id, which step 1 read in the shard record, is a volume that list holds in state `error`, impaired or lost",
-          "one pass of the list is one observation, on which a volume in `error` reads impaired",
+          "one pass of the list is one observation, and on the first a volume in `error` reads impaired with a usable status value and has no health without one",
           "A request whose volume the list does not show in state `error` takes the rules above",
           "While the match is unread, take neither exit and escalate to `{escalation_owner}`",
           "Exit B waits for the loss itself",
