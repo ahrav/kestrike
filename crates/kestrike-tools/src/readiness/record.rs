@@ -522,10 +522,18 @@ pub fn is_slug(text: &Text) -> bool {
     whole(&SLUG, text)
 }
 
+/// `need` refuses with `malformed <what>: <message>` where `condition` is false, and builds the
+/// message only then.
+///
+/// # Errors
+///
+/// A [`Kind::Refused`](crate::hit_gate::Kind::Refused) refusal where `condition` is false.
 pub fn need(condition: bool, message: impl FnOnce() -> Text, what: &str) -> Result<(), Refusal> {
     acceptance::need(condition, message, what)
 }
 
+/// When `condition` is false, `need_index` evaluates `message` and returns a
+/// `malformed runbook index: <message>` refusal.
 pub fn need_index(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
     need(condition, message, RUNBOOK_INDEX)
 }

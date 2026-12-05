@@ -274,7 +274,8 @@ fn kept<T: Clone>(
 /// each `DRAFT` entry, each entry with no stale reason verified with limitations, each entry with no
 /// stale reason, other than `DRAFT`, that holds no rung of [`LIVE`] where [`live_rungs`] asks for one,
 /// an empty entry list, then the catalog's absence, its null pin, its zero rows and each ticket row
-/// whose runbook has no entry.
+/// whose runbook has no entry. `check_runbooks` formats the row's `severity` with `python::str_of`.
+/// The JSON reader enforces [`crate::json::MAX_DEPTH`] when parsing input.
 ///
 /// # Errors
 ///

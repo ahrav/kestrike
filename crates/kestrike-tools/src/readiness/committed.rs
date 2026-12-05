@@ -50,6 +50,13 @@ pub struct Committed {
 /// `root`, and `accepted` takes its digests from the bytes it parsed; `context` compares those two
 /// digests with the SHA-256 of the hardware manifest from `files` and of the Quint manifest from
 /// `quint`.
+///
+/// # Errors
+///
+/// `context` propagates the first [`Refusal`] it encounters, in the order of its reads. It returns
+/// [`Refusal::fault`] when a requested key is missing from `files` or occurs there more than once,
+/// or when the catalog lacks [`END`]. The Quint manifest must be an object; its `blocked` member may
+/// have any JSON type.
 pub fn context(
     root: &Path,
     files: impl FnOnce() -> Result<Vec<(&'static str, Option<Vec<u8>>)>, Refusal>,
