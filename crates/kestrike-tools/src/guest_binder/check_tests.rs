@@ -215,7 +215,7 @@ pub(super) fn alive(pid: u32) -> bool {
 }
 
 fn sleeper() -> Held {
-    Held(sleeping())
+    Held::new(sleeping())
 }
 
 fn sleeping() -> Child {
