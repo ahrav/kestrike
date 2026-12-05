@@ -16,6 +16,7 @@ pub const BASE_SHA: &str = "bd835fdb85c6521a5a1558c7209c5fe6360d8575";
 pub const BASE_SHA_EXPR: &str = "${{ github.event.pull_request.base.sha }}";
 pub const STABLE: &str = "1.99.0";
 pub const RUNNER_TEMP: &str = "/home/runner/work/_temp";
+pub const ACTION: &str = "anthropics/claude-code-action@";
 
 /// `root` is the repository's top directory with every link on its path followed.
 pub fn root() -> PathBuf {
@@ -88,7 +89,8 @@ pub fn split_rules(value: &str) -> Vec<String> {
     rules
 }
 
-/// Each case reads the workflow once.
+/// Each case reads the workflow once. `text` and `lines` hold the file as written; `prompt`, `rules` and
+/// `denied` hold the prompt block and the two tool lists with [`render`]'s expressions written in.
 pub struct Workflow {
     pub text: String,
     pub lines: Vec<String>,
@@ -147,9 +149,9 @@ impl Workflow {
     ///
     /// The workflow names the action other than once, or the action's step holds no line `        with:`.
     pub fn action_inputs(&self) -> Vec<String> {
-        let action = "uses: anthropics/claude-code-action@";
-        assert_eq!(self.text.matches(action).count(), 1, "{action}");
-        let step = lines(&self.step("anthropics/claude-code-action@"));
+        let action = format!("uses: {ACTION}");
+        assert_eq!(self.text.matches(&action).count(), 1, "{action}");
+        let step = lines(&self.step(ACTION));
         let start = step.iter().position(|line| line == "        with:");
         let start = start.expect("the action's step holds `        with:`");
         let end = (start + 1..step.len())

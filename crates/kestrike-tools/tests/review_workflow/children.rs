@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::Duration;
+
+use kestrike_tools::text::newlines;
 
 use crate::restart::{bounded, executable};
 
@@ -19,20 +21,44 @@ const LIMIT: Duration = Duration::from_secs(120);
 
 const GH: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$BASE_SHA\"\n";
 
-/// The `git` stand-in appends one record a call to `$GIT_CALLS`: a line `call`, a line `arg <value>` for
-/// each argument and a line `config <name>=<value>` for each variable of its environment whose name starts
-/// with `GIT_CONFIG_`. With zero arguments, it exits 1 after recording the call. It prints `$GIT_INFO` for
+/// The `git` stand-in appends one record a call to `$GIT_CALLS`: a line `call`, a line `arg <hex>` for
+/// each argument, a line `config <hex>` that holds the NUL-terminated entries of its environment whose
+/// names start with `GIT_CONFIG_`, and a line `end`. The stand-in hex-encodes each value, so a line feed
+/// or a carriage return inside it stays inside its line. It exits 1 before it writes `end` if `env` fails,
+/// `grep` returns a status other than 0 or 1, hex encoding returns an error, or the hex length differs
+/// from twice the byte count. It exits 1 after `end` if it receives no argument. It prints `$GIT_INFO` for
 /// `rev-parse`.
 const GIT: &str = "#!/bin/sh\n\
-{\n\
-  printf 'call\\n'\n\
-  for arg in \"$@\"; do printf 'arg %s\\n' \"$arg\"; done\n\
-  env -0 | grep -z '^GIT_CONFIG_' | tr '\\0' '\\n' | sed 's/^/config /'\n\
-} >> \"$GIT_CALLS\" || exit 1\n\
+hex() { od -An -v -tx1 | tr -d ' \\n'; }\n\
+sized() { [ \"${#1}\" -eq \"$((2 * $2))\" ]; }\n\
+env -0 > \"$GIT_CALLS.env\" || exit 1\n\
+grep -z '^GIT_CONFIG_' \"$GIT_CALLS.env\" > \"$GIT_CALLS.config\" || [ \"$?\" -eq 1 ] || exit 1\n\
+config=$(hex < \"$GIT_CALLS.config\") || exit 1\n\
+sized \"$config\" \"$(wc -c < \"$GIT_CALLS.config\")\" || exit 1\n\
+printf 'call\\n' >> \"$GIT_CALLS\" || exit 1\n\
+for arg in \"$@\"; do\n\
+  value=$(printf '%s' \"$arg\" | hex) || exit 1\n\
+  sized \"$value\" \"$(printf '%s' \"$arg\" | wc -c)\" || exit 1\n\
+  printf 'arg %s\\n' \"$value\" >> \"$GIT_CALLS\" || exit 1\n\
+done\n\
+printf 'config %s\\nend\\n' \"$config\" >> \"$GIT_CALLS\" || exit 1\n\
+rm -f -- \"$GIT_CALLS.env\" \"$GIT_CALLS.config\" || exit 1\n\
 [ \"$#\" -gt 0 ] || exit 1\n\
 if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n";
 
-const PYTHON: &str = "#!/bin/sh\necho rendered\nexit \"${FAIL-0}\"\n";
+/// The `python3` stand-in passes over its leading options and exits as the interpreter does where its
+/// script operand names no readable regular file: 1 for a directory, 2 otherwise, with nothing on its
+/// standard output. With no operand it prints nothing and exits 0. Where the operand is a readable regular
+/// file, it prints `rendered` and exits with `${FAIL-0}`, 0 where `FAIL` is unset.
+const PYTHON: &str = "#!/bin/sh\n\
+while [ \"$#\" -gt 0 ]; do\n\
+  case $1 in -?*) shift ;; *) break ;; esac\n\
+done\n\
+[ \"$#\" -gt 0 ] || exit 0\n\
+if [ -d \"$1\" ]; then echo \"python3: can't find '__main__' module in '$1'\" >&2; exit 1; fi\n\
+if [ ! -f \"$1\" ] || [ ! -r \"$1\" ]; then echo \"python3: can't open file '$1'\" >&2; exit 2; fi\n\
+echo rendered\n\
+exit \"${FAIL-0}\"\n";
 
 /// One call of the `git` stand-in.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,50 +67,120 @@ pub struct Call {
     pub config: BTreeMap<String, String>,
 }
 
-/// `calls` parses the `git` stand-in's record.
+/// A child's exit code and its two streams, each decoded as UTF-8 with `\r\n` and `\r` read as `\n`.
+#[derive(Debug)]
+pub struct Run {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// # Panics
+///
+/// `decoded` panics where a stream holds bytes outside UTF-8.
+fn decoded(output: std::process::Output) -> Run {
+    let text = |bytes: Vec<u8>, name: &str| {
+        let text = String::from_utf8(bytes);
+        newlines(text.unwrap_or_else(|error| panic!("the child's {name} is no UTF-8: {error}")))
+    };
+    Run {
+        code: output.status.code(),
+        stdout: text(output.stdout, "standard output"),
+        stderr: text(output.stderr, "standard error"),
+    }
+}
+
+/// # Panics
+///
+/// `unhex` panics where `hex` has an odd length or holds a character other than a lowercase hexadecimal
+/// digit.
+fn unhex(hex: &str) -> Vec<u8> {
+    assert!(
+        hex.len().is_multiple_of(2),
+        "{hex:?} holds an odd count of digits"
+    );
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => panic!("{hex:?} holds {:?}", char::from(byte)),
+    };
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+        .collect()
+}
+
+fn utf8(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|error| panic!("a recorded value is no UTF-8: {error}"))
+}
+
+/// `calls` parses the `git` stand-in's record: each call is `call`, its `arg` lines, one `config` line
+/// and `end`. Every line ends with `\n`. An empty record yields no calls.
 ///
 /// # Panics
 ///
-/// A line is none of the record's three forms, or an `arg` or `config` line stands ahead of every `call`
-/// line.
-pub fn calls(record: &str) -> Vec<Call> {
-    let mut calls: Vec<Call> = Vec::new();
-    for line in record.lines() {
-        if line == "call" {
-            calls.push(Call {
-                argv: Vec::new(),
-                config: BTreeMap::new(),
-            });
-            continue;
+/// `calls` panics if lines appear out of order, a value fails to decode to valid UTF-8 from pairs of
+/// lowercase hexadecimal digits, an entry of `config` lacks its `=` or its NUL, or a name stands twice in
+/// one call.
+pub fn calls(record: &[u8]) -> Vec<Call> {
+    let record = std::str::from_utf8(record).expect("the record is ASCII");
+    let body = record.strip_suffix('\n').unwrap_or_else(|| {
+        assert!(
+            record.is_empty(),
+            "the record ends inside a line: {record:?}"
+        );
+        ""
+    });
+    let mut calls = Vec::new();
+    let mut lines = body.split('\n').filter(|_| !body.is_empty()).peekable();
+    while let Some(line) = lines.next() {
+        assert_eq!(line, "call", "a record starts with `call`");
+        let mut argv = Vec::new();
+        while let Some(value) = lines.peek().and_then(|line| line.strip_prefix("arg ")) {
+            argv.push(utf8(unhex(value)));
+            lines.next();
         }
-        let call = calls.last_mut();
-        let call = call.unwrap_or_else(|| panic!("{line:?} stands ahead of every call"));
-        if let Some(value) = line.strip_prefix("arg ") {
-            call.argv.push(value.to_owned());
-        } else if let Some((name, value)) =
-            line.strip_prefix("config ").and_then(|v| v.split_once('='))
+        let entries = lines.next().and_then(|line| line.strip_prefix("config "));
+        let entries = unhex(entries.expect("a `config` line follows the arguments"));
+        let mut config = BTreeMap::new();
+        let terminated = entries.strip_suffix(b"\0").unwrap_or_else(|| {
+            assert!(
+                entries.is_empty(),
+                "an entry ends without its NUL: {entries:?}"
+            );
+            b""
+        });
+        for entry in terminated
+            .split(|&byte| byte == 0)
+            .filter(|_| !terminated.is_empty())
         {
-            call.config.insert(name.to_owned(), value.to_owned());
-        } else {
-            panic!("{line:?} is no line of the record");
+            let entry = utf8(entry.to_vec());
+            let (name, value) = entry.split_once('=').expect("an entry holds `=`");
+            let earlier = config.insert(name.to_owned(), value.to_owned());
+            assert!(earlier.is_none(), "{name} stands twice in one call");
         }
+        assert_eq!(lines.next(), Some("end"), "a record ends with `end`");
+        calls.push(Call { argv, config });
     }
     calls
 }
 
-fn on_path(binaries: &Path) -> OsString {
+/// # Panics
+///
+/// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
+pub fn on_path(binaries: &Path) -> OsString {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let mut joined = binaries.as_os_str().to_owned();
-    joined.push(":");
-    joined.push(path);
-    joined
+    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::join_paths(entries)
+        .unwrap_or_else(|error| panic!("{} stands on no PATH: {error}", binaries.display()))
 }
 
 /// `fetch` runs `body` as `bash --noprofile --norc -eo pipefail -c <body>` in a scratch tree with the
 /// `gh` and `git` stand-ins first on `PATH`. The child gets the test process's environment less each
-/// `GIT_CONFIG_*` variable, with the variables of the workflow's step set to one pull request. `fetch`
-/// returns the child's output and the `git` stand-in's record, or the error of its read.
-pub fn fetch(body: &str, token: &str) -> (Output, Result<String, String>) {
+/// `GIT_CONFIG_*` variable, with the variables of the workflow's step set to one pull request and
+/// `GH_TOKEN` to `token`. `fetch` returns the child's run and the `git` stand-in's record, or the error of
+/// its read.
+pub fn fetch(body: &str, token: &str) -> (Run, Result<Vec<u8>, String>) {
     let scratch = Scratch::new();
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -113,10 +209,10 @@ pub fn fetch(body: &str, token: &str) -> (Output, Result<String, String>) {
         .env("RUNNER_TEMP", root)
         .env("GIT_CALLS", &record)
         .env("GIT_INFO", &info);
-    let output = bounded(command, LIMIT);
-    let recorded = fs::read_to_string(&record);
+    let run = decoded(bounded(command, LIMIT));
+    let recorded = fs::read(&record);
     let recorded = recorded.map_err(|error| format!("{}: {error}", record.display()));
-    (output, recorded)
+    (run, recorded)
 }
 
 /// The entry at `chaos/READINESS.md` ahead of a render.
@@ -160,9 +256,7 @@ pub fn tree(claim: Claim) -> Scratch {
     scratch
 }
 
-/// `render` runs `bash -c <script>` in the tree `tree` built, with its `bin/` first on the child's `PATH`
-/// and `FAIL` set to `1` where `fail` holds and to `0` otherwise.
-pub fn render(tree: &Scratch, script: &str, fail: bool) -> Output {
+pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
     let root = tree.path();
     let mut command = Command::new("bash");
     command
@@ -170,5 +264,5 @@ pub fn render(tree: &Scratch, script: &str, fail: bool) -> Output {
         .current_dir(root)
         .env("FAIL", if fail { "1" } else { "0" })
         .env("PATH", on_path(&root.join("bin")));
-    bounded(command, LIMIT)
+    decoded(bounded(command, LIMIT))
 }

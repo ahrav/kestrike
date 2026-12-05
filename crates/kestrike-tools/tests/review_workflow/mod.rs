@@ -19,8 +19,11 @@ use kestrike_tools::text::strip_str;
 
 use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::scratch_root;
+use kestrike_tools::ownership;
 use references::{LOCAL_ONLY_MARK, OUTSIDE_MARK, guidance_length, heading_anchors, unresolved};
-use workflow::{HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read, root, spaced};
+use workflow::{
+    ACTION, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read, root, spaced,
+};
 
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
 const KILO_GUIDANCE_LIMIT: usize = 10_000;
@@ -35,8 +38,6 @@ const CONDITION: &str = "github.event.action != 'closed' && \
      github.event.pull_request.draft == false && \
      github.event.pull_request.head.repo.full_name == github.repository && \
      github.event.pull_request.base.ref == github.event.repository.default_branch";
-
-const ACTION: &str = "anthropics/claude-code-action@";
 
 /// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it.
 struct Scratch(PathBuf);
@@ -106,24 +107,29 @@ fn base64_encodes_the_vectors_of_the_standard() {
 
 /// `guidance` returns `REVIEW.md` first, `AGENTS.md` second, then every entry named `*.md` at any depth
 /// under `docs/agents/` of the working tree, sorted by path. The walk follows a directory link only at
-/// `docs/agents/`.
+/// `docs/agents/`. A link whose status read returns `EACCES` stops the walk from queuing later
+/// subdirectories of that listing; the walk still visits the subdirectories already queued.
+///
+/// # Panics
+///
+/// `guidance` panics where [`listed`] or [`linked_dir`] panics.
 fn guidance(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.join("docs/agents")];
     while let Some(at) = pending.pop() {
-        let listed = fs::read_dir(&at).unwrap_or_else(|error| panic!("{}: {error}", at.display()));
-        for entry in listed {
-            let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", at.display()));
-            let path = entry.path();
-            let linked = entry
-                .file_type()
-                .expect("an entry's type reads")
-                .is_symlink();
-            if !linked && fs::metadata(&path).is_ok_and(|status| status.is_dir()) {
-                pending.push(path.clone());
+        let Some(entries) = listed(&at) else {
+            continue;
+        };
+        for (path, _) in &entries {
+            if path.as_os_str().as_encoded_bytes().ends_with(b".md") {
+                found.push(path.clone());
             }
-            if entry.file_name().as_encoded_bytes().ends_with(b".md") {
-                found.push(path);
+        }
+        for (path, kind) in entries {
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_symlink() && linked_dir(&path).is_none() {
+                break;
             }
         }
     }
@@ -132,6 +138,62 @@ fn guidance(root: &Path) -> Vec<PathBuf> {
         .into_iter()
         .chain(found)
         .collect()
+}
+
+fn refused(error: &ownership::PathError) -> bool {
+    error.error().raw_os_error() == Some(libc::EACCES)
+}
+
+/// `listed` returns each entry of `directory` with its own type, links unfollowed, and `None` where the
+/// initial `fs::read_dir` call fails with `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or `EACCES`.
+///
+/// # Panics
+///
+/// `listed` panics if `fs::read_dir` returns another error or if reading an entry or its type fails with
+/// any error.
+fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
+    let failed = |error: std::io::Error| {
+        let absent = [
+            libc::ENOENT,
+            libc::ENOTDIR,
+            libc::EBADF,
+            libc::ELOOP,
+            libc::EACCES,
+        ];
+        if error
+            .raw_os_error()
+            .is_some_and(|code| absent.contains(&code))
+        {
+            return None;
+        }
+        panic!("{}: {error}", directory.display())
+    };
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error) => return failed(error),
+    };
+    let mut entries = Vec::new();
+    for entry in listing {
+        let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+        let kind = entry.file_type();
+        let kind = kind.unwrap_or_else(|error| panic!("{}: {error}", entry.path().display()));
+        entries.push((entry.path(), kind));
+    }
+    Some(entries)
+}
+
+/// `linked_dir` reads the status behind the link `path`: `Some(true)` for a directory, `Some(false)` for
+/// anything else or an absent target, and `None` where the read returns `EACCES`.
+///
+/// # Panics
+///
+/// `linked_dir` panics if the read fails with another error.
+fn linked_dir(path: &Path) -> Option<bool> {
+    match ownership::status(path) {
+        Ok(found) => Some(found.is_some_and(|found| found.is_dir())),
+        Err(error) if refused(&error) => None,
+        Err(error) => panic!("{error}"),
+    }
 }
 
 #[test]
@@ -271,6 +333,9 @@ fn diff_is_generated_by_the_workflow_from_the_event_commits() {
     assert!(step.contains("HEAD_SHA: ${{ github.event.pull_request.head.sha }}"));
     assert!(!after_run(&step).contains("${{"));
     assert!(step.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
+    // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
+    // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
+    // An empty diff is a valid input, so the step's exit status alone judges it.
     let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
     assert!(compiled(attributes).is_match(&step), "{step}");
     let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" > "\$RUNNER_TEMP/review/pr\.diff""#;
@@ -309,16 +374,12 @@ fn diff_body(workflow: &Workflow) -> String {
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{calls, fetch};
+    use children::{Call, calls, fetch};
     let token = "workflow-regression-token";
     let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
     let (result, recorded) = fetch(&body, token);
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr),
-    );
-    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
     let calls = calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
     let config = std::collections::BTreeMap::from([
         ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
@@ -334,7 +395,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(String::from);
     assert_eq!(
         calls[0],
-        children::Call {
+        Call {
             argv: fetched.to_vec(),
             config
         }
@@ -347,24 +408,74 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     for call in &calls[1..] {
         assert!(call.config.is_empty(), "{call:?}");
     }
-    let streams = format!("{stdout}{stderr}");
+    let streams = format!("{}{}", result.stdout, result.stderr);
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
 
-    let shown = format!(
-        "{body}\ngit log \"$GH_TOKEN\" \"$auth\"\nprintf '%s\\n' \"$GH_TOKEN\" \"$auth\"\n"
-    );
+    let shown = format!("{body}\ngit log '{token}' '{auth}'\nprintf '%s\\n' '{token}' '{auth}'\n");
     let (control, recorded) = fetch(&shown, token);
-    assert_eq!(control.status.code(), Some(0), "{control:?}");
+    assert_eq!(control.code, Some(0), "{control:?}");
     let control_calls = children::calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
     let last = control_calls.last().expect("the control run calls git");
     let argv = last.argv.join(" ");
     assert!(argv.contains(token) && argv.contains(auth), "{last:?}");
-    let control_out = String::from_utf8_lossy(&control.stdout);
     assert!(
-        control_out.contains(token) && control_out.contains(auth),
-        "{control_out}"
+        control.stdout.contains(token) && control.stdout.contains(auth),
+        "{control:?}"
     );
+}
+
+/// A `git` stand-in that inherits `errexit` and `pipefail` through `SHELLOPTS` records a call whose
+/// environment holds no `GIT_CONFIG_*` variable.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_git_stand_in_records_each_value_whole() {
+    use children::{Call, calls, fetch};
+    let body = "git one $'x\\r' $'a\\nb' ''\nexport SHELLOPTS\ngit rev-parse --git-path info\n";
+    let (run, recorded) = fetch(body, "token");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(run.stdout.ends_with("/info\n"), "{run:?}");
+    let argv = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    assert_eq!(
+        calls(&recorded.unwrap_or_else(|error| panic!("{error}"))),
+        [
+            Call {
+                argv: argv(&["one", "x\r", "a\nb", ""]),
+                config: std::collections::BTreeMap::new(),
+            },
+            Call {
+                argv: argv(&["rev-parse", "--git-path", "info"]),
+                config: std::collections::BTreeMap::new(),
+            },
+        ]
+    );
+}
+
+/// The second call runs with a `PATH` that holds the stand-in and each tool of its record but `env`; the
+/// stand-in exits 1 ahead of its record, so the step fails and the record holds the first call alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
+    let body = "mkdir tools\n\
+        for tool in od tr grep wc rm; do ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
+        git first\n\
+        PATH=\"${PATH%%:*}:$PWD/tools\" git second\n";
+    let (run, recorded) = children::fetch(body, "token");
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let calls = children::calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
+    let argv: Vec<&[String]> = calls.iter().map(|call| call.argv.as_slice()).collect();
+    assert_eq!(argv, [["first".to_owned()].as_slice()]);
+}
+
+/// `:` separates the entries of `PATH`, so a directory name that holds `:` would split into two entries.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stand_in_directory_that_holds_a_colon_stands_on_no_path() {
+    let refused = std::panic::catch_unwind(|| children::on_path(Path::new("/scratch/a:b/bin")));
+    assert!(refused.is_err());
+    let path = children::on_path(Path::new("/scratch/ab/bin"));
+    let first = std::env::split_paths(&path).next();
+    assert_eq!(first.as_deref(), Some(Path::new("/scratch/ab/bin")));
 }
 
 /// GitHub returns 30 comments a page, so a finding past the first page would be posted again on a later
@@ -391,18 +502,37 @@ fn existing_comments_are_listed_by_the_workflow_with_pagination() {
     assert!(!prompt.contains(&comments));
 }
 
-/// `manifests` returns the paths `crates/*/Cargo.toml` in sorted order: each entry of `crates/` that
-/// resolves to a directory whose `Cargo.toml` path resolves.
+/// `manifests` returns the paths `crates/*/Cargo.toml` in sorted order: each entry of `crates/` that is
+/// a directory or a link to one, with a `Cargo.toml` that `ownership::status` finds. A `Cargo.toml` whose
+/// read returns `EACCES` adds nothing, and a link whose read returns `EACCES` ends the listing.
+///
+/// # Panics
+///
+/// `manifests` panics where [`listed`] or [`linked_dir`] panics, or where a read of a `Cargo.toml` fails
+/// with another error.
 fn manifests(root: &Path) -> Vec<PathBuf> {
     let crates = root.join("crates");
-    let listed = fs::read_dir(&crates);
-    let listed = listed.unwrap_or_else(|error| panic!("{}: {error}", crates.display()));
-    let mut found: Vec<PathBuf> = listed
-        .map(|entry| entry.expect("an entry of crates/ reads").path())
-        .filter(|path| fs::metadata(path).is_ok_and(|status| status.is_dir()))
-        .map(|path| path.join("Cargo.toml"))
-        .filter(|path| fs::metadata(path).is_ok())
-        .collect();
+    let mut found = Vec::new();
+    for (path, kind) in listed(&crates).unwrap_or_default() {
+        let is_dir = if kind.is_symlink() {
+            let Some(is_dir) = linked_dir(&path) else {
+                break;
+            };
+            is_dir
+        } else {
+            kind.is_dir()
+        };
+        if !is_dir {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        match ownership::status(&manifest) {
+            Ok(Some(_)) => found.push(manifest),
+            Ok(None) => {}
+            Err(error) if refused(&error) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
     found.sort();
     found
 }
@@ -415,6 +545,7 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     let workflow = Workflow::read();
     let step = workflow.step_named("Rust format check");
     assert!(step.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#));
+    // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
     assert!(step.contains("git diff -z --name-only"));
     assert!(step.contains("xargs -0"));
     assert!(!step.contains("cargo"));
@@ -432,14 +563,12 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     assert!(compiled(install).is_match(&workflow.text));
     let manifests = manifests(&root());
     assert!(!manifests.is_empty());
-    for manifest in &manifests {
-        let text = read(manifest);
-        assert!(
-            text.contains(r#"edition = "2024""#),
-            "{}",
-            manifest.display()
-        );
-    }
+    let older: Vec<&Path> = manifests
+        .iter()
+        .filter(|manifest| !read(manifest).contains(r#"edition = "2024""#))
+        .map(PathBuf::as_path)
+        .collect();
+    assert!(older.is_empty(), "{older:?}");
     let prompt = &workflow.prompt;
     assert!(prompt.contains(&format!("{RUNNER_TEMP}/review/rustfmt.txt")));
     let order = workflow
@@ -447,10 +576,8 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
         .iter()
         .position(|line| line == "      - name: Rust format check");
     let order = order.expect("the line `      - name: Rust format check` stands");
-    let action = workflow
-        .lines
-        .iter()
-        .position(|line| line.contains("uses: anthropics/claude-code-action@"));
+    let uses = format!("uses: {ACTION}");
+    let action = workflow.lines.iter().position(|line| line.contains(&uses));
     let action = action.expect("a line uses the action");
     assert!(order < action, "{order} < {action}");
 }
@@ -473,6 +600,8 @@ fn prompt_points_at_the_pr_copies_of_restored_configuration() {
     assert!(workflow.prompt.contains(".claude-pr/"));
 }
 
+/// The model returns the summary as structured output, and the step `Post review summary` posts it and
+/// refuses a body that carries the job token.
 #[test]
 fn summary_is_structured_output_posted_by_the_workflow() {
     let workflow = Workflow::read();
@@ -497,7 +626,8 @@ fn summary_is_structured_output_posted_by_the_workflow() {
 }
 
 /// The action parses `claude_args` as shell words, so a double quote inside a rule closes the list's
-/// quoted argument.
+/// quoted argument. Each list ends at its first double quote, so this assertion holds on every workflow
+/// text.
 #[test]
 fn allowlist_contains_no_nested_quotes() {
     let workflow = Workflow::read();
@@ -559,11 +689,13 @@ fn model_reachable_token_cannot_write_repository_contents() {
 fn prompt_overrides_review_policy_posting_bans() {
     let workflow = Workflow::read();
     let policy = spaced(&read(&root().join("REVIEW.md")));
-    for sentence in POLICY_POSTING_BANS {
-        assert!(policy.contains(sentence), "{sentence}");
-        let quoted = format!("\"{sentence}\"");
-        assert!(workflow.prompt.contains(&quoted), "{sentence}");
-    }
+    let unheld: Vec<&str> = POLICY_POSTING_BANS
+        .into_iter()
+        .filter(|sentence| {
+            !policy.contains(sentence) || !workflow.prompt.contains(&format!("\"{sentence}\""))
+        })
+        .collect();
+    assert!(unheld.is_empty(), "{unheld:?}");
 }
 
 #[test]
@@ -593,17 +725,18 @@ fn length_counts_utf16_units() {
 #[test]
 fn guidance_references_resolve() {
     let root = root();
-    for doc in guidance(&root) {
-        let shown = doc
-            .strip_prefix(&root)
-            .expect("a guide stands under the root");
-        assert_eq!(
-            unresolved(&doc, &root),
-            Vec::<String>::new(),
-            "{}",
-            shown.display()
-        );
-    }
+    let broken: Vec<(PathBuf, Vec<String>)> = guidance(&root)
+        .into_iter()
+        .map(|doc| {
+            let missing = unresolved(&doc, &root);
+            let shown = doc
+                .strip_prefix(&root)
+                .expect("a guide stands under the root");
+            (shown.to_path_buf(), missing)
+        })
+        .filter(|(_, missing)| !missing.is_empty())
+        .collect();
+    assert!(broken.is_empty(), "{broken:?}");
 }
 
 #[test]
@@ -694,83 +827,78 @@ fn names(directory: &Path) -> Vec<String> {
     names
 }
 
-/// Each row renders in a tree of its own. Two control runs differ from a row in one shell function
-/// defined ahead of the block: in the failing row a `trap` that arms nothing leaves the temporary file
-/// beside the claim, and in the directory row an `mv` that drops `-T` moves the file into the directory.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
     use children::{Claim, render, tree};
     let block = claim_block();
     assert!(block.starts_with("(\n"), "{block}");
+    let row = |claim: Claim, fail: bool| {
+        let scratch = tree(claim);
+        let root = scratch.path();
+        let entry = root.join("chaos/READINESS.md");
+        let before = fs::symlink_metadata(&entry).expect("the claim's status reads");
+        assert_eq!(before.file_type().is_symlink(), claim == Claim::Link);
+        let done = render(&scratch, &block, fail);
+        let refused = claim == Claim::Directory || fail;
+        assert_eq!(done.code, Some(i32::from(refused)), "{}", done.stderr);
+        assert_eq!(
+            (read(&root.join("target.md")), read(&root.join("staged.md"))),
+            ("target\n".to_owned(), "staged\n".to_owned())
+        );
+        assert_eq!(
+            names(&root.join("chaos")),
+            ["READINESS.md", "READINESS.md.new", "tools"]
+        );
+        if claim == Claim::Directory {
+            assert_eq!(names(&entry), Vec::<String>::new());
+        } else {
+            let status = fs::symlink_metadata(&entry).expect("the claim's status reads");
+            assert!(!status.file_type().is_symlink());
+            assert_eq!(read(&entry), if fail { "old\n" } else { "rendered\n" });
+            if !fail {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&entry).expect("the claim's status reads");
+                assert_eq!(mode.permissions().mode() & 0o777, 0o644);
+            }
+        }
+    };
     let rows = [
         ("plain", Claim::Plain, false),
         ("link", Claim::Link, false),
         ("directory", Claim::Directory, false),
         ("failing", Claim::Plain, true),
     ];
-    for (case, claim, fail) in rows {
-        let scratch = tree(claim);
-        let root = scratch.path();
-        let entry = root.join("chaos/READINESS.md");
-        let before = fs::symlink_metadata(&entry).expect("the claim's status reads");
-        assert_eq!(
-            before.file_type().is_symlink(),
-            claim == Claim::Link,
-            "{case}"
-        );
-        let done = render(&scratch, &block, fail);
-        let stderr = String::from_utf8_lossy(&done.stderr);
-        let expected = if matches!(case, "directory" | "failing") {
-            1
-        } else {
-            0
-        };
-        assert_eq!(done.status.code(), Some(expected), "{case}: {stderr}");
-        assert_eq!(
-            (read(&root.join("target.md")), read(&root.join("staged.md"))),
-            ("target\n".to_owned(), "staged\n".to_owned()),
-            "{case}"
-        );
-        assert_eq!(
-            names(&root.join("chaos")),
-            ["READINESS.md", "READINESS.md.new", "tools"],
-            "{case}"
-        );
-        if case == "directory" {
-            assert_eq!(names(&entry), Vec::<String>::new(), "{case}");
-        } else {
-            let status = fs::symlink_metadata(&entry).expect("the claim's status reads");
-            assert!(!status.file_type().is_symlink(), "{case}");
-            let text = if case == "failing" {
-                "old\n"
-            } else {
-                "rendered\n"
-            };
-            assert_eq!(read(&entry), text, "{case}");
-            if case != "failing" {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(&entry).expect("the claim's status reads");
-                assert_eq!(mode.permissions().mode() & 0o777, 0o644, "{case}");
-            }
-        }
-    }
+    let failed: Vec<&str> = rows
+        .into_iter()
+        .filter(|&(_, claim, fail)| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row(claim, fail))).is_err()
+        })
+        .map(|(case, _, _)| case)
+        .collect();
+    assert!(failed.is_empty(), "the rows {failed:?} failed");
 
     let scratch = tree(Claim::Plain);
-    render(&scratch, &format!("trap() {{ :; }}\n{block}"), true);
-    let left = names(&scratch.path().join("chaos"));
-    assert!(
-        left.len() == 4 && left[0].starts_with(".READINESS."),
-        "{left:?}"
+    render(
+        &scratch,
+        &format!("set +o posix\ntrap() {{ :; }}\n{block}"),
+        true,
     );
-    let moved = "mv() { local kept=(); for word in \"$@\"; do [ \"$word\" = -T ] || kept+=(\"$word\"); done; command mv \"${kept[@]}\"; }\n";
+    let left = names(&scratch.path().join("chaos"));
+    assert_eq!(left.len(), 4, "{left:?}");
+    let moved = "mv() { local kept=(); for word in \"$@\"; do case $word in -*) ;; *) kept+=(\"$word\") ;; esac; done; command mv -- \"${kept[@]}\"; }\n";
     let scratch = tree(Claim::Directory);
     let done = render(&scratch, &format!("{moved}{block}"), false);
     let inside = names(&scratch.path().join("chaos/READINESS.md"));
     assert!(
-        done.status.success() && inside.len() == 1,
+        done.code == Some(0) && inside.len() == 1,
         "{done:?} {inside:?}"
     );
+    let missing = block.replace("chaos/tools/validate_contract.py", "chaos/tools/missing.py");
+    let scratch = tree(Claim::Plain);
+    let done = render(&scratch, &missing, false);
+    let entry = scratch.path().join("chaos/READINESS.md");
+    assert_eq!((done.code, read(&entry)), (Some(2), "old\n".to_owned()));
 }
 
 #[test]
@@ -940,4 +1068,94 @@ fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
         heading_anchors(&doc),
         expected.map(String::from).into_iter().collect()
     );
+}
+
+/// U+0661 is a decimal digit of Unicode 13.0 and U+11F50 one of a later version: the check strips the
+/// suffix that holds U+0661 and reports the path that holds U+11F50 in full.
+#[test]
+fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("docs"));
+    write(&root.join("docs/a.md"), "# A\n");
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "`docs/a.md:\u{661}` `docs/a.md:\u{11f50}` `docs/a.md:12:3`\n",
+    );
+    assert_eq!(unresolved(&doc, root), ["docs/a.md:\u{11f50}"]);
+}
+
+/// The walk looks each component up before it takes the `..` behind it: a NUL makes the lookup panic,
+/// and a missing component lets the walk go on through the `..`.
+#[test]
+fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    write(&root.join("real.md"), "# Real\n");
+    let passing = root.join("passing.md");
+    write(&passing, "[a](missing/../real.md)\n");
+    assert_eq!(unresolved(&passing, root), Vec::<String>::new());
+    let refused = root.join("refused.md");
+    write(&refused, "[a](x\0/../real.md)\n");
+    let walked = std::panic::catch_unwind(|| unresolved(&refused, root));
+    assert!(walked.is_err(), "{walked:?}");
+}
+
+#[test]
+fn reference_check_reads_a_target_whose_name_is_no_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let named = root.join(std::ffi::OsStr::from_bytes(b"\xffname.md"));
+    write(&named, "# Head\n");
+    std::os::unix::fs::symlink(&named, root.join("ascii.md")).expect("the link is made");
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "[a](ascii.md) [b](ascii.md#head) [c](ascii.md#gone)\n",
+    );
+    assert_eq!(unresolved(&doc, root), ["ascii.md#gone"]);
+}
+
+/// The walk collects `*.md` entries at any depth below `docs/agents/`.
+#[test]
+fn the_guide_walk_descends_into_directories_and_not_into_links() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let agents = root.join("docs/agents");
+    directory(&agents.join("sub"));
+    directory(&root.join("outer"));
+    for name in [
+        "docs/agents/a.md",
+        "docs/agents/sub/b.md",
+        "docs/agents/sub/note.txt",
+    ] {
+        write(&root.join(name), "");
+    }
+    write(&root.join("outer/c.md"), "");
+    std::os::unix::fs::symlink(root.join("outer"), agents.join("linked"))
+        .expect("the link is made");
+    let expected = [
+        "REVIEW.md",
+        "AGENTS.md",
+        "docs/agents/a.md",
+        "docs/agents/sub/b.md",
+    ];
+    assert_eq!(guidance(root), expected.map(|name| root.join(name)));
+}
+
+/// A link whose target holds a component of 256 bytes fails its status read with `ENAMETOOLONG`, which
+/// makes both `guidance` and `manifests` panic.
+#[test]
+fn the_guide_walk_and_the_manifest_scan_refuse_a_status_they_cannot_read() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let long = "x".repeat(256);
+    for at in ["docs/agents", "crates"] {
+        directory(&root.join(at));
+        std::os::unix::fs::symlink(&long, root.join(at).join("long")).expect("the link is made");
+    }
+    assert!(std::panic::catch_unwind(|| guidance(root)).is_err());
+    assert!(std::panic::catch_unwind(|| manifests(root)).is_err());
 }
