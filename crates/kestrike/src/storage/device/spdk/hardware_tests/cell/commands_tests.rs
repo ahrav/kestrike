@@ -3181,14 +3181,7 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
             );
             continue;
         }
-        let restate = || {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let stood: Vec<&str> = text.lines().filter(own).collect();
-            assert_eq!(stood.len(), 1, "{field}: {text}");
-            let restated = format!("{field}={value}");
-            assert_ne!(stood[0], restated, "{field}");
-            std::fs::write(&path, text.replace(stood[0], &restated)).unwrap();
-        };
+        let restate = || super::binding_tests::restated(&path, field, value);
         let seams = Seams {
             hook: Some(&restate),
             ..Seams::default()

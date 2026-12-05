@@ -1,6 +1,6 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name the volume by its serial in each resolution and bind request.
 //!
-//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
 
 use std::cell::Cell;
 use std::ffi::CStr;
@@ -514,11 +514,34 @@ impl<'r> Restoring<'r> {
         }
     }
 
-    /// `written` forwards writes to the host's control files. For the recorded controller's `driver_override` on the kernel driver, `written` requires either a prior bind of that controller forwarded by `self` or a `true` result from `holds` for the record.
+    /// `written` limits writes to the recorded controller's `driver_override` and to writes of the recorded address to the `vfio-pci` unbind file or the kernel driver's bind file. Off the kernel driver, `driver_override` requires `KERNEL_DRIVER`. On the kernel driver, `driver_override` requires the saved override (`"\n"` if absent) and either a prior successful kernel-driver bind of the controller through `self` or a `true` result from `self.host.holds(self.record)`.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
         let overrides = path == self.host.0.pci(bdf).join("driver_override");
-        let standing = overrides && !self.bound.get() && self.host.on_kernel(bdf);
+        let controls = [
+            self.host.0.unbind_file(bind::VFIO),
+            self.host.0.bind_file(KERNEL_DRIVER),
+        ];
+        if !(overrides || (value == bdf && controls.iter().any(|file| path == file))) {
+            let why = "the write names another address than the record's";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        let on_kernel = self.host.on_kernel(bdf);
+        let saved = self
+            .record
+            .nvme
+            .original_override
+            .as_deref()
+            .unwrap_or("\n");
+        let expected = match on_kernel {
+            true => saved,
+            false => KERNEL_DRIVER,
+        };
+        if overrides && value != expected {
+            let why = "the override is another value than the record's";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        let standing = overrides && !self.bound.get() && on_kernel;
         if standing && !self.host.holds(self.record) {
             let why = "the recorded address holds another volume than the recorded one";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));

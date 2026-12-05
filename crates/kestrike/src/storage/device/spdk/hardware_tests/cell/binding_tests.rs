@@ -303,7 +303,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 34] = [
+const REPLACEMENTS: [(&str, &str, &str); 35] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -525,6 +525,18 @@ const REPLACEMENTS: [(&str, &str, &str); 34] = [
         ADAPTER,
         "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
         "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+    ),
+    (
+        ADAPTER,
+        "        let saved = self.record.0.original_override.as_deref().unwrap_or(\"\\n\");\n",
+        concat!(
+            "        let saved = self\n",
+            "            .record\n",
+            "            .nvme\n",
+            "            .original_override\n",
+            "            .as_deref()\n",
+            "            .unwrap_or(\"\\n\");\n",
+        ),
     ),
     (
         ADAPTER,
@@ -1873,38 +1885,113 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     assert!(read().is_err(), "a directory at the record's path");
 }
 
+pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let own = |line: &str| line.split_once('=').is_some_and(|(name, _)| name == field);
+    let stood: Vec<&str> = text.lines().filter(|line| own(line)).collect();
+    let restated = format!("{field}={value}");
+    assert_eq!(stood.len(), 1, "{field}: {text}");
+    assert_ne!(stood[0], restated, "{field}");
+    let lines = text.lines().map(|line| match own(line) {
+        true => restated.as_str(),
+        false => line,
+    });
+    let lines: Vec<&str> = lines.collect();
+    std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+}
+
 #[test]
-fn a_handoff_copy_that_vanishes_ahead_of_the_product_s_read_keeps_the_record_and_the_device_bound()
-{
+fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_record_and_every_device()
+ {
+    #[derive(Clone, Copy)]
+    enum Swap {
+        Directory,
+        Copy,
+        Fields(&'static [(&'static str, &'static str)]),
+    }
     let _quiet = spawn_quiet();
-    for whole in [false, true] {
-        let bound = Bound::on("nvme");
+    let elsewhere = "release: override failed: the write names another address than the record's";
+    let valued = "release: override failed: the override is another value than the record's";
+    let rows = [
+        (
+            "the directory removed",
+            Swap::Directory,
+            "release: Lock(",
+            "nvme",
+        ),
+        ("the copy removed", Swap::Copy, "release: Mappings(", "nvme"),
+        (
+            "another address",
+            Swap::Fields(&[("nvme.bdf", OTHER_BDF)]),
+            elsewhere,
+            "nvme",
+        ),
+        (
+            "another address under the recorded address as its override",
+            Swap::Fields(&[("nvme.bdf", OTHER_BDF), ("nvme.original_override", BDF)]),
+            elsewhere,
+            "nvme",
+        ),
+        (
+            "another override",
+            Swap::Fields(&[("nvme.original_override", "pci-stub")]),
+            valued,
+            "nvme",
+        ),
+        (
+            "another original driver, which holds the function",
+            Swap::Fields(&[("nvme.original_driver", "uio_pci_generic")]),
+            valued,
+            "uio_pci_generic",
+        ),
+    ];
+    for (row, swap, why, driver) in rows {
+        let bound = Bound::on(driver);
         let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
-        let before = (bound.record(), listing(&bound.state));
-        let gone = handoff.clone();
-        let vanish = move |step: RecordStep| {
-            if step == RecordStep::DirectorySync && mappings_path(&gone).exists() {
-                match whole {
-                    true => std::fs::remove_dir_all(&gone).unwrap(),
-                    false => std::fs::remove_file(mappings_path(&gone)).unwrap(),
+        let aside = bound.scratch.path().join("aside");
+        let staged = mappings_path(&aside);
+        if let Swap::Fields(fields) = swap {
+            std::fs::create_dir(&aside).unwrap();
+            bound.mappings.write(&aside);
+            for (field, value) in fields {
+                restated(&staged, field, value);
+            }
+        }
+        let links = [&bound.restored, &bound.untouched].map(|path| path.with_file_name("driver"));
+        let stood = || {
+            let links = links.each_ref().map(|link| std::fs::read_link(link).ok());
+            (bound.record(), listing(&bound.state), links)
+        };
+        let before = stood();
+        let mut pending = true;
+        let swapped = move |step: RecordStep| {
+            let copy = mappings_path(&handoff);
+            if pending && step == RecordStep::DirectorySync && copy.exists() {
+                match swap {
+                    Swap::Directory => std::fs::remove_dir_all(&handoff).unwrap(),
+                    Swap::Copy => std::fs::remove_file(&copy).unwrap(),
+                    Swap::Fields(_) => std::fs::rename(&staged, &copy).unwrap(),
                 }
+                pending = false;
             }
         };
         let release = || freed(|| binder.release(SERIAL, None));
-        let (released, _) = scripted(Vec::new(), Box::new(vanish), release);
-        let refused = released.unwrap_err();
-        let product = match whole {
-            true => "release: Lock(",
-            false => "release: Mappings(",
-        };
-        assert!(refused.starts_with(product), "{refused}");
-        assert_eq!((bound.record(), listing(&bound.state)), before, "{whole}");
-        assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+        let (released, _) = scripted(Vec::new(), Box::new(swapped), release);
+        let refused = released.expect_err(row);
+        assert!(refused.starts_with(why), "{row}: {refused}");
+        assert_eq!(stood(), before, "{row}");
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{row}"
+        );
         drop(locked(&bound.state));
+        std::fs::remove_file(&links[0]).unwrap();
+        symlink(bound.host.sys().join("bus/pci/drivers/nvme"), &links[0]).unwrap();
         let released = freed(|| binder.release(SERIAL, None));
-        assert_eq!(released.as_ref(), Ok(&bound.recorded));
-        assert_eq!(bound.record(), None);
-        assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+        assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
+        assert_eq!(bound.record(), None, "{row}");
+        assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED), "{row}");
         drop(locked(&bound.state));
     }
 }
@@ -2103,9 +2190,10 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
         let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let valued = "release: override failed: the override is another value than the record's";
         let (reached, restored) = match driver {
             Some(_) => ("release: VfioGroup(", UNRESTORED),
-            None => ("release: restore did not take effect", RESTORED),
+            None => (valued, "nvme"),
         };
         assert!(refused.starts_with(reached), "{driver:?}: {refused}");
         let after = stood();
@@ -2115,24 +2203,44 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
 }
 
 #[test]
-fn the_release_s_writes_pass_the_override_of_a_controller_the_release_bound_or_found_off_the_kernel_driver()
+fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_the_record_s_values()
  {
     let bound = Bound::on("nvme");
     let bdf = bound.recorded.bdf();
-    let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+    let drivers = bound.host.sys().join("bus/pci/drivers");
+    let (bind, unbind) = (drivers.join("nvme/bind"), drivers.join("vfio-pci/unbind"));
     stated(&bound.host, "nvme1", THIRD_SERIAL);
 
     let found = Restoring::of(&bound.host, &bound.recorded);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
-    found.written(&bound.untouched, RESTORED).unwrap();
-    found.written(&bind, OTHER_BDF).unwrap();
+    let elsewhere = [
+        (&bound.untouched, RESTORED),
+        (&bound.untouched, bdf),
+        (&bind, OTHER_BDF),
+        (&unbind, OTHER_BDF),
+        (&drivers.join("nvme/unbind"), bdf),
+        (&drivers.join("vfio-pci/bind"), bdf),
+    ];
+    for (path, value) in elsewhere {
+        let refused = found.written(path, value).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{path:?}");
+        assert!(!path.exists() || path == &bound.untouched, "{path:?}");
+    }
     assert!(found.written(&bound.restored, RESTORED).is_err());
-    assert_eq!(bound.overrides(), overrides(UNRESTORED, RESTORED));
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+    std::fs::create_dir_all(unbind.parent().unwrap()).unwrap();
+    found.written(&unbind, bdf).unwrap();
+    assert_eq!(std::fs::read_to_string(&unbind).unwrap(), bdf);
     found.written(&bind, bdf).unwrap();
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
+    for value in ["nvme", "pci-stub", UNRESTORED] {
+        let refused = found.written(&bound.restored, value).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
+    }
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
     found.written(&bound.restored, RESTORED).unwrap();
-    assert_eq!(bound.overrides(), overrides(RESTORED, RESTORED));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 
     let driver = bound.restored.with_file_name("driver");
     for standing in [None, Some("vfio-pci")] {
@@ -2143,6 +2251,11 @@ fn the_release_s_writes_pass_the_override_of_a_controller_the_release_bound_or_f
             symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
         }
         let fresh = Restoring::of(&bound.host, &bound.recorded);
+        for value in [RESTORED, "pci-stub"] {
+            let refused = fresh.written(&bound.restored, value).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{standing:?}");
+        }
+        assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
         fresh.written(&bound.restored, "nvme").unwrap();
         let read = std::fs::read_to_string(&bound.restored).unwrap();
         assert_eq!(read, "nvme", "{standing:?}");

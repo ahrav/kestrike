@@ -1930,13 +1930,17 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ),
             ("self.host.0.pci(bdf)", "host.0.pci(bdf)"),
             (
-                "letstanding=overrides&&!self.bound.get()&&self.host.on_kernel(bdf);\
+                "self.host.0.unbind_file(bind::VFIO),self.host.0.bind_file(KERNEL_DRIVER),",
+                "host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),",
+            ),
+            ("leton_kernel=self.host.on_kernel(bdf);", ""),
+            (
+                "letexpected=matchon_kernel{true=>saved,false=>KERNEL_DRIVER,};\
+                 ifoverrides&&value!=expected\
+                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidData,why));}\
+                 letstanding=overrides&&!self.bound.get()&&on_kernel;\
                  ifstanding&&!self.host.holds(self.record){",
-                "letcontrols=[host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),];\
-                 if!(overrides||(value==bdf&&controls.iter().any(|file|path==file)))\
-                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidInput,why));}\
-                 letsaved=self.record.0.original_override.as_deref().unwrap_or(\"\");\
-                 letshown=||matchhost.0.driver_link(bdf){\
+                "letshown=||matchhost.0.driver_link(bdf){\
                  Some(None)=>!self.bound.get()&&value==KERNEL_DRIVER,\
                  Some(Some(driver))ifdriver==KERNEL_DRIVER=>\
                  {value==saved&&self.local.holds(self.record)}_=>false,};\
