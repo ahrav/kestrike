@@ -220,7 +220,8 @@ generations only rise across it.
   stopped before the procedure counts as ended. Where that end is met with the installed wave at `Done`, as on a
   return ahead of a later color, send no rollout command and move no host. `Done` settles the release's restarts
   and not the zone: an installed wave that reads `Done` holds no unreleased action of its release, and an
-  unreleased `Handoff`, which belongs to no release and does not keep the wave from `Done` (`Gate::advance`), can
+  unreleased `Handoff`, which belongs to no release and does not by itself keep the wave from `Done`
+  (`Gate::advance`), can
   still stand. So enter [RB-emergency-stop](RB-emergency-stop.md) for the installed release also where no host is
   in flight: its step 1 stops the zone's dispatch, its step 2 reads the zone's unreleased actions and abandons
   each handoff still unreleased, and its step 4 accounts for each, under their own proofs and approvals, and
