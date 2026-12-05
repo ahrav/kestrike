@@ -64,6 +64,13 @@ use std::time::{Duration, Instant};
 
 use crate::{Kept, forget_payload};
 
+#[cfg(target_pointer_width = "32")]
+compile_error!(
+    "the `child` module builds for 64-bit targets alone: on 32-bit glibc `fstatfs` fills the C \
+     library's own buffer through `fstatfs64`, so `in_proc` cannot read a type from storage it \
+     zeroed"
+);
+
 /// Starts a child's command once it is fully built. A crate's own function
 /// holds what that crate needs held across the spawn. The function returns
 /// the child it spawned and opens no process descriptor for that child.
@@ -515,7 +522,8 @@ unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
 /// Opens a process descriptor for the process that holds `child`'s process
 /// ID at the call, and owns the value `pidfd_open` returns once
 /// [`names_process`] has read it as a process descriptor of that process
-/// and [`waits`] has found a child of the caller through it.
+/// and [`waits`] has found through it a process the caller may wait on: its
+/// child, or a process it traces.
 /// `pidfd_open` needs Linux 5.3 or later.
 ///
 /// # Errors
@@ -558,16 +566,16 @@ fn open_descriptor(child: &Child, root: &File, numbered: u64) -> io::Result<Owne
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// `waits` asks through `descriptor` for the state of a child of the
-/// caller, with `WNOHANG` and `WNOWAIT`: the call returns at once and
+/// `waits` asks through `descriptor` for the state of a process the caller
+/// may wait on: its child, or a process it traces. With `WNOHANG` and
+/// `WNOWAIT` the call returns at once and
 /// preserves any available exit status for a later wait. `waitid` on a
 /// process descriptor needs Linux 5.4 or later.
 ///
 /// # Errors
 ///
-/// `waitid` reports `ECHILD` when `descriptor` names a process outside the
-/// caller's set of children and tracees or a process the kernel has
-/// already reaped.
+/// `waitid` reports `ECHILD` when `descriptor` names any other process or
+/// a process the kernel has already reaped.
 fn waits(descriptor: RawFd) -> io::Result<()> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
@@ -654,7 +662,7 @@ fn record(root: &File, name: &Path, limit: u64) -> io::Result<(Vec<u8>, u64)> {
 fn proc_root() -> io::Result<File> {
     let root = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open("/proc")
         .map_err(|error| io::Error::new(error.kind(), format!("open `/proc`: {error}")))?;
     in_proc(&root)?;
@@ -696,8 +704,9 @@ fn opened(root: &File, name: &Path) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-    // SAFETY: On success, `openat2` returns a fresh descriptor.
-    // `File::from_raw_fd` takes sole ownership of `fd`.
+    // SAFETY: `File::from_raw_fd` requires `fd` to be a fresh, exclusively
+    // owned descriptor. A successful kernel-executed `openat2` satisfies
+    // that requirement.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
