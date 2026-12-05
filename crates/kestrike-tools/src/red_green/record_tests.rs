@@ -458,8 +458,12 @@ fn record_writes_each_state_of_the_receipt() {
 fn a_leg_holds_the_codegen_units_its_artifact_records() {
     let named =
         br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "RUSTFLAGS": ""}}"#;
-    let rows: [(&[u8], Option<&str>); 9] = [
+    let rows: [(&[u8], Option<&str>); 10] = [
         (named, Some("16")),
+        (
+            b"\xef\xbb\xbf{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"16\", \"RUSTFLAGS\": \"\"}}",
+            None,
+        ),
         (
             br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": ""}}"#,
             Some(""),
