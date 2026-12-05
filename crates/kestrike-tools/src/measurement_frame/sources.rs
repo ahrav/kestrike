@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use super::declarations::python_declarations;
-use super::gates::spelled_gates;
+use super::gates::{Stopped, stopped_gates};
 use super::lister::rust_declarations;
 use super::patterns::{DECLARATION, TICKET, VARIANT};
 use super::records::spelled_path;
@@ -17,6 +17,47 @@ use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
 use crate::paths;
 use crate::text::{Text, text};
+
+/// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
+/// [`resolve`] returns for that anchor.
+///
+/// The check judges a link by its target: by the target's path and by the target's place in its
+/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
+/// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
+/// directory, though the crate that holds the link compiles each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// The anchor resolves to a declaration. For a producer, the declaration belongs to the
+    /// production build.
+    Production,
+    /// The check's own finding that the anchor names no production declaration: the source is
+    /// test code by its path or by the walk's gated answer, the source declares no such item
+    /// outside test items, or the symbol has a form the anchor's pattern does not read. A
+    /// constant under `pub(in path)` has such a form, though a build compiles it.
+    Excluded(Text),
+    /// The walk listed the tracked regular files above the producer's source, scanned the tracked
+    /// regular `.rs` files beside a source other than `mod.rs`, and found no placement for the
+    /// source among the declarations and crate roots the walk checks. For a source named `mod.rs`
+    /// the walk reads the files above alone. A compiled source can be `Unplaced` when the walk
+    /// skips its declaration. Among those sources are one that an inline module declares, one
+    /// that a `#[path]` line of a file in another directory declares, a `mod.rs` that a `#[path]`
+    /// line of a file in its own directory declares, and one whose declaring file is a tracked
+    /// symbolic link.
+    Unplaced(Text),
+    /// The check could not judge the anchor: the source's read, its listing or the walk above it
+    /// was refused, the anchor names no path and symbol, the path does not resolve below the
+    /// root, or the source is neither Rust nor Python.
+    Refused(Text),
+}
+
+impl Anchor {
+    pub fn problem(self) -> Option<Text> {
+        match self {
+            Self::Production => None,
+            Self::Excluded(text) | Self::Unplaced(text) | Self::Refused(text) => Some(text),
+        }
+    }
+}
 
 /// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
 /// an invalid anchor or `Ok(None)` where the path resolves to a Rust or a Python file below the root
@@ -59,6 +100,19 @@ pub fn resolve(
     content: Option<&[u8]>,
     target: Option<&Text>,
 ) -> Result<Option<Text>, Refusal> {
+    classed(sources, source, producer, content, target).map(Anchor::problem)
+}
+
+/// `classed` judges an anchor as [`resolve`] does, on its conditions and with its faults, and
+/// returns the [`Anchor`] for the answer `resolve` gives. It walks a producer's Rust source
+/// through `stopped_gates`, the walk of `spelled_gates`, so only such an anchor is `Unplaced`.
+pub fn classed(
+    sources: &mut Sources,
+    source: &Value,
+    producer: bool,
+    content: Option<&[u8]>,
+    target: Option<&Text>,
+) -> Result<Anchor, Refusal> {
     let Value::Object(members) = source else {
         return Err(Refusal::fault(Text::from(
             "an anchor to resolve is no object",
@@ -70,11 +124,11 @@ pub fn resolve(
         {
             (path, symbol)
         }
-        _ => return Ok(Some(Text::from("names no path and symbol"))),
+        _ => return Ok(Anchor::Refused(Text::from("names no path and symbol"))),
     };
     let variant = VARIANT.fullmatch(symbol);
     if !(DECLARATION.fullmatch(symbol) || variant) {
-        return Ok(Some(text!(
+        return Ok(Anchor::Excluded(text!(
             "symbol ",
             symbol.repr(),
             " is no declaration or enum variant"
@@ -84,7 +138,7 @@ pub fn resolve(
         Some(target) => (target.to_os().map(PathBuf::from), target.clone()),
         None => match spelled_path(sources.root(), path) {
             Ok((file, spelled)) => (Some(file), spelled),
-            Err(problem) => return Ok(Some(problem)),
+            Err(problem) => return Ok(Anchor::Refused(problem)),
         },
     };
     let names: Vec<Text> = components(&spelled).collect();
@@ -99,7 +153,7 @@ pub fn resolve(
     } else if suffixed(".py") {
         true
     } else {
-        return Ok(Some(text!(
+        return Ok(Anchor::Refused(text!(
             "source ",
             path,
             " is neither Rust nor Python, the sources this check reads"
@@ -120,7 +174,7 @@ pub fn resolve(
         })?;
     let tested = || text!("producer ", path, " is test code");
     if producer && test_code(parts)? {
-        return Ok(Some(tested()));
+        return Ok(Anchor::Excluded(tested()));
     }
     let read;
     let bytes = match content {
@@ -129,7 +183,7 @@ pub fn resolve(
             let named = text!("source ", path);
             let written = |text: &Text| text!(&named, " PosixPath(", text.repr(), ")");
             let Some(file) = &file else {
-                return Ok(Some(text!(
+                return Ok(Anchor::Refused(text!(
                     written(&spelled),
                     " is unreadable: surrogates not allowed"
                 )));
@@ -141,7 +195,7 @@ pub fn resolve(
                 }
                 Err(refusal) if refusal.kind() == Kind::Refused => {
                     let decoded = written(&Text::from_os(file.as_os_str()));
-                    return Ok(Some(
+                    return Ok(Anchor::Refused(
                         refusal.sentence().replace(&decoded, &written(&spelled)),
                     ));
                 }
@@ -150,9 +204,10 @@ pub fn resolve(
         }
     };
     let content = String::from_utf8_lossy(bytes);
+    let named = |joint: &str, refusal: &Refusal| text!("source ", path, joint, refusal.sentence());
     let wrapped = |refusal: Refusal| match refusal.kind() {
-        Kind::Refused if python => Ok(Some(text!("source ", path, " ", refusal.sentence()))),
-        Kind::Refused => Ok(Some(text!("source ", path, ": ", refusal.sentence()))),
+        Kind::Refused if python => Ok(Anchor::Refused(named(" ", &refusal))),
+        Kind::Refused => Ok(Anchor::Refused(named(": ", &refusal))),
         _ => Err(refusal),
     };
     let found = if python {
@@ -175,18 +230,21 @@ pub fn resolve(
                 && (*row.build() == "production" || !producer)
         });
         if producer {
-            match spelled_gates(sources, &spelled) {
-                Ok(true) => return Ok(Some(tested())),
+            match stopped_gates(sources, &spelled) {
+                Ok(true) => return Ok(Anchor::Excluded(tested())),
                 Ok(false) => {}
-                Err(refusal) => return wrapped(refusal),
+                Err(Stopped::Absent(end)) => return Ok(Anchor::Unplaced(named(": ", &end))),
+                Err(Stopped::Undecoded(refusal) | Stopped::Other(refusal)) => {
+                    return wrapped(refusal);
+                }
             }
         }
         found
     };
     if found {
-        Ok(None)
+        Ok(Anchor::Production)
     } else {
-        Ok(Some(text!(
+        Ok(Anchor::Excluded(text!(
             path,
             " declares no ",
             symbol.repr(),
