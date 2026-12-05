@@ -21,7 +21,7 @@ pub(crate) const LEDGER: &str = "ledger";
 pub(crate) const MAX_LEDGER: u64 = 1 << 32;
 const RUN: &str = "the ledger's header names a run outside 1 to 64 of A-Z a-z 0-9 . _ -";
 const NO_HEADER: &str = "the ledger holds no header line";
-const HEADER_BOUND: &str = "the ledger's header row is past a row's bound";
+pub(crate) const HEADER_BOUND: &str = "the ledger's header row is past a row's bound";
 pub(crate) const MEMORY: &str = "the ledger's rows take more memory than its reader can reserve";
 pub(crate) const LINKED: &str = "the ledger's file has a name besides the ledger's own, or none";
 
@@ -167,6 +167,8 @@ pub(crate) enum Unread {
     Io(io::Error),
     /// The input holds a byte past `Bounds::cap`.
     Cap,
+    /// The first row passed `Bounds::row` bytes before a line feed.
+    Header,
     /// A whole row holds bytes of no UTF-8.
     Text,
     /// `Unread::Row` carries the parser's error text for invalid ledger content, a bound-specific message for oversized rows, `NO_HEADER` for a missing header, or `MEMORY` for reservation failures and parsed data rows beyond `Bounds::lines`.
@@ -221,7 +223,7 @@ pub(crate) fn streamed(
             }
             reader.consume(take);
             if past && header.is_none() {
-                return Err(Unread::Row(HEADER_BOUND.to_owned()));
+                return Err(Unread::Header);
             }
             if feed.is_some() {
                 break true;
@@ -391,6 +393,7 @@ impl Book {
             Unread::Io(error) => failed(error),
             Unread::Cap => failed(io::ErrorKind::FileTooLarge.into()),
             Unread::Text => "the ledger's lines are no UTF-8 text".to_owned(),
+            Unread::Header => NO_HEADER.to_owned(),
             Unread::Row(why) => why,
         })?;
         single(&file)?;

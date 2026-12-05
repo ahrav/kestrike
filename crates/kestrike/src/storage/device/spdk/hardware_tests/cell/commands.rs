@@ -13,7 +13,9 @@ use super::exercise::{
     start_reading, start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
-use super::ledger::{BOUNDS, Book, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed};
+use super::ledger::{
+    BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
+};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
     admit, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
@@ -1954,6 +1956,7 @@ pub(crate) fn peer_rows(rows: impl BufRead, expected: &Header) -> Result<Ledger,
     match streamed(rows, expected, BOUNDS, &mut row) {
         Ok(read) => Ok(read.ledger),
         Err(Unread::Row(error)) => Err(named(error)),
+        Err(Unread::Header) => Err(named(HEADER_BOUND.to_owned())),
         Err(Unread::Io(_) | Unread::Cap | Unread::Text) => Err(unread()),
     }
 }
