@@ -1015,12 +1015,12 @@ def check_fleet_table(row):
 
 def judge_fleet_scenarios(row, lines):
     """The reasons the fleet catalog's run lines disagree with the row's table or with their closing totals: each legal
-    run judges its scenario's verdicts, in their order, and reaches every situation it requires; each hostile run of
-    each listed scenario, once a root, ends under its profile in exactly its credit, reaches its count of situations
-    and names its scenario's verdicts, in their order, each with its word, and the first verdict it fails reads its
-    credit, which names a failure only where the line fails a verdict; every scenario line has the run line's form;
-    the count line counts the legal and hostile lines, the situations line sums the situations the lines reached, and
-    each of the two stands once."""
+    run names its scenario's verdicts, in their order, each with the word `pass`, and reaches every situation it
+    requires; each hostile run of each listed scenario, once a root, ends under its profile in exactly its credit,
+    reaches its count of situations and names its scenario's verdicts, in their order, each with its word, and the
+    first verdict it fails reads its credit, which names a failure only where the line fails a verdict; every scenario
+    line has the run line's form; the count line counts the legal and hostile lines, the situations line sums the
+    situations the lines reached, and each of the two stands once."""
     judged = {name: (group["verdicts"], group["situations"]) for group in row["judged"] for name in group["scenarios"]}
     reasons, runs, hostile, reached = [], Counter(), Counter(), 0
     for found in filter(None, map(FLEET_SCENARIO.match, lines)):
@@ -1030,7 +1030,7 @@ def judge_fleet_scenarios(row, lines):
         runs[profile == "legal"] += 1
         if profile == "legal":
             want = judged.get(name)
-            names = [verdict.removesuffix(" pass") for verdict in verdicts.split("; ")]
+            names = [verdict.removesuffix(" pass") if verdict.endswith(" pass") else None for verdict in verdicts.split("; ")]
             if want is None:
                 reasons.append(f"{run} is no legal scenario of the row")
             elif (names, required) != (want[0], want[1]):
