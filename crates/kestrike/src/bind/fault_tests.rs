@@ -293,13 +293,23 @@ fn each_row_under_another_body_s_text_fails_by_its_own_name() {
 
 #[test]
 fn a_row_runs_the_body_whose_text_it_records() {
-    static RAN: Mutex<bool> = Mutex::new(false);
+    static RAN: Mutex<[bool; 2]> = Mutex::new([false; 2]);
     fn control_marks() {
-        *RAN.lock().unwrap() = true;
+        RAN.lock().unwrap()[0] = true;
     }
-    let [row] = cases![case("control/marks", control_marks)];
-    witness(&row);
-    assert_eq!((row.body, *RAN.lock().unwrap()), ("control_marks", true));
+    fn control_notes() {
+        RAN.lock().unwrap()[1] = true;
+    }
+    let [marks, notes] = cases![
+        case("control/marks", control_marks),
+        case("control/notes", control_notes),
+    ];
+    witness(&marks);
+    let ran = (marks.body, *RAN.lock().unwrap());
+    assert_eq!(ran, ("control_marks", [true, false]));
+    witness(&notes);
+    let ran = (notes.body, *RAN.lock().unwrap());
+    assert_eq!(ran, ("control_notes", [true, true]));
 }
 
 /// The check of [`every_required_fault_case_is_witnessed`]: witnesses every

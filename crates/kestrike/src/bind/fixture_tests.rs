@@ -6,6 +6,7 @@
 use std::any::Any;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
@@ -178,7 +179,7 @@ fn assert_expiry(text: &str, bound: Duration) {
 
 #[test]
 fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
-    let live = Live::enter();
+    let live = ManuallyDrop::new(Live::enter());
     let (stop, stopped) = mpsc::channel::<()>();
     let churn = thread::spawn(move || {
         while stopped.recv_timeout(BRIEF / 50) == Err(mpsc::RecvTimeoutError::Timeout) {
@@ -188,11 +189,10 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
     let began = Instant::now();
     let verdict = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
     let took = began.elapsed();
-    drop((live, stop));
+    let verdict = verdict.expect("the wait gave no verdict within its limit");
+    drop((ManuallyDrop::into_inner(live), stop));
     churn.join().unwrap();
-    let text = verdict
-        .expect("the wait gave no verdict within its limit")
-        .expect("the wait returned while a membership lived");
+    let text = verdict.expect("the wait returned while a membership lived");
     assert_expiry(&text, BRIEF);
     assert!(took >= BRIEF, "the wait failed {took:?} into its bound");
 }
@@ -238,7 +238,7 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
 
 #[test]
 fn a_later_wait_under_an_expired_latch_fails_at_once() {
-    let live = Live::enter();
+    let live = ManuallyDrop::new(Live::enter());
     let expired = Arc::new(AtomicBool::new(false));
     let first = verdict_of({
         let expired = Arc::clone(&expired);
@@ -250,20 +250,23 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
         move || drop(quiet_within(QUIET, &expired))
     });
     let took = began.elapsed();
+    let kept = expired.load(Ordering::Relaxed);
     let began = Instant::now();
     let apart = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
     let waited = began.elapsed();
-    drop(live);
-    let first = first
-        .expect("the first wait gave no verdict within its limit")
-        .expect("the first wait returned while a membership lived");
-    assert_expiry(&first, BRIEF);
+    let first = first.expect("the first wait gave no verdict within its limit");
+    let later = later.expect("the later wait gave no verdict within its limit");
     let apart = apart.expect("the wait under a latch of its own gave no verdict");
+    drop(ManuallyDrop::into_inner(live));
+    let first = first.expect("the first wait returned while a membership lived");
+    assert_expiry(&first, BRIEF);
     assert_expiry(&apart.expect("that wait returned the guard"), BRIEF);
     assert!(waited >= BRIEF, "that wait failed after {waited:?}");
-    let later = later
-        .expect("the later wait gave no verdict within its limit")
-        .expect("the later wait returned while a membership lived");
+    let later = later.expect("the later wait returned while a membership lived");
+    assert!(
+        kept,
+        "the latched call cleared the latch while a membership lived"
+    );
     let latched =
         " memberships live and an earlier wait of this process expired: this call did not wait";
     let count = later.strip_suffix(latched).map(str::parse::<u32>);
@@ -315,6 +318,29 @@ fn a_wait_behind_a_latch_cleared_at_a_count_of_zero_runs_its_own_bound() {
 }
 
 #[test]
+fn a_wait_entered_unlatched_clears_a_latch_set_while_it_waited() {
+    let id = "bind::fixture_tests::a_wait_entered_unlatched_clears_a_latch_set_while_it_waited";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let live = Live::enter();
+        let expired = Arc::new(AtomicBool::new(false));
+        let (calling, called) = mpsc::channel();
+        let waiter = thread::spawn({
+            let expired = Arc::clone(&expired);
+            move || {
+                calling.send(()).unwrap();
+                *quiet_within(QUIET, &expired)
+            }
+        });
+        called.recv().unwrap();
+        thread::sleep(HELD);
+        expired.store(true, Ordering::Relaxed);
+        drop(live);
+        assert_eq!(waiter.join().unwrap(), 0, "the guard holds a count of zero");
+        assert!(!expired.load(Ordering::Relaxed), "the wait kept the latch");
+    });
+}
+
+#[test]
 fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
     let id = "bind::fixture_tests::spawn_quiet_waits_quiet_under_the_latch_of_the_process";
     crate::exact_child::run(id, Duration::from_secs(60), || {
@@ -322,10 +348,15 @@ fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
         let live = Live::enter();
         EXPIRED.store(true, Ordering::Relaxed);
         let latched = verdict_of(|| drop(spawn_quiet()));
+        let kept = EXPIRED.load(Ordering::Relaxed);
         drop(live);
         let words = "an earlier wait of this process expired: this call did not wait";
         let latched = latched.expect("the latched call gave no verdict within its limit");
         assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        assert!(
+            kept,
+            "the latched call cleared the latch while a membership lived"
+        );
         assert_eq!(*spawn_quiet(), 0);
         assert!(!EXPIRED.load(Ordering::Relaxed), "the call kept the latch");
     });
@@ -347,15 +378,17 @@ fn the_inotify_premise_names_the_errno_and_the_instance_limit() {
 fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
     let id = "bind::fixture_tests::the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        super::tool_tests::refuse(libc::SYS_openat, libc::EMFILE);
+        super::tool_tests::refuse(libc::SYS_openat, libc::EACCES);
         assert_eq!(
             inotify_premise(io::Error::from_raw_os_error(libc::EMFILE)),
-            "premise: the kernel grants an inotify instance; it refused one with errno 24 (Too many open files (os error 24)) under fs.inotify.max_user_instances unreadable (Too many open files (os error 24))"
+            "premise: the kernel grants an inotify instance; it refused one with errno 24 (Too many open files (os error 24)) under fs.inotify.max_user_instances unreadable (Permission denied (os error 13))"
         );
     });
 }
 
-fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd) -> (PathBuf, Box<dyn Any + Send>) {
+const OWN: &str = "the case's own panic; ";
+
+fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Box<dyn Any + Send>) {
     let [fixture, quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
     let root = fixture.root.clone();
     super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
@@ -368,10 +401,10 @@ fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd) -> (PathBuf, Box<dyn Any + 
     drop(quiet);
     let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
         let _fixture = fixture;
-        panic!("the case's own panic")
+        panic!("{text}")
     }));
     // SAFETY: `saved` is open.
-    unsafe { assert_eq!(libc::dup2(saved, 2), 2) };
+    unsafe { assert_eq!((libc::dup2(saved, 2), libc::close(saved)), (2, 0)) };
     (root, caught.unwrap_err())
 }
 
@@ -380,15 +413,26 @@ fn a_fixture_dropped_in_a_panic_under_a_refused_inotify_instance_prints_the_prem
     let id = "bind::fixture_tests::a_fixture_dropped_in_a_panic_under_a_refused_inotify_instance_prints_the_premise";
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let (mut printed, stderr) = io::pipe().unwrap();
-        let _ = fixture_dropped_in_a_panic(&stderr);
+        // SAFETY: `stderr` is an open pipe.
+        let room = unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+        let room = usize::try_from(room).expect("the kernel reports the pipe's capacity");
+        let own = OWN.repeat(room / OWN.len() + 1);
+        let reader = thread::spawn(move || {
+            let mut text = String::new();
+            printed.read_to_string(&mut text).map(|_| text)
+        });
+        let _ = fixture_dropped_in_a_panic(&stderr, &own);
         drop(stderr);
         let Err(refused) = super::changes::Changes::new() else {
             panic!("the kernel granted an inotify instance")
         };
         let line = format!("at the fixture's drop, {}\n", inotify_premise(refused));
-        let mut text = String::new();
-        printed.read_to_string(&mut text).unwrap();
-        assert_eq!(text.matches(&line).count(), 1, "{text:?}");
+        let text = reader.join().unwrap().unwrap();
+        let (outside, inside) = text
+            .rsplit_once(&own)
+            .expect("the hook printed the case's panic");
+        let counts = [outside, inside].map(|part| part.matches(&line).count());
+        assert_eq!(counts, [0, 1], "{inside:?}");
     });
 }
 
@@ -403,7 +447,7 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
             .write(true)
             .open("/dev/full")
             .unwrap();
-        let (root, payload) = fixture_dropped_in_a_panic(&full);
+        let (root, payload) = fixture_dropped_in_a_panic(&full, OWN);
         let left = fs::symlink_metadata(&root).map_err(|error| error.kind());
         let _ = fs::remove_dir_all(&root);
         assert_eq!(
@@ -412,6 +456,6 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
             "the fixture's drop left its tree"
         );
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
-        assert_eq!(payload.downcast_ref(), Some(&"the case's own panic"));
+        assert_eq!(payload.downcast_ref(), Some(&OWN.to_owned()));
     });
 }
