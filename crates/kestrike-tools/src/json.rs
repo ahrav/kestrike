@@ -1415,24 +1415,46 @@ impl From<Unfit> for Unwritten {
     }
 }
 
-/// Appends the text of `value` to `out`. Each growth of `out` and the list of an object's members in
-/// key order stand behind a reservation. Keys of an object are distinct, so the unstable sort gives
-/// the one order of the keys.
+/// Appends the text of `value` to `out`. `write` reserves capacity before growing `out` or
+/// collecting members in key order.
+///
+/// `write_items` calls `write` for each array element and `write_member` for each object member,
+/// and `write_member` calls `write` for the member's value. The key, separator, closing-bracket
+/// and primitive writers borrow the layout and return before the next nested call, so their
+/// temporaries live in their own frames.
 fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
-        Value::Object(object) if layout.sort_keys => {
-            let mut members: Vec<&(Text, Value)> = Vec::new();
-            members.try_reserve_exact(object.len()).map_err(|_| Unfit {
-                bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
-            })?;
-            members.extend(object.iter());
-            members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-            write_items(&members, ("{", "}"), layout, out, |member, out, inner| {
+        Value::Object(object) if layout.sort_keys => match in_key_order(object) {
+            Ok(members) => write_items(&members, ("{", "}"), layout, out, |member, out, inner| {
                 write_member(member, out, inner)
-            })?;
+            }),
+            Err(unfit) => Err(Unwritten::Unfit(unfit)),
+        },
+        Value::Object(object) => write_items(&object.0, ("{", "}"), layout, out, write_member),
+        Value::Array(items) => write_items(items, ("[", "]"), layout, out, write),
+        _ => write_primitive(value, out, &layout),
+    }
+}
+
+/// `in_key_order` reserves space for all member references before collecting them. Keys of an
+/// object are distinct, so the unstable sort gives the one order of the keys.
+fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
+    let mut members: Vec<&(Text, Value)> = Vec::new();
+    members.try_reserve_exact(object.len()).map_err(|_| Unfit {
+        bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
+    })?;
+    members.extend(object.iter());
+    members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    Ok(members)
+}
+
+/// Appends the text of a string, a number, a boolean or null. `write_primitive` expects `value` to
+/// be one of these.
+fn write_primitive(value: &Value, out: &mut String, layout: &Layout) -> Result<(), Unwritten> {
+    match value {
+        Value::Object(_) | Value::Array(_) => {
+            unreachable!("`write` writes each object and each array itself")
         }
-        Value::Object(object) => write_items(&object.0, ("{", "}"), layout, out, write_member)?,
-        Value::Array(items) => write_items(items, ("[", "]"), layout, out, write)?,
         Value::String(text) => write_string(text, out, layout.ascii)?,
         Value::Integer(integer) => {
             if integer.negative {
@@ -1459,6 +1481,12 @@ fn write_member(
     out: &mut String,
     inner: Layout,
 ) -> Result<(), Unwritten> {
+    write_key(key, out, &inner)?;
+    write(member, out, inner)
+}
+
+/// Appends the quoted `key` and the colon ahead of its member's value.
+fn write_key(key: &Text, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
     write_string(key, out, inner.ascii)?;
     push(
         out,
@@ -1467,8 +1495,7 @@ fn write_member(
         } else {
             ":"
         },
-    )?;
-    write(member, out, inner)
+    )
 }
 
 fn write_items<T>(
@@ -1478,26 +1505,39 @@ fn write_items<T>(
     out: &mut String,
     mut each: impl FnMut(&T, &mut String, Layout) -> Result<(), Unwritten>,
 ) -> Result<(), Unwritten> {
-    let line = |out: &mut String, depth: usize| {
-        push(out, "\n")?;
-        spaces(out, 2 * depth)
-    };
     push(out, open)?;
     let inner = layout.inner();
     for (at, item) in items.iter().enumerate() {
-        if at > 0 {
-            push(out, if inner.spaced { ", " } else { "," })?;
-        }
-        if let Some(depth) = inner.depth {
-            line(out, depth)?;
-        }
+        write_separator(at, out, &inner)?;
         each(item, out, inner)?;
     }
-    if let (Some(depth), false) = (layout.depth, items.is_empty()) {
-        line(out, depth)?;
-    }
-    push(out, close)?;
+    write_close(close, out, &layout, items.is_empty())?;
     Ok(())
+}
+
+/// Appends the separator before item `at`: the comma after an earlier item and, in an indented
+/// layout, the line break and the indentation of the items' depth. `inner` is the layout of the
+/// items.
+fn write_separator(at: usize, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
+    if at > 0 {
+        push(out, if inner.spaced { ", " } else { "," })?;
+    }
+    match inner.depth {
+        Some(depth) => write_line(out, depth),
+        None => Ok(()),
+    }
+}
+
+fn write_close(close: &str, out: &mut String, layout: &Layout, empty: bool) -> Result<(), Unfit> {
+    if let (Some(depth), false) = (layout.depth, empty) {
+        write_line(out, depth)?;
+    }
+    push(out, close)
+}
+
+fn write_line(out: &mut String, depth: usize) -> Result<(), Unfit> {
+    push(out, "\n")?;
+    spaces(out, 2 * depth)
 }
 
 /// `write_string` quotes `text`. It copies each run of printable ASCII other than `"` and `\` in one
