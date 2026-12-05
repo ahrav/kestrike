@@ -453,6 +453,8 @@ pub(crate) enum Leader {
 /// the process group and the thread count. A leader whose main thread ended reads `Z` while other threads
 /// run, so `Z` with one thread is an exited process. A record that names another parent is
 /// [`Leader::Reaped`]: the leader was reaped outside the stop and its id taken by another process.
+/// When a released task's record gives parent `0` and process group `-1`, [`leader_under`] calls
+/// [`held`] with `pid`.
 ///
 /// # Errors
 ///
