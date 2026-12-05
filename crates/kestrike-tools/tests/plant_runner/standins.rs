@@ -308,7 +308,7 @@ fn campaign(args: &[String], out: &mut File) -> i32 {
     let logged = Value::Array(args.iter().map(|arg| string(arg)).collect());
     append(&log, &format!("{}\n", json::text(&logged)));
     if let Some(block) = var("STANDIN_BLOCK_SCORE") {
-        let _ = fs::create_dir(block);
+        let _ = fs::create_dir_all(block);
     }
     let place = log
         .parent()
@@ -1146,7 +1146,10 @@ fn helper(args: &[String], out: &mut File) -> i32 {
     if let Ok(lockfile) = std::env::var("CARGO_RESOLVER_LOCKFILE_PATH") {
         write(&place.join("lockfile-path"), &lockfile);
     }
-    if mode == "relock" || (mode == "base" && var("STANDIN_RELOCK_HEAD").is_some()) {
+    if mode == "relock"
+        || mode == "relockbinary"
+        || (mode == "base" && var("STANDIN_RELOCK_HEAD").is_some())
+    {
         write(Path::new("Cargo.lock"), "# another resolution\n");
     }
     if mode == "unlock" {
@@ -1208,6 +1211,11 @@ fn helper(args: &[String], out: &mut File) -> i32 {
         }
     }
     let test = option(args, "--test").to_owned();
+    if mode == "relockbinary" {
+        out.write_all(b"\xff\xfe not text\n")
+            .expect("the bytes are written");
+        return 0;
+    }
     let end = |out: &mut File, code: i32, silent: bool, line: Option<String>| {
         if !silent {
             say(out, &line.unwrap_or_else(|| full(code)));

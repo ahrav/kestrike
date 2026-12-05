@@ -436,7 +436,8 @@ fn a_scheduled_member_counts_only_with_the_credit_its_scenario_states() {
 /// pass, no request reached an untouched shard, the census reads no reservation, and a one-zone run judges no
 /// fence. Controls on the foreign attachment's report, each of which keeps the outcome and witnesses [`member`]
 /// reads: with its settle verdict failed its credit is still the flip request's failure, and with its volume
-/// verdict passed no verdict fails and its credit is the open untouched-shard verdict; [`credited`] refuses both.
+/// verdict passed no verdict fails and its credit passes, since its scenario judges neither verdict the run leaves
+/// unrun; [`credited`] refuses both.
 #[test]
 fn a_foreign_scenario_s_flip_request_is_the_only_verdict_its_run_fails() {
     let flip = Verdict::Fail(oracles::FLIP_REQUEST, "1 requests".into());
@@ -461,8 +462,7 @@ fn a_foreign_scenario_s_flip_request_is_the_only_verdict_its_run_fails() {
     unsettled.verdicts.settles = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
     let mut kept = attached;
     kept.verdicts.keeps_volume = Verdict::Pass;
-    let open = Verdict::Unrun(oracles::NO_NEIGHBOUR);
-    for (report, credit) in [(unsettled, flip), (kept, open)] {
+    for (report, credit) in [(unsettled, flip), (kept, Verdict::Pass)] {
         assert_eq!(member(&report), Verdict::Pass, "{credit:?}");
         assert_eq!(report.credit(), credit);
         assert!(!credited(&report), "{credit:?}");

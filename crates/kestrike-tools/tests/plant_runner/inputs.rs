@@ -1,5 +1,6 @@
 //! The checks outside the store, in their order: the Git variables, the invoking directory and its
-//! checkout, the head commit, `Cargo.lock`, the `campaign` binary and the work directory; the failures
+//! checkout, the head commit, the score's directories, `Cargo.lock`, the `campaign` binary and the work
+//! directory; the failures
 //! outside a plant; and a run's checked inputs. Each refusal leaves no path made and `git status` as it
 //! was.
 
@@ -28,7 +29,8 @@ const VARIABLES: [&str; 5] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 const NO_LOCK: &str = "rejected: the checkout holds no readable Cargo.lock (no regular file); restore the \
-                       tracked file, which fixes the dependencies every archive of the run shares";
+                       one the head tracks, or build once where it tracks none, so every archive of \
+                       the run shares one resolution of the dependencies";
 
 fn redirect(names: &str) -> String {
     format!(
@@ -560,6 +562,165 @@ fn the_store_comes_before_the_lock_and_the_lock_before_the_campaign() {
     );
 }
 
+fn no_score_directory(place: &Path, kind: &str) -> String {
+    format!(
+        "rejected: {}",
+        super::repository::no_score_directory(place, kind)
+    )
+}
+
+/// The test expects the refusal to name either path for a link, dangling link, or regular file. It
+/// tests a FIFO only at `target`. A file or link at `plants` behind a `target` link leaves `target` as
+/// the reported path. A lookup through a link whose referent is a name of 300 bytes fails with
+/// `ENAMETOOLONG`, which the checks report as a failure, so the last two rows pass only where the
+/// check reads the link's own entry.
+#[test]
+fn the_score_s_directories_are_no_links_and_no_other_entries() {
+    let fifo = |path: PathBuf| {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.is_ok_and(|status| status.success()), "mkfifo runs");
+    };
+    let long = "n".repeat(300);
+    let rows: [(&str, &str, Change); 11] = [
+        ("target", "a link", &|r| {
+            symlink(&r.tmp, r.path("target")).expect("linked");
+        }),
+        ("target", "a link", &|r| {
+            symlink(r.scratch.join("nowhere"), r.path("target")).expect("linked");
+        }),
+        ("target", "no directory", &|r| r.write("target", "a file\n")),
+        ("target", "no directory", &|r| fifo(r.path("target"))),
+        ("target/plants", "a link", &|r| {
+            private_dir(&r.path("target"));
+            symlink(&r.tmp, r.path("target/plants")).expect("linked");
+        }),
+        ("target/plants", "a link", &|r| {
+            private_dir(&r.path("target"));
+            symlink(r.scratch.join("nowhere"), r.path("target/plants")).expect("linked");
+        }),
+        ("target/plants", "no directory", &|r| {
+            r.write("target/plants", "a file\n");
+        }),
+        ("target", "a link", &|r| {
+            write(&r.tmp.join("plants"), "a file behind the link\n");
+            symlink(&r.tmp, r.path("target")).expect("linked");
+        }),
+        ("target", "a link", &|r| {
+            symlink(&r.bin, r.tmp.join("plants")).expect("linked");
+            symlink(&r.tmp, r.path("target")).expect("linked");
+        }),
+        ("target", "a link", &|r| {
+            symlink(&long, r.path("target")).expect("linked");
+        }),
+        ("target/plants", "a link", &|r| {
+            private_dir(&r.path("target"));
+            symlink(&long, r.path("target/plants")).expect("linked");
+        }),
+    ];
+    for (place, kind, change) in rows {
+        let repository = Repository::new();
+        change(&repository);
+        assert_eq!(
+            repository.refused(&repository.call(&[])),
+            no_score_directory(&repository.path(place), kind),
+            "{place} {kind}"
+        );
+    }
+}
+
+/// A checkout without `target`, with `target` alone and with `target/plants` passes the check, which
+/// returns the checkout path `target/plants/score.json` and preserves both directories' existence and
+/// the checkout status.
+#[test]
+fn an_absent_score_directory_passes_and_the_checks_make_none() {
+    for made in ["", "target", "target/plants"] {
+        let repository = Repository::new();
+        fs::create_dir_all(repository.path(made)).expect("made");
+        let status = repository.status();
+        let Outcome::Run(inputs) = repository.prepare(&repository.call(&[])) else {
+            panic!("{made:?} passes");
+        };
+        assert_eq!(inputs.score(), repository.path("target/plants/score.json"));
+        assert_eq!(repository.path("target").exists(), !made.is_empty());
+        assert_eq!(
+            repository.path("target/plants").exists(),
+            made == "target/plants"
+        );
+        assert_eq!(repository.status(), status);
+    }
+}
+
+/// When faults coexist, the check reports a store mismatch or an unknown `--plant` before a
+/// score-directory fault, and a score-directory fault before a missing `Cargo.lock` and before a
+/// missing `campaign` binary.
+#[test]
+fn the_score_s_directory_comes_after_the_store_and_before_the_lock() {
+    for place in ["target", "target/plants"] {
+        let repository = Repository::new();
+        let linked = repository.path(place);
+        if place == "target/plants" {
+            private_dir(&repository.path("target"));
+        }
+        symlink(&repository.tmp, &linked).expect("linked");
+        let absent = ["--campaign", "nothing"];
+        assert_eq!(
+            repository.refused(&repository.call(&["--campaign", "nothing", "--plant", "zeta"])),
+            "rejected: no plant named zeta",
+            "{place}"
+        );
+        repository.write("verification/plants/notes.txt", "notes\n");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            "rejected: the plant store differs from HEAD at verification/plants/notes.txt; commit the \
+             plants first",
+            "{place}"
+        );
+        fs::remove_file(repository.path("verification/plants/notes.txt")).expect("removed");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            no_score_directory(&linked, "a link"),
+            "{place}: ahead of the campaign binary"
+        );
+        fs::remove_file(repository.path("Cargo.lock")).expect("removed");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            no_score_directory(&linked, "a link"),
+            "{place}: ahead of the lock"
+        );
+        fs::remove_file(&linked).expect("unlinked");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            NO_LOCK,
+            "{place}"
+        );
+    }
+}
+
+/// A `target` the process cannot search hides the entry of `target/plants`: the check fails outside a
+/// plant with the operating system's error, makes no path and leaves `git status` as it was. The case
+/// probes `target/plants` with `fs::symlink_metadata` and runs the assertion only on
+/// `PermissionDenied`. Other results trigger a diagnostic and an early return, as for root.
+#[test]
+fn a_score_directory_whose_entry_cannot_be_read_is_a_failure() {
+    let repository = Repository::new();
+    let plants = repository.path("target/plants");
+    private_dir(&repository.path("target"));
+    chmod(&repository.path("target"), 0o000);
+    let denied = fs::symlink_metadata(&plants)
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    if !denied {
+        eprintln!("the unsearchable row did not run: this process searches a directory of mode 0");
+        return;
+    }
+    assert_eq!(
+        repository.refused(&repository.call(&[])),
+        format!(
+            "failed: the score's directory cannot be tested: {}: Permission denied (os error 13)",
+            shown(&plants)
+        )
+    );
+}
+
 /// The checks read objects as their names hash: a replacement of `alpha`'s record in `refs/replace` changes
 /// nothing they compare.
 #[test]
@@ -616,10 +777,7 @@ fn a_run_holds_every_checked_input() {
     assert_eq!(inputs.lock(), LOCK.as_bytes());
     assert_eq!(inputs.campaign(), repository.bin.join("campaign"));
     assert_eq!(inputs.campaign_sha256(), hexdigest(CAMPAIGN.as_bytes()));
-    assert_eq!(
-        inputs.score(),
-        repository.path("verification/plants/score.json")
-    );
+    assert_eq!(inputs.score(), repository.path("target/plants/score.json"));
     let replace = inputs
         .env()
         .iter()
