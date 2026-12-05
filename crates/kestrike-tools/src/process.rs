@@ -462,41 +462,66 @@ fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>>
 /// `shown` reads from the standard library's alternate `Debug` text of `command` the two facts
 /// its accessors leave out: whether the command's `arg0` differs from its program, and whether
 /// its environment was cleared. The `Debug` format is an implementation detail of the toolchain
-/// and can vary by toolchain. `shown` expects the Rust 1.99.0 format and takes three fields of
-/// it: `program` on the second line, `args[0]` on the fourth after the `args` opener on the
-/// third, and `clear` on the line after the one that opens `env`, which an unchanged command
-/// leaves out. Each value stands escaped on one line.
+/// and can vary by toolchain; [`read`] expects the Rust 1.99.0 format.
 ///
 /// # Errors
 ///
-/// `shown` returns `InvalidInput` if the program's prefix, the arguments' opener or the first
-/// argument's indentation fails to match, or if the line after the environment's opener is
-/// neither of the two `clear` lines.
+/// `shown` returns `InvalidInput`, in fixed words, for a text [`read`] refuses.
 fn shown(command: &Command) -> io::Result<(bool, bool)> {
-    let text = format!("{command:#?}");
-    let mut lines = text.lines().skip(1);
-    let other = || {
+    read(&format!("{command:#?}")).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "the command's debug form is unknown to this build, so its arg0 and the clearing of \
              its environment cannot be read",
         )
+    })
+}
+
+/// The openings of the top-level lines the Rust 1.99.0 format prints behind the `env` field.
+const BEHIND_ENV: [&str; 9] = [
+    "    cwd: ",
+    "    uid: ",
+    "    gid: ",
+    "    groups: ",
+    "    stdin: ",
+    "    stdout: ",
+    "    stderr: ",
+    "    pgroup: ",
+    "    create_pidfd: ",
+];
+
+/// `read` takes three fields from the alternate `Debug` text of a command, each at its own line
+/// and indentation: `program` on the second line, `args[0]` on the fourth after the `args`
+/// opener on the third, and `clear` on the line after the `env` opener. The `env` opener is the
+/// top-level line behind the closing line of `args`; where that line opens one of the
+/// [`BEHIND_ENV`] fields or closes the text, the command's environment is unchanged and reads
+/// as kept. The format prints `program` at field indentation and each escaped argument on one
+/// eight-space-indented line, so `read` treats those argument lines as data. `read` returns
+/// whether `arg0` differs from the program and whether the environment was cleared. `read`
+/// returns `None` when a required line is missing or fails its prefix or literal check. It
+/// ignores the first line and any lines after it determines `cleared`.
+fn read(text: &str) -> Option<(bool, bool)> {
+    let mut lines = text.lines().skip(1);
+    let program = lines.next()?.strip_prefix("    program: ")?;
+    if lines.next()? != "    args: [" {
+        return None;
+    }
+    let first = lines.next()?.strip_prefix("        ")?;
+    let mut lines = lines.skip_while(|line| line.starts_with("        "));
+    if lines.next()? != "    ]," {
+        return None;
+    }
+    let cleared = match lines.next()? {
+        "    env: CommandEnv {" => match lines.next()? {
+            "        clear: true," => true,
+            "        clear: false," => false,
+            _ => return None,
+        },
+        "}" => false,
+        line if BEHIND_ENV.iter().any(|field| line.starts_with(field)) => false,
+        _ => return None,
     };
-    let program = lines
-        .next()
-        .and_then(|line| line.strip_prefix("    program: "));
-    let opened = lines.next() == Some("    args: [");
-    let first = lines.next().and_then(|line| line.strip_prefix("        "));
-    let (Some(program), true, Some(first)) = (program, opened, first) else {
-        return Err(other());
-    };
-    let mut environment = lines.skip_while(|line| *line != "    env: CommandEnv {");
-    let cleared = match (environment.next(), environment.next()) {
-        (None, _) | (Some(_), Some("        clear: false,")) => false,
-        (Some(_), Some("        clear: true,")) => true,
-        (Some(_), _) => return Err(other()),
-    };
-    Ok((program != first, cleared))
+    Some((program != first, cleared))
 }
 
 /// `agreed` holds `command` to what [`exec_last`] builds an image from: its `arg0` is its program,
@@ -626,10 +651,11 @@ fn inherited() -> *const *const libc::c_char {
 /// `command` reports the raw OS error from the hook's search as the spawn error. The kernel's
 /// `ENOEXEC` for an executable text file with no `#!` line is `Exec format error`. glibc's
 /// `execvp` invokes `/bin/sh` on `ENOEXEC`; the standard library reaches `execvp` only if all
-/// hooks return `Ok(())`, and this hook returns an error or replaces the process. On a target
-/// with another C library, `exec_last` checks `command` against `environment` and its `arg0` as
-/// on glibc, returns `Ok(())` and leaves `command` as it is: the start is the standard
-/// library's own, with that library's search.
+/// hooks return `Ok(())`, and this hook returns an error or replaces the process. On a musl
+/// target, whose `execvp` starts no shell, `exec_last` checks `command` against `environment`
+/// and its `arg0`, returns `Ok(())` and leaves `command` as it is: the start is the standard
+/// library's own, with musl's search. On every other C library `exec_last` registers the hook,
+/// and the search the hook makes there is the one measured on glibc.
 ///
 /// Callers register their other hooks on `command`, and set its program, arguments and
 /// environment, before calling `exec_last`, and call it once per `Command`, directly ahead of
@@ -663,7 +689,8 @@ fn inherited() -> *const *const libc::c_char {
 /// which glibc 2.34's `execvp` continues, the child tries the next candidate. Any other error
 /// immediately becomes the spawn error. A search that runs out of candidates fails with `EACCES`
 /// if any attempt returned `EACCES`, and with the last candidate's error otherwise; a search
-/// with an empty candidate list, for a program within `NAME_MAX` bytes, fails with `ENOENT`.
+/// with an empty candidate list, for a program within `NAME_MAX` bytes, fails with `ENOENT`,
+/// the hook's own result.
 ///
 /// # Errors
 ///
@@ -673,10 +700,11 @@ fn inherited() -> *const *const libc::c_char {
 /// [`shown`] and [`default_path`]. The first two and the error of [`shown`] come back on every
 /// C library. Each of these errors leaves the hook list unchanged. A NUL
 /// byte in the program or in an argument reaches `exec_last` replaced by the standard library,
-/// which refuses the command at its start.
+/// which refuses the command at its start; for a command that holds such an argument and a
+/// searched program of more than `NAME_MAX` bytes, `exec_last` returns `ENAMETOOLONG` first.
 pub(crate) fn exec_last(command: &mut Command, environment: Environment) -> io::Result<()> {
     agreed(command, environment)?;
-    if cfg!(not(target_env = "gnu")) {
+    if cfg!(target_env = "musl") {
         return Ok(());
     }
     let image = Image::of(command, environment)?;

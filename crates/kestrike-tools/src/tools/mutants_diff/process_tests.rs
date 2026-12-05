@@ -130,8 +130,7 @@ fn a_supervised_run_concludes_from_its_wait_and_then_its_stop() {
 #[test]
 fn a_supervised_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
     use std::ffi::{OsStr, OsString};
-    let (name, _) = crate::process::tests::ambient();
-    let probe = crate::process::tests::probe(&name);
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
     for interpreter in [false, true] {
         let scratch = crate::paths::tests::Scratch::new("supervise-refused");
         let bin = scratch.0.join("bin");

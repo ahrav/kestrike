@@ -97,7 +97,8 @@ pub struct Facts<'a> {
     /// directory, environment, streams and session. Under glibc, `command` arrives with a final
     /// `pre_exec` hook whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
     /// run gave, so a spawner's change of one of them, or a hook it registers, stays out of the runner,
-    /// while its change of a stream, the directory or the process group takes effect. The child it
+    /// while its change of a stream or the directory takes effect. The run's session hook owns the
+    /// runner's process group: the runner leads a new session and its group. The child it
     /// returns is unwaited, and the run is its
     /// only waiter: the run sends it SIGTERM by its process ID only while `try_wait` reports it running.
     pub spawn: &'a dyn Fn(&mut Command) -> io::Result<Child>,

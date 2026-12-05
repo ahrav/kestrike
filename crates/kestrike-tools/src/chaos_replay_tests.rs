@@ -717,8 +717,7 @@ fn a_python3_without_an_interpreter_line_makes_the_receipt_unreplayable_and_no_s
 /// the same entry of the directory that took the name starts no judge.
 #[test]
 fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
-    let (name, _) = crate::process::tests::ambient();
-    let probe = crate::process::tests::probe(&name);
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
     let text = format!(
         "#!/bin/sh\n/bin/pwd -P > \"$0.where\"\n\
          {probe}\n"

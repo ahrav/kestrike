@@ -741,8 +741,7 @@ fn the_host_s_python_serves_a_resolved_path_by_the_load_s_role() {
 /// The text of a stand-in that writes `ran` beside itself and prints the name of the first variable
 /// of this test process's environment, or `absent` where its own environment lacks that name.
 fn marking(interpreter: bool) -> String {
-    let (name, _) = crate::process::tests::ambient();
-    let probe = crate::process::tests::probe(&name);
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
     let line = if interpreter { "#!/bin/sh\n" } else { "" };
     format!("{line}echo ran > \"${{0%/*}}/ran\"\n{probe}\n")
 }
@@ -787,7 +786,7 @@ fn a_python3_without_an_interpreter_line_answers_no_question_and_no_shell_runs_i
         let scratch = Scratch::new("question-refused");
         let bin = scratch.0.join("bin");
         std::fs::create_dir(&bin).expect("the directory is made");
-        let (name, _) = crate::process::tests::ambient();
+        let name = crate::process::tests::ambient();
         let line = if interpreter { "#!/bin/sh\n" } else { "" };
         let script = format!(
             "{line}echo ran > \"${{0%/*}}/ran\"\n\

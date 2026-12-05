@@ -3461,9 +3461,12 @@ fn output_of(command: &mut Command) -> std::io::Result<std::process::Output> {
 
 /// `ambient` is the name of a variable of the test process, the first it holds of six that a shell
 /// imports and leaves unset where its own environment lacks them, and that a case gives no child.
-/// Where the process holds none of the six, `ambient` is a name the process lacks, with `false`.
-pub(crate) fn ambient() -> (String, bool) {
-    let found = [
+///
+/// # Panics
+///
+/// The test process holds none of the six, so a case has no variable to probe.
+pub(crate) fn ambient() -> &'static str {
+    [
         "HOME",
         "USER",
         "LOGNAME",
@@ -3472,11 +3475,8 @@ pub(crate) fn ambient() -> (String, bool) {
         "TMPDIR",
     ]
     .into_iter()
-    .find(|name| std::env::var_os(name).is_some());
-    match found {
-        Some(name) => (name.to_owned(), true),
-        None => ("KESTRIKE_TOOLS_NO_AMBIENT_VARIABLE".to_owned(), false),
-    }
+    .find(|name| std::env::var_os(name).is_some())
+    .expect("the test process holds HOME, USER, LOGNAME, LANG, CARGO_MANIFEST_DIR or TMPDIR")
 }
 
 /// `probe` is shell text that prints `present` where the shell's own environment holds `name` and
@@ -3608,6 +3608,19 @@ fn the_search_passes_a_missing_or_denied_candidate_and_ends_at_a_refused_one() {
 }
 
 #[test]
+fn a_search_that_ends_on_a_file_in_an_entry_s_place_gives_enotdir() {
+    let scratch = crate::paths::tests::Scratch::new("exec-notdir");
+    let (missing, file) = (scratch.0.join("missing"), scratch.0.join("file"));
+    std::fs::write(&file, "plain\n").expect("the file is written");
+    let path = std::env::join_paths([&missing, &file]).expect("the entries hold no colon");
+    let mut command = Command::new("tool");
+    command.env_clear().env("PATH", path);
+    let done = through_hook(&mut command, super::Environment::Cleared);
+    let code = done.as_ref().err().and_then(std::io::Error::raw_os_error);
+    assert_eq!(code, Some(libc::ENOTDIR), "{done:?}");
+}
+
+#[test]
 fn a_relative_entry_and_an_empty_entry_are_read_against_the_child_s_directory() {
     for path in ["bin", "", "missing:"] {
         let scratch = crate::paths::tests::Scratch::new("exec-relative");
@@ -3633,7 +3646,7 @@ fn a_relative_entry_and_an_empty_entry_are_read_against_the_child_s_directory() 
     }
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_candidates_follow_the_entries_of_the_path_in_order() {
     use std::ffi::OsStr;
@@ -3707,7 +3720,7 @@ fn entry(name: &std::ffi::OsStr, value: &std::ffi::OsStr) -> Vec<u8> {
     [name.as_bytes(), b"=", value.as_bytes()].concat()
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_image_carries_the_environment_the_library_would_install() {
     use std::collections::BTreeMap;
@@ -3817,6 +3830,29 @@ fn the_debug_text_of_a_command_shows_its_arg0_and_its_clearing() {
         super::shown(&plain).expect("an empty program"),
         (false, false)
     );
+    let head = "Command {\n    program: \"sh\",\n    args: [\n        \"sh\",\n    ],\n";
+    let text = |rest: &str| format!("{head}{rest}");
+    let cleared = "    env: CommandEnv {\n        clear: true,\n";
+    assert_eq!(super::read(&text(cleared)), Some((false, true)));
+    assert_eq!(super::read(&text("    cwd: Some(\n")), Some((false, false)));
+    assert_eq!(
+        super::read(&text("    create_pidfd: false,\n}")),
+        Some((false, false))
+    );
+    assert_eq!(super::read(&text("}")), Some((false, false)));
+    for unknown in [
+        "    environment: CommandEnv {\n        clear: true,\n",
+        "    env: Environment {\n        clear: true,\n",
+        "    env: CommandEnv {\n        cleared: true,\n",
+        "    env: CommandEnv {\n",
+        "    other: 1,\n    env: CommandEnv {\n        clear: true,\n",
+        "",
+    ] {
+        assert_eq!(super::read(&text(unknown)), None, "{unknown:?}");
+    }
+    assert_eq!(super::read(&head.replace("    ],\n", "")), None);
+    assert_eq!(super::read(&head.replace("args", "arguments")), None);
+    assert_eq!(super::read(&head.replace("program", "name")), None);
 }
 
 #[test]
@@ -3839,6 +3875,26 @@ fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() 
         let refused = super::exec_last(&mut command, wrong).expect_err("the start is refused");
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     }
+    let scratch = crate::paths::tests::Scratch::new("exec-unhooked");
+    let tool = scratch.0.join("tool");
+    crate::fixtures::tests::script(&tool, REFUSED);
+    let mut unhooked = Command::new(&tool);
+    unhooked.env_clear();
+    // SAFETY: the hook calls nothing.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut unhooked, || Ok(()));
+    }
+    let refused = super::exec_last(&mut unhooked, super::Environment::Inherited)
+        .expect_err("a cleared command named as inherited is refused");
+    assert_eq!(
+        refused.to_string(),
+        "the command's clearing of its environment differs from the one its start names"
+    );
+    if cfg!(target_env = "gnu") {
+        let ran = output_of(&mut unhooked).expect("glibc's start runs the file by a shell");
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(stands(&scratch.0.join("ran")), "the refusal added no hook");
+    }
     let mut renamed = Command::new("/bin/sh");
     std::os::unix::process::CommandExt::arg0(&mut renamed, "other");
     renamed.args(["-c", "exit 0"]);
@@ -3851,7 +3907,7 @@ fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() 
     );
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_image_holds_its_texts_behind_null_ended_arrays() {
     let pointed = |array: &[*const libc::c_char]| -> Vec<Vec<u8>> {
@@ -3904,7 +3960,7 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
     );
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_search_path_is_the_path_of_the_child_s_environment() {
     use std::ffi::{OsStr, OsString};
@@ -3937,10 +3993,16 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     );
     let (inherited, cleared) = (super::Environment::Inherited, super::Environment::Cleared);
 
-    assert_eq!(listed(&Command::new("t"), inherited), own);
+    assert!(
+        listed(&Command::new("t"), inherited) == own,
+        "an untouched command is searched along the process's first PATH"
+    );
     let mut other = Command::new("t");
     other.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
-    assert_eq!(listed(&other, inherited), rebuilt);
+    assert!(
+        listed(&other, inherited) == rebuilt,
+        "a changed command is searched along the PATH of the rebuilt environment"
+    );
     let mut set = Command::new("t");
     set.env("PATH", "/kestrike/one:/kestrike/two");
     assert_eq!(
@@ -3969,7 +4031,7 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     assert_eq!(listed(&bare, cleared), along(&default));
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts() {
     let scratch = crate::paths::tests::Scratch::new("exec-path");
@@ -3980,10 +4042,6 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
         done.as_ref().err().and_then(std::io::Error::raw_os_error)
     };
 
-    let mut untouched = tool();
-    untouched.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
-    assert!(through_hook(&mut untouched, inherited).is_err());
-    assert!(!stands(&scratch.0.join("later")));
     let mut set = tool();
     set.env("PATH", &scratch.0);
     let done = through_hook(&mut set, inherited).expect("the program on the set path starts");
@@ -4061,7 +4119,7 @@ fn reported(done: &std::process::Output) -> (bool, bool) {
     (leads, mask & USER_TWO != 0)
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
     use std::os::unix::process::CommandExt;

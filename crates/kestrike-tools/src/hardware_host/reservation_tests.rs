@@ -101,19 +101,27 @@ fn a_command_the_start_s_image_cannot_carry_is_refused_before_the_spawn() {
     };
     let mut renamed = quiet(false);
     renamed.arg0("other");
-    for (command, named) in [
-        (renamed, Environment::Inherited),
-        (quiet(true), Environment::Inherited),
-        (quiet(false), Environment::Cleared),
+    let renaming = "the command sets an arg0 of its own, which the hook's image leaves out";
+    let clearing = "the command's clearing of its environment differs from the one its start names";
+    for (command, named, words) in [
+        (renamed, Environment::Inherited, renaming),
+        (quiet(true), Environment::Inherited, clearing),
+        (quiet(false), Environment::Cleared, clearing),
     ] {
-        let refused = reservation
-            .spawn_holding(command, named)
-            .expect_err("the start is refused");
+        let refused = match reservation.spawn_holding(command, named) {
+            Err(refused) => refused,
+            Ok(child) => {
+                drop(Reaped(child));
+                panic!("{named:?}: the start returned a child");
+            }
+        };
         assert_eq!(
             refused.kind(),
             std::io::ErrorKind::InvalidInput,
             "{named:?}"
         );
+        assert_eq!(refused.to_string(), words, "{named:?}");
+        assert_eq!(refused.raw_os_error(), None, "{named:?}");
     }
     for (cleared, named) in [
         (false, Environment::Inherited),
