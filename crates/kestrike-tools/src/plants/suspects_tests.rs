@@ -2139,7 +2139,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
     let twice = [DIGESTS, &compared].concat();
     let unread = [DIGESTS, &[("ended", "")]].concat();
     const ENDING: &str = "fn ending(&self, profile: &Text) -> Ending {";
-    let unbodied: [(&str, &[Plant]); 4] = [
+    let unbodied: [(&str, &[Plant], bool); 4] = [
         (
             "a const argument's brace group in the return type, read as the body",
             &[
@@ -2158,6 +2158,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
                      Outcome::Violation => Ending::Suspect(\"violation\".into()), } }> {",
                 ),
             ],
+            true,
         ),
         (
             "a braced const argument ahead of a type",
@@ -2165,6 +2166,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
                 ENDING,
                 "fn ending(&self, profile: &Text) -> Ending<{ 0 }, u8> {",
             )],
+            false,
         ),
         (
             "a braced const argument ahead of a braced type macro",
@@ -2172,6 +2174,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
                 ENDING,
                 "fn ending<T: Marker<{ 0 }>>(&self, profile: &Text) -> ending_type! {} {",
             )],
+            false,
         ),
         (
             "a braced const argument in the signature of fn compared",
@@ -2179,10 +2182,15 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
                 ") -> Option<(&'static str, Option<Block>)> {",
                 ") -> Marked<{ 0 }, Option<(&'static str, Option<Block>)>> {",
             )],
+            false,
         ),
     ];
-    for (clause, plants) in unbodied {
-        let refusal = pinned(&plant(&live, plants), DIGESTS).expect_err(clause);
+    for (clause, plants, passes) in unbodied {
+        let text = plant(&live, plants);
+        if passes {
+            assert_eq!(read(&text), Ok(()), "{clause}");
+        }
+        let refusal = pinned(&text, DIGESTS).expect_err(clause);
         assert!(
             refusal.contains("as one follows a braced const argument")
                 && !refusal.contains("have the digest")
