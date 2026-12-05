@@ -15,9 +15,10 @@ use std::sync::{Arc, LazyLock};
 use regex::Regex;
 
 use super::reads::Walk;
+use super::record::{self, refused_index};
 use super::{
-    INPUT_LIMIT, README, RUNBOOK_INDEX, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines,
-    need_index, open_beneath, section_spans, sectioned, source_citations,
+    INPUT_LIMIT, README, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines, need_index,
+    open_beneath, section_spans, sectioned, source_citations,
 };
 use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
@@ -242,7 +243,7 @@ fn anchored(
     )?;
     let shown = python::str_of(path);
     if let Some(why) = why {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             owner,
             " is STALE: its ",
             kind,
@@ -264,7 +265,7 @@ fn anchored(
         )),
     };
     if let Some(tail) = tail {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             owner,
             " is STALE: its ",
             kind,
@@ -310,7 +311,7 @@ fn first_read(
         },
     )?;
     let Reached::Opened(file, at) = (steps.walk)(root, named)? else {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             owner,
             " ",
             kind,
@@ -442,19 +443,6 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
         .collect()
 }
 
-fn refused(message: Text) -> Refusal {
-    Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
-}
-
-fn texts<P: crate::text::Piece>(items: impl IntoIterator<Item = P>) -> String {
-    python::repr(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
-}
-
 /// `check_sections` checks `sections`, the index's list of README sections, against the README text
 /// `readme` (`None` where the README is absent), and returns the sources the README cites. Each
 /// section names a unique README anchor (the empty anchor covers the whole README) and the
@@ -495,11 +483,11 @@ fn sections_with(
     steps: &Steps<'_>,
 ) -> Result<Sections, Refusal> {
     let Some(listed) = listed(sections) else {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             "the sections are no list of ",
-            texts(SECTION_KEYS),
+            record::listed(SECTION_KEYS),
             " with ",
-            texts(SOURCE_KEYS),
+            record::listed(SOURCE_KEYS),
             " sources"
         )));
     };
@@ -539,7 +527,7 @@ fn sections_with(
     need_index(unknown.is_empty(), || {
         text!(
             "the sections list names sections ",
-            texts(unknown.iter().copied()),
+            record::listed(unknown.iter().copied()),
             ", which ",
             README,
             " does not hold"
@@ -596,7 +584,7 @@ fn sections_with(
         text!(
             README,
             " cites the production sources ",
-            texts(&loose),
+            record::listed(&loose),
             ", which the sections list of the index anchors for no section that holds the line: a ",
             "change that cites a production source in the README anchors one declaration of it in ",
             "that list"
@@ -666,7 +654,7 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
         text!(
             README,
             " links the source files ",
-            texts(&citations.links),
+            record::listed(&citations.links),
             ", which git does not track: a local link to a `.rs` or `.py` file names a file of the ",
             "revision by its path from the README's directory"
         )
@@ -684,7 +672,7 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
         text!(
             README,
             " cites ",
-            texts(&citations.shared),
+            record::listed(&citations.shared),
             ", each of which names more than one production source: the README cites a source by ",
             "a path that names one file"
         )

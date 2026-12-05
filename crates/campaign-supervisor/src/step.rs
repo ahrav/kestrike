@@ -100,6 +100,19 @@ pub(crate) fn scan_bound(bound: usize) -> usize {
     bound
 }
 
+/// This thread's test script can override the measured status-change
+/// time.
+#[inline(always)]
+pub(crate) fn changed(measured: (i64, i64)) -> (i64, i64) {
+    #[cfg(test)]
+    if let Some(value) =
+        SCRIPT.with(|cell| cell.borrow().as_ref().and_then(|script| script.changed))
+    {
+        return value;
+    }
+    measured
+}
+
 /// Whether this thread runs under a test script, which counts and scripts
 /// only this thread's steps. Work that could run on other threads stays on
 /// this one while it does.
@@ -195,6 +208,9 @@ pub(crate) struct Script {
     pub(crate) free_space: Option<(u64, u64)>,
     /// The scan bound [`scan_bound`] returns in place of its argument.
     pub(crate) scan_bound: Option<usize>,
+    /// The status-change time [`changed`] returns in place of the
+    /// measured one.
+    pub(crate) changed: Option<(i64, i64)>,
     pub(crate) observe: Option<Box<dyn FnMut(Step)>>,
 }
 

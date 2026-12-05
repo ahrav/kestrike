@@ -388,6 +388,53 @@ fn need_builds_its_message_only_on_a_failure() {
     assert_eq!(built, 1);
 }
 
+#[test]
+fn listed_writes_slices_and_texts_as_the_interpreter_writes_a_list_of_texts() {
+    let words = ["a", "b'c", "d\"e", ""];
+    let owned: Vec<Text> = words.iter().copied().map(Text::from).collect();
+    let written = "['a', \"b'c\", 'd\"e', '']";
+    assert_eq!(listed(words), written);
+    assert_eq!(listed(words.iter().copied().map(String::from)), written);
+    assert_eq!(listed(&owned), written);
+    assert_eq!(listed(owned), written);
+    assert_eq!(python::repr(&texts(&words)), written);
+    assert_eq!(python::str_of(&texts(&words)), Text::from(written));
+    assert_eq!(listed(["b", "a", "b"]), "['b', 'a', 'b']");
+    assert_eq!(listed(Vec::<&str>::new()), "[]");
+    let lone =
+        Text::from_code_points([0xdcff]).expect("a lone surrogate is a code point of a text");
+    assert_eq!(listed([&lone]), r"['\udcff']");
+}
+
+#[test]
+fn refused_index_is_the_refusal_need_index_returns() {
+    for words in ["", "an entry is not ['a']"] {
+        let refusal = refused_index(Text::from(words));
+        assert_eq!(refusal.kind(), Kind::Refused);
+        assert_eq!(
+            *refusal.sentence(),
+            Text::from(format!("malformed runbook index: {words}"))
+        );
+        assert_eq!(need_index(false, || Text::from(words)), Err(refusal));
+    }
+}
+
+#[test]
+fn keyed_takes_an_object_of_exactly_the_named_keys() {
+    let object = |keys: &[&str]| match keyed(keys.iter().map(|key| (*key, Value::Null))) {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    };
+    let held = object(&["b", "a"]);
+    assert!(super::keyed(&held, &["a", "b"]));
+    assert!(super::keyed(&held, &["b", "a"]));
+    assert!(super::keyed(&object(&[]), &[]));
+    assert!(!super::keyed(&held, &["a"]));
+    assert!(!super::keyed(&held, &["a", "b", "c"]));
+    assert!(!super::keyed(&held, &["a", "c"]));
+    assert!(!super::keyed(&object(&[]), &["a"]));
+}
+
 fn texts(values: &[&str]) -> Value {
     Value::Array(values.iter().copied().map(text).collect())
 }
