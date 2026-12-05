@@ -2295,8 +2295,13 @@ in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
 on a host whose lanes run under a umask of 002, run
 `chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
-The cases of the tools crate's library tests that count the opens of a
-scratch directory's files take `Opens::own` of
+Apart from the cases that watch for a child's start of a program
+(`crates/kestrike-tools/src/plants_tests.rs`) and the one that reads the
+opens and closes of a new file
+(`crates/kestrike-tools/src/readiness/rerun_tests.rs`), each of which keeps
+a watch of every process's opens, the cases of the tools crate's library
+tests that count or name the opens of a scratch directory's files take
+`Opens::own` of
 `crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
 the opens of the test process, so a program of the host that opens each new
 file once adds none. They need a host that gives a process without
