@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::{
-    Opens, artifact, opened_in, own_among, owners_in, present_among, printed, record, shell_word,
+    Opens, artifact, counted_among, counts, opened_in, own_among, owners_in, present_among,
+    printed, record, shell_word,
 };
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -309,6 +310,56 @@ fn message(panic: Box<dyn std::any::Any + Send>) -> String {
             .expect("a panic carries its message"))
         .to_owned(),
     }
+}
+
+/// The `every` watch confirms that the second process's open reached the watched directory, so
+/// the empty `own.counted()` result tests opener filtering.
+#[test]
+fn counted_counts_this_process_s_opens_of_a_file_and_none_of_a_second_process_s() {
+    let bench = Bench::new("opens-counted");
+    let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
+    bench.read_by_a_second_process();
+    assert_eq!(own.counted(), counts(&[]));
+    counted_by_every_process(&mut every, 1);
+    bench.read();
+    bench.read_by_a_second_process();
+    bench.read();
+    assert_eq!(own.counted(), counts(&[("file", 2)]));
+    counted_by_every_process(&mut every, 3);
+    assert_eq!(own.counted(), counts(&[]));
+    bench.read();
+    assert_eq!(
+        own.opened(),
+        ["file"],
+        "a read of the counts leaves no entry for a later read of the opens"
+    );
+}
+
+/// After the second process opens `file`, the two lists fit two orders of this process's opens.
+/// The `own_among` table tests that these lists trigger a panic.
+#[test]
+fn counted_counts_both_files_this_process_opened_in_turn_around_a_second_process_s_open() {
+    let bench = Bench::new("opens-counted-turns");
+    let other = bench.watched.join("other");
+    fs::write(&other, b"read").expect("the second file is written");
+    let mut own = Opens::own(&bench.watched);
+    for _ in 0..2 {
+        bench.read();
+        fs::read(&other).expect("the second file reads");
+    }
+    bench.read_by_a_second_process();
+    assert_eq!(own.counted(), counts(&[("file", 2), ("other", 2)]));
+}
+
+#[test]
+fn counted_fails_the_case_on_the_watch_of_every_process() {
+    let bench = Bench::new("opens-uncounted");
+    let refused = std::panic::catch_unwind(|| Opens::of(&bench.watched).counted())
+        .expect_err("the watch of every process tells no opener");
+    assert_eq!(
+        message(refused),
+        "Opens::of names no opener, so counted needs a watch that Opens::own made"
+    );
 }
 
 /// A mark with `FAN_MARK_ONLYDIR` on a regular file fails with `ENOTDIR`; the inotify watch of the
@@ -703,6 +754,306 @@ fn present_among_names_this_process_s_files_where_own_among_fails_over_the_order
     }
 }
 
+/// Each row gives the history, inotify names, group events, expected `own_among` outcome and
+/// this process's open count for each name. `None` denotes a panic because the lists leave the
+/// open order undecided. In every row each open has its own entry and each open by another
+/// process its own `false` event, so the entries number this process's opens and the `false`
+/// events together.
+#[test]
+fn counted_among_counts_this_process_s_opens_in_every_order_of_the_two_lists() {
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a [(&'a str, bool)],
+        Option<&'a [&'a str]>,
+        &'a [(&'a str, usize)],
+    );
+    const ONCE: [(&str, usize); 4] = [("a", 1), ("b", 1), ("c", 1), ("n", 1)];
+    let rows: &[Row<'_>] = &[
+        (
+            "another process opens n ahead of this process's first open of it: the inotify \
+             queue holds that open ahead of the open of b, the group behind it",
+            &["a", "n", "b", "c", "n"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+                ("n", true),
+            ],
+            Some(&["a", "n", "b", "c", "n"]),
+            &ONCE,
+        ),
+        (
+            "another process opens n ahead of this process's first open of it: the group holds \
+             that open ahead of the open of b, the inotify queue behind it",
+            &["a", "b", "n", "c", "n"],
+            &[
+                ("a", true),
+                ("n", false),
+                ("b", true),
+                ("c", true),
+                ("n", true),
+            ],
+            Some(&["a", "b", "n", "c", "n"]),
+            &ONCE,
+        ),
+        (
+            "another process opens n behind this process's first open of it: the inotify \
+             queue holds that open ahead of the open of b, the group behind it",
+            &["n", "a", "n", "b", "c"],
+            &[
+                ("n", true),
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+            ],
+            Some(&["n", "a", "n", "b", "c"]),
+            &ONCE,
+        ),
+        (
+            "another process opens n behind this process's first open of it: the group holds \
+             that open ahead of the open of b, the inotify queue behind it",
+            &["n", "a", "b", "n", "c"],
+            &[
+                ("n", true),
+                ("a", true),
+                ("n", false),
+                ("b", true),
+                ("c", true),
+            ],
+            Some(&["n", "a", "b", "n", "c"]),
+            &ONCE,
+        ),
+        (
+            "another process opens each of three names once behind this process's first opens",
+            &["c", "b", "a", "a", "b", "a", "c", "b"],
+            &[
+                ("c", true),
+                ("b", true),
+                ("a", true),
+                ("a", false),
+                ("b", false),
+                ("c", false),
+            ],
+            None,
+            &[("a", 2), ("b", 2), ("c", 1)],
+        ),
+        (
+            "another process opens b and then a while this process opens the two in turn",
+            &["a", "b", "a", "b", "a", "b"],
+            &[("a", true), ("b", true), ("b", false), ("a", false)],
+            None,
+            &[("a", 2), ("b", 2)],
+        ),
+        (
+            "two opens by other processes stand in the two queues in opposite orders",
+            &["a", "a", "z"],
+            &[("a", true), ("z", false), ("a", false)],
+            Some(&["a", "a"]),
+            &[("a", 1)],
+        ),
+        (
+            "this process alone opens a twice",
+            &["a", "a"],
+            &[("a", true)],
+            Some(&["a", "a"]),
+            &[("a", 2)],
+        ),
+        (
+            "another process alone opens a",
+            &["a"],
+            &[("a", false)],
+            Some(&[]),
+            &[],
+        ),
+        (
+            "another process opens z between this process's two opens of a",
+            &["a", "z", "a"],
+            &[("a", true), ("z", false)],
+            Some(&["a", "a"]),
+            &[("a", 2)],
+        ),
+        (
+            "the group holds two events of this process for its two opens of a",
+            &["a", "a", "a"],
+            &[("a", false), ("a", true), ("a", true)],
+            Some(&["a", "a"]),
+            &[("a", 2)],
+        ),
+        (
+            "two other processes each open a once beside this process's two opens of it",
+            &["a", "a", "a", "a"],
+            &[("a", true), ("a", false), ("a", false)],
+            Some(&["a", "a"]),
+            &[("a", 2)],
+        ),
+        ("no open", &[], &[], Some(&[]), &[]),
+    ];
+    for (history, names, events, kept, opened) in rows {
+        let (mut names, mut events) = lists(names, events);
+        let others = events.iter().filter(|(_, own)| !own).count();
+        let own: usize = opened.iter().map(|(_, count)| count).sum();
+        assert_eq!(names.len(), own + others, "{history}");
+        assert_eq!(counted_among(&names, &events), counts(opened), "{history}");
+        let ordered = std::panic::catch_unwind(|| own_among(names.clone(), &events));
+        match (ordered, kept) {
+            (Ok(ordered), Some(kept)) => assert_eq!(ordered, *kept, "{history}"),
+            (Err(refused), None) => assert!(
+                message(refused).ends_with("so the order of this process's opens is undecided"),
+                "{history}"
+            ),
+            (ordered, kept) => panic!("{history}: {ordered:?}, not {kept:?}"),
+        }
+        names.reverse();
+        events.reverse();
+        assert_eq!(counted_among(&names, &events), counts(opened), "{history}");
+    }
+}
+
+/// `counted_among` subtracts one entry per `false` event, so it attributes excess entries for
+/// other processes' opens of `a` to this process. Each row gives this process's open count of
+/// `a` ahead of the count returned.
+#[test]
+fn counted_among_is_above_this_process_s_opens_where_an_entry_of_another_process_has_no_event() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], usize, usize);
+    let rows: &[Row<'_>] = &[
+        (
+            "another process opens a twice between two reads of the group, which holds one \
+             event for both opens",
+            &["a", "a", "a"],
+            &[("a", true), ("a", false)],
+            1,
+            2,
+        ),
+        (
+            "another process opens a three times under one event",
+            &["a", "a", "a", "a", "a"],
+            &[("a", false), ("a", true)],
+            2,
+            4,
+        ),
+        (
+            "a read of the watch holds the entry of another process's open of a, and another \
+             read holds that open's event",
+            &["a", "a"],
+            &[("a", true)],
+            1,
+            2,
+        ),
+    ];
+    for (history, names, events, opened, counted) in rows {
+        let (names, events) = lists(names, events);
+        assert_eq!(
+            counted_among(&names, &events),
+            counts(&[("a", *counted)]),
+            "{history}"
+        );
+        assert!(counted > opened, "{history}");
+    }
+}
+
+/// One unmatched `false` event makes the number of `a` entries minus the number of `false`
+/// events one less than this process's open count. The `true` event establishes that this
+/// process opened `a` at least once. Each row gives this process's open count of `a` ahead of
+/// the count returned.
+#[test]
+fn counted_among_is_one_below_this_process_s_opens_or_one_where_an_event_has_no_entry() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], usize, usize);
+    let rows: &[Row<'_>] = &[
+        (
+            "a read of the watch holds the event of another process's open of a, and another \
+             read holds that open's entry; this process opens a twice",
+            &["a", "a"],
+            &[("a", true), ("a", false)],
+            2,
+            1,
+        ),
+        (
+            "the same split read, and this process opens a once",
+            &["a"],
+            &[("a", false), ("a", true)],
+            1,
+            1,
+        ),
+        (
+            "the inotify queue holds one entry for an open by this process and an open by \
+             another process; this process opens a three times",
+            &["a", "a", "a"],
+            &[("a", true), ("a", false)],
+            3,
+            2,
+        ),
+        (
+            "the same merged entry, and this process opens a once",
+            &["a"],
+            &[("a", true), ("a", false)],
+            1,
+            1,
+        ),
+    ];
+    for (history, names, events, opened, counted) in rows {
+        let (names, events) = lists(names, events);
+        let others = events.iter().filter(|(_, own)| !own).count();
+        assert_eq!(names.len() + 1, opened + others, "{history}");
+        assert_eq!(*counted, (opened - 1).max(1), "{history}");
+        assert_eq!(
+            counted_among(&names, &events),
+            counts(&[("a", *counted)]),
+            "{history}"
+        );
+    }
+    let unentered = lists(&["b"], &[("a", true), ("a", false), ("a", false)]);
+    assert_eq!(
+        counted_among(&unentered.0, &unentered.1),
+        counts(&[("a", 1)]),
+        "a name with an event of this process and no entry counts one"
+    );
+}
+
+/// The inotify queue holds a run of identical `IN_OPEN` events as one entry, so `names` holds
+/// fewer entries of `a` than the opens of `a`. Each row gives this process's open count of `a`
+/// ahead of the count returned.
+#[test]
+fn counted_among_counts_a_run_of_opens_that_the_queue_holds_as_one_entry_once() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], usize, usize);
+    let rows: &[Row<'_>] = &[
+        (
+            "this process opens a three times in a row",
+            &["a"],
+            &[("a", true)],
+            3,
+            1,
+        ),
+        (
+            "this process opens a twice in a row and once more behind a read of it",
+            &["a", "a"],
+            &[("a", true)],
+            3,
+            2,
+        ),
+        (
+            "another process opens a between this process's two opens of it, all in a row",
+            &["a"],
+            &[("a", true), ("a", false)],
+            2,
+            1,
+        ),
+    ];
+    for (history, names, events, opened, counted) in rows {
+        let (names, events) = lists(names, events);
+        let others = events.iter().filter(|(_, own)| !own).count();
+        assert!(names.len() < opened + others, "{history}");
+        assert!(counted < opened, "{history}");
+        assert_eq!(
+            counted_among(&names, &events),
+            counts(&[("a", *counted)]),
+            "{history}"
+        );
+    }
+}
+
 #[test]
 fn the_opens_role_runs_only_with_the_token_of_its_start() {
     crate::restart::role_needs_its_token(
@@ -736,6 +1087,14 @@ fn the_opens_role_runs_only_with_the_token_of_its_start() {
         ),
         (
             "present_names_both_files_this_process_opened_in_turn_around_a_second_process_s_open",
+            1,
+        ),
+        (
+            "counted_counts_this_process_s_opens_of_a_file_and_none_of_a_second_process_s",
+            2,
+        ),
+        (
+            "counted_counts_both_files_this_process_opened_in_turn_around_a_second_process_s_open",
             1,
         ),
     ] {
