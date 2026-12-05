@@ -734,6 +734,13 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
     let id = "child::tests::a_case_creates_nothing_under_a_scratch_root_others_can_write";
     if is_child(id) {
         report(&entered(id));
+        // On the first panic, the hook exits the child before stack
+        // unwinding can run `Scratch` cleanup.
+        let reported = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            reported(panic);
+            std::process::exit(101);
+        }));
         let _scratch = Scratch::new("refused", &[]);
         return;
     }
