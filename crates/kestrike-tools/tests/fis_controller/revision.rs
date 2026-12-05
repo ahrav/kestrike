@@ -19,8 +19,23 @@ fn started(pid: &PathBuf) -> Option<String> {
         .map(|text| text.trim().to_owned())
 }
 
-/// The stand-in `git` writes its process ID, polls for the release file with at most 600 sleeps of
-/// 0.1 seconds each, then prints a revision, so a run that reads no signal fails the first arm.
+/// The stand-in `git`, which stands in the scene's `bin` directory and names its three files in the
+/// scene's directory through its own path: it writes its process ID, polls for the release file with
+/// at most 600 sleeps of 0.1 seconds each, then prints a revision.
+const GIT: &str = r#"#!/bin/sh
+scene="${0%/*}/.."
+printf '%s\n' "$$" > "$scene/git.pid"
+turn=0
+while [ ! -e "$scene/git.release" ] && [ "$turn" -lt 600 ]; do
+  /usr/bin/sleep 0.1
+  turn=$((turn + 1))
+done
+printf 'ended\n' > "$scene/git.ended"
+echo abc123
+"#;
+
+/// The stand-in `git` outlives a run that reads no signal by its minute of polls, so such a run
+/// fails the first arm.
 #[test]
 fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_and_reaped() {
     for signalled in [true, false] {
@@ -33,18 +48,7 @@ fn a_signal_recorded_while_git_reads_the_revision_ends_the_run_with_git_killed_a
         fs::remove_file(&git).expect("the scene's git is unlinked");
         let (pid, release) = (scene.path("git.pid"), scene.path("git.release"));
         let natural = scene.path("git.ended");
-        executable(
-            &git,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\nturn=0\n\
-                 while [ ! -e '{}' ] && [ \"$turn\" -lt 600 ]; do\n  \
-                 /usr/bin/sleep 0.1\n  turn=$((turn + 1))\ndone\n\
-                 printf 'ended\\n' > '{}'\necho abc123\n",
-                pid.display(),
-                release.display(),
-                natural.display()
-            ),
-        );
+        executable(&git, GIT);
         let helper = {
             let (pid, release) = (pid.clone(), release.clone());
             thread::spawn(move || {

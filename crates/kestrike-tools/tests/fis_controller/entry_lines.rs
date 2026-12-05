@@ -156,16 +156,14 @@ fn help_behind_a_command_s_word_is_that_word_s_own_usage_and_options() {
     assert_ne!(episode, HELP);
 }
 
-fn command(option: &str, given: &str) -> Result<String, String> {
-    let args: Vec<OsString> = [
-        "campaign",
-        "--operator",
-        "o.json",
-        &format!("{option}={given}"),
-    ]
-    .iter()
-    .map(OsString::from)
-    .collect();
+/// The command `campaign --operator o.json` with `rest` behind it, as the debug text of what the
+/// reader gives, or the error line of the reader's refusal.
+fn campaign(rest: &[&str]) -> Result<String, String> {
+    let args: Vec<OsString> = ["campaign", "--operator", "o.json"]
+        .iter()
+        .chain(rest)
+        .map(OsString::from)
+        .collect();
     match read(Path::new("/top"), &Vec::new(), &args) {
         Parsed::Run(command) => Ok(format!("{command:?}")),
         Parsed::Refused { code: 2, text } => Err(text
@@ -175,8 +173,13 @@ fn command(option: &str, given: &str) -> Result<String, String> {
                     .map(|(_, words)| words.to_owned())
             })
             .expect("a refusal holds its error line")),
-        other => panic!("{option}={given} is read or refused, not {other:?}"),
+        other => panic!("{rest:?} is read or refused, not {other:?}"),
     }
+}
+
+/// The command with `option` and `given` attached in one word.
+fn command(option: &str, given: &str) -> Result<String, String> {
+    campaign(&[&format!("{option}={given}")])
 }
 
 /// The duration parser accepts decimal digits from other scripts and underscores between two
@@ -271,6 +274,54 @@ fn a_duration_in_other_decimal_digits_or_with_underscores_reads_as_its_ascii_twi
                 .to_owned()
         )
     );
+}
+
+/// A hyphen ahead of a decimal digit of another script, as a word of its own behind an option, is
+/// that option's value. Each duration option refuses the number below zero by its own sentence, and
+/// the budget reads it as its ASCII twin, a number below zero. Control: a hyphen ahead of a letter, or
+/// ahead of a digit that Unicode assigned after version 13.0, is no number, and the option is
+/// refused for its missing argument.
+#[test]
+fn a_negative_number_in_other_decimal_digits_as_a_word_of_its_own_is_the_option_s_value() {
+    let below = "-\u{665}";
+    for option in ["--poll", "--aws-seconds", "--kill-grace-seconds"] {
+        assert_eq!(
+            campaign(&[option, below]),
+            Err(format!(
+                "argument {option}: '{below}' is not a finite duration of zero or more seconds"
+            )),
+            "{option} {below}"
+        );
+    }
+    let budget = campaign(&["--budget-seconds", below]);
+    assert_eq!(budget, campaign(&["--budget-seconds", "-5"]));
+    assert_eq!(budget, command("--budget-seconds", "-5"));
+    let read = budget.expect("the budget is read");
+    let negative = format!(
+        "budget_seconds: {:?}",
+        kestrike_tools::json::Integer::from_digits(true, "5").expect("an integer")
+    );
+    assert!(read.contains(&negative), "{negative}: {read}");
+    assert_ne!(
+        campaign(&["--budget-seconds", "-5"]),
+        campaign(&["--budget-seconds", "5"]),
+        "the sign is read"
+    );
+    let options = [
+        "--poll",
+        "--aws-seconds",
+        "--kill-grace-seconds",
+        "--budget-seconds",
+    ];
+    for option in options {
+        for word in ["-x", "-\u{1e4f5}"] {
+            assert_eq!(
+                campaign(&[option, word]),
+                Err(format!("argument {option}: expected one argument")),
+                "{option} {word}"
+            );
+        }
+    }
 }
 
 const UNSTARTED: &str = "fis_controller::entry_lines::a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_revision";

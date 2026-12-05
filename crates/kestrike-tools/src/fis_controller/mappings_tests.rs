@@ -468,12 +468,21 @@ fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
         "one byte short"
     );
     assert_eq!(read_passes(&path, &[b"", b""]), changed, "no byte read");
+    let length = MAPPINGS_BYTES + 2;
+    // Extending a file past the soft file size limit raises SIGXFSZ, whose default action ends the
+    // whole test process.
+    if let Err(error) = crate::fixtures::fits(length) {
+        panic!(
+            "{}: a fixture of {length} bytes needs a higher soft file size limit: {error}",
+            path.display()
+        );
+    }
     let large = fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .expect("the mappings file opens");
     large
-        .set_len(u64::try_from(MAPPINGS_BYTES + 2).expect("a length fits 64 bits"))
+        .set_len(u64::try_from(length).expect("a length fits 64 bits"))
         .expect("the mappings file grows");
     let whole = vec![b'x'; MAPPINGS_BYTES + 1];
     assert_eq!(

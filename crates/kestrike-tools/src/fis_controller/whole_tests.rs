@@ -17,6 +17,7 @@ use super::{
 use crate::host_stop::{Delivered, Disk, Record};
 use crate::paths::tests::Scratch;
 use crate::restart::{rerun, runs_its_own_rows, started_again};
+use crate::text::Text;
 
 static QUIET: Delivered = Delivered::new();
 
@@ -70,10 +71,10 @@ fn a_failed_create_or_close_leaves_the_previous_version() {
         "new\n",
     )
     .expect_err("refused");
-    let shown = format!("{}", directory.join("f.json.partial").display());
+    let shown = Text::from_os(directory.join("f.json.partial").as_os_str()).repr();
     assert_eq!(
         error.to_string(),
-        format!("[Errno 13] Permission denied: '{shown}'")
+        format!("[Errno 13] Permission denied: {shown}")
     );
     assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
     assert_eq!(names(&directory), ["f.json"]);

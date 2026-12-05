@@ -118,6 +118,8 @@ fn hosted(event: &mut Object) {
     }
 }
 
+/// The receipt of `ended` as indented JSON, with the scratch directory's path, as a JSON string
+/// writes it, shown as `<d>` and the checkout's top as `<top>`.
 fn dumped(ended: &Ended, scene: &Scene) -> String {
     let mut section = ended.section.clone();
     for key in ["start_token", "template_token", "template_id", "quarantine"] {
@@ -136,9 +138,14 @@ fn dumped(ended: &Ended, scene: &Scene) -> String {
     receipt.insert("envelope", Value::Object(envelope));
     receipt.insert("fis", Value::Object(section));
     let dumped = json::indented(&Value::Object(receipt)).expect("the receipt dumps") + "\n";
-    scene
-        .scratch
-        .norm(&dumped)
+    let directory = Text::from_os(scene.scratch.path().as_os_str());
+    let written = json::line(&Value::String(directory));
+    let escaped = written
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("a JSON string stands between two quotes");
+    dumped
+        .replace(escaped, "<d>")
         .replace(&tree().display().to_string(), "<top>")
 }
 

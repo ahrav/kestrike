@@ -139,7 +139,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
         .and_then(Option::as_ref)
         .map(|ordinal| ordinal.to_string().parse().expect("an ordinal is digits"));
     let error = result.err().map(|error| match error {
-        Failure::System(error) => format!("system: {}", scratch.norm(&error.to_string())),
+        Failure::System(error) => format!("system: {error}"),
         Failure::Unreadable(_) => "unreadable".to_owned(),
         other => panic!("{other:?} is no failure of a mark"),
     });
@@ -312,10 +312,10 @@ fn a_mark_that_fails_leaves_the_section_as_its_steps_left_it() {
         ..arranged(which, 0, window)
     };
     let rename = |name: &str, mark: &str| {
-        format!(
+        scratch.filled(&format!(
             "system: [Errno 21] Is a directory: '<d>/marks-{name}/art/fis-e1.{mark}.partial' -> \
              '<d>/marks-{name}/art/fis-e1.{mark}'"
-        )
+        ))
     };
     for (name, arrangement, want) in [
         (
@@ -592,8 +592,9 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
                     panic!("{marked:?} is a system error");
                 };
                 assert_eq!(
-                    scratch.norm(&error.to_string()),
-                    "[Errno 21] Is a directory: '<d>/append-open/obs/deeper/e1.jsonl'",
+                    error.to_string(),
+                    scratch
+                        .filled("[Errno 21] Is a directory: '<d>/append-open/obs/deeper/e1.jsonl'"),
                     "a failed open names the log"
                 );
             }
@@ -639,8 +640,8 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
         panic!("{marked:?} is a system error");
     };
     assert_eq!(
-        scratch.norm(&error.to_string()),
-        "[Errno 40] Too many levels of symbolic links: '<d>/real/fis-e1.started'"
+        error.to_string(),
+        scratch.filled("[Errno 40] Too many levels of symbolic links: '<d>/real/fis-e1.started'")
     );
     assert_eq!(
         section
@@ -833,8 +834,8 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     let refused = observer_failure(open, &log);
     assert_eq!(unseekable.to_string(), "[Errno 29] Illegal seek");
     assert_eq!(
-        scratch.norm(&refused.to_string()),
-        "[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'"
+        refused.to_string(),
+        scratch.filled("[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'")
     );
 }
 

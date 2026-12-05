@@ -523,7 +523,7 @@ fn a_marker_that_cannot_be_written_returns_its_error_and_records_nothing() {
                 let Err(Failure::System(got)) = result else {
                     panic!("{result:?} is a system error");
                 };
-                assert_eq!(scratch.norm(&got.to_string()), error);
+                assert_eq!(got.to_string(), scratch.filled(error));
                 assert!(!section.contains("quarantine"), "nothing is recorded");
             }
             None => {
@@ -588,7 +588,7 @@ fn left(released: bool, quarantine: impl Into<String>, names: &[&str]) -> Left {
 /// The removal's outcome for the episode: a removal's error leaves the section as it was, which this
 /// asserts, and the episode then records that the marker stays. Returns that outcome and the count
 /// of directories synced.
-fn removal(directory: &Path, marker: &Marker, files: &Steps, scratch: &Scratch) -> (Left, usize) {
+fn removal(directory: &Path, marker: &Marker, files: &Steps) -> (Left, usize) {
     let mut section = section(&[]);
     section
         .insert("quarantine", Value::String(marker.shown().clone()))
@@ -610,7 +610,7 @@ fn removal(directory: &Path, marker: &Marker, files: &Steps, scratch: &Scratch) 
         Err(Unremoved::Check(error)) => panic!("the check fails: {error}"),
     };
     let quarantine = match section.get("quarantine") {
-        Some(Value::String(text)) => scratch.norm(&text.to_string()),
+        Some(Value::String(text)) => text.to_string(),
         None => "<absent>".to_owned(),
         other => panic!("{other:?} is a quarantine"),
     };
@@ -653,7 +653,7 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
         fs::write(path.join("inner"), "x").expect("written");
     };
     let nothing: Plant = |_, _| {};
-    let shown = |name: &str| format!("<d>/remove-{name}/fis-e1.json");
+    let shown = |name: &str| scratch.filled(&format!("<d>/remove-{name}/fis-e1.json"));
     let rows: [(&str, Plant, bool, Left, usize); 10] = [
         (
             "absent",
@@ -699,10 +699,9 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
             false,
             left(
                 false,
-                format!(
-                    "{} stays: [Errno 21] Is a directory: '{}'",
-                    shown("directory"),
-                    shown("directory")
+                scratch.filled(
+                    "<d>/remove-directory/fis-e1.json stays: [Errno 21] Is a directory: \
+                     '<d>/remove-directory/fis-e1.json'",
                 ),
                 &["fis-e1.json/"],
             ),
@@ -730,7 +729,7 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
             at_sync: Some(marker.path().to_path_buf()),
             ..Steps::default()
         };
-        let (got, synced) = removal(&directory, &marker, &files, &scratch);
+        let (got, synced) = removal(&directory, &marker, &files);
         assert_eq!(got, want, "{name}");
         assert_eq!(synced, opened, "{name}: the directories synced");
         assert_eq!(
@@ -763,8 +762,8 @@ fn a_failed_check_of_the_marker_removes_nothing() {
                 panic!("{removed:?} is the check's error");
             };
             assert_eq!(
-                scratch.norm(&error.to_string()),
-                "[Errno 13] Permission denied: '<d>/check-true/fis-e1.json'"
+                error.to_string(),
+                scratch.filled("[Errno 13] Permission denied: '<d>/check-true/fis-e1.json'")
             );
             assert_eq!(
                 section.get("quarantine"),
@@ -814,8 +813,8 @@ fn a_link_into_an_unsearchable_directory_fails_the_check() {
                 panic!("{removed:?} is the check's error");
             };
             assert_eq!(
-                scratch.norm(&error.to_string()),
-                "[Errno 13] Permission denied: '<d>/locked-true/fis-e1.json'"
+                error.to_string(),
+                scratch.filled("[Errno 13] Permission denied: '<d>/locked-true/fis-e1.json'")
             );
             assert_eq!(
                 listing(&directory),
@@ -955,8 +954,8 @@ fn a_refused_open_after_the_unlink_is_the_removal_s_error() {
                 panic!("{removed:?} is the removal's error");
             };
             assert_eq!(
-                scratch.norm(&error.to_string()),
-                "[Errno 13] Permission denied: '<d>/open-true'"
+                error.to_string(),
+                scratch.filled("[Errno 13] Permission denied: '<d>/open-true'")
             );
             assert_eq!(section, before, "the section is unchanged");
         } else {

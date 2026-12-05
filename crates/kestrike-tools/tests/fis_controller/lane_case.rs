@@ -20,6 +20,7 @@ use kestrike_tools::fis_controller::{Case, Failure, LaneCase, LaneStart, Launch}
 use kestrike_tools::hardware_host::{Reservation, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Record};
 
+use crate::fis_support::process::LIMIT;
 use crate::fis_support::starts::{Gives, added, bases, unlaunchable};
 use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
 use crate::fis_support::{Scratch, absent};
@@ -62,10 +63,10 @@ fn stand_in(scratch: &Scratch) -> PathBuf {
     path
 }
 
-/// Waits up to 20 s for `path` to stand.
+/// Waits up to [`LIMIT`] for `path` to stand.
 fn stands(path: &Path) -> bool {
     let begun = Instant::now();
-    while begun.elapsed() < Duration::from_secs(20) {
+    while begun.elapsed() < LIMIT {
         if path.exists() {
             return true;
         }
@@ -198,10 +199,7 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
         "the case takes the caller's environment beside the five variables"
     );
     run.case.terminate().expect("SIGTERM is sent");
-    let code = run
-        .case
-        .wait(&mut record, Duration::from_secs(20))
-        .expect("the wait reads");
+    let code = run.case.wait(&mut record, LIMIT).expect("the wait reads");
     assert_eq!(code, Some(4), "the stand-in's TERM handler ended it");
     assert!(run.state.join("terminated").exists());
     assert_eq!(run.case.ended().expect("the look reads"), Some(4));
@@ -262,9 +260,7 @@ fn the_real_case_holds_the_reservation_only_where_the_start_passes_it() {
         let mut record = Record::new(&delivered);
         run.case.terminate().expect("SIGTERM is sent");
         assert_eq!(
-            run.case
-                .wait(&mut record, Duration::from_secs(20))
-                .expect("the wait reads"),
+            run.case.wait(&mut record, LIMIT).expect("the wait reads"),
             Some(4)
         );
         drop(run);
@@ -385,7 +381,7 @@ fn a_program_with_no_interpreter_line_fails_its_start_with_enoexec() {
         let delivered = Delivered::new();
         if interpreter {
             let mut case = case.unwrap_or_else(|error| panic!("{arm}: {error}"));
-            let code = case.wait(&mut Record::new(&delivered), Duration::from_secs(20));
+            let code = case.wait(&mut Record::new(&delivered), LIMIT);
             if !matches!(code, Ok(Some(_))) {
                 let _ = case.kill(&mut Record::new(&delivered));
             }
@@ -418,7 +414,7 @@ fn a_program_with_no_interpreter_line_fails_its_start_with_enoexec() {
             library.pre_exec(|| Ok(()));
         }
         let mut shell = library.spawn().expect("the library's start runs a shell");
-        let limit = Instant::now() + Duration::from_secs(20);
+        let limit = Instant::now() + LIMIT;
         let status = loop {
             match shell.try_wait().expect("the shell's status reads") {
                 Some(status) => break status,
@@ -426,7 +422,7 @@ fn a_program_with_no_interpreter_line_fails_its_start_with_enoexec() {
                 None => {
                     shell.kill().expect("the shell is killed");
                     shell.wait().expect("the shell is reaped");
-                    panic!("{arm}: the shell outlived 20 seconds");
+                    panic!("{arm}: the shell outlived {LIMIT:?}");
                 }
             }
         };
@@ -556,7 +552,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
             break digits.parse().expect("the process ID fits");
         }
         assert!(
-            begun.elapsed() < Duration::from_secs(20),
+            begun.elapsed() < LIMIT,
             "the case writes its id: {written:?}"
         );
         thread::sleep(Duration::from_millis(10));
@@ -576,10 +572,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     let error = loop {
         match case.ended() {
             Ok(None) => {
-                assert!(
-                    begun.elapsed() < Duration::from_secs(20),
-                    "the kernel reaps the case"
-                );
+                assert!(begun.elapsed() < LIMIT, "the kernel reaps the case");
                 thread::sleep(Duration::from_millis(10));
             }
             Ok(Some(code)) => panic!("the case was reaped by the look with {code}"),
@@ -603,7 +596,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     let begun = Instant::now();
     while probe() == 0 {
         assert!(
-            begun.elapsed() < Duration::from_secs(20),
+            begun.elapsed() < LIMIT,
             "the kernel releases the case's process"
         );
         thread::sleep(Duration::from_millis(10));
@@ -699,9 +692,7 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
         let mut case = case.expect("the case starts");
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
-        let code = case
-            .wait(&mut record, Duration::from_secs(20))
-            .expect("the wait reads");
+        let code = case.wait(&mut record, LIMIT).expect("the wait reads");
         assert_eq!(code, Some(0), "reserved {reserved}");
         assert_eq!(
             fs::read_to_string(&out).expect("the case reports"),
@@ -725,10 +716,7 @@ fn real_start_gives(
         Ok(mut case) => {
             let delivered = Delivered::new();
             let code = case
-                .wait(
-                    &mut Record::new(&delivered),
-                    crate::fis_support::process::LIMIT,
-                )
+                .wait(&mut Record::new(&delivered), LIMIT)
                 .expect("the wait reads");
             assert_eq!(code, Some(0), "{label}");
             assert!(marker.exists(), "{label}: the program ran");
@@ -832,7 +820,7 @@ fn the_real_case_inherits_the_controller_s_standard_input() {
             .expect("the case starts");
         let delivered = Delivered::new();
         let code = case
-            .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+            .wait(&mut Record::new(&delivered), LIMIT)
             .expect("the wait reads");
         assert_eq!(code, Some(0), "reserved {reserved}");
         assert_eq!(
@@ -866,7 +854,7 @@ fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
             .expect("the case starts");
         let delivered = Delivered::new();
         let code = case
-            .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+            .wait(&mut Record::new(&delivered), LIMIT)
             .expect("the wait reads");
         assert_eq!(code, Some(0), "{label}");
         let written = fs::read(scratch.path().join("environ")).expect("the case reports");
