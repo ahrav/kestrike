@@ -18,7 +18,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -2558,14 +2558,15 @@ impl Mount<'_> {
 /// share an ID, or a parent cycle spans multiple records. Parent traversal
 /// ends when the parent ID equals the mount's own ID or falls outside the
 /// table.
-fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, HashMap<u64, usize>)> {
+fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, Links)> {
     let table: Vec<Mount<'_>> = records(mounts).collect::<Option<_>>()?;
-    let mut links = HashMap::with_capacity(table.len());
-    for (index, mount) in table.iter().enumerate() {
-        if links.insert(mount.id, index).is_some() {
-            return None;
-        }
-    }
+    let mut links: Vec<(u64, usize)> = table.iter().map(|mount| mount.id).zip(0..).collect();
+    links.sort_unstable();
+    links
+        .windows(2)
+        .all(|pair| pair[0].0 != pair[1].0)
+        .then_some(())?;
+    let links = Links(links);
     let parent = |index: usize| {
         let mount = &table[index];
         links
@@ -2574,8 +2575,8 @@ fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, HashMap<u64, usize>)>
             .filter(|_| mount.parent != mount.id)
     };
     let (mut walked, mut done) = (vec![false; table.len()], vec![false; table.len()]);
+    let mut path = Vec::new();
     for start in 0..table.len() {
-        let mut path = Vec::new();
         let mut at = Some(start);
         while let Some(index) = at.filter(|&index| !done[index]) {
             if walked[index] {
@@ -2585,16 +2586,25 @@ fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, HashMap<u64, usize>)>
             path.push(index);
             at = parent(index);
         }
-        path.into_iter().for_each(|index| done[index] = true);
+        path.drain(..).for_each(|index| done[index] = true);
     }
     Some((table, links))
+}
+
+struct Links(Vec<(u64, usize)>);
+
+impl Links {
+    fn get(&self, id: &u64) -> Option<&usize> {
+        let found = self.0.binary_search_by_key(id, |link| link.0).ok()?;
+        Some(&self.0[found].1)
+    }
 }
 
 /// For each parent-link ancestor of a candidate, `on_top` marks the
 /// ancestor's first occurrence in `candidates`, if present. It returns the
 /// last unmarked candidate, so list order breaks a tie between candidates
 /// the links leave unordered.
-fn on_top(table: &[Mount<'_>], links: &HashMap<u64, usize>, candidates: &[usize]) -> Option<usize> {
+fn on_top(table: &[Mount<'_>], links: &Links, candidates: &[usize]) -> Option<usize> {
     let parent = |index: usize| {
         let mount = &table[index];
         links
