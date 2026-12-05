@@ -1831,7 +1831,7 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
         let tokens = crate::oracle::guard_tests::tokens(text);
         let mut closures = closures(&tokens).into_iter().peekable();
         let mut open = Vec::<(usize, usize, Option<(&str, usize)>)>::new();
-        let (mut depth, mut signature) = (0_usize, None::<usize>);
+        let (mut depth, mut signatures) = (0_usize, Vec::<usize>::new());
         for at in 0..tokens.len() {
             while open.last().is_some_and(|(_, end, _)| *end <= at) {
                 open.pop();
@@ -1839,15 +1839,23 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
             if let Some((_, end)) = closures.next_if(|(body, _)| *body == at) {
                 open.push((0, end, None));
             }
-            match (tokens[at], signature) {
-                ("fn", _) if tokens.get(at + 1) != Some(&"(") => signature = Some(0),
-                ("(" | "[", Some(nested)) => signature = Some(nested + 1),
-                (")" | "]", Some(nested)) => signature = Some(nested.saturating_sub(1)),
-                (";", Some(0)) => signature = None,
-                ("{", _) => {
+            match (tokens[at], signatures.last().copied()) {
+                ("fn", _) if tokens.get(at + 1) != Some(&"(") => signatures.push(0),
+                ("(" | "[", Some(nested)) => {
+                    signatures.pop();
+                    signatures.push(nested + 1);
+                }
+                (")" | "]", Some(nested)) => {
+                    signatures.pop();
+                    signatures.push(nested.saturating_sub(1));
+                }
+                (";", Some(0)) => {
+                    signatures.pop();
+                }
+                ("{", pending) => {
                     depth += 1;
-                    if signature == Some(0) {
-                        signature = None;
+                    if pending == Some(0) {
+                        signatures.pop();
                         open.push((depth, usize::MAX, None));
                     }
                 }
@@ -1923,7 +1931,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 43] = [
+    let planted: [(&str, Read); 44] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -1987,6 +1995,10 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(bytes: [u8; { 4 }]) {\n        command.spawn();\n    }\n}\n",
             &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(_: [u8; { const fn len() -> usize { 4 } len() }]) {\n        command.status();\n    }\n    command.spawn();\n}\n",
+            &[(4, ".status()", false), (6, ".spawn()", true)],
         ),
         (
             "fn case() {\n    let _quiet = spawn_quiet();\n    let run: fn() = if fast {\n        command.spawn();\n        quick\n    } else {\n        slow\n    };\n}\n",
