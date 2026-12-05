@@ -173,6 +173,22 @@ mod verification {
         }
     }
 
+    fn admits_inside_the_window(machine: &Machine, now: u64, admitted: bool, after_close: bool) {
+        if after_close {
+            assert!(
+                !admitted,
+                "an observation at or after a close admits only after a renewal sent after the latest close"
+            );
+        }
+        if admitted {
+            assert!(
+                machine.window_start().is_some_and(|start| start <= now)
+                    && machine.window_end().is_some_and(|end| now < end),
+                "an admission lies inside the half-open window"
+            );
+        }
+    }
+
     fn setup() -> (Token, u64, State, Window, Machine) {
         let token = token();
         let delta = delta();
@@ -217,6 +233,12 @@ mod verification {
             answer == denied(Denial::WindowExpired),
             "the crossing admits nothing"
         );
+        admits_inside_the_window(
+            &machine,
+            now,
+            matches!(answer, Outcome::Admitted(_)),
+            sealed.is_some_and(|close| now >= close),
+        );
         assert!(
             answer == reference.admission(token, now),
             "the crossing's answer equals the reference's"
@@ -225,13 +247,12 @@ mod verification {
         for _ in 0..4 {
             let step = Step::any();
             let before = reference;
+            let start = machine.window_start();
             let expected = step.reference(&mut reference, state, delta);
             let outcome = step.step(&mut machine);
             let closes = match step {
                 Step::Expire(at) => Some(at),
-                Step::ReadFailed(at) if outcome == Outcome::Stayed(Reason::WindowClosed) => {
-                    Some(at)
-                }
+                Step::ReadFailed(at) if start.is_none_or(|start| at > start) => Some(at),
                 Step::Refresh(_) | Step::ReadFailed(_) => None,
             };
             if let Some(at) = closes {
@@ -256,19 +277,7 @@ mod verification {
                     && before.end.is_some_and(|end| now < end),
                 "an observation inside the window a close cut"
             );
-            if after_close {
-                assert!(
-                    !admitted,
-                    "an observation at or after a close admits only after a renewal sent after the latest close"
-                );
-            }
-            if admitted {
-                assert!(
-                    machine.window_start().is_some_and(|start| start <= now)
-                        && machine.window_end().is_some_and(|end| now < end),
-                    "an admission lies inside the half-open window"
-                );
-            }
+            admits_inside_the_window(&machine, now, admitted, after_close);
             match step {
                 Step::Refresh(_) => assert!(
                     outcome == expected,
