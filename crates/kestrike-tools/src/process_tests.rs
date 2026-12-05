@@ -3232,7 +3232,9 @@ const ELSEWHERE_ROLE: &str = "KESTRIKE_PROCESS_ELSEWHERE_ROLE";
 /// process whose one thread starts one child at a time: no other child can take the freed id. A leader
 /// reaped at the closing `SIGKILL` gives `ECHILD` at the reap's `try_wait`, and the stop returns
 /// `ReapedElsewhere` with zero calls of the leader's kill. A leader reaped inside that kill, which then
-/// returns `ESRCH`, gives `ECHILD` at the second `try_wait` and the same result.
+/// returns `ESRCH`, gives `ECHILD` at the second `try_wait` and the same result. A pidfd guard pins
+/// each leader and sends it `SIGKILL` on drop. When `stop_with` returns with `freed == false`, the
+/// test calls `child.wait()`. A panic drops the pidfd guard but skips that wait.
 #[test]
 fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
     let name = "an_unbounded_reap_reports_a_leader_reaped_elsewhere";
@@ -3240,7 +3242,7 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         let stop = super::GroupStop::new(Duration::from_millis(50), None, None, PAUSE);
         let procfs = Path::new("/proc");
         let mut child = group_leader("exec sleep 120");
-        let pid = pid_of(&child);
+        let (pid, guard) = (pid_of(&child), Pinned::child(&child));
         let (mut kills, mut freed) = (0, false);
         let closing = {
             let mut send = |group: libc::pid_t, signal: i32| {
@@ -3257,11 +3259,12 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
             };
             super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill)
         };
+        drop(guard);
         if !freed {
-            let _ = child.kill();
             let _ = child.wait();
         }
         let mut child = group_leader("exec sleep 120");
+        let guard = Pinned::child(&child);
         let (mut asked, mut freed) = (0, false);
         let unfound = {
             let mut kill = |child: &mut std::process::Child| {
@@ -3273,8 +3276,8 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
             };
             super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill)
         };
+        drop(guard);
         if !freed {
-            let _ = child.kill();
             let _ = child.wait();
         }
         let elsewhere = |stopped: &std::io::Result<super::GroupStopped>| {
