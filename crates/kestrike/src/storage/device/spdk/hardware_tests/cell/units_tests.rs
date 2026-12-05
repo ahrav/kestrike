@@ -18,8 +18,8 @@ use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
     Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
     none_above, over_budget, own_unit, pending_ready_record, queued_units, ran, ready_digest,
-    ready_record, reaped, run_words, show_words, stop_exit, stop_status, stop_timeout_ms,
-    stop_words, system_tool, unit_name, waited,
+    ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by, stop_status,
+    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -961,43 +961,62 @@ impl Units for Listed {
 /// across the later scan.
 #[test]
 fn stop_exit_answers_from_the_open_records_it_read() {
-    let source = include_str!("units.rs");
-    let from = &source[source.find("\npub(crate) fn stop_exit(").unwrap()..];
-    let body = &from[..from.find("\n}\n").unwrap()];
-    let claim = "if let Some((status, true)) = ending(dir, last, base)? {";
-    let claim = &body[body.find(claim).unwrap()..];
-    let claim = &claim[..claim.find("\n        }\n").unwrap()];
-    assert!(
-        claim.contains("return Ok(i32::from(status != 0));"),
-        "{claim}"
-    );
-    let ready = &body[body
-        .find("for ordinal in ordinals(dir, \"ready\")")
-        .unwrap()..];
-    let ready = &ready[..ready.find("\n    }\n").unwrap()];
-    assert!(ready.contains("opened = true;"), "{ready}");
-    assert_eq!(claim.matches("return ").count(), 2, "{claim}");
-    assert!(!claim.contains("ordinals("), "{claim}");
-    assert!(body.ends_with("    Ok(i32::from(opened))"), "{body}");
-
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    for ordinal in [1, 2] {
-        let start = start_record(&base, ordinal, "boot", (5, None, None), true);
-        publish(dir, "start", ordinal, &start);
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    let open = open_record(&base, 1, &record(Opened::Cold));
+    for (kind, text, exit) in [
+        ("end", pending_end_record(&base, 1), 1),
+        ("end", end_record(&base, 1, Ended::Clean), 0),
+        ("ready", ready_record(&base, 1, &"ab".repeat(32)), 1),
+    ] {
+        publish(dir, "open", 1, &open);
+        publish(dir, kind, 1, &text);
+        let mut reads = 0;
+        let mut once = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+            reads += 1;
+            let read = opening(dir, ordinal, base);
+            let _ = std::fs::remove_file(dir.join(record_name("open", ordinal)));
+            read
+        };
+        let read = stop_exit_by(dir, &base, false, &mut once);
+        assert_eq!(
+            (read, reads),
+            (Ok(exit), 1),
+            "the open record removed behind its first read, beside {kind}: {text}"
+        );
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
     }
-    publish(dir, "open", 1, "{\n");
-    publish(
-        dir,
-        "open",
-        2,
-        &open_record(&base, 2, &record(Opened::Cold)),
-    );
-    publish(dir, "ready", 2, &ready_record(&base, 2, &"ab".repeat(32)));
-    assert!(
-        stop_exit(dir, &base, false).is_err(),
-        "the scan still reads every open record behind a ready record's"
-    );
+
+    for (valid, torn) in [(1, 2), (2, 1)] {
+        for valid_first in [true, false] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+            for ordinal in [1, 2] {
+                let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+                publish(dir, "start", ordinal, &start);
+            }
+            let open = open_record(&base, valid, &record(Opened::Cold));
+            let mut opens = [(valid, open.as_str()), (torn, "{\n")];
+            if !valid_first {
+                opens.reverse();
+            }
+            for (ordinal, text) in opens {
+                publish(dir, "open", ordinal, text);
+            }
+            let what = format!("cell-open.{valid} parses, published first: {valid_first}");
+            let refused = stop_exit(dir, &base, false).unwrap_err();
+            let named = format!("cell-open.{torn} is no record");
+            assert_eq!(refused, named, "{what}");
+            let ready = ready_record(&base, valid, &"ab".repeat(32));
+            publish(dir, "ready", valid, &ready);
+            let refused = stop_exit(dir, &base, false).unwrap_err();
+            assert_eq!(refused, named, "{what}, behind a ready record's open");
+            std::fs::remove_file(dir.join(record_name("open", torn))).unwrap();
+            assert_eq!(stop_exit(dir, &base, false), Ok(1), "{what}");
+        }
+    }
 }
 
 /// The stop error reports unnamed rows and failed stops in census order.

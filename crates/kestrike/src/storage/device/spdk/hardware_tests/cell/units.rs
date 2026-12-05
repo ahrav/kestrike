@@ -772,6 +772,18 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
 }
 
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
+    stop_exit_by(dir, base, ended_now, &mut opening)
+}
+
+pub(crate) type Opens<'o> =
+    &'o mut dyn FnMut(&Path, u64, &Base) -> Result<Option<(Opening, String)>, String>;
+
+pub(crate) fn stop_exit_by(
+    dir: &Path,
+    base: &Base,
+    ended_now: bool,
+    opening: Opens<'_>,
+) -> Result<i32, String> {
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
@@ -801,9 +813,7 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
         return Ok(1);
     }
     for ordinal in ordinals(dir, "open").map_err(unread)? {
-        if opening(dir, ordinal, base)?.is_some() {
-            return Ok(1);
-        }
+        opened |= opening(dir, ordinal, base)?.is_some();
     }
     Ok(i32::from(opened))
 }

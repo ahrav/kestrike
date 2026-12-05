@@ -1498,6 +1498,13 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     cycle.publish("end", 1, &clean_line);
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
+    cycle.publish("end", 2, &super::exercise::pending_end_record(base, 2));
+    let third = noted(3, Opened::Cold, false);
+    assert_eq!(
+        clean(dir, 3, &third, base),
+        Ok(false),
+        "a pending clean end of the last tenure ahead of an older tenure's clean line"
+    );
     noted(2, Opened::Refused, false);
     cycle.publish("end", 2, &end_record(base, 2, Ended::Failed));
     let third = noted(3, Opened::Cold, false);
