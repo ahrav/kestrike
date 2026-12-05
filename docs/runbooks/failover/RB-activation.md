@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -11,15 +11,15 @@
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 11, the decision to open the gate) |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 12, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
 | Verification | A record of each step's evidence, signed by both persons. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A proposed gate-opening change, or a proposed caller of an ungated pairing write outside the zone loop's actuation, an operator's retire command among them. No alarm links this procedure. |
-| Evidence | The record of steps 1 to 11, in `{evidence_store}`. |
+| Evidence | The record of steps 1 to 12, in `{evidence_store}`. |
 
 Each step is a blocking check: the code does not enforce its condition, so the gate opens only once a person has
-confirmed it. Steps 1 to 10 are READ-ONLY: they read configuration and code and change nothing.
+confirmed it. Steps 1 to 11 are READ-ONLY: they read configuration and code and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` is `#[cfg(test)]`,
 `host/gate.rs`) or a reconciler write. The gated writes take a `StandbyGate` or an `OperatorRelease`, whose
@@ -211,7 +211,7 @@ and approvals.
   2. whether a retirement request raised on such a table may take exit B as a declared loss;
   3. whether a raise of `owner.registrant_max` is an exit.
 
-  Record the answer to each, or that it stands open, with this step's evidence: step 11 decides with them in
+  Record the answer to each, or that it stands open, with this step's evidence: step 12 decides with them in
   the record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -392,10 +392,42 @@ and approvals.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the rule, the schema the change's build writes and the schemas its reader accepts.
 
-### Step 11: Decide
+### Step 11: Each release entry lists the format set its artifact declares
+
+- **Effect:** READ-ONLY
+- **Precondition:** the release the change would roll out. The step applies to every change this runbook
+  applies to, and it is a prerequisite of every change that would open a production gate for a target that reads
+  or writes sealed roots.
+- **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its target digest, the
+  format set it lists for each digest, and the artifact of each digest it lists.
+- **Action:** for the target's entry and for the entry of each digest a zone host may still report, confirm
+  family by family, over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`), that the listed set
+  equals `FormatSet::current` of the artifact with that digest. An entry is one 32-byte digest with one format
+  set, and the artifact's declaration is the `FormatSet::current` compiled into the build with that digest, not
+  the set of the checkout the person reads. No code of this repository compares a listed set with an artifact.
+  The gate's start, [RB-wave](RB-wave.md) step 1 and [RB-rollback](RB-rollback.md) steps 1 and 2 take the listed
+  sets as given: `Release::formats` returns the one set the release lists for a digest, and `Gate::start`
+  refuses `digest` or `incompatible` on those sets alone (`failover/rollout/gate.rs`). The binding of a digest to
+  its set is made by the release pipeline or by the controller that builds the descriptor, and this repository
+  holds neither. So an entry with valid ranges can describe another build than the one its digest names, while
+  recovery on a device reads the formats that its own binary holds. The read of a build's declared set:
+  `TBD - BLOCKS EXECUTION` (no production command prints a build's declared set). A release whose every entry
+  matches lifts no other step's block.
+- **Expected invariant:** for the target and for each digest a zone host may still report, the release lists
+  one format set, in one entry or in several entries with equal sets, and that set equals the artifact's
+  declared set in every family.
+- **Timeout:** none.
+- **Deviation:** an entry is missing for the target or for a reported digest, a digest is listed twice with
+  unequal sets, an artifact's declaration cannot be read, or a listed set differs from the artifact's declared
+  set in any family: the gate stays closed.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** for each digest, the listed set and the artifact's declared set, and how each was read.
+
+### Step 12: Decide
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** steps 1 to 10 hold with evidence.
+- **Precondition:** steps 1 to 11 hold with evidence.
 - **Target proof:** the change's commit.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` signs the record.
 - **Expected invariant:** the record names both persons and the commit.
