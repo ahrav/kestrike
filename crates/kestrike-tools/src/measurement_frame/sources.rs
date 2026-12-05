@@ -38,11 +38,11 @@ pub enum Anchor {
     /// The walk listed the tracked regular files above the producer's source, scanned the tracked
     /// regular `.rs` files beside a source other than `mod.rs`, and found no placement for the
     /// source among the declarations and crate roots the walk checks. For a source named `mod.rs`
-    /// the walk reads the files above alone. Four sources are
-    /// `Unplaced`, though a build compiles each: one that an inline module declares, one that a
-    /// `#[path]` line of a file in another directory declares, a `mod.rs` that a `#[path]` line
-    /// of a file in its own directory declares, and one whose declaring file is a tracked symbolic
-    /// link.
+    /// the walk reads the files above alone. A compiled source can be `Unplaced` when the walk
+    /// skips its declaration. Among those sources are one that an inline module declares, one
+    /// that a `#[path]` line of a file in another directory declares, a `mod.rs` that a `#[path]`
+    /// line of a file in its own directory declares, and one whose declaring file is a tracked
+    /// symbolic link.
     Unplaced(Text),
     /// The check could not judge the anchor: the source's read, its listing or the walk above it
     /// was refused, the anchor names no path and symbol, the path does not resolve below the

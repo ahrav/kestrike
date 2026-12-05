@@ -280,10 +280,11 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
 /// walk is recursive.
 ///
 /// A target that only an undeclared file declares ends as `Other`, though it is part of no crate.
-/// Four targets end as `Absent`, though a build compiles each: one that an inline module
-/// declares, one that a `#[path]` line of a file in another directory declares, a `mod.rs`
-/// that a `#[path]` line of a file in its own directory declares, and one whose declaring file is
-/// a tracked symbolic link, which `held` passes over. The walk skips all four declarations.
+/// A compiled target can end as `Absent` when the walk skips its declaration and retains no
+/// refusal. Among those targets are one that an inline module declares, one that a `#[path]` line
+/// of a file in another directory declares, a `mod.rs` that a `#[path]` line of a file in its own
+/// directory declares, and one whose declaring file is a tracked symbolic link, which `held`
+/// passes over.
 #[derive(Debug)]
 pub(super) enum Stopped {
     Absent(Refusal),
