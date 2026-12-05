@@ -18,7 +18,8 @@ use super::repository::Repository;
 
 /// `refused` returns the plants of the store under `top` whose patch Git refuses on the files there,
 /// each with Git's first error line, and the count of patches read. The check is the plant run's Git
-/// call in `env`, so a configured whitespace rule changes no verdict.
+/// call with its fixed options, without `--index`, so the checkout's files are read and its index is
+/// not. It runs in `env`, and a configured whitespace rule changes no verdict.
 fn refused(top: &Path, env: &Environ) -> (BTreeMap<String, String>, usize) {
     let mut patches: Vec<PathBuf> = fs::read_dir(top.join(STORE))
         .expect("the store is a directory")
