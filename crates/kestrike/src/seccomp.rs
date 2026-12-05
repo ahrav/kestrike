@@ -114,10 +114,14 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
 }
 
 fn filters() -> io::Result<u64> {
-    let status = std::fs::read_to_string("/proc/thread-self/status")?;
+    filter_count(&std::fs::read("/proc/thread-self/status")?)
+}
+
+pub(crate) fn filter_count(status: &[u8]) -> io::Result<u64> {
     let field = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"));
     let count = field.ok_or_else(|| io::Error::other("the status has no Seccomp_filters field"))?;
+    let count = str::from_utf8(count).map_err(io::Error::other)?;
     count.trim().parse().map_err(io::Error::other)
 }

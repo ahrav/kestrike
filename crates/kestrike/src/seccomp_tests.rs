@@ -5,7 +5,7 @@ use std::panic;
 use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild, Outcome};
-use crate::seccomp::install;
+use crate::seccomp::{filter_count, install};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const EXIT_DEADLINE: Duration = Duration::from_secs(15);
@@ -41,13 +41,8 @@ fn answering(answers: &[(libc::c_long, u32)]) -> Vec<libc::sock_filter> {
 }
 
 fn filters() -> u64 {
-    let status = fs::read_to_string("/proc/thread-self/status").expect("the status reads");
-    let field = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Seccomp_filters:"));
-    field
-        .and_then(|count| count.trim().parse().ok())
-        .expect("the status counts the thread's seccomp filters")
+    let status = fs::read("/proc/thread-self/status").expect("the status reads");
+    filter_count(&status).expect("the status counts the thread's seccomp filters")
 }
 
 /// A listener with no report waiting answers the check of a report's ID
@@ -86,6 +81,7 @@ fn a_plain_install_adds_a_filter_and_a_listener_install_returns_its_listener() {
         CHILD_DEADLINE,
         || {
             let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            fs::write("/proc/thread-self/comm", b"case\xff").expect("the thread takes a name");
             let before = filters();
             assert!(
                 install(&allow, 0).is_none(),
@@ -179,4 +175,15 @@ fn a_flag_word_that_holds_the_listeners_bit_beside_another_is_refused() {
     let text = refused.downcast_ref::<String>().map(String::as_str);
     let refusal = "install takes flags 0 or SECCOMP_FILTER_FLAG_NEW_LISTENER, not 0x9";
     assert_eq!(text, Some(refusal));
+}
+
+#[test]
+fn a_count_is_read_beside_a_name_that_is_no_utf8_and_a_missing_or_malformed_count_is_an_error() {
+    let count = |status: &[u8]| filter_count(status).map_err(|error| error.to_string());
+    let status = b"Name:\tcase\xff\xfe\nSeccomp:\t2\nSeccomp_filters:\t3\nCpus_allowed:\tff\n";
+    assert_eq!(count(status), Ok(3));
+    let missing = "the status has no Seccomp_filters field".to_owned();
+    assert_eq!(count(b"Name:\tcase\nSeccomp:\t2\n"), Err(missing));
+    let malformed = "invalid digit found in string".to_owned();
+    assert_eq!(count(b"Seccomp_filters:\tmany\n"), Err(malformed));
 }
