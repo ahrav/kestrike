@@ -4151,7 +4151,6 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     };
     assert_eq!(list("a/b", Some(b"/x")), ["a/b"]);
     assert_eq!(list("", Some(b"/x")), [""]);
-    // The kernel treats an entry's trailing slash as the separator before the program name.
     assert_eq!(
         list("t", Some(b"/x:a::/a/:/a//:/")),
         ["/x/t", "a/t", "t", "/a/t", "/a//t", "/t"]
@@ -4181,6 +4180,13 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
         list("t", Some(fits.as_bytes())),
         [format!("{short}/t"), "/x/t".to_owned()]
     );
+    let closed = format!("{short}/");
+    let ahead = format!("{closed}:/x");
+    assert_eq!(list("t", Some(ahead.as_bytes())), ["t", "/x/t"]);
+    let behind = format!("/x:{closed}");
+    assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
+    let under = &closed[1..];
+    assert_eq!(list("t", Some(under.as_bytes())), [format!("{under}t")]);
     let default = super::default_path().expect("the C library names a default path");
     let default = String::from_utf8(default).expect("the default path is UTF-8");
     let entries: Vec<String> = default
@@ -4593,28 +4599,32 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
     assert!(stands(&scratch.0.join("later")));
 }
 
+#[cfg(not(target_env = "musl"))]
 const NAMED: &str = "#!/bin/sh\nprintf '%s' \"$0\"\n";
 
 /// The stand-in's `$0` is the candidate the kernel started: an entry that ends in a slash is
 /// followed by the name directly, an entry that ends in two keeps both, and an entry with no
-/// closing slash gets one.
+/// closing slash gets one. The kernel resolves each relative candidate path against the child's
+/// working directory, the scratch directory.
 #[cfg(not(target_env = "musl"))]
 #[test]
 fn an_entry_that_ends_in_a_slash_gives_the_program_its_path_with_no_second_slash() {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let scratch = crate::paths::tests::Scratch::new("exec-slash");
     crate::fixtures::tests::script(&scratch.0.join("tool-of-the-last-hook"), NAMED);
-    let top = scratch.0.as_os_str().as_bytes();
-    for (closing, joint) in [("/", "/"), ("", "/"), ("//", "//")] {
-        let entry = std::ffi::OsString::from_vec([top, closing.as_bytes()].concat());
+    for (entry, named) in [
+        ("./", "./tool-of-the-last-hook"),
+        (".", "./tool-of-the-last-hook"),
+        (".//", ".//tool-of-the-last-hook"),
+    ] {
         let mut command = Command::new("tool-of-the-last-hook");
-        command.env_clear().env("PATH", entry);
+        command
+            .env_clear()
+            .env("PATH", entry)
+            .current_dir(&scratch.0);
         let done = through_hook(&mut command, super::Environment::Cleared)
             .expect("the program behind the entry starts");
-        assert!(done.status.success(), "{closing:?}: {done:?}");
-        let named = [top, joint.as_bytes(), b"tool-of-the-last-hook"].concat();
-        let printed = String::from_utf8_lossy(&done.stdout);
-        assert!(done.stdout == named, "{closing:?}: {printed}");
+        assert!(done.status.success(), "{entry:?}: {done:?}");
+        assert_eq!(String::from_utf8_lossy(&done.stdout), named, "{entry:?}");
     }
 }
 
@@ -4624,30 +4634,27 @@ fn an_entry_that_ends_in_a_slash_gives_the_program_its_path_with_no_second_slash
 #[cfg(not(target_env = "musl"))]
 #[test]
 fn a_candidate_at_the_kernel_s_bound_on_a_path_starts_behind_an_entry_that_ends_in_a_slash() {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let scratch = crate::paths::tests::Scratch::new("exec-bound");
     let name = "tool-of-the-last-hook";
     crate::fixtures::tests::script(&scratch.0.join(name), NAMED);
     let bound = libc::PATH_MAX as usize - 1;
-    let mut entry = [scratch.0.as_os_str().as_bytes(), b"/"].concat();
-    while entry.len() + 2 + name.len() <= bound {
-        entry.extend_from_slice(b"./");
-    }
-    if entry.len() + name.len() < bound {
-        entry.push(b'/');
-    }
+    let entry = "./".repeat((bound - name.len()) / 2);
     assert_eq!(entry.len() + name.len(), bound);
-    let start = |entry: &[u8]| {
+    let start = |entry: &str| {
         let mut command = Command::new(name);
         command
             .env_clear()
-            .env("PATH", std::ffi::OsString::from_vec(entry.to_vec()));
+            .env("PATH", entry)
+            .current_dir(&scratch.0);
         through_hook(&mut command, super::Environment::Cleared)
     };
     let done = start(&entry).expect("a candidate of PATH_MAX - 1 bytes starts");
     assert!(done.status.success(), "{:?}", done.status);
-    assert!(done.stdout == [&entry[..], name.as_bytes()].concat());
-    let past = start(&[&entry[..], b"/"].concat()).expect_err("a candidate of PATH_MAX bytes");
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout),
+        format!("{entry}{name}")
+    );
+    let past = start(&format!("{entry}/")).expect_err("a candidate of PATH_MAX bytes");
     assert_eq!(past.raw_os_error(), Some(libc::ENAMETOOLONG));
 }
 

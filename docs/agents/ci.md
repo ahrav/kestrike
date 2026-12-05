@@ -3062,10 +3062,11 @@ They hold where the standard library starts the child through `posix_spawn`.
 The `cargo` of a row that builds into `target/tools` starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
 descriptor, and a last hook calls `execve` on each candidate along the first
-`PATH` of the push's environment, with `PATH` once or twice alike. The hook
-joins an entry that ends in `/` and the name with no second slash, as Python's
-`subprocess` joins them for a bare program name, where glibc's `execvp` tries
-the entry, a second `/` and the name. A relative
+`PATH` of the push's environment, with `PATH` once or twice alike. The tool
+builds each candidate before the fork: behind an entry shorter than `PATH_MAX`
+bytes that ends in `/` the name follows directly, as Python's `subprocess`
+joins them for a bare program name, where glibc's `execvp` tries the entry, a
+second `/` and the name. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with
