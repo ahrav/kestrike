@@ -6,18 +6,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, bounded, credited, entered, enters,
+    ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, Word, bounded, credited, entered, enters,
     in_own_namespace, in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller,
-    proc_root, record, regular, report, run, send, signals_sent, waits,
+    proc_root, raw, record, regular, report, run, send, signals_sent, waits,
 };
 use crate::detaches::detaches;
 
@@ -26,8 +26,6 @@ const SCENARIO: &str = "EXACT_CHILD_SCENARIO";
 const DEADLINE: Duration = Duration::from_secs(60);
 /// Bounds a stalled control child's lifetime if its parent is killed.
 const STRAY: Duration = Duration::from_secs(600);
-
-type Word = libc::c_long;
 
 /// An ordinary run passes `a_control_child` at once; its scenarios run only
 /// under the supervisor.
@@ -39,6 +37,13 @@ fn a_control_child() {
     report(&entered(CONTROL));
     match std::env::var(SCENARIO).as_deref() {
         Ok("pass") => report("passing"),
+        Ok("release") => {
+            let mut held = Vec::new();
+            io::stdin()
+                .read_to_end(&mut held)
+                .expect("premise: the child's standard input is a pipe");
+            report("passing");
+        }
         Ok("panic") => panic!("the control child's test fails"),
         Ok("stall") => {
             report("stalling");
@@ -223,18 +228,11 @@ fn install(filter: &mut [libc::sock_filter]) {
     );
     // SAFETY: `program.filter` points to the statements in `filter`'s
     // buffer. Both `program` and the buffer live through the `seccomp`
-    // call, during which the kernel copies the statements. The arguments
-    // are long words for the C library's `syscall`; the kernel's `seccomp`
-    // reads three of the six.
+    // call, during which the kernel copies the statements.
     let installed = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_seccomp,
-            mode,
-            flags,
-            (&raw const program) as usize as Word,
-            0 as Word,
-            0 as Word,
-            0 as Word,
+            [mode, flags, (&raw const program) as usize as Word, 0, 0, 0],
         )
     };
     assert_eq!(
@@ -274,21 +272,8 @@ fn proc() -> fs::File {
 }
 
 fn opens(process: libc::pid_t) -> libc::c_long {
-    let none: Word = 0;
     // SAFETY: `pidfd_open` takes a process ID and flags by value.
-    // The arguments are long words for the C library's `syscall`;
-    // the kernel's `pidfd_open` reads two of the six.
-    unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_open,
-            Word::from(process),
-            none,
-            none,
-            none,
-            none,
-            none,
-        )
-    }
+    unsafe { raw(libc::SYS_pidfd_open, [Word::from(process), 0, 0, 0, 0, 0]) }
 }
 
 fn open_descriptors() -> BTreeSet<RawFd> {
@@ -735,7 +720,9 @@ struct Scratch {
     names: &'static [&'static str],
 }
 
-const LOCAL: [&str; 3] = ["xfs", "tmpfs", "ext4"];
+const LOCAL: [&str; 8] = [
+    "xfs", "tmpfs", "ext4", "btrfs", "zfs", "f2fs", "bcachefs", "overlay",
+];
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
@@ -748,33 +735,23 @@ fn mount_info() -> Result<Vec<u8>, String> {
         .map_err(|error| format!("premise: {MOUNTS} is unread: {error}"))
 }
 
-fn unescaped(field: &[u8]) -> Option<PathBuf> {
-    let mut bytes = Vec::with_capacity(field.len());
-    let mut rest = field;
-    while let [first, tail @ ..] = rest {
-        if *first != b'\\' {
-            bytes.push(*first);
-            rest = tail;
-            continue;
-        }
-        let (octal, tail) = tail.split_at_checked(3)?;
-        let octal = std::str::from_utf8(octal).ok()?;
-        bytes.push(u8::from_str_radix(octal, 8).ok()?);
-        rest = tail;
-    }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
-}
-
-fn mounts(info: &[u8]) -> Result<Vec<(PathBuf, String)>, String> {
+fn mounts(info: &[u8]) -> Result<Vec<(u64, String)>, String> {
     let record = |line: &[u8]| {
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
         let separator = fields.iter().position(|field| *field == b"-")?;
-        if separator < 6 {
+        if separator < 6
+            || fields.len() != separator + 4
+            || fields.iter().any(|field| field.is_empty())
+        {
             return None;
         }
-        let point = unescaped(fields[4]).filter(|point| point.is_absolute())?;
-        let kind = std::str::from_utf8(fields.get(separator + 1)?).ok()?;
-        (!kind.is_empty()).then(|| (point, kind.to_owned()))
+        let id = std::str::from_utf8(fields[0]).ok()?;
+        let id = id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| id.parse().ok())??;
+        let kind = std::str::from_utf8(fields[separator + 1]).ok()?;
+        Some((id, kind.to_owned()))
     };
     let lines = info
         .strip_suffix(b"\n")
@@ -792,31 +769,58 @@ fn mounts(info: &[u8]) -> Result<Vec<(PathBuf, String)>, String> {
         .collect()
 }
 
-fn holding<'a>(mounts: &'a [(PathBuf, String)], dir: &Path) -> Option<&'a str> {
-    let mut held: Option<(usize, &str)> = None;
-    for (point, kind) in mounts {
-        let depth = point.components().count();
-        if dir.starts_with(point) && held.is_none_or(|(deepest, _)| depth >= deepest) {
-            held = Some((depth, kind));
-        }
+fn mount_id(dir: &Path) -> Result<u64, String> {
+    let unread = |error: io::Error| format!("premise: the mount under {dir:?} is unread: {error}");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(unread)?;
+    // SAFETY: All-zero bytes form a valid `libc::statx`.
+    let mut read: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: with `AT_EMPTY_PATH` the call reads the empty NUL-terminated
+    // path and answers for `held`, which stays open across the call. It
+    // writes `read`, storage for one `statx`.
+    let done = unsafe {
+        libc::statx(
+            held.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_MNT_ID,
+            &raw mut read,
+        )
+    };
+    if done != 0 {
+        return Err(unread(io::Error::last_os_error()));
     }
-    held.map(|(_, kind)| kind)
+    if read.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(unread(io::Error::other("the kernel gives no mount ID")));
+    }
+    Ok(read.stx_mnt_id)
 }
 
-fn local_chain(root: &Path, mounts: &[(PathBuf, String)]) -> Result<(), String> {
-    let mut chain: Vec<&Path> = root.ancestors().collect();
-    chain.reverse();
-    for dir in chain {
-        let kind = holding(mounts, dir)
-            .ok_or_else(|| format!("premise: {MOUNTS} names a mount that holds {dir:?}"))?;
-        if !LOCAL.contains(&kind) {
-            return Err(format!(
-                "premise: {dir:?} stands on the way to the scratch root on a file system of kind \
-                 {kind:?}, and the fixture admits the kinds {LOCAL:?}"
-            ));
-        }
+fn admitted(mounts: &[(u64, String)], id: u64, dir: &Path) -> Result<(), String> {
+    let mut records = mounts.iter().filter(|(of, _)| *of == id);
+    let (Some((_, kind)), None) = (records.next(), records.next()) else {
+        return Err(format!(
+            "premise: {MOUNTS} holds one record of mount {id}, on which {dir:?} stands"
+        ));
+    };
+    if !LOCAL.contains(&kind.as_str()) {
+        return Err(format!(
+            "premise: {dir:?} stands on the way to the scratch root on a file system of kind \
+             {kind:?}, and the fixture admits the kinds {LOCAL:?}"
+        ));
     }
     Ok(())
+}
+
+fn local_chain(root: &Path, mounts: &[(u64, String)]) -> Result<(), String> {
+    let mut chain: Vec<&Path> = root.ancestors().collect();
+    chain.reverse();
+    chain
+        .into_iter()
+        .try_for_each(|dir| admitted(mounts, mount_id(dir)?, dir))
 }
 
 impl Scratch {
@@ -887,47 +891,44 @@ fn a_scratch_file_that_already_stands_fails_its_creation() {
 }
 
 #[test]
-fn the_deepest_and_latest_mount_over_a_directory_gives_its_kind() {
+fn the_one_record_of_a_mount_gives_its_kind() {
     let info = b"21 1 8:1 / / rw,relatime shared:1 - xfs /dev/a rw\n\
         22 21 0:30 / /tmp rw - fuse.sshfs host:/tmp rw\n\
         23 21 0:40 / /mnt/a\\040b rw shared:2 master:1 - nfs4 host:/x rw\n\
-        24 22 0:41 / /tmp rw - xfs /dev/b rw\n\
-        25 21 0:42 /sub /srv/data rw - 9p share rw\n";
+        24 21 0:41 / /var/lib/c rw - overlay overlay rw,lowerdir=/l\n\
+        25 21 0:42 /sub /srv/data rw - 9p share rw\n\
+        26 21 0:43 / /a rw - xfs /dev/b rw\n\
+        26 21 0:44 / /b rw - xfs /dev/c rw\n";
     let table = mounts(info).unwrap();
-    let kind = |dir: &str| holding(&table, Path::new(dir));
-    assert_eq!(kind("/home/user"), Some("xfs"));
-    assert_eq!(kind("/tmp/case"), Some("xfs"));
-    assert_eq!(kind("/tmpx"), Some("xfs"));
-    assert_eq!(kind("/mnt/a b/case"), Some("nfs4"));
-    assert_eq!(kind("/srv/data"), Some("9p"));
-    assert_eq!(holding(&table[1..], Path::new("/home")), None);
-
-    assert_eq!(local_chain(Path::new("/home/user"), &table), Ok(()));
-    assert_eq!(local_chain(Path::new("/tmp/case"), &table), Ok(()));
-    assert_eq!(
-        local_chain(Path::new("/tmp/case"), &table[..2]),
-        Err(format!(
-            "premise: \"/tmp\" stands on the way to the scratch root on a file system of kind \
-             \"fuse.sshfs\", and the fixture admits the kinds {LOCAL:?}"
-        ))
-    );
-    assert_eq!(
-        local_chain(Path::new("/srv/data/case"), &table),
-        Err(format!(
-            "premise: \"/srv/data\" stands on the way to the scratch root on a file system of \
-             kind \"9p\", and the fixture admits the kinds {LOCAL:?}"
-        ))
-    );
-    assert_eq!(
-        local_chain(Path::new("/home"), &table[1..]),
-        Err(format!("premise: {MOUNTS} names a mount that holds \"/\""))
-    );
+    let dir = Path::new("/case");
+    let refused = |id: u64, kind: &str| {
+        let told = format!(
+            "premise: {dir:?} stands on the way to the scratch root on a file system of kind \
+             {kind:?}, and the fixture admits the kinds {LOCAL:?}"
+        );
+        assert_eq!(admitted(&table, id, dir), Err(told));
+    };
+    assert_eq!(admitted(&table, 21, dir), Ok(()));
+    assert_eq!(admitted(&table, 24, dir), Ok(()));
+    refused(22, "fuse.sshfs");
+    refused(23, "nfs4");
+    refused(25, "9p");
+    for id in [26, 27] {
+        assert_eq!(
+            admitted(&table, id, dir),
+            Err(format!(
+                "premise: {MOUNTS} holds one record of mount {id}, on which {dir:?} stands"
+            ))
+        );
+    }
     for malformed in [
         &b"21 1 8:1 / / rw xfs /dev/a rw\n"[..],
         b"21 1 8:1 / - xfs /dev/a rw\n",
         b"21 1 8:1 / / rw -\n",
-        b"21 1 8:1 / relative rw - xfs /dev/a rw\n",
-        b"21 1 8:1 / /a\\04 rw - xfs /dev/a rw\n",
+        b"21 1 8:1 / / rw - xfs\n",
+        b"21 1 8:1 / / rw - xfs /dev/a\n",
+        b"21 1 8:1 / / rw - xfs /dev/a rw more\n",
+        b"+21 1 8:1 / / rw - xfs /dev/a rw\n",
         b"21 1 8:1 / / rw - xfs /dev/a rw\n\n",
     ] {
         assert!(
@@ -954,22 +955,19 @@ fn a_scratch_fixture_makes_nothing_on_a_file_system_outside_its_kinds() {
     let held = fs::File::open(&inner).unwrap();
     held.set_modified(pinned)
         .expect("premise: the case sets its directory's time");
-    let mut other = info;
-    other.extend_from_slice(b"999 1 0:99 / ");
-    for byte in inner.as_os_str().as_bytes() {
-        match byte {
-            b' ' | b'\t' | b'\n' | b'\\' => {
-                other.extend_from_slice(format!("\\{byte:03o}").as_bytes());
-            }
-            _ => other.push(*byte),
-        }
-    }
-    other.extend_from_slice(b" rw - nfs4 host:/export rw\n");
+    let root = mount_id(Path::new("/")).unwrap();
+    let mut other: Vec<u8> = info
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| !line.starts_with(format!("{root} ").as_bytes()))
+        .flatten()
+        .copied()
+        .collect();
+    other.extend_from_slice(format!("{root} 1 0:99 / / rw - nfs4 host:/export rw\n").as_bytes());
     let refused = Scratch::beneath(&inner, &other, "refused", &[]).map(|made| made.dir.clone());
     assert_eq!(
         refused,
         Err(format!(
-            "premise: {inner:?} stands on the way to the scratch root on a file system of kind \
+            "premise: \"/\" stands on the way to the scratch root on a file system of kind \
              \"nfs4\", and the fixture admits the kinds {LOCAL:?}"
         ))
     );
@@ -1202,9 +1200,20 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
 }
 
+thread_local! {
+    static HELD: RefCell<Option<io::PipeWriter>> = const { RefCell::new(None) };
+}
+
+fn held(command: &mut Command) -> io::Result<Child> {
+    let (read, write) = io::pipe()?;
+    HELD.set(Some(write));
+    command.stdin(read).spawn()
+}
+
 #[test]
 fn a_wait_through_a_descriptor_leaves_the_exit_status() {
-    let child = control("pass");
+    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")]).unwrap();
+    drop(HELD.take());
     let fd = child.descriptor.as_raw_fd();
     let (root, stat) = (proc(), format!("{}/stat", child.id()));
     let until = Instant::now() + DEADLINE;
@@ -1346,16 +1355,15 @@ fn record_refuses_a_link_of_the_process_file_system() {
     assert_eq!(refused, Err(Some(libc::ELOOP)));
 }
 
-#[test]
-fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
+fn named_outside_utf8() {
     std::thread::scope(|scope| {
         let renamed = scope.spawn(|| {
             let name = b"\xff\0";
             let unused: libc::c_ulong = 0;
+            let named: libc::c_ulong = name.as_ptr() as usize as libc::c_ulong;
             // SAFETY: `name` is NUL-terminated and lives through the call,
             // which copies at most 16 bytes of it.
-            let named =
-                unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr(), unused, unused, unused) };
+            let named = unsafe { libc::prctl(libc::PR_SET_NAME, named, unused, unused, unused) };
             assert_eq!(
                 named,
                 0,
@@ -1373,6 +1381,57 @@ fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
         });
         renamed.join().unwrap().unwrap();
     });
+}
+
+#[test]
+fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
+    named_outside_utf8();
+}
+
+#[test]
+fn a_thread_names_itself_under_a_read_only_proc() {
+    let id = "child::tests::a_thread_names_itself_under_a_read_only_proc";
+    if !is_child(id) {
+        if !unshares(&MOUNTING) {
+            return;
+        }
+        let outcome =
+            ExactChild::spawn_under_through(Command::spawn, "unshare", &MOUNTING, id, &[])
+                .expect("premise: `unshare` starts")
+                .finish(Instant::now() + DEADLINE);
+        assert!(credited(id, &outcome), "{outcome:?}");
+        return;
+    }
+    report(&entered(id));
+    let mount = format!("{} ", mount_id(Path::new("/proc")).unwrap());
+    let options = || {
+        let info = mount_info().unwrap();
+        let record = info
+            .split(|byte| *byte == b'\n')
+            .find(|line| line.starts_with(mount.as_bytes()))
+            .expect("premise: the mount of `/proc` has a record");
+        let options = record.split(|byte| *byte == b' ').nth(5).unwrap();
+        String::from_utf8_lossy(options).into_owned()
+    };
+    let kept = options();
+    let kept = kept.split(',').map(|option| match option {
+        "nosuid" => libc::MS_NOSUID,
+        "nodev" => libc::MS_NODEV,
+        "noexec" => libc::MS_NOEXEC,
+        "noatime" => libc::MS_NOATIME,
+        "nodiratime" => libc::MS_NODIRATIME,
+        "relatime" => libc::MS_RELATIME,
+        _ => 0,
+    });
+    let read_only = libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY;
+    let read_only = kept.fold(read_only, |all, one| all | one);
+    mounted(Path::new("proc"), Path::new("/proc"), c"", read_only);
+    let now = options();
+    assert!(
+        now.split(',').any(|option| option == "ro"),
+        "premise: `/proc` is mounted read-only: {now}"
+    );
+    named_outside_utf8();
 }
 
 fn unspawned(_: &mut Command) -> io::Result<Child> {
@@ -1436,26 +1495,77 @@ fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
     assert!(credited(id, &outcome), "{outcome:?}");
 }
 
-fn mounted(source: &str, target: &str) {
-    let [from, onto] = [source, target].map(|path| CString::new(path).unwrap());
-    let none = std::ptr::null();
-    // SAFETY: `mount` reads the two NUL-terminated paths, which live
-    // through the call, and takes null for the type and the data of a bind
-    // mount.
+fn mounted(source: &Path, target: &Path, kind: &std::ffi::CStr, flags: libc::c_ulong) {
+    let [from, onto] =
+        [source, target].map(|path| CString::new(path.as_os_str().as_bytes()).unwrap());
     let bound = unsafe {
         libc::mount(
             from.as_ptr(),
             onto.as_ptr(),
-            none,
-            libc::MS_BIND,
-            none.cast(),
+            kind.as_ptr(),
+            flags,
+            std::ptr::null(),
         )
     };
     assert_eq!(
         bound,
         0,
-        "premise: the case mounts {source} over {target}: {}",
+        "premise: the case mounts {source:?} over {target:?}: {}",
         io::Error::last_os_error()
+    );
+}
+
+fn bound(source: &str, target: &str) {
+    mounted(Path::new(source), Path::new(target), c"", libc::MS_BIND);
+}
+
+const MOUNTING: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+
+fn kind_at(dir: &Path, mounts: &[(u64, String)]) -> Option<String> {
+    let id = mount_id(dir).ok()?;
+    let mut records = mounts.iter().filter(|(of, _)| *of == id);
+    records.next().map(|(_, kind)| kind.clone())
+}
+
+#[test]
+fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
+    let id = "child::tests::a_directory_takes_the_kind_of_the_mount_it_stands_on";
+    if !is_child(id) {
+        let scratch = Scratch::new("stack", &["a"]);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.dir.join("a"))
+            .unwrap();
+        if !unshares(&MOUNTING) {
+            return;
+        }
+        PLACED.set(scratch.dir.clone());
+        let outcome = ExactChild::spawn_under_through(placed, "unshare", &MOUNTING, id, &[])
+            .expect("premise: `unshare` starts")
+            .finish(Instant::now() + DEADLINE);
+        assert!(credited(id, &outcome), "{outcome:?}");
+        return;
+    }
+    report(&entered(id));
+    let a = std::env::current_dir().unwrap().join("a");
+    let hidden = a.join("random");
+    let table = || mounts(&mount_info().unwrap()).unwrap();
+    mounted(Path::new("tmpfs"), &a, c"tmpfs", 0);
+    fs::DirBuilder::new().mode(0o700).create(&hidden).unwrap();
+    mounted(Path::new("tmpfs"), &hidden, c"tmpfs", 0);
+    let before = table();
+    assert_eq!(kind_at(&hidden, &before).as_deref(), Some("tmpfs"));
+    assert_eq!(local_chain(&hidden, &before), Ok(()));
+
+    mounted(Path::new("/proc/sys/kernel"), &a, c"", libc::MS_BIND);
+    let after = table();
+    assert_eq!(kind_at(&hidden, &after).as_deref(), Some("proc"));
+    assert_eq!(
+        local_chain(&hidden, &after),
+        Err(format!(
+            "premise: {a:?} stands on the way to the scratch root on a file system of kind \
+             \"proc\", and the fixture admits the kinds {LOCAL:?}"
+        ))
     );
 }
 
@@ -1463,12 +1573,11 @@ fn mounted(source: &str, target: &str) {
 fn a_record_on_another_mount_is_refused() {
     let id = "child::tests::a_record_on_another_mount_is_refused";
     if !is_child(id) {
-        let unshared = ["--user", "--map-root-user", "--mount"];
-        if !unshares(&unshared) {
+        if !unshares(&MOUNTING) {
             return;
         }
         let outcome =
-            ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
+            ExactChild::spawn_under_through(Command::spawn, "unshare", &MOUNTING, id, &[])
                 .expect("premise: `unshare` starts")
                 .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
@@ -1484,7 +1593,7 @@ fn a_record_on_another_mount_is_refused() {
     names_process(&root, held, pid, numbered).unwrap();
 
     let leader = format!("/proc/self/task/{}/fdinfo", std::process::id());
-    mounted(&leader, "/proc/thread-self/fdinfo");
+    bound(&leader, "/proc/thread-self/fdinfo");
     let by_path = fs::File::open(format!("/proc/{entry}")).unwrap();
     assert_eq!(
         regular(&by_path).ok(),
@@ -1506,7 +1615,7 @@ fn a_record_on_another_mount_is_refused() {
     let refused = names_process(&root, held, pid, numbered).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::CrossesDevices, "{refused}");
 
-    mounted("/proc/self/status", "/proc/thread-self/status");
+    bound("/proc/self/status", "/proc/thread-self/status");
     let unread = proc_numbers_caller(&root).unwrap_err();
     assert_eq!(unread.kind(), io::ErrorKind::CrossesDevices, "{unread}");
     let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
