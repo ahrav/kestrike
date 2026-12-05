@@ -57,7 +57,8 @@ between them leaves a cell-samples with no cell-record, which the next merge rem
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
 merge's seventeen keys, in at most 1048576 bytes; with any other cell-record the run's directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
-is refused with a record that states no unit.
+is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
+states the limit in the place of its causes.
 The merge tells an earlier merge's files from a unit's by that record alone. It holds the owner lock of
 the run's directory, under which it checks for cell-identity and the cell-record again ahead of the first
 removal, and of each unit
@@ -115,11 +116,11 @@ judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
 its refusal and a samples_sha256 of null, and no cell-samples stands. Behind a record's write that failed, or
-a print of RECORD that failed where the record first written reads exit 0, the merge writes the record again
+a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure; a removal that
-fails is named in the printed refusal and on standard error, and its file may stand. A record that states a
-refusal and whose print fails stands as it was written. The lines of an exit 1
+fails is named in the printed refusal and on standard error, and its file may stand. A record of exit 1 that
+stands as the merge wrote it, read back at the failed print, stays as it was written. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
 then stay. Where
 the record was
@@ -1188,6 +1189,7 @@ struct Closing<'c, 'e> {
     written: Value,
     why: Vec<String>,
     left: Vec<String>,
+    unstated: bool,
 }
 
 impl Closing<'_, '_> {
@@ -1204,9 +1206,22 @@ impl Closing<'_, '_> {
     }
 
     fn refusal(&self) -> String {
+        if self.unstated {
+            let limit = state::TEXT_LIMIT;
+            return format!(
+                "the run's {RECORD} would hold more than {limit} bytes with the causes of its refusal, which are left out"
+            );
+        }
         [self.why.as_slice(), self.left.as_slice()]
             .concat()
             .join("; ")
+    }
+
+    fn unitless(&mut self) -> String {
+        let refusal = Some(self.refusal());
+        let phases = Value::Array(Vec::new());
+        self.written = record(self.given, &[], phases, (None, refusal));
+        format!("{}\n", self.written)
     }
 
     fn put(&mut self) -> io::Result<()> {
@@ -1219,10 +1234,11 @@ impl Closing<'_, '_> {
             self.why.push(format!(
                 "the run's {RECORD} would hold more than {limit} bytes"
             ));
-            let refusal = Some(self.refusal());
-            let phases = Value::Array(Vec::new());
-            self.written = record(self.given, &[], phases, (None, refusal));
-            line = format!("{}\n", self.written);
+            line = self.unitless();
+            if line.len() > state::TEXT_LIMIT {
+                self.unstated = true;
+                line = self.unitless();
+            }
         }
         (self.publish)(&self.given.state, RECORD, line.as_bytes())
     }
@@ -1305,6 +1321,7 @@ pub(crate) fn command(
         written: Value::Null,
         why: Vec::new(),
         left: Vec::new(),
+        unstated: false,
     };
     let (phases, samples_sha256) = match outcome {
         Ok((text, phases)) => match (closing.publish)(&given.state, SAMPLES, text.as_bytes()) {
@@ -1323,14 +1340,14 @@ pub(crate) fn command(
     let refusal = (!closing.why.is_empty()).then(|| closing.refusal());
     closing.written = record(&given, &units, phases, (samples_sha256, refusal));
     let first = closing.put();
-    let merged = closing.written["exit"] == 0;
     if let Err(error) = first {
         closing.retract(format!("{RECORD}: {:?}", error.kind()));
     }
     let mut unprinted = None;
     if let Err(error) = tagged(out, "RECORD", &closing.written.to_string()) {
         let failure = format!("standard output: {:?}", error.kind());
-        if merged {
+        let refused = closing.written["exit"] == 1 && closing.stands();
+        if !refused {
             closing.retract(failure.clone());
         }
         unprinted = Some(failure);

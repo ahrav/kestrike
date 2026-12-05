@@ -3289,11 +3289,11 @@ fn a_record_written_again_behind_its_rename_that_can_not_be_removed_stands_and_i
 fn a_samples_removal_that_fails_behind_a_failed_first_write_and_behind_a_failed_print_is_noted_twice()
  {
     let pair = Pair::golden();
-    let landed = Put::Landed(std::io::ErrorKind::Other);
-    let failed = failing(&pair, true, &[Some(landed)], &[CELL_SAMPLES]);
-    assert_eq!((failed.exit, failed.records), (1, 5));
-    assert_eq!(failed.asked, [CELL_SAMPLES, CELL_SAMPLES]);
-    let named = format!("cell-record: Other; {UNPRINTED}; {SAMPLES_LEFT}; {SAMPLES_LEFT}");
+    let lost = Some(Put::Lost(std::io::ErrorKind::StorageFull));
+    let failed = failing(&pair, true, &[lost, lost], &[CELL_SAMPLES]);
+    assert_eq!((failed.exit, failed.records), (1, 4));
+    assert_eq!(failed.asked, [RECORD, CELL_SAMPLES, CELL_SAMPLES]);
+    let named = format!("cell-record: StorageFull; {UNPRINTED}; {SAMPLES_LEFT}; {SAMPLES_LEFT}");
     let record = stored(&pair).unwrap();
     let read = (
         &record["exit"],
@@ -3303,6 +3303,64 @@ fn a_samples_removal_that_fails_behind_a_failed_first_write_and_behind_a_failed_
     assert_eq!(read, (&json!(1), &Value::Null, &json!(named)), "{record}");
     assert_eq!(failed.notes, [UNPRINTED, SAMPLES_LEFT, SAMPLES_LEFT]);
     assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+}
+
+#[test]
+fn a_refusal_that_stands_behind_a_failed_first_write_is_left_as_written_at_a_failed_print() {
+    let lost = Some(Put::Lost(std::io::ErrorKind::StorageFull));
+    for puts in [&[lost][..], &[lost, None, lost][..]] {
+        let pair = Pair::golden();
+        let failed = failing(&pair, true, puts, &[]);
+        assert_eq!((failed.exit, failed.records), (1, 2), "{}", puts.len());
+        assert_eq!(failed.asked, [CELL_SAMPLES], "{}", puts.len());
+        assert_eq!(failed.notes, [UNPRINTED], "{}", puts.len());
+        let record = stored(&pair).unwrap();
+        let read = (
+            &record["exit"],
+            &record["samples_sha256"],
+            &record["refusal"],
+        );
+        let named = json!("cell-record: StorageFull");
+        assert_eq!(read, (&json!(1), &Value::Null, &named), "{record}");
+        assert_eq!(record["units"].as_array().map(Vec::len), Some(2));
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    }
+}
+
+#[test]
+fn a_refusal_whose_causes_would_pass_the_reader_s_limit_states_the_limit_in_their_place() {
+    use std::io::{Error, ErrorKind};
+    let limit = state::TEXT_LIMIT;
+    let unstated = format!(
+        "the run's cell-record would hold more than {limit} bytes with the causes of its refusal, which are left out"
+    );
+    for (length, kept) in [(limit - 1000, true), (limit, false)] {
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let unit = std::path::PathBuf::from(format!("/{}", "u".repeat(length)));
+        let placed = |dir: &Path| match dir == unit {
+            true => Err(Error::from(ErrorKind::NotFound)),
+            false => super::merge::identity(dir),
+        };
+        let effects = Effects {
+            placed: &placed,
+            lock: &mut OwnerLock::acquire,
+            publish: &mut state::publish,
+            remove: &mut state::remove,
+            told: &mut super::merge::told,
+        };
+        let (exit, printed) = merging_with(run, &[&unit], None, effects);
+        assert_eq!(exit, 1, "{length}");
+        assert!(record_length(&pair) <= limit, "{}", record_length(&pair));
+        assert_eq!(stored(&pair).as_ref(), Some(&printed), "{length}");
+        assert_eq!(printed["units"], json!([]), "{length}");
+        let refusal = printed["refusal"].as_str().unwrap();
+        let named = format!("unit 1 {}: ", unit.display());
+        match kept {
+            true => assert!(refusal.starts_with(&named), "{length}"),
+            false => assert_eq!(refusal, unstated, "{length}"),
+        }
+    }
 }
 
 #[test]
