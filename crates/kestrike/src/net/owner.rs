@@ -2413,6 +2413,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.is_lost()
     }
 
+    pub(crate) fn observe_loss(&mut self) -> bool {
+        self.volume.observe_loss()
+    }
+
     /// The serving machine's state, read without a clock sample.
     pub fn authority_state(&self) -> crate::failover::serving::State {
         self.volume.authority_state()

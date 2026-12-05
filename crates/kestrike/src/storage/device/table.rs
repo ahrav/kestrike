@@ -1219,6 +1219,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
+    /// Returns `true` when admission is `Lost` or when admission is `Open` and the driver reports device loss.
+    pub fn lost(&self) -> bool {
+        let latched = custody::admits_submit(self.admission) && self.disk.lost();
+        custody::relayed(self.admission, latched) == Admission::Lost
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {

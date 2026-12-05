@@ -261,6 +261,7 @@ struct Run<'f> {
 enum Behind {
     Met,
     Polled,
+    Serviced,
     Unpolled,
 }
 
@@ -457,6 +458,13 @@ fn incarnation_through<S: Store, R>(
                 submits(&control),
                 before,
                 "premise: the poll submits nothing"
+            );
+        }
+        if behind == Behind::Serviced {
+            owner.service_disk();
+            assert!(
+                !owner.recovery_report().warm.cold_root,
+                "the loss read behind the driver's service clears the stored answer"
             );
         }
     }
@@ -1808,8 +1816,12 @@ fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoin
     use crate::storage::volume_fixture::OneBlock;
     let gate = HostGate::qualified();
     for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for behind in [Behind::Met, Behind::Polled, Behind::Unpolled] {
-            let observed = behind != Behind::Unpolled;
+        for behind in [
+            Behind::Met,
+            Behind::Polled,
+            Behind::Serviced,
+            Behind::Unpolled,
+        ] {
             let row = format!("{area:?}, the device gone and {behind:?}");
             let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
             let (store, media, _) = warm_volume_with(true);
@@ -1830,17 +1842,13 @@ fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoin
                     let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
                         crate::failover::report::RecoveryStatus::NO_ATTEMPT
                     });
-                    assert_eq!(
-                        commits(&store),
-                        at + usize::from(!observed),
-                        "{row}: the store's commits"
+                    assert_eq!(commits(&store), at, "{row}: the store's commits");
+                    assert!(
+                        !owner(unbrought).recovery_report().warm.cold_root,
+                        "{row}: the veto clears the stored answer"
                     );
                     fallen
                 });
-            if !observed {
-                assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
-                continue;
-            }
             assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
             let bumped = ShardRecord {
                 attempts: before.attempts + 1,

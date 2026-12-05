@@ -3193,7 +3193,20 @@ fn a_device_loss_seen_behind_a_stored_cold_answer_clears_the_answer() {
                     .acquire(crate::storage::PoolKind::Maintenance)
                     .expect("a maintenance buffer");
                 let block = crate::storage::DeviceRange::new(0, 4096).unwrap();
-                assert!(volume.table.submit_read(buffer, block).is_err());
+                let rejected = volume.table.submit_read(buffer, block).unwrap_err();
+                assert_eq!(
+                    rejected.refusal,
+                    crate::storage::Refusal::Device(SubmitRefusal {
+                        reason: RefusalReason::DeviceGone,
+                        code: None,
+                    }),
+                    "the submit meets the loss"
+                );
+                assert_eq!(
+                    volume.table.report().admission,
+                    crate::storage::Admission::Lost,
+                    "the table is lost ahead of the tick"
+                );
             } else {
                 control.set_gone();
             }

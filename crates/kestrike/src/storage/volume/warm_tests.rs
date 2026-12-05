@@ -4515,7 +4515,7 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
     use super::super::authority_tests::Clock;
     use super::super::gate_fixture::{arena as reserving_arena, attach_reserving, ticks};
     use super::super::metadata::{Assumed, Phase};
-    for latched in [false, true] {
+    for latched in [Latch::No, Latch::AtReport, Latch::NoRoom] {
         let (_, entries, _) = written(3);
         let storage = narrow();
         let arena = reserving_arena();
@@ -4563,27 +4563,72 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
         );
         assert_eq!(volume.readiness(), State::Loading, "premise");
         let reports = registry.borrow().log.len();
-        time.set(volume.authority.next_report);
-        if latched {
+        let room = match latched {
+            Latch::No | Latch::AtReport => {
+                time.set(volume.authority.next_report);
+                16
+            }
+            Latch::NoRoom => {
+                control.set_gone();
+                1
+            }
+        };
+        if latched == Latch::AtReport {
             registry.borrow_mut().gone_at_submit = Some(control.clone());
         }
-        ticks(&mut volume, &control, 1);
+        control.tick(64);
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(room));
         crate::storage::INLINE_RECOVERY.with(|inline| inline.set(was));
         assert_eq!(
             registry.borrow().log.len(),
-            reports + 1,
-            "premise: latched {latched}: the tick submits one Report"
+            reports + usize::from(latched != Latch::NoRoom),
+            "premise: {latched:?}: the tick submits one Report, or none where no Report is due"
         );
         let ended = (
             volume.readiness(),
             volume.metadata_outcome(),
             volume.is_lost(),
         );
-        let expected = if latched {
-            (State::Withheld, MetadataOutcome::Bootstrapping, true)
-        } else {
-            (State::Loaded, MetadataOutcome::Open, false)
+        let expected = match latched {
+            Latch::No => (State::Loaded, MetadataOutcome::Open, false),
+            Latch::AtReport | Latch::NoRoom => {
+                (State::Withheld, MetadataOutcome::Bootstrapping, true)
+            }
         };
-        assert_eq!(ended, expected, "latched {latched}");
+        assert_eq!(ended, expected, "{latched:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Latch {
+    No,
+    AtReport,
+    NoRoom,
+}
+
+#[test]
+fn a_restart_value_over_a_device_gone_before_the_gate_step_admits_no_medium() {
+    use super::super::gate_fixture::{arena as reserving_arena, attach_reserving};
+    for room in [16, 1] {
+        let storage = narrow();
+        let arena = reserving_arena();
+        let mut authority = crate::storage::ServingAuthority::fixture();
+        authority.pending_fence = Some(super::super::fence::Fenced::assumed());
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        control.set_gone();
+        for _ in 0..8 {
+            control.tick(64);
+            let _ = volume.poll_storage(0, &mut Vec::with_capacity(room));
+        }
+        let ended = (
+            registry.borrow().admissions.len(),
+            volume.readiness(),
+            volume.metadata_outcome(),
+        );
+        assert_eq!(
+            ended,
+            (0, State::Withheld, MetadataOutcome::Bootstrapping),
+            "room for {room} events: (medium admissions, readiness, outcome)"
+        );
     }
 }
