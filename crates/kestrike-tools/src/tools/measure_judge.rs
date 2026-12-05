@@ -48,6 +48,7 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 pub const MOUNTS_MAX_BYTES: u64 = 1 << 20;
 
 pub type Link = fn(&Path, &Path) -> io::Result<()>;
+pub type DirectorySync = fn(&Path) -> io::Result<()>;
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
@@ -156,7 +157,8 @@ that.
 measure-judge fio-run collects an output that a targets file can take. In order, it reads and fits
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; reads the
 process's mount list, /proc/self/mountinfo, up to 1 MiB, and refuses the run where that list is
-unread, longer than that, malformed or holds no mount of type proc on the device of /proc; refuses a
+unread, read from a file off the procfs at /proc, longer than that, malformed or holds no mount
+of type proc on the device of /proc; refuses a
 --device, --fio, --job or --output whose resolution passes through a mount of type proc in that
 list, where a name such as
 /dev/stdout names one file in fio-run and another in fio; opens --device once with no create, a
@@ -214,7 +216,11 @@ device and inode with those of the staged file, which it holds open from its cre
 detects a foreign file at the receipt's name and cannot prevent one from becoming visible there.
 Where the directory of --receipt is not synced behind the link, fio-run removes
 the receipt again and exits 1, and where that removal fails standard error says that the receipt
-stands. fio opens DEVICE by name itself, so the two reads of the identity
+stands. That removal first compares --receipt with the staged file, held open until then, and
+leaves an entry that names another file. Where the link reports an error and --receipt names the
+staged file, the link took effect, and fio-run removes the receipt again in the same way and exits
+1. A .part name found absent is reported as absent. A file whose mode is not set behind its create
+is removed in the same way. fio opens DEVICE by name itself, so the two reads of the identity
 bracket its open and do not pin it: a replacement during the run that leaves the same identity at
 the second read is not seen, and the length, which the prefill extends for a short regular file, is
 no part of the identity compared. A receipt is the runner's record of one fio process and no proof
@@ -783,7 +789,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
         // `set_permissions` gives the new file mode 0644 even when the umask clears bits of the
         // create's mode.
         file.set_permissions(fs::Permissions::from_mode(0o644))
-            .map_err(|error| named(path, error.to_string()))?;
+            .map_err(|error| unstaged(path, &file, named(path, error.to_string())))?;
         Ok::<File, String>(file)
     };
     create(&run.job, false)?
@@ -841,6 +847,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
             staged,
             receipt.text().as_bytes(),
             |from, to| fs::hard_link(from, to),
+            synced,
         ),
         Err(reason) => Err(unstaged(&part, &staged, reason)),
     }
@@ -873,14 +880,23 @@ fn mounted_procfs() -> Result<Vec<u64>, String> {
         .custom_flags(O_NONBLOCK | O_NOCTTY)
         .open(MOUNTS)
         .map_err(|error| format!("{MOUNTS}: {error}"))?;
-    procfs_devices(list, proc.dev())
+    let from = list
+        .metadata()
+        .map_err(|error| format!("{MOUNTS}: {error}"))?;
+    procfs_devices(list, from.dev(), proc.dev())
 }
 
-/// `procfs_devices` reads a mount list in the form of /proc/self/mountinfo from `list` and returns
-/// the device number of each mount of type proc in it, in the encoding of `MetadataExt::dev`. It
-/// returns `Err` on a read error, past `MOUNTS_MAX_BYTES`, on a last line with no newline, on a
-/// malformed line, and where `proc`, the device number of /proc, is the device of no proc mount.
-pub fn procfs_devices(list: impl Read, proc: u64) -> Result<Vec<u64>, String> {
+/// `procfs_devices` reads `/proc/self/mountinfo` records from `list`, a file on the device `from`,
+/// and returns the device number of each mount of type proc in them, in the encoding of
+/// `MetadataExt::dev`. It returns `Err` where `from` is not `proc`, the device number of /proc, on
+/// a read error, past `MOUNTS_MAX_BYTES`, on a last line with no newline, on a malformed line, and
+/// where `proc` is the device of no proc mount.
+pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>, String> {
+    if from != proc {
+        return Err(format!(
+            "{MOUNTS} is read from a file off the procfs at /proc"
+        ));
+    }
     let mut bytes = Vec::new();
     list.take(MOUNTS_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -895,6 +911,10 @@ pub fn procfs_devices(list: impl Read, proc: u64) -> Result<Vec<u64>, String> {
     for (at, line) in lines.split(|byte| *byte == b'\n').enumerate() {
         let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+        let digits = |field: &&[u8]| !field.is_empty() && field.iter().all(u8::is_ascii_digit);
+        if !fields.iter().take(2).all(digits) {
+            return Err(malformed());
+        }
         let separator = fields.iter().skip(6).position(|field| *field == b"-");
         let tail = separator.map(|separator| &fields[separator + 7..]);
         let (Some([kind, _, _]), Some(number)) = (tail, fields.get(2)) else {
@@ -1064,13 +1084,15 @@ fn absent(path: &Path) -> Result<(), String> {
 
 /// `published` checks that `part` names `staged` before calling `link` and that `path` names it
 /// after `link` succeeds. If either check finds a different file, `published` leaves that entry in
-/// place and returns `Err` naming its path.
+/// place and returns `Err` naming its path. After verifying the link and attempting to remove
+/// `part`, `published` calls `sync` on the parent directory of `path`.
 pub fn published(
     path: &Path,
     part: &Path,
     mut staged: File,
     bytes: &[u8],
     link: Link,
+    sync: DirectorySync,
 ) -> Result<(), String> {
     let unwritten = |reason: String| format!("{path:?}: the receipt is not written: {reason}");
     let written = staged.write_all(bytes).and_then(|()| staged.sync_all());
@@ -1084,7 +1106,19 @@ pub fn published(
         Err(error) => return Err(unstaged(part, &staged, unwritten(error.to_string()))),
     }
     if let Err(error) = link(part, path) {
-        return Err(unstaged(part, &staged, unwritten(error.to_string())));
+        let reason = match same_file(&staged, path) {
+            Ok(true) => {
+                let stands =
+                    format!("{path:?}: the link reports an error, and the receipt stands: {error}");
+                withdrawn(path, &staged, stands, sync)
+            }
+            Err(lookup) if lookup.kind() != io::ErrorKind::NotFound => format!(
+                "{path:?}: the link reports an error, and whether the receipt stands is unknown: \
+                 {error}; {lookup}"
+            ),
+            Ok(false) | Err(_) => unwritten(error.to_string()),
+        };
+        return Err(unstaged(part, &staged, reason));
     }
     // `link` resolves `part` by name again, so `published` verifies that `path` names `staged`.
     let reason = match same_file(&staged, path) {
@@ -1099,12 +1133,14 @@ pub fn published(
     if let Some(reason) = reason {
         return Err(unstaged(part, &staged, reason));
     }
-    if let Err(note) = removed(part, &staged) {
-        let _ = writeln!(io::stderr(), "{NAME}: fio-run: {note}");
+    if let Err(kept) = removed(part, &staged) {
+        let _ = writeln!(io::stderr(), "{NAME}: fio-run: {}", kept.note(part));
     }
-    drop(staged);
     let parent = directory(path);
-    synced(parent).map_err(|error| withdrawn(path, format!("{parent:?} is not synced: {error}")))
+    sync(parent).map_err(|error| {
+        let reason = format!("{parent:?} is not synced: {error}");
+        withdrawn(path, &staged, reason, sync)
+    })
 }
 
 fn same_file(file: &File, name: &Path) -> io::Result<bool> {
@@ -1112,35 +1148,55 @@ fn same_file(file: &File, name: &Path) -> io::Result<bool> {
     Ok((made.dev(), made.ino()) == (at.dev(), at.ino()))
 }
 
-/// If another entry replaces `part` after `same_file` returns `Ok(true)`, `remove_file` can unlink
-/// the replacement.
-fn removed(part: &Path, staged: &File) -> Result<(), String> {
-    match same_file(staged, part) {
-        Ok(true) => {
-            fs::remove_file(part).map_err(|error| format!("{part:?} is not removed: {error}"))
+enum Kept {
+    Other,
+    Absent,
+    Unread(io::Error),
+    Unremoved(io::Error),
+}
+
+impl Kept {
+    fn note(&self, name: &Path) -> String {
+        match self {
+            Kept::Other => {
+                format!("{name:?} names another file than the one fio-run staged, which stays")
+            }
+            Kept::Absent => format!("{name:?} is absent, and fio-run removes nothing there"),
+            Kept::Unread(error) => format!("{name:?} is unread, and what it names stays: {error}"),
+            Kept::Unremoved(error) => format!("{name:?} is not removed: {error}"),
         }
-        Ok(false) => Err(format!(
-            "{part:?} names another file than the one fio-run staged, which stays"
-        )),
-        Err(error) => Err(format!("{part:?} is not removed: {error}")),
+    }
+}
+
+/// If another entry replaces `name` after `same_file` returns `Ok(true)`, `remove_file` can unlink
+/// the replacement.
+fn removed(name: &Path, staged: &File) -> Result<(), Kept> {
+    match same_file(staged, name) {
+        Ok(true) => fs::remove_file(name).map_err(Kept::Unremoved),
+        Ok(false) => Err(Kept::Other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Kept::Absent),
+        Err(error) => Err(Kept::Unread(error)),
     }
 }
 
 fn unstaged(part: &Path, staged: &File, reason: String) -> String {
     match removed(part, staged) {
         Ok(()) => reason,
-        Err(note) => format!("{reason}; {note}"),
+        Err(kept) => format!("{reason}; {}", kept.note(part)),
     }
 }
 
-fn withdrawn(path: &Path, reason: String) -> String {
-    match fs::remove_file(path) {
-        Ok(()) => match synced(directory(path)) {
+fn withdrawn(path: &Path, staged: &File, reason: String, sync: DirectorySync) -> String {
+    match removed(path, staged) {
+        Ok(()) => match sync(directory(path)) {
             Ok(()) => format!("{reason}; the receipt is removed"),
             Err(error) => {
                 format!("{reason}; the receipt is removed, and the removal is not synced: {error}")
             }
         },
-        Err(left) => format!("{reason}; the receipt stands and binds the output: {left}"),
+        Err(Kept::Unremoved(left)) => {
+            format!("{reason}; the receipt stands and binds the output: {left}")
+        }
+        Err(kept) => format!("{reason}; {}", kept.note(path)),
     }
 }

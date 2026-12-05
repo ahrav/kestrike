@@ -1661,6 +1661,8 @@ name=${out##*/}
 echo start >> "$dir/$name.starts"
 printf '%s\0' "$@" > "$dir/$name.args"
 cat "$job" > "$dir/$name.job"
+[ -f "$dir/$name.modes" ] &&
+  stat -c %a "$job" "$out" "$dir/${name%.json}.receipt.part" > "$dir/$name.seen"
 if [ -f "$dir/$name.stdin" ]; then
   cat > "$dir/$name.read"
   echo "stand-in on standard output"
@@ -2881,15 +2883,15 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         mount_line(20, here + 1, "/", "ext4"),
         mount_line(21, proc, "/proc", "proc")
     );
-    let devices = procfs_devices(alone.as_bytes(), proc).expect("the list reads");
+    let devices = procfs_devices(alone.as_bytes(), proc, proc).expect("the list reads");
     assert_eq!(devices, [proc]);
     assert_eq!(through_proc(Path::new(&file), &devices), Ok(false));
     let second = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
-    let devices = procfs_devices(second.as_bytes(), proc).expect("the list reads");
+    let devices = procfs_devices(second.as_bytes(), proc, proc).expect("the list reads");
     assert_eq!(devices, [proc, here]);
     assert_eq!(through_proc(Path::new(&file), &devices), Ok(true));
     let refused = |list: &[u8], reason: &str| {
-        let refusal = procfs_devices(list, proc).expect_err(reason);
+        let refusal = procfs_devices(list, proc, proc).expect_err(reason);
         assert!(refusal.contains(reason), "{reason}: {refusal}");
     };
     refused(
@@ -2905,7 +2907,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}7 1 8:1 / /m rw ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let unread = procfs_devices(Unreadable, proc).expect_err("an unread list is refused");
+    let unread = procfs_devices(Unreadable, proc, proc).expect_err("an unread list is refused");
     assert!(unread.contains("is unread: a failed read"), "{unread}");
     let filler = |length: u64| {
         let bare = mount_line(24, here + 1, "/m", "ext4").len() as u64;
@@ -2917,16 +2919,23 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     };
     let full = filler(MOUNTS_MAX_BYTES);
     assert_eq!(full.len() as u64, MOUNTS_MAX_BYTES);
-    assert_eq!(procfs_devices(full.as_bytes(), proc), Ok(vec![proc]));
+    assert_eq!(procfs_devices(full.as_bytes(), proc, proc), Ok(vec![proc]));
     let over = filler(MOUNTS_MAX_BYTES + 1);
     assert_eq!(over.len() as u64, MOUNTS_MAX_BYTES + 1);
     refused(over.as_bytes(), "is longer than 1048576 bytes");
     let proc_self = Path::new("/proc/self/status");
-    let hosted = procfs_devices(
-        fs::File::open("/proc/self/mountinfo").expect("the list opens"),
-        proc,
-    )
-    .expect("the host's list reads");
+    let list = fs::File::open("/proc/self/mountinfo").expect("the list opens");
+    let from = list.metadata().expect("the list's file reads").dev();
+    let hosted = procfs_devices(list, from, proc).expect("the host's list reads");
+    let off = procfs_devices(alone.as_bytes(), here, proc).expect_err("a list off procfs");
+    assert!(
+        off.contains("is read from a file off the procfs at /proc"),
+        "{off}"
+    );
+    refused(
+        format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
+        "line 3 is no mount",
+    );
     assert_eq!(through_proc(proc_self, &hosted), Ok(true));
     assert_eq!(through_proc(Path::new(&file), &hosted), Ok(false));
 }
@@ -2941,8 +2950,8 @@ fn swapped_link(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::hard_link(from, to)
 }
 
-/// If the link captures the replacement, `published` returns an error and leaves the replacement at
-/// both names; a plain link publishes the staged bytes.
+/// If the link captures a replacement file, `published` returns an error and leaves the replacement
+/// at both the receipt and staging paths.
 #[test]
 fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() {
     use kestrike_tools::tools::measure_judge::published;
@@ -2959,7 +2968,8 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         (path, part, staged)
     };
     let (path, part, staged) = stage("swapped.receipt");
-    let refusal = published(&path, &part, staged, bytes, swapped_link).expect_err("refused");
+    let refusal =
+        published(&path, &part, staged, bytes, swapped_link, plain_sync).expect_err("refused");
     let receipt =
         format!("{path:?} names another file than the receipt fio-run wrote, which stays");
     let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
@@ -2969,15 +2979,71 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     assert_eq!(read(&part), FOREIGN);
     assert_eq!(read(&scratch.0.join("swapped.receipt.aside")), bytes);
     let (path, part, staged) = stage("linked.receipt");
-    let linked = published(&path, &part, staged, bytes, |from, to| {
-        fs::hard_link(from, to)
-    });
+    let link = |from: &Path, to: &Path| fs::hard_link(from, to);
+    let linked = published(&path, &part, staged, bytes, link, plain_sync);
     assert_eq!(linked, Ok(()));
     assert_eq!(read(&path), bytes);
     assert!(
         fs::symlink_metadata(&part).is_err(),
         "the staging name is removed"
     );
+    let (path, part, staged) = stage("errored.receipt");
+    let refusal = published(&path, &part, staged, bytes, errored_link, plain_sync)
+        .expect_err("a link error is refused");
+    let stands = format!("{path:?}: the link reports an error, and the receipt stands");
+    assert!(refusal.contains(&stands), "{refusal}");
+    assert!(refusal.contains("; the receipt is removed"), "{refusal}");
+    assert!(
+        fs::symlink_metadata(&path).is_err(),
+        "the linked receipt is removed"
+    );
+    assert!(
+        fs::symlink_metadata(&part).is_err(),
+        "the staging name is removed"
+    );
+    let (path, part, staged) = stage("synced.receipt");
+    let refusal = published(&path, &part, staged, bytes, link, replacing_sync)
+        .expect_err("a refused sync is refused");
+    let other = format!("{path:?} names another file than the one fio-run staged, which stays");
+    assert!(
+        refusal.contains("is not synced: a refused sync"),
+        "{refusal}"
+    );
+    assert!(refusal.contains(&other), "{refusal}");
+    assert_eq!(read(&path), FOREIGN);
+    assert_eq!(read(&scratch.0.join("synced.receipt.aside")), bytes);
+    let (path, part, staged) = stage("vanished.receipt");
+    let refusal = published(&path, &part, staged, bytes, vanishing_link, plain_sync)
+        .expect_err("a failed link is refused");
+    let absent = format!("{part:?} is absent, and fio-run removes nothing there");
+    assert!(
+        refusal.contains("the receipt is not written: a link of a removed name"),
+        "{refusal}"
+    );
+    assert!(refusal.contains(&absent), "{refusal}");
+}
+
+fn plain_sync(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+fn errored_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)?;
+    Err(std::io::Error::other("a link that reports an error"))
+}
+
+fn vanishing_link(from: &Path, _: &Path) -> std::io::Result<()> {
+    fs::remove_file(from)?;
+    Err(std::io::Error::other("a link of a removed name"))
+}
+
+/// `replacing_sync` simulates another writer replacing the receipt's name ahead of a directory
+/// sync that fails.
+fn replacing_sync(dir: &Path) -> std::io::Result<()> {
+    let path = dir.join("synced.receipt");
+    fs::rename(&path, dir.join("synced.receipt.aside"))?;
+    fs::write(&path, FOREIGN)?;
+    Err(std::io::Error::other("a refused sync"))
 }
 
 /// The fio stand-in replaces the staging entry during the run. The replacement survives both fio
@@ -3038,6 +3104,7 @@ fn the_artifacts_hold_mode_0644_under_every_umask() {
             &format!("{name}.json.report"),
             named_output(&device).as_bytes(),
         );
+        scratch.file(&format!("{name}.json.modes"), b"");
         let names =
             ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("{name}.{end}")));
         let run = Command::new("sh")
@@ -3060,6 +3127,11 @@ fn the_artifacts_hold_mode_0644_under_every_umask() {
             .expect("the shell starts");
         assert_eq!(run.status.code(), Some(0), "{umask}: {}", stderr(&run));
         assert_eq!(mode(&format!("{name}.json.args")), recorded, "{umask}");
+        let seen = String::from_utf8(read(&dir.join(format!("{name}.json.seen")))).expect("UTF-8");
+        assert_eq!(
+            seen, "644\n644\n644\n",
+            "{umask}: the modes while the child runs"
+        );
         for end in ["fio", "json", "receipt"] {
             assert_eq!(mode(&format!("{name}.{end}")), 0o644, "{umask} {end}");
         }
