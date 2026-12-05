@@ -9,13 +9,18 @@
 
 #[cfg(kani)]
 mod verification {
-    use super::super::sector::{WriteId, stamp, stamped};
+    use super::super::sector::{WriteId, gather, room, spread, stamp, stamped};
 
     const UNIT: usize = 4096;
     const SECTOR: usize = 512;
     const SECTORS: usize = UNIT / SECTOR;
     /// One sector past a unit, so the characterization reaches a longer slice.
     const LONGEST: usize = UNIT + SECTOR;
+    const TAG: usize = 16;
+    /// The tags of sectors 1 to 7 together.
+    const TAGS: usize = 112;
+    /// The header and payload bytes a unit carries.
+    const LOGICAL: usize = UNIT - TAGS;
 
     fn word(bytes: &[u8], at: usize) -> u64 {
         let mut raw = [0; 8];
@@ -203,5 +208,60 @@ mod verification {
         kani::cover!(plant == 1 && admitted && !expected && landing.foreign() == 0x80);
         kani::cover!(plant == 2 && admitted && !expected && !landing.session_differs());
         kani::cover!(plant == 3 && admitted && !expected && !landing.sequence_differs());
+    }
+
+    /// Where the unit's layout puts logical byte `q`: sector 0 holds bytes 0
+    /// to 511, and each later sector holds the next 496 after its tag.
+    fn destination(q: usize) -> usize {
+        if q < SECTOR {
+            q
+        } else {
+            q + TAG * ((q - SECTOR) / (SECTOR - TAG) + 1)
+        }
+    }
+
+    fn in_tag(at: usize) -> bool {
+        (1..SECTORS).any(|sector| (sector * SECTOR..sector * SECTOR + TAG).contains(&at))
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail()
+    {
+        let logical: [u8; UNIT] = kani::any();
+        let header: usize = kani::any();
+        kani::assume(header < SECTOR);
+        let mut unit = logical;
+        spread(&mut unit);
+        let q: usize = kani::any();
+        kani::assume(q < LOGICAL);
+        let to = destination(q);
+        assert!(!in_tag(to), "no logical byte's destination lies in a tag");
+        assert!(
+            unit[to] == logical[q],
+            "spread puts each logical byte at its destination"
+        );
+        for sector in 1..SECTORS {
+            let tag: [u8; TAG] = kani::any();
+            unit[sector * SECTOR..sector * SECTOR + TAG].copy_from_slice(&tag);
+        }
+        gather(&mut unit);
+        let i: usize = kani::any();
+        kani::assume(i < UNIT);
+        let want = if i < LOGICAL { logical[i] } else { 0 };
+        kani::cover!(q < SECTOR && to == q);
+        kani::cover!(q == SECTOR && to == SECTOR + TAG);
+        kani::cover!(q == LOGICAL - 1 && to == UNIT - 1);
+        kani::cover!(i >= LOGICAL && logical[i] != 0);
+        kani::cover!(header == 0);
+        kani::cover!(header == SECTOR - 1);
+        assert!(
+            unit[i] == want,
+            "gather restores each logical byte and zeroes the tail"
+        );
+        assert!(
+            room(header) == LOGICAL - header,
+            "room is the logical bytes after the header"
+        );
     }
 }
