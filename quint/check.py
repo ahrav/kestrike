@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay, and search the overlap hunt's targets.
 
-Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder and standbys cases import
+Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder, standbys and overlap cases import
 their model, apply their mutations and may restrict the scheduler to a legal
 recipe. Join cases check composed projections of two of those models, each a module of `joins.qnt` that imports
 both as instances, stepped by its joint scheduler after a prefix of its actions; `projection_cases` states their
@@ -913,7 +913,7 @@ def constants(case):
 
 
 def family_checks(case):
-    """Return the module that declares the case's family: `binder_checks` for binder, `tenure_checks` for tenure, `prefix_checks` for prefix, `coverage_checks` for coverage, `capture_checks` for capture, `preserve_checks` for preserve, `suffix_checks` for suffix, `saturation_checks` for saturation, `keyops_checks` for keyops, `fill_checks` for fill, `watchdog_checks` for watchdog, `burst_checks` for burst, `creation_checks` for creation, `standbys_checks` for standbys, `loss_checks` for loss, `join_checks` for join, `detect_route_checks` for
+    """Return the module that declares the case's family: `binder_checks` for binder, `tenure_checks` for tenure, `prefix_checks` for prefix, `coverage_checks` for coverage, `capture_checks` for capture, `preserve_checks` for preserve, `suffix_checks` for suffix, `saturation_checks` for saturation, `keyops_checks` for keyops, `fill_checks` for fill, `watchdog_checks` for watchdog, `burst_checks` for burst, `creation_checks` for creation, `standbys_checks` for standbys, `loss_checks` for loss, `join_checks` for join, `overlap_checks` for overlap, `detect_route_checks` for
     detect and route, and None for session; any other family raises ValueError."""
     if case.family == "tenure":
         return tenure_checks

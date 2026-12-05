@@ -2,8 +2,8 @@
 /// shard record, F at `E = n` on a record-basis serving machine, N's same-host restart that connects to the device
 /// ahead of its bump, and one tick counter that both share. Each step is one act of F, of N, of the store or of the
 /// clock. The model claims no property: it searches four targets H1 to H4 in three configurations of the device
-/// lock, and each ghost field below is the oracle's record of a send, a commit or an acknowledgment, which no guard
-/// reads.
+/// lock. Each ghost field below is the oracle's record of a send, a commit, an acknowledgment or a reached state;
+/// a guard reads one only to skip a step that would change nothing but the step count.
 ///
 /// - `L`: F's lock is free only after a successful detach of its driver or the end of its process, and F admits no
 ///   hit once its driver is detached.
@@ -13,13 +13,14 @@
 /// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, an answered read
 /// leaves F's outstanding set, and N's machine holds no bound once it acknowledged. Every step adds one to a count
 /// the state keeps (the clock, the sends, the replies, the replies handed over after a stall, the stall and its end,
-/// the detach, the release, the end, N's phase and reads, and the one ghost field a case watches), so two histories
-/// that reach one state take the same number of steps.
+/// the detach, the release, the end, N's phase and reads, and the one ghost field a case watches), so in a case
+/// that watches one field two histories that reach one state take the same number of steps.
 module overlap {
   const BOUND: int
   const CONFIG: str
   /// The one target or control a case searches: the oracle records that one alone, so a ghost field of another
-  /// case adds no state.
+  /// case adds no state. `every` records only the one hit and the one refusal a case takes at most, at any tick, and
+  /// takes N's crossing: its step relation holds the relation of every case.
   const WATCH: str
   /// The window's length, the clock's horizon and the read counts.
   pure val DELTA = 3
@@ -29,15 +30,16 @@ module overlap {
   pure val NONE = -1
   pure val FE = 1
   pure val NE = 2
-  /// An outstanding read of F: its send sample, and `pending` or the reply it holds while F stalls.
-  type Read = {sentAt: int, result: str}
+  /// An outstanding read of F: its send sample, whether the record still named F's tenure at its send, and
+  /// `pending` or the reply it holds while F stalls.
+  type Read = {sentAt: int, pre: bool, result: str}
   /// A serving machine: its state, the window `[start, end)` and the last close (`expired_at`).
   type Machine = {state: str, start: int, end: int, closed: int}
-  /// The oracle's ghost record: F's last genuine naming send, N's commit and acknowledgment, each target once
-  /// reached, and each control once reached.
+  /// The oracle's ghost record: F's last genuine naming send, N's commit, each target once reached, and each
+  /// control once reached.
   type Ghost = {
     naming: int, commitAt: int, h1: bool, h2: bool, h3: bool, h4: bool, hit: bool, closedByFailed: bool,
-    ackFree: bool, afterCommit: bool, barred: bool, late: bool
+    ackReleased: bool, afterCommit: bool, barred: bool, late: bool, landed: bool
   }
   type S = {
     clock: int, recE: int, out: Set[Read], sent: int, lastSend: int, m: Machine, lock: str, driver: str,
@@ -47,6 +49,9 @@ module overlap {
   var turn: int
 
   pure val GONE = {state: "Gone", start: NONE, end: NONE, closed: NONE}
+  pure def rec(name: str): bool = WATCH == name
+  pure def watched(names: Set[str]): bool = names.contains(WATCH)
+  pure val EVERY = WATCH == "every"
   pure def inWindow(start: int, end: int, now: int): bool = start != NONE and end != NONE and start <= now and now < end
   pure def later(a: int, b: int): int = if (a > b) a else b
   pure def sooner(a: int, b: int): int = if (a < b) a else b
@@ -59,17 +64,15 @@ module overlap {
   /// `Machine::expire`: the last close moves to `now` and the end to the sooner of the end and `now`.
   pure def expire(m: Machine, now: int): Machine =
     if (m.state != "Serving") m
-    else {...m, closed: if (m.closed == NONE) now else later(m.closed, now), end: if (m.end == NONE) NONE else sooner(m.end, now)}
+    else {...m, closed: if (m.closed == NONE) now else later(m.closed, now),
+      end: if (m.end == NONE) NONE else sooner(m.end, now)}
   /// `Machine::read_failed`: a failed read sent after the window's start, or with no start, closes it at its send.
   pure def readFailed(m: Machine, sentAt: int): Machine =
     if (m.state != "Serving" or (m.start != NONE and sentAt <= m.start)) m else expire(m, sentAt)
   /// `Machine::withdraw`: a record naming another tenure withdraws (`Cause::Flipped`) and drops both bounds.
   pure def withdraw(m: Machine): Machine = if (m.state != "Serving") m else GONE
-  /// The owner steps a due expiry before the evidence it delivers.
-  pure def due(m: Machine, now: int): Machine = if (m.end != NONE and now >= m.end) expire(m, now) else m
 
   pure def alive(st: S): bool = not(st.ended)
-  pure def watched(names: Set[str]): bool = names.contains(WATCH)
   pure def inFlight(st: S): bool = st.out != Set()
   /// F can admit a hit at `now`: its process runs, its machine serves inside its window, and in `L` its driver is
   /// attached. A stalled F counts, since it resumes.
@@ -78,36 +81,31 @@ module overlap {
       not(CONFIG == "L" and st.driver == "detached")
   /// N connects only once F's lock is free, except in `U`.
   pure def lockBars(st: S): bool = CONFIG != "U" and st.lock == "held"
-  /// The answer reaches a live F, which steps its machine at the read's `sent_at` (`host::renewal`) behind any
-  /// expiry due; a naming result records its send in the ghost field `naming`.
+  /// A reply that crossed N's commit: its read was sent while the record named F, and the commit came before the
+  /// reply reached F or landed.
+  pure def crossed(st: S, r: Read): bool = r.pre and st.recE == NE
+  /// The reply reaches a live F, which steps its machine at the read's `sent_at` (RECORD-WINDOW); a naming reply
+  /// records its send in the ghost field `naming`. The caller took `r` out of the outstanding set.
   pure def delivered(st: S, r: Read): S = {
-    val m = due(st.m, st.clock)
+    val m = st.m
     val stepped = if (r.result == "naming") refresh(m, r.sentAt)
       else if (r.result == "other") withdraw(m) else readFailed(m, r.sentAt)
-    val closes = r.result == "failed" and stepped.end == r.sentAt and stepped.closed == r.sentAt
-    {...st, m: stepped, out: st.out.exclude(Set(r)), g: {...st.g,
+    val closes = r.result == "failed" and m.state == "Serving" and m.end != NONE and r.sentAt < m.end and
+      stepped.end == r.sentAt
+    {...st, m: stepped, g: {...st.g,
       naming: if (r.result == "naming" and watched(Set("H1", "witnessPastNaming"))) later(st.g.naming, r.sentAt)
         else st.g.naming,
-      closedByFailed: st.g.closedByFailed or (WATCH == "witnessClosedByFailedRead" and closes),
-      late: st.g.late or (WATCH == "witnessLateDelivery" and st.clock >= r.sentAt + DELTA),
-      afterCommit: st.g.afterCommit or (st.g.commitAt != NONE and r.sentAt <= st.g.commitAt)}}
+      closedByFailed: st.g.closedByFailed or (rec("witnessClosedByFailedRead") and closes),
+      afterCommit: st.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(st, r))}}
   }
-  /// An answer that comes after F's process ended lands and steps nothing.
+  /// A reply that comes after F's process ended lands and steps nothing.
   pure def landed(st: S, r: Read): S =
-    {...st, out: st.out.exclude(Set(r)), g: {...st.g,
-      afterCommit: st.g.afterCommit or (st.g.commitAt != NONE and r.sentAt <= st.g.commitAt)}}
-
-  action init = all {
-    s' = {clock: 0, recE: FE, out: Set(), sent: 0, lastSend: NONE,
-      m: {state: "Serving", start: 0, end: DELTA, closed: NONE}, lock: "held", driver: "attached", ended: false,
-      stalled: false, stalls: 0, handed: 0, nPhase: "idle", nm: {...GONE, state: "PreBoundary"}, nReads: 0,
-      g: {naming: 0, commitAt: NONE, h1: false, h2: false, h3: false, h4: false, hit: false,
-        closedByFailed: false, ackFree: false, afterCommit: false, barred: false, late: false}},
-    turn' = 0
-  }
+    {...st, g: {...st.g, landed: st.g.landed or rec("witnessLandedAfterEnd"),
+      afterCommit: st.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(st, r))}}
   /// The fields no later step reads take one value: a start below every outstanding send and the clock reads as 0,
   /// an end at or below the clock as 0, a last close below every outstanding send and the clock as none, a last send
-  /// below the clock as none, and the machine of a detached F in `L` as gone.
+  /// below the clock as none, and the machine of a detached F in `L` as gone, which `canAdmit` already keeps from
+  /// admitting.
   pure def below(t: int, now: int, sends: Set[int]): bool = t < now and sends.forall(x => x > t)
   pure def settled(m: Machine, now: int, sends: Set[int]): Machine =
     {...m, start: if (m.start != NONE and below(m.start, now, sends)) 0 else m.start,
@@ -119,75 +117,90 @@ module overlap {
       m: if (CONFIG == "L" and st.driver == "detached") GONE else settled(st.m, st.clock, sends),
       nm: settled(st.nm, st.clock, Set())}
   }
+
+  action init = all {
+    s' = {clock: 0, recE: FE, out: Set(), sent: 0, lastSend: NONE,
+      m: {state: "Serving", start: 0, end: DELTA, closed: NONE}, lock: "held", driver: "attached", ended: false,
+      stalled: false, stalls: 0, handed: 0, nPhase: "idle", nm: {...GONE, state: "PreBoundary"}, nReads: 0,
+      g: {naming: 0, commitAt: NONE, h1: false, h2: false, h3: false, h4: false, hit: false, closedByFailed: false,
+        ackReleased: false, afterCommit: false, barred: false, late: false, landed: false}},
+    turn' = 0
+  }
   action moved(st: S): bool = all {turn < BOUND, turn' = turn + 1, s' = norm(st)}
 
   /// The shared clock advances one tick, also while F stalls and while its reads fail.
   action advance = all {s.clock < HORIZON, moved({...s, clock: s.clock + 1})}
-  /// `Renewal::read`: F samples `sent_at` and sends one read of the shard record, at most one a period.
-  action fSend = all {alive(s), not(s.stalled), s.driver == "attached", s.m.state == "Serving", s.sent < F_READS,
-    s.lastSend < s.clock,
-    moved({...s, sent: s.sent + 1, lastSend: s.clock, out: s.out.union(Set({sentAt: s.clock, result: "pending"}))})}
-  /// The store's reply to a read of F: the record as it stands at this step, between the send and the reply, or no
-  /// value. A running F takes the reply at once, a stalled F holds it until it resumes, and after F's end it lands.
-  action answer(r: Read, ok: bool): bool = {
-    val replied = {...r, result: if (not(ok)) "failed" else if (s.recE == FE) "naming" else "other"}
-    val held = {...s, out: s.out.exclude(Set(r)).union(Set(replied))}
-    all {s.out.contains(r), r.result == "pending",
-      moved(if (s.ended) landed(s, r) else if (s.stalled) held else delivered(s, replied))}
+  /// The view of F's host duties samples `sent_at` and sends one read of the shard record, one a period.
+  action fSend = all {alive(s), not(s.stalled), s.m.state == "Serving", s.sent < F_READS, s.lastSend < s.clock,
+    moved({...s, sent: s.sent + 1, lastSend: s.clock,
+      out: s.out.union(Set({sentAt: s.clock, pre: s.recE == FE, result: "pending"}))})}
+  /// The store's reply to a read of F: the record as it stood at one point between the send and this step, or no
+  /// value. A naming reply needs a send while the record named F, and another record a commit before this step. A
+  /// running F takes the reply at once, a stalled F holds it until it resumes, and after F's end it lands.
+  action answer(r: Read, res: str): bool = {
+    val rest = {...s, out: s.out.exclude(Set(r))}
+    val replied = {...r, result: res}
+    all {s.out.contains(r), r.result == "pending", res != "naming" or r.pre, res != "other" or s.recE == NE,
+      moved(if (s.ended) landed(rest, replied) else if (s.stalled) {...rest, out: rest.out.union(Set(replied))}
+        else delivered(rest, replied))}
   }
   /// A reply that came while F stalled reaches it once it resumes, or lands once its process ended.
-  action deliver(r: Read): bool = all {s.out.contains(r), r.result != "pending", s.ended or not(s.stalled),
-    moved({...(if (s.ended) landed(s, r) else delivered(s, r)), handed: s.handed + 1})}
+  action deliver(r: Read): bool = {
+    val rest = {...s, out: s.out.exclude(Set(r)), handed: s.handed + 1}
+    val late = {...rest, g: {...rest.g,
+      late: rest.g.late or (rec("witnessLateDelivery") and s.clock >= r.sentAt + DELTA)}}
+    all {s.out.contains(r), r.result != "pending", s.ended or not(s.stalled),
+      moved(if (s.ended) landed(rest, r) else delivered(late, r))}
+  }
   /// `admit` at the machine's standing: the oracle judges the hit against F's last genuine naming send, N's commit
   /// and N's acknowledgment. A hit that records nothing new leaves the state as it was, so the search takes only
-  /// hits that change the record.
+  /// hits that change the record; the hit control asks for a hit at or past `DELTA`, which only a renewal allows.
   action fHit = {
-    val g = {...s.g, hit: WATCH == "witnessHitInWindow",
-      h1: s.g.h1 or (WATCH == "H1" and s.clock >= s.g.naming + DELTA),
-      h2: s.g.h2 or (s.g.commitAt != NONE and s.clock >= s.g.commitAt + DELTA),
-      h4: s.g.h4 or (WATCH == "H4" and s.nPhase == "acked")}
+    val g = {...s.g, hit: s.g.hit or (rec("witnessHitInWindow") and s.clock >= DELTA) or EVERY,
+      h1: s.g.h1 or (rec("H1") and s.clock >= s.g.naming + DELTA),
+      h2: s.g.h2 or (rec("H2") and s.g.commitAt != NONE and s.clock >= s.g.commitAt + DELTA),
+      h4: s.g.h4 or (rec("H4") and s.nPhase == "acked")}
     all {canAdmit(s), not(s.stalled), g != s.g, moved({...s, g: g})}
   }
   /// F stalls once with a read in flight and resumes later.
   action fStall = all {alive(s), not(s.stalled), s.stalls < 1, inFlight(s), moved({...s, stalled: true, stalls: 1})}
   action fResume = all {alive(s), s.stalled, moved({...s, stalled: false})}
   /// `SpdkDisk::detach` of F's stopped driver, then the release of the device lock that a successful detach makes.
-  /// In `U` the detach only stops F's sends, which F may stop by itself, and no step reads the lock but the stall
-  /// control, which a held lock serves, so `U` takes neither.
+  /// In `U` no step reads the driver or the lock but the stall control, which a held lock serves, so `U` takes
+  /// neither.
   action fDetach = all {CONFIG != "U", alive(s), not(s.stalled), s.driver == "attached",
     moved({...s, driver: "detached"})}
-  action fRelease = all {CONFIG != "U", alive(s), s.driver == "detached", s.lock == "held",
-    moved({...s, lock: "released"})}
+  action fRelease = all {CONFIG != "U", s.driver == "detached", s.lock == "held", moved({...s, lock: "released"})}
   /// F's process ends, stalled or not, and the kernel frees a lock it still held; its machine ends with it.
-  action fEnd = all {alive(s),
-    moved({...s, ended: true, lock: if (s.lock == "held") "ended" else s.lock, m: GONE})}
+  action fEnd = all {alive(s), moved({...s, ended: true, lock: if (s.lock == "held") "ended" else s.lock, m: GONE})}
 
   /// N's connect (`single_reach::connect`) and, behind it in the same step, the store's commit of N's bump; its
   /// acknowledgment reaches N at a later step. A lock once free stays free, so a connect earlier than its bump
   /// changes nothing the step leaves. A held lock refuses the connect and leaves N where it was, so the search takes
   /// a refusal only where it records the lock control: a live, stalled F with a read in flight.
   action nConnect = all {s.nPhase == "idle",
-    if (lockBars(s)) all {WATCH == "witnessLockBarsN", alive(s), s.stalled, inFlight(s), not(s.g.barred),
+    if (lockBars(s)) all {rec("witnessLockBarsN") or EVERY, s.stalled, inFlight(s), not(s.g.barred),
       moved({...s, g: {...s.g, barred: true}})}
     else moved({...s, recE: NE, nPhase: "committed", g: {...s.g,
-      commitAt: if (watched(Set("H2", "witnessPastCommit", "witnessAnswerAfterCommit"))) s.clock else NONE}})}
+      commitAt: if (watched(Set("H2", "witnessPastCommit"))) s.clock else NONE}})}
   /// N's acknowledged bump: the mint and the crossing into a record-basis machine with no window. Its crossing, its
   /// reads and its acknowledgment step nothing F reads, so a case that watches no acknowledgment leaves them out.
-  action nCross = all {s.nPhase == "committed", watched(Set("H3", "H4", "witnessAck", "witnessAckAfterRelease")),
+  action nCross = all {s.nPhase == "committed",
+    EVERY or watched(Set("H3", "H4", "witnessAck", "witnessAckAfterRelease")),
     moved({...s, nPhase: "crossed", nm: {...GONE, state: "Serving"}})}
-  /// One read of N, sent and answered at this tick: it names N's tenure or fails.
+  /// One read of N in its bring-up (`host::renewal`), sent and answered at its tick: it names N's tenure or fails.
   action nRead(ok: bool): bool = all {s.nPhase == "crossed", s.nReads < N_READS,
-    moved({...s, nReads: s.nReads + 1,
-      nm: if (ok) refresh(due(s.nm, s.clock), s.clock) else readFailed(due(s.nm, s.clock), s.clock)})}
+    moved({...s, nReads: s.nReads + 1, nm: if (ok) refresh(s.nm, s.clock) else readFailed(s.nm, s.clock)})}
   /// N acknowledges an invalidation inside its own window; the oracle records whether F could still admit.
   action nAck = all {s.nPhase == "crossed", inWindow(s.nm.start, s.nm.end, s.clock),
-    moved({...s, nPhase: "acked", nm: GONE,
-      g: {...s.g, h3: WATCH == "H3" and canAdmit(s), ackFree: WATCH == "witnessAckAfterRelease" and s.lock != "held"}})}
+    moved({...s, nPhase: "acked", nm: GONE, g: {...s.g, h3: rec("H3") and canAdmit(s),
+      ackReleased: rec("witnessAckAfterRelease") and s.lock == "released"}})}
 
   action step = {
-    nondet r = s.out.union(Set({sentAt: NONE, result: "none"})).oneOf()
+    nondet r = s.out.union(Set({sentAt: NONE, pre: false, result: "none"})).oneOf()
+    nondet res = Set("naming", "other", "failed").oneOf()
     nondet ok = Set(true, false).oneOf()
-    any {advance, fSend, answer(r, ok), deliver(r), fHit, fStall, fResume, fDetach, fRelease, fEnd,
+    any {advance, fSend, answer(r, res), deliver(r), fHit, fStall, fResume, fDetach, fRelease, fEnd,
       nConnect, nCross, nRead(ok), nAck}
   }
 
@@ -200,20 +213,23 @@ module overlap {
   val noH3 = not(s.g.h3)
   /// H4: F admits a hit after N's acknowledgment in event order.
   val noH4 = not(s.g.h4)
+  /// In `L` and `D` N commits only while F holds no lock.
+  val lockExcludes = s.nPhase != "idle" implies s.lock != "held"
 
   /// The controls, each a state the search must reach.
   val witnessHitInWindow = s.g.hit
   val witnessClosedByFailedRead = s.g.closedByFailed
-  val witnessAckAfterRelease = s.g.ackFree
+  val witnessAckAfterRelease = s.g.ackReleased
   val witnessAck = s.nPhase == "acked"
   val witnessAnswerAfterCommit = s.g.afterCommit
   val witnessLockBarsN = s.g.barred
   val witnessLiveStall = alive(s) and s.stalled and inFlight(s) and s.lock == "held"
   val witnessLateDelivery = s.g.late
-  /// The deadline controls: a state at or past F's last naming send plus `DELTA`, and one at or past N's commit
-  /// plus `DELTA`.
-  val witnessPastNaming = s.clock >= s.g.naming + DELTA
-  val witnessPastCommit = s.g.commitAt != NONE and s.clock >= s.g.commitAt + DELTA
+  val witnessLandedAfterEnd = s.g.landed
+  /// The deadline controls: a live, serving F at or past its last naming send plus `DELTA`, that send a renewal
+  /// past the initial window's, and a live F at or past N's commit plus `DELTA`.
+  val witnessPastNaming = alive(s) and s.m.state == "Serving" and s.g.naming > 0 and s.clock >= s.g.naming + DELTA
+  val witnessPastCommit = alive(s) and s.g.commitAt != NONE and s.clock >= s.g.commitAt + DELTA
   /// The bound's premise: no history takes more steps than the bound.
   val withinBound = turn <= BOUND - 1
 }
