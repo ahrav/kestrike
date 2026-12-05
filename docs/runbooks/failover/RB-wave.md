@@ -176,11 +176,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 2: Start the wave
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS; TWO-PERSON-REQUIRED when the batch carries a `Resume`
-- **Precondition:** for the first `Start` of a release in the zone, step 1; for a send under an installed wave,
-  the precondition of the step that sends it here (step 4 for the renewal of an authorization, step 6 for a batch
-  behind a halt) in place of step 1's invariant on `gate.state`, which
-  asks `Idle` or `Done`; for every send, the action's read of its two lists ahead of it; an authorization the
-  controller minted for this release, zone and color.
+- **Precondition:** one precondition governs each send. For a `Start` sent while `gate.state` reads `Idle` or
+  `Done`, step 1: the first `Start` of a release, and a `Start` for a later color of a finished wave, whose
+  `Done` step 1's invariant fits. For every other `Start`, the precondition of the step that sends the operator
+  here, in place of step 1's invariant on `gate.state`: step 4 for the renewal of an authorization under a held
+  wave; step 6 for a batch behind a halt, which governs the batch's `Resume` and its `Start` of another release
+  id alike; and step 7 for a `Start` of another release id behind an abandoned canary. For every send, the
+  action's read of its two lists ahead of it; an authorization the controller minted for this release, zone and
+  color.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
   digest, its `until_us` lies above the gate's clock, on which the controller mints it, and the release's color
   order holds that color and names each color once. These are the checks of `Gate::start` in
@@ -188,11 +191,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and a color order, not one color.
 - **Action:** before each send of a `Start`, the first included, read step 1's two lists again and apply its
   stops.
-  Where a list changed and no wave is installed, return to step 1. Where a list changed and a wave is installed,
-  as for the renewal of an authorization under a `Held` wave (step 4) or a batch behind a halt (step 6), do not
-  return to step 1, whose invariant asks `gate.state` `Idle` or `Done`: read each changed list whole with each
-  build's declared format set, apply step 1's two stops to the send's target under the hold below, and where
-  neither stop holds send under this step's precondition for a send under an installed wave. Example:
+  Where a list changed and `gate.state` reads `Idle` or `Done`, return to step 1. Where a list changed and it
+  reads another state, as for the renewal of an authorization under a `Held` wave (step 4) or a batch behind a
+  halt (step 6), do not return to step 1, whose invariant asks `Idle` or `Done`: read each changed list whole
+  with each build's declared format set, apply step 1's two stops to the send's target under the hold below, and
+  where neither stop holds send under the precondition that governs the send (this step's precondition). Example:
   a wave stands `Held` with `authorization`, and the first list shows a build it did not show at the last send.
   Where that build declares writes of volume formats 2 to 3 alone, no stop holds: the read, then the `Start`
   under the renewed authorization. Where it declares writes of volume format 4 and volume format 4 lies outside
