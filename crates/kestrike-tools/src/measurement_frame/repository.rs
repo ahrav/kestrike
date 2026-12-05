@@ -75,6 +75,12 @@ impl Sources {
         self.emptied()
     }
 
+    /// `limit_to` preserves the state that [`Sources::with_limit`] clears.
+    #[cfg(test)]
+    pub(crate) fn limit_to(&mut self, limit: Duration) {
+        self.limit = limit;
+    }
+
     pub fn with_blob_limit(mut self, limit: u64) -> Self {
         self.blob_limit = limit;
         self.emptied()
