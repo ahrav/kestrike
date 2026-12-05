@@ -1,3 +1,10 @@
+//! This module decodes reader-visible text in rendered documents. [`unescape`] replaces character
+//! references, [`unquote`] decodes percent escapes, and [`decoded`] applies both in that order and
+//! then drops each backslash, each control character but the line feed and each format character.
+//! The tables of named references, replaced numbers, dropped code points and format characters are
+//! recorded data of Python 3.9.25 with Unicode 13.0.0, and the first use parses them once. A decimal
+//! character reference of more than 4,300 digits, leading zeros counted, is a fault.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
