@@ -435,7 +435,7 @@ impl Held {
 /// `pin_of` opens the pidfd pin of `child`, an unreaped child of this process that the caller alone
 /// waits for while SIGCHLD is neither ignored nor set with `SA_NOCLDWAIT`. Where the open panics,
 /// `pin_of` sends SIGKILL to the group the child's id names and to the child through its handle,
-/// waits through the handle if that second send succeeded, and resumes the panic.
+/// waits through the handle if either send succeeded, and resumes the panic.
 pub(crate) fn pin_of(child: &mut std::process::Child) -> Pinned {
     let opened = std::panic::AssertUnwindSafe(|| Pinned::child(child));
     match std::panic::catch_unwind(opened) {
@@ -444,8 +444,8 @@ pub(crate) fn pin_of(child: &mut std::process::Child) -> Pinned {
             // SAFETY: `killpg` takes two integers and touches no memory of the caller. The child
             // is unreaped and the caller is its only waiter, so the id names the group the child
             // leads or no group.
-            unsafe { libc::killpg(pid_of(child), libc::SIGKILL) };
-            if child.kill().is_ok() {
+            let grouped = unsafe { libc::killpg(pid_of(child), libc::SIGKILL) } == 0;
+            if child.kill().is_ok() || grouped {
                 let _ = child.wait();
             }
             std::panic::resume_unwind(panic)
