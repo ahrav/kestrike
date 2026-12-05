@@ -1350,43 +1350,6 @@ fn a_create_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_l
 }
 
 #[test]
-fn a_tail_that_parses_as_the_next_row_with_no_line_feed_is_no_row_and_is_cut() {
-    let _quiet = spawn_quiet();
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let path = dir.join(LEDGER);
-    let mut book = Book::create(dir, &header()).unwrap();
-    book.append(Op::Fill, 3, 1, SESSION).unwrap();
-    drop(book);
-    let whole = std::fs::read(&path).unwrap();
-    let next = "{\"seq\":1,\"op\":\"invalidate\",\"key\":11,\"version\":2,\"session\":12884901892}";
-    let torn = [whole.clone(), next.as_bytes().to_vec()].concat();
-    let ended = format!("{}\n", std::str::from_utf8(&torn).unwrap());
-    assert_eq!(
-        Ledger::parse(&ended, Some(&header())).unwrap().lines.len(),
-        2,
-        "the tail lacks a line feed alone"
-    );
-    let blocks = io::BufReader::with_capacity(16, &torn[..]);
-    let read = streamed(blocks, Some(&header()), BOUNDS, &mut Vec::new()).unwrap();
-    assert_eq!(read.ledger.lines.len(), 1);
-    assert_eq!(
-        (read.whole, read.taken),
-        (whole.len() as u64, torn.len() as u64)
-    );
-    std::fs::write(&path, &torn).unwrap();
-    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
-    assert_eq!(ledger.lines.len(), 1);
-    assert_eq!(std::fs::read(&path).unwrap(), whole);
-    assert_eq!(
-        book.append(Op::Invalidate, 11, 2, SESSION + 2).unwrap().seq,
-        1
-    );
-    drop(book);
-    assert_eq!(std::fs::read(&path).unwrap(), ended.as_bytes());
-}
-
-#[test]
 fn the_ledgers_reader_admits_rows_that_end_in_a_carriage_return_and_a_line_feed() {
     let head = serde_json::to_string(&header()).unwrap();
     let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";

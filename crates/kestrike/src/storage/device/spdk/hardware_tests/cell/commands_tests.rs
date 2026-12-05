@@ -4394,6 +4394,60 @@ fn the_peer_reader_holds_each_row_to_the_text_limit_and_drops_a_tail_that_parses
     );
 }
 
+struct Filled<'a> {
+    head: &'a [u8],
+    rest: u64,
+}
+
+impl std::io::Read for Filled<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let block = std::io::BufRead::fill_buf(self)?;
+        let len = block.len().min(buffer.len());
+        buffer[..len].copy_from_slice(&block[..len]);
+        std::io::BufRead::consume(self, len);
+        Ok(len)
+    }
+}
+
+impl std::io::BufRead for Filled<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        static FILL: [u8; 65536] = [b'x'; 65536];
+        if !self.head.is_empty() {
+            return Ok(self.head);
+        }
+        let len = self.rest.min(FILL.len() as u64) as usize;
+        Ok(&FILL[..len])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        if self.head.is_empty() {
+            self.rest -= amount as u64;
+        } else {
+            self.head = &self.head[amount..];
+        }
+    }
+}
+
+#[test]
+fn the_peer_reader_admits_a_ledger_of_the_ledgers_size_and_refuses_one_byte_more() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let head = format!("{}\n", serde_json::json!(own));
+    let read = |rest: u64| {
+        let rows = Filled {
+            head: head.as_bytes(),
+            rest,
+        };
+        peer_rows(rows, &own)
+    };
+    let room = super::ledger::MAX_LEDGER - head.len() as u64;
+    let admitted = read(room).unwrap();
+    assert_eq!((admitted.header, admitted.lines.len()), (own.clone(), 0));
+    assert_eq!(
+        read(room + 1).unwrap_err(),
+        "KESTRIKE_CELL_PEER_LEDGER is unreadable"
+    );
+}
+
 const PEER: u64 = (5 << 32) + 2;
 
 fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {
