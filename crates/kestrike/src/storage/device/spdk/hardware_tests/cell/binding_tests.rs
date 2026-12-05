@@ -2263,10 +2263,10 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let unfit = "the override does not fit the driver link of the recorded address";
     let driver = bound.restored.with_file_name("driver");
     let states = [
-        Link::Absent,
         Link::On("vfio-pci"),
         Link::On("uio_pci_generic"),
         Link::Unreadable,
+        Link::Absent,
     ];
     for standing in states {
         std::fs::write(&bound.restored, UNRESTORED).unwrap();
