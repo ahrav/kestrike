@@ -37,7 +37,8 @@ use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
+    taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
@@ -48,6 +49,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::FormatId;
 
 mod volume_memo;
 
@@ -296,6 +298,12 @@ impl Read<ShardRecord> {
             single_reach: self.value.single_reach(),
         })
     }
+
+    /// For both `Some(_)` and `None` in `sent_at`, `names_tenure` returns true exactly when the record matches `session`
+    /// on shard, `(g, owner, E)`, and active volume.
+    pub(crate) fn names_tenure(&self, session: &crate::storage::Session) -> bool {
+        identity(&self.value, session)
+    }
 }
 
 fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
@@ -303,6 +311,21 @@ fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     if plant::NAMES_ANY.get() {
         return true;
     }
+    identity(record, session)
+}
+
+fn named_by<'e>(
+    enrolled: &'e Enrolled,
+    session: &crate::storage::Session,
+) -> Result<&'e Read<ShardRecord>, StoreError> {
+    if identity(&enrolled.0.value, session) {
+        Ok(&enrolled.0)
+    } else {
+        Err(StoreError::Stale(Stale::Target))
+    }
+}
+
+fn identity(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     record.shard == session.shard()
         && Target::of(record) == session.target()
         && record.active == session.active()
@@ -370,6 +393,24 @@ impl Bumped {
     /// The shard record at the version the bump committed.
     pub fn committed(&self) -> &Read<ShardRecord> {
         &self.committed
+    }
+
+    pub(crate) fn enrolled(&self) -> Enrolled {
+        Enrolled(self.committed.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled(Read<ShardRecord>);
+
+impl Enrolled {
+    pub fn read(&self) -> &Read<ShardRecord> {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(read)
     }
 }
 
@@ -1156,6 +1197,46 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Bumped, StoreError> {
         let committed = self.shard_write(read, next)?;
         Ok(Bumped { committed })
+    }
+
+    pub(crate) fn label_pending(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_pending(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    /// The client marks `id` committed on the shard record of `session`'s tenure using an exact-version
+    /// compare-and-swap on `enrolled`'s version ([`label_committed`]), and returns the acknowledged write as the next
+    /// witness.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_committed`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
+    pub(crate) fn label_commit(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_committed(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    pub(crate) fn confirm_shard(
+        &mut self,
+        read: &Read<ShardRecord>,
+    ) -> Result<Enrolled, StoreError> {
+        self.replace(read, read.value).map(Enrolled)
     }
 
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised

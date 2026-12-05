@@ -629,7 +629,7 @@ impl Fleet<'_> {
             tenure,
             attachment,
             endpoint,
-            &mut budget,
+            (&mut budget, None),
             nonce,
         );
         cell.blocked = false;

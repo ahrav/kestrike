@@ -4523,6 +4523,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format()
     }
 
+    pub(crate) fn format_from(
+        &mut self,
+        fill: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+    ) -> Result<(), crate::storage::MetadataOutcome> {
+        self.volume.format_from(fill)
+    }
+
+    pub(crate) fn volume_format_id(&self) -> Option<crate::storage::FormatId> {
+        self.volume.format_id()
+    }
+
+    pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
+        self.volume.label()
+    }
+
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.
     ///
     /// # Errors

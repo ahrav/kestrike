@@ -445,9 +445,24 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
+    let reported = |pair| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority
+    };
     let cases = [
         (pending(other_key), own),
         (pending(other_host), own),
+        (reported(other_key), own),
+        (reported(other_host), own),
+        (
+            pending_under_a_token_of(other_key, Fenced::assumed_for(other_key)),
+            own,
+        ),
+        (
+            pending_under_a_token_of(other_host, Fenced::assumed_for(other_host)),
+            own,
+        ),
         (ServingAuthority::fixture(), other_key),
         (ServingAuthority::fixture(), other_host),
         (
@@ -779,6 +794,11 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
         authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
+    let reported = |pair| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority
+    };
     let (not_holder, unsupported) = (GateRefusal::NotHolder, GateRefusal::Unsupported);
     let cases = [
         ("a pending value", pending(own), own, false, Ok(1)),
@@ -792,6 +812,13 @@ fn a_single_reach_gate_admits_the_medium_once_on_a_pass_and_never_on_a_wait_or_a
         (
             "another pair's pending value",
             pending(foreign),
+            own,
+            false,
+            Err(not_holder),
+        ),
+        (
+            "another pair's pending value on the Report basis",
+            reported(foreign),
             own,
             false,
             Err(not_holder),

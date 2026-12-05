@@ -1173,7 +1173,7 @@ impl Record for ShardRecord {
                 }
             }
         };
-        if standby == Some(owner) {
+        if standby == Some(owner) || (attempts == 0 && label.is_some()) {
             return Err(CodecError::Field);
         }
         Ok(Self {

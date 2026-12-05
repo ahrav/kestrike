@@ -41,25 +41,33 @@ struct Timed {
     clock: Rc<Cell<u64>>,
     outage: Rc<Cell<(u64, u64)>>,
     latency: Rc<Cell<u64>>,
+    write_latency: Rc<Cell<u64>>,
     reads: Rc<RefCell<Vec<(u64, bool)>>>,
+    writes: Rc<Cell<usize>>,
+    fail: Rc<RefCell<std::collections::VecDeque<Option<Outcome>>>>,
 }
 
 impl Store for Timed {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         let at = self.clock.get();
         let (from, until) = self.outage.get();
-        let answered = !(from..until).contains(&at);
-        self.reads.borrow_mut().push((at, answered));
         self.clock.set(at + self.latency.get());
-        if answered {
-            self.inner.read(key)
-        } else {
+        let read = if (from..until).contains(&at) {
             Err(Unavailable)
-        }
+        } else {
+            self.inner.read(key)
+        };
+        self.reads.borrow_mut().push((at, read.is_ok()));
+        read
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.inner.write(key, write)
+        self.writes.set(self.writes.get() + 1);
+        self.clock.set(self.clock.get() + self.write_latency.get());
+        match self.fail.borrow_mut().pop_front().flatten() {
+            Some(outcome) => outcome,
+            None => self.inner.write(key, write),
+        }
     }
 
     fn namespace(&self) -> Namespace {
@@ -113,16 +121,21 @@ impl World {
     }
 
     fn over(store: Shared) -> Self {
-        rewrite(&store, |record| {
-            *record = crate::storage::store_tests::instance_reach(*record)
-        });
+        if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
+            rewrite(&store, |record| {
+                *record = crate::storage::store_tests::instance_reach(*record)
+            });
+        }
         let clock = Rc::new(Cell::new(0));
         let timed = Timed {
             inner: store.clone(),
             clock: Rc::clone(&clock),
             outage: Rc::new(Cell::new((0, 0))),
             latency: Rc::new(Cell::new(0)),
+            write_latency: Rc::new(Cell::new(0)),
             reads: Rc::default(),
+            writes: Rc::default(),
+            fail: Rc::default(),
         };
         Self {
             store,
@@ -243,6 +256,7 @@ fn tenure_over<'a>(
         disk,
         arena,
         lineage: false,
+        enrolled: None,
     }
 }
 
@@ -264,6 +278,7 @@ macro_rules! started {
             attachment(&storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut $owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -2703,3 +2718,65 @@ fn a_warm_record_basis_bring_up_whose_window_closes_after_the_replay_begins_wait
         assert_eq!(owner.readiness(), Readiness::Replaying);
     });
 }
+
+#[test]
+fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() {
+    use crate::failover::records::Reach;
+    use crate::failover::serving::{Outcome, Rejection};
+    for shared in [true, false] {
+        let world = World::new();
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        started!(world, owner, control, gate);
+        inline(|| {
+            cross(&mut owner, &control, &gate, &world);
+            advance(&mut owner, &world, STEP);
+            assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+            let opened = owner.serving_window();
+            assert!(
+                opened.0.is_some(),
+                "premise: the single-reach read opens the window"
+            );
+            if shared {
+                rewrite(&world.store, |record| {
+                    *record = ShardRecord {
+                        reach: Reach::Shared,
+                        label: None,
+                        binding: None,
+                        ..*record
+                    };
+                });
+            }
+            advance(&mut owner, &world, PERIOD);
+            let (_, named) = shard_now(&world.store);
+            let at = world.serving();
+            let renewed = owner.authority_renewal(naming_of(named, at), world.now());
+            match shared {
+                true => {
+                    assert_eq!(
+                        renewed,
+                        Outcome::Rejected(Rejection::Unsupported {
+                            state: owner.authority_state()
+                        })
+                    );
+                    assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+                    assert_eq!(
+                        owner.serving_window(),
+                        opened,
+                        "the open window keeps its bounds"
+                    );
+                }
+                false => {
+                    assert!(!matches!(renewed, Outcome::Rejected(_)), "{renewed:?}");
+                    assert!(
+                        owner.serving_window().1 > opened.1,
+                        "the single-reach control extends the window"
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[path = "serve_label_tests.rs"]
+mod label_tests;

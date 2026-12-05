@@ -206,7 +206,7 @@ pub(crate) enum Probe {
     Read(Wide),
 }
 
-/// A cold probe's read of a root that records a longer unit, one area block at a time ([`probe`]).
+/// A probe's read of a root that records a longer unit, one area block at a time ([`probe`]).
 #[derive(Debug)]
 pub(crate) struct Wide {
     /// The fold in progress; `None` while the next read is the first block of a candidate root.
@@ -296,14 +296,14 @@ pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item =
     longer.chain(older)
 }
 
-/// Decodes the root slot `slot` of `area` from `block`, the slot's first area block, for a cold bootstrap when `cold` holds and for a warm one otherwise.
+/// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.
 ///
-/// On a sealed area, a cold bootstrap gets `Read` for slot A when the root magic matches and [`Fold::begin`] admits the recorded longer unit, regardless of version. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read: the slot B of each longer layout the root area holds and, after a slot A mismatch under a unit above [`MAX_ROOT_UNIT`], the slot B at the byte that unit names. A verified root yields the refusal from [`beside`].
+/// On a sealed area, `probe` returns `Read` for slot A when `wide` is true, the root magic matches, and [`Fold::begin`] admits the recorded longer unit. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read: the slot B of each longer layout the root area holds and, after a slot A mismatch under a unit above [`MAX_ROOT_UNIT`], the slot B at the byte that unit names. A verified root yields the refusal from [`beside`].
 ///
 /// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
-pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, cold: bool) -> Probe {
+pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bool) -> Probe {
     let sealed = area.block_write() == BlockWrite::Sealed;
-    if cold
+    if wide
         && sealed
         && slot == Slot::A
         && let Some(fold) = Fold::begin(crc, area.layout(), block, Role::Root, None)
@@ -417,6 +417,98 @@ pub(crate) fn warm_gate(a: &Probed, b: &Probed) -> Option<MetadataOutcome> {
         (other, None) if whole(other) => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
         _ => foreign(a, b),
     }
+}
+
+/// `Labeled` represents a shard record's label state at open. `Reach::Shared` maps to `Labeled::Shared` for any
+/// label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Labeled {
+    Shared,
+    Unlabeled,
+    Pending(FormatId),
+    Committed(FormatId),
+}
+
+/// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
+/// Under `Unlabeled`, any valid root yields `OtherDevice`. Under `Pending` or `Committed`, the first valid root in
+/// A-B order yields `OtherDevice` if its format ID differs from the label's. Two invalid roots under `Committed`
+/// yield `BlankDevice`. Every other case returns [`decide`]'s result.
+pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
+    let decided = decide(a, b, session);
+    #[cfg(test)]
+    if planted(Plant::IgnoreLabel) {
+        return decided;
+    }
+    let refused = matches!(
+        decided,
+        Decision::Refused(outcome) if outcome != MetadataOutcome::StaleSession
+    );
+    if refused {
+        return decided;
+    }
+    let format = [a, b]
+        .into_iter()
+        .find_map(|probed| valid(probed).map(|(format, _)| *format));
+    match (label, format) {
+        (Labeled::Shared, _) => decided,
+        (Labeled::Unlabeled, Some(_)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        (Labeled::Pending(id) | Labeled::Committed(id), Some(format)) if format != id => {
+            Decision::Refused(MetadataOutcome::OtherDevice)
+        }
+        (Labeled::Committed(_), None) => Decision::Refused(MetadataOutcome::BlankDevice),
+        (Labeled::Unlabeled | Labeled::Pending(_), None)
+        | (Labeled::Pending(_) | Labeled::Committed(_), Some(_)) => decided,
+    }
+}
+
+/// A refusal from [`warm_gate`] takes precedence. Under `Committed`, a valid root whose format ID differs from the
+/// label's yields `OtherDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
+pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
+    let gated = warm_gate(a, b);
+    #[cfg(test)]
+    if planted(Plant::IgnoreLabel) {
+        return gated;
+    }
+    if gated.is_some() {
+        return gated;
+    }
+    let id = match label {
+        Labeled::Shared => return None,
+        Labeled::Unlabeled | Labeled::Pending(_) => {
+            return Some(validate(a, b).err().unwrap_or(MetadataOutcome::OtherDevice));
+        }
+        Labeled::Committed(id) => id,
+    };
+    let formats = [a, b]
+        .into_iter()
+        .filter_map(|probed| valid(probed).map(|(format, _)| *format));
+    let mut carried = false;
+    for format in formats {
+        if format != id {
+            return Some(MetadataOutcome::OtherDevice);
+        }
+        carried = true;
+    }
+    if carried {
+        return None;
+    }
+    Some(validate(a, b).err().unwrap_or(MetadataOutcome::BlankDevice))
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    IgnoreLabel,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
 /// A root's `(generation, sequence)`, the order that ranks the two slots.

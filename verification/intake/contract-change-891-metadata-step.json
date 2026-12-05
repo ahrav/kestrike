@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-891-metadata-step",
+  "kind": "contract-change",
+  "pull_request": 891,
+  "changed": "The item of verification/models/links.json that the row of tla/Recovery.tla action PersistFence anchors, Volume::apply_metadata, changes in how it takes a root probe's read on a warm bootstrap under a label other than shared. On an area of the Sealed verdict the probe of nominal slot A keeps the longer read that the slot's first block begins. Once both nominal slots decode invalid the bootstrap takes that read: where it finds a whole root, one probe goes to slot B at that layout's offset and the root gate decides the pair again, and where no longer read was kept or that read decodes invalid the bootstrap scans the slot B candidates. A read of a wider piece that fails on a present device ends the bootstrap SlotUnreadable at the slot being read, where a failed nominal read of a warm bootstrap is recorded as unread for the root gate. The row cites the item for what it does with a root write's Written terminal, which Persisted::of turns into persistence evidence and the item records: that handling, every path under a shared label and the cold bootstrap's reads are as they were. The model tla/Recovery.tla and its action PersistFence are unchanged, and the row's digest of the item is the merged file's.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "stored-format-refusal-requests-the-volume-retirement",
+    "reason": "The record's eighth clause states the labeled sealed warm attach's reads at the admitted wider positions over two invalid nominal slots and their ends, SlotUnreadable among them, by the maintainers' wording; contract-change-891-retirement-label-gate quotes that clause. This row states that the cited item changed and which of its paths did."
+  }
+}

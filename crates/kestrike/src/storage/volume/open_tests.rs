@@ -326,6 +326,8 @@ const ROWS: &[(&str, &str)] = &[
     ("MetadataOutcome::MetadataFailed", "a_poisoned_shard_gate_ends_publication_metadata_failed"),
     ("MetadataOutcome::Collided", "a_fingerprint_collision_in_a_later_publication_group_ends_collided"),
     ("MetadataOutcome::ForeignFormat", "a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported"),
+    ("MetadataOutcome::OtherDevice", "a_device_with_other_valid_roots_ends_other_device_with_no_write"),
+    ("MetadataOutcome::BlankDevice", "a_blank_device_under_a_committed_label_ends_blank_device_with_no_write"),
     ("LoadRefusal::Limits", "invalid_limits_refuse_the_slot_and_leave_the_suffix_uninstallable"),
     ("LoadRefusal::Memory", "a_budget_one_byte_short_of_the_warm_bytes_refuses_memory"),
     ("LoadRefusal::Bounds", "an_out_of_bounds_extent_or_slot_refuses_bounds_whatever_its_expiry"),
