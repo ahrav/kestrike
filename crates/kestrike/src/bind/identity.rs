@@ -1629,8 +1629,9 @@ impl Host {
     ) -> Option<Vec<PathBuf>> {
         let conventional = self.sys.join("kernel/config");
         let mut listed = false;
-        for mount in &mounts.table {
-            listed |= self.under_root(&unescaped(mount.at)?) == conventional;
+        for (index, mount) in mounts.table.iter().enumerate() {
+            listed |= self.under_root(&unescaped(mount.at)?) == conventional
+                && mounts.reachable(index);
         }
         let mut dirs = Vec::new();
         if !listed && !self.sysfs_covered(mounts, &conventional) {

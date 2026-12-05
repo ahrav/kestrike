@@ -8311,4 +8311,27 @@ fn the_conventional_configfs_directory_is_scanned_only_where_the_table_lists_no_
         in_use,
         "entries under a whole configfs on top of a covered one at the conventional path"
     );
+    let raw = |parent: u32| {
+        let fixture = Fixture::new(4096);
+        let namespace = "sys/kernel/config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+        let table = format!(
+            "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n\
+             22 20 0:40 / / rw - tmpfs tmpfs rw\n23 {parent} 0:41 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
+             24 20 0:30 / /config rw - configfs configfs rw\n"
+        );
+        fixture.file("proc/thread-self/mountinfo", &table);
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        raw(22),
+        in_use,
+        "entries at the conventional path under a tmpfs on the mount over the root directory"
+    );
+    assert_eq!(
+        raw(21),
+        Ok(()),
+        "the same tmpfs on the sysfs, which path lookup reaches"
+    );
 }
