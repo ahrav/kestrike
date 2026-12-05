@@ -613,7 +613,7 @@ printf '%s\n' "$sums"
   tree of the start form compares its whole listing with that file.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
-  candidate is built only with a record that names each package that differs.
+  candidate is built only by a ruling that names each line that differs.
 - Each build ends with three SHA-256 values: the kept file `start-form.lock`, the tree's own lock file (the
   same bytes in a start tree, the tracked file in a later tree) and the kind's listing, `closure.txt`. A later
   build prints two digests of a listing: at its start the digest of its own whole listing, beside its commit,
