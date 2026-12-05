@@ -33,6 +33,7 @@ pub(crate) struct Samples {
     limit: u64,
     begun: Spanned,
     flushed: Vec<u64>,
+    keys_lost: bool,
     spans: Vec<Spanned>,
 }
 
@@ -118,6 +119,7 @@ impl Samples {
                 compared_bytes: None,
             },
             flushed: Vec::new(),
+            keys_lost: false,
             spans: Vec::new(),
         }
     }
@@ -132,13 +134,17 @@ impl Samples {
         }
     }
 
-    fn line(&mut self, line: &str) -> Result<(), Cut> {
-        if line.len() > LINE_LIMIT {
+    fn room(&self, line: usize) -> Result<u64, Cut> {
+        if line > LINE_LIMIT {
             return Err(Cut::new(format!(
                 "samples: a line above {LINE_LIMIT} bytes"
             )));
         }
-        let total = self.fits(line.len() as u64 + 1)?;
+        self.fits(line as u64 + 1)
+    }
+
+    fn line(&mut self, line: &str) -> Result<(), Cut> {
+        let total = self.room(line.len())?;
         let short = |_| Cut::new("samples: no memory for a line");
         self.text.try_reserve(line.len() + 1).map_err(short)?;
         self.bytes = total;
@@ -179,6 +185,7 @@ impl Samples {
         self.line(&line)?;
         self.open = Some(phase);
         self.flushed.clear();
+        self.keys_lost = false;
         self.begun = Spanned {
             phase,
             begin_us,
@@ -214,6 +221,10 @@ impl Samples {
         self.staged.capacity() * std::mem::size_of::<Sample>()
     }
 
+    pub(crate) fn kept_keys_capacity(&self) -> usize {
+        self.flushed.capacity()
+    }
+
     pub(crate) fn rows(&mut self) -> Result<(), Cut> {
         let hits = match self.open {
             Some(_) => Hits::Kept,
@@ -227,23 +238,20 @@ impl Samples {
         let short = |_| Cut::new("samples: no memory for the rows");
         let reserved = owed.saturating_add(closing);
         self.text.try_reserve(reserved).map_err(short)?;
-        if matches!(hits, Hits::Kept) {
-            self.flushed.try_reserve(self.staged.len()).map_err(short)?;
-        }
+        let hit = |sample: &Sample| (sample.op, sample.outcome) == (Op::Get, Outcome::Hit);
         let sum = |sum: Option<u64>, size: Option<u64>| sum?.checked_add(size?);
         let mut compared = match hits {
-            Hits::Sized(size) => {
+            Hits::Sized(size) if !self.keys_lost => {
                 (self.flushed.iter()).try_fold(0u64, |all, &key| all.checked_add(size(key)?))
             }
-            Hits::Kept | Hits::Passed => None,
+            Hits::Sized(_) | Hits::Kept | Hits::Passed => None,
         };
-        for sample in std::mem::take(&mut self.staged) {
-            if (sample.op, sample.outcome) == (Op::Get, Outcome::Hit) {
+        let staged = std::mem::take(&mut self.staged);
+        for sample in &staged {
+            if hit(sample) {
                 self.begun.hit_bytes = self.begun.hit_bytes.saturating_add(sample.bytes);
-                match hits {
-                    Hits::Kept => self.flushed.push(sample.key),
-                    Hits::Sized(size) => compared = sum(compared, size(sample.key)),
-                    Hits::Passed => {}
+                if let Hits::Sized(size) = hits {
+                    compared = sum(compared, size(sample.key));
                 }
             }
             let _ = writeln!(
@@ -259,6 +267,13 @@ impl Samples {
             );
         }
         debug_assert_eq!(self.text.len() as u64, self.bytes);
+        if matches!(hits, Hits::Kept) {
+            let keys = staged.iter().filter(|sample| hit(sample));
+            match self.flushed.try_reserve(keys.clone().count()) {
+                Ok(()) => self.flushed.extend(keys.map(|sample| sample.key)),
+                Err(_) => self.keys_lost = true,
+            }
+        }
         Ok(compared)
     }
 
@@ -276,7 +291,7 @@ impl Samples {
             return self.rows();
         };
         let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
-        if let Err(cut) = self.fits(line.len() as u64 + 1) {
+        if let Err(cut) = self.room(line.len()) {
             return Err(unwritten(cut, self.rows()));
         }
         let hits = size.map_or(Hits::Passed, Hits::Sized);
@@ -284,6 +299,7 @@ impl Samples {
         self.line(&line)?;
         self.open = None;
         self.flushed.clear();
+        self.keys_lost = false;
         self.spans.push(Spanned {
             end_us,
             compared_bytes,

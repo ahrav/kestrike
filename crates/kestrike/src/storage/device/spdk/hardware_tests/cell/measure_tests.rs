@@ -2207,6 +2207,27 @@ fn the_generator_states_no_figure_where_a_reading_of_its_compare_is_at_or_past_t
         (figures["pattern_us"].as_u64(), reads)
     };
     assert_eq!(run([limit_us - 200, limit_us - 100]), (Some(100), 3));
+    let reads = std::cell::Cell::new(0u64);
+    let mut clock = || {
+        reads.set(reads.get() + 1);
+        Some(100 * reads.get())
+    };
+    let mut at_pieces = Vec::new();
+    let figures = super::measure::generated(
+        &ran.samples,
+        16_384,
+        6,
+        (&mut clock, limit_us),
+        |pattern, piece| {
+            at_pieces.push(reads.get());
+            pattern.matches(piece)
+        },
+    );
+    assert_eq!(
+        (figures["pattern_us"].as_u64(), reads.get()),
+        (Some(100), 3)
+    );
+    assert_eq!(at_pieces, vec![2; 4_096]);
     assert_eq!(run([limit_us - 200, limit_us]), (None, 3));
     assert_eq!(run([limit_us - 200, limit_us + 100]), (None, 3));
     assert_eq!(run([limit_us, limit_us + 100]), (None, 2));
@@ -2261,6 +2282,102 @@ fn a_span_states_the_compared_bytes_of_every_hit_of_its_phase_across_the_flushes
     samples.end_compared(11, &size).unwrap();
     let span = *samples.spanned("saturation").unwrap();
     assert_eq!((span.hit_bytes, span.compared_bytes), (8_192, None));
+
+    let twice = |flushed: &[u64], staged: &[u64], size: &dyn Fn(u64) -> Option<u64>| {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "made-run-1").unwrap();
+        samples.begin("saturation", 10, None).unwrap();
+        for &key in flushed {
+            samples.take(row(key, Outcome::Hit)).unwrap();
+        }
+        samples.rows().unwrap();
+        for &key in staged {
+            samples.take(row(key, Outcome::Hit)).unwrap();
+        }
+        samples.end_compared(11, size).unwrap();
+        samples.spanned("saturation").unwrap().compared_bytes
+    };
+    assert_eq!(twice(&[1, 1], &[1], &size), Some(600));
+    assert_eq!(twice(&[1], &[2, 1], &size), Some(800));
+    let large = |key: u64| Some(u64::MAX - key);
+    assert_eq!(twice(&[0], &[], &large), Some(u64::MAX));
+    assert_eq!(twice(&[1], &[1], &large), None);
+    assert_eq!(twice(&[1, 1], &[], &large), None);
+    assert_eq!(twice(&[], &[1, 1], &large), None);
+}
+
+#[test]
+fn a_flush_inside_a_phase_reserves_a_key_for_each_staged_hit_and_none_for_other_rows() {
+    use super::ops::{Op, Outcome};
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let row = |key: u64, outcome: Outcome| super::timed::Sample {
+        intended_us: 10,
+        start_us: 10,
+        end_us: 10,
+        op: Op::Get,
+        key,
+        bytes: 4096,
+        outcome,
+    };
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(&header, "made-run-1").unwrap();
+    samples.begin("saturation", 10, None).unwrap();
+    for key in 0..64 {
+        samples.take(row(key, Outcome::Miss)).unwrap();
+    }
+    samples.rows().unwrap();
+    assert_eq!(samples.kept_keys_capacity(), 0);
+    assert_eq!(samples.text().matches("\"miss\"").count(), 64);
+    for key in 0..64 {
+        let outcome = if key == 7 {
+            Outcome::Hit
+        } else {
+            Outcome::Error
+        };
+        samples.take(row(key, outcome)).unwrap();
+    }
+    samples.rows().unwrap();
+    assert!((1..64).contains(&samples.kept_keys_capacity()));
+    samples.end_compared(11, &|key| Some(key)).unwrap();
+    assert_eq!(
+        samples.spanned("saturation").unwrap().compared_bytes,
+        Some(7)
+    );
+}
+
+#[test]
+fn a_close_refused_for_its_line_s_length_keeps_the_phase_s_hits_for_the_close_that_follows() {
+    use super::ops::{Op, Outcome};
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let row = |key: u64| super::timed::Sample {
+        intended_us: 10,
+        start_us: 10,
+        end_us: 10,
+        op: Op::Get,
+        key,
+        bytes: 4096,
+        outcome: Outcome::Hit,
+    };
+    let phase: &'static str = Box::leak("p".repeat(4_071).into_boxed_str());
+    let size = |key: u64| Some(100 << key);
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(&header, "made-run-1").unwrap();
+    samples.begin(phase, 1, None).unwrap();
+    samples.take(row(0)).unwrap();
+    samples.take(row(1)).unwrap();
+    let closing = format!("{{\"phase\":\"{phase}\",\"end_us\":{}}}", u64::MAX);
+    assert_eq!(closing.len(), 4_113);
+    let refused = samples.end_compared(u64::MAX, &size);
+    assert_eq!(
+        refused.map_err(|cut| cut.what),
+        Err("samples: a line above 4096 bytes".to_owned())
+    );
+    assert!(!samples.whole() && samples.spanned(phase).is_none());
+    assert_eq!(samples.text().matches("\"hit\"").count(), 2);
+    samples.take(row(2)).unwrap();
+    samples.end_compared(2, &size).unwrap();
+    let span = *samples.spanned(phase).unwrap();
+    assert_eq!((span.hit_bytes, span.compared_bytes), (12_288, Some(700)));
 }
 
 #[test]
