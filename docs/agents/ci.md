@@ -2298,11 +2298,18 @@ in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
 on a host whose lanes run under a umask of 002, run
 `chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
-The cases of the tools crate's library tests that count the opens of a
-scratch directory's files take `Opens::own` of
-`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
-the opens of the test process, so a program of the host that opens each new
-file once adds none. They need a host that gives a process without
+Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
+`crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
+start of a program and the one of
+`crates/kestrike-tools/src/readiness/rerun_tests.rs` that reads the opens and
+closes of a new file, each of which keeps a watch of every process's opens,
+the cases of the tools crate's library tests that count or name the opens of
+a scratch directory's files take `Opens::own` of
+`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which tells
+the test process's opens from every other process's, so a program of the
+host that opens each new file once adds no name to `Opens::present`, and the
+doc comment of `Opens::opened` states where a count or an order can still
+differ under such a program. They need a host that gives a process without
 `CAP_SYS_ADMIN` an fanotify group that reports a directory's handle and a
 name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
 `fanotify_init`), a free group under the user's
