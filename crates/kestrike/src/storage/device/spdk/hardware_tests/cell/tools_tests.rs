@@ -1779,9 +1779,9 @@ fn operand(before: &str) -> bool {
         || (before.starts_with(value) && !UNENDED.contains(&before))
 }
 
-const BLOCKS: [&str; 19] = [
+const BLOCKS: [&str; 17] = [
     "if", "match", "while", "for", "loop", "unsafe", "fn", "'", "impl", "mod", "struct", "enum",
-    "union", "trait", "extern", "pub", "async", "const", "#",
+    "union", "trait", "extern", "async", "const",
 ];
 
 fn head_of(tokens: &[&str], open: usize) -> usize {
@@ -1800,6 +1800,35 @@ fn head_of(tokens: &[&str], open: usize) -> usize {
         .map_or(0, |end| end + 1)
 }
 
+fn prefix(head: &[&str]) -> usize {
+    let mut at = 0;
+    loop {
+        let rest = &head[at..];
+        let group = match rest {
+            ["#", "[", ..] | ["pub", "(", ..] => 1,
+            ["#", "!", "[", ..] => 2,
+            ["pub", ..] => {
+                at += 1;
+                continue;
+            }
+            _ => return at,
+        };
+        let mut nested = 0_usize;
+        let closes = |token: &&str| {
+            match *token {
+                "(" | "[" => nested += 1,
+                ")" | "]" => nested -= 1,
+                _ => {}
+            }
+            nested == 0
+        };
+        match rest[group..].iter().position(closes) {
+            Some(closed) => at += group + closed + 1,
+            None => return at,
+        }
+    }
+}
+
 /// `close` must index a `}`.
 fn block_statement(tokens: &[&str], close: usize) -> bool {
     let mut depth = 0_usize;
@@ -1815,10 +1844,14 @@ fn block_statement(tokens: &[&str], close: usize) -> bool {
         return true;
     };
     let from = head_of(tokens, open);
-    match tokens[from..open].first() {
-        None => true,
-        Some(&"else") if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
-        Some(head) => BLOCKS.contains(head),
+    let from = from + prefix(&tokens[from..open]);
+    let named = |first: char| first.is_alphanumeric() || first == '_';
+    match &tokens[from..open] {
+        [] => true,
+        ["else", ..] if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
+        ["const", _, ":", ..] => false,
+        ["union", name, ..] if !name.starts_with(named) => false,
+        [head, ..] => BLOCKS.contains(head),
     }
 }
 
@@ -2008,7 +2041,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 86] = [
+    let planted: [(&str, Read); 94] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2401,6 +2434,42 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case(ready: bool) {\n    let g = spawn_quiet();\n    let n = [0; 4].len() | usize::from(c.status().is_ok());\n    let both = check(if ready { a } else { b } || c.output().is_ok());\n}\n",
             &[(3, ".status()", true), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let ok = matches!(m, Mode::A { .. } | Mode::B);\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false)],
+        ),
+        (
+            "const OK: bool = matches!(MODE, Mode::A { .. } | Mode::B);\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let mask = Flags { bits: 1 } | other;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false)],
+        ),
+        (
+            "const MASK: Flags = Flags { bits: 1 } | OTHER;\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "pub(crate) static MASK: Flags = Flags { bits: 1 } | OTHER;\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    union |= Flags { bits: 1 } | other;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    #[cfg(test)] #[inline] fn inner() {}\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    pub(crate) fn inner() {}\n    || c.status()\n}\nfn c() -> impl FnOnce() {\n    let g = spawn_quiet();\n    const unsafe fn inner() {}\n    || c.status()\n}\n",
+            &[
+                (4, ".status()", false),
+                (9, ".status()", false),
+                (14, ".status()", false),
+            ],
+        ),
+        (
+            "fn case(a: bool) {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let n = if a { 1 } else { 2 } | b | usize::from(c.status().is_ok());\n}\n",
+            &[(4, ".status()", true)],
         ),
     ];
     for (text, expected) in planted {
