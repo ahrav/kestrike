@@ -2526,7 +2526,7 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
         let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
         let spawn = |mut command: Command, group: i32| {
             command.process_group(group);
-            held.spawn(command).expect("the case's child starts")
+            held.spawn(command, false).expect("the case's child starts")
         };
         let mut groups: Vec<(Child, std::path::PathBuf)> = Vec::new();
         let mut member = None;
