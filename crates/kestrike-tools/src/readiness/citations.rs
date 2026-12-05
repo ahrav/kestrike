@@ -43,6 +43,12 @@ macro_rules! spanning_tag {
     };
 }
 
+macro_rules! line_comment {
+    () => {
+        r"<!--.*?-->"
+    };
+}
+
 macro_rules! line_tag {
     () => {
         r#"<(?:[^<>"'\n]|"[^"\n]*"|'[^'\n]*')*>"#
@@ -56,8 +62,10 @@ macro_rules! quoting {
 }
 
 static TAG: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(concat!(r"<!--.*?-->|", line_tag!())));
+    LazyLock::new(|| classes::compiled(concat!(line_comment!(), "|", line_tag!())));
 static TAG_ONLY: LazyLock<Regex> = LazyLock::new(|| classes::compiled(line_tag!()));
+static COMMENT_AT: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(r"\A", line_comment!())));
 static SPANNING: LazyLock<Regex> = LazyLock::new(|| classes::compiled(spanning!()));
 static SPANNING_TAG: LazyLock<Regex> = LazyLock::new(|| classes::compiled(spanning_tag!()));
 static QUOTING: LazyLock<Regex> = LazyLock::new(|| classes::compiled(quoting!()));
@@ -226,6 +234,28 @@ pub fn untagged(text: &str) -> String {
         for range in matched(part, &TAG, &TAG_ONLY, last_closer(part)) {
             kept.push_str(&part[from..range.start]);
             from = range.end;
+        }
+        kept.push_str(&part[from..]);
+    }
+    kept
+}
+
+/// `uncommented` preserves every line feed and removes each comment among the `TAG` matches that
+/// `matched` finds within each line. A comment is a match whose text [`COMMENT_AT`] matches: it runs
+/// from a `<!--` through the first `-->` that starts at least four bytes after the opener's start.
+/// `uncommented` preserves each tag, including any `<!--` inside a quoted value of the tag.
+pub fn uncommented(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for (at, part) in text.split('\n').enumerate() {
+        if at > 0 {
+            kept.push('\n');
+        }
+        let mut from = 0;
+        for range in matched(part, &TAG, &TAG_ONLY, last_closer(part)) {
+            if COMMENT_AT.is_match(&part[range.clone()]) {
+                kept.push_str(&part[from..range.start]);
+                from = range.end;
+            }
         }
         kept.push_str(&part[from..]);
     }

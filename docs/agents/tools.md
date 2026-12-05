@@ -641,6 +641,15 @@ is `{"rows": [...]}`, and a row has one of three forms:
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
+A region is cut from the text a reader of the rendered document sees: for a `document` whose path
+ends in `.md`, the reader leaves out, ahead of every cut and key, each line of an HTML comment
+block as `blocked` of `crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens
+the block, the lines inside it and the line that closes it) and each comment inside one other line
+outside a fenced block as `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs`
+removes it. The lines of a fenced block stay as written, a comment that opens behind other text on
+its line and closes on a later line stays in the region, and a document of another kind is cut from
+its raw text.
+
 The cuts, each a JSON object:
 
 - `{"step": "7"}`: from the line that opens with `### Step 7: ` to the next line that opens with

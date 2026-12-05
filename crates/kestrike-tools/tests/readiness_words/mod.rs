@@ -8,12 +8,17 @@
 //! against its document names the table, the row's index, its case, the document, the cut or key and
 //! the word.
 //!
+//! For a document whose path ends in `.md`, `document` strips the lines of HTML comment blocks and
+//! the comments inside the other lines outside fenced blocks, and the cuts and the keys evaluate the
+//! remaining text.
+//!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.
 
 #![cfg(target_os = "linux")]
 
 mod controls;
+mod controls_comments;
 mod controls_texts;
 mod cuts;
 mod held;

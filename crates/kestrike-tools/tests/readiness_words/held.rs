@@ -2,20 +2,22 @@
 //! failure line names the table, the row's index, its case, the document, the cut or key and the word,
 //! identifying the row to edit after a document change.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Component, Path};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
+use kestrike_tools::readiness::{self, Block};
 use kestrike_tools::text::{self, Text};
 
 use super::cuts::{Cut, Fault, Region, Step, cut_all, cut_element};
 use super::read::{Form, Keys, Row, read_file};
 use super::{shown, top};
 
-/// `document` reads `path` relative to the tree's top as UTF-8 and normalizes `\r\n` and `\r` to
-/// `\n`.
+/// `document` reads `path` relative to the tree's top as UTF-8, normalizes `\r\n` and `\r` to
+/// `\n` and returns the result of [`without_comments`].
 ///
 /// # Errors
 ///
@@ -36,7 +38,29 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    read_file(&root.join(relative)).map(text::newlines)
+    read_file(&root.join(relative))
+        .map(text::newlines)
+        .map(|text| without_comments(path, text))
+}
+
+/// For a `path` that ends in `.md`, `without_comments` drops each line of `text` that
+/// [`readiness::blocked`] places in a comment block, applies [`readiness::uncommented`] to each
+/// remaining line outside a fenced block and joins the remaining lines with line feeds, so each line
+/// of a fenced block stays as written. For every other `path` it returns `text` unchanged. `text`
+/// ends its lines with line feeds.
+pub(super) fn without_comments(path: &str, text: String) -> String {
+    if !path.ends_with(".md") {
+        return text;
+    }
+    let shown: Vec<Cow<'_, str>> = readiness::blocked(&text)
+        .into_iter()
+        .filter_map(|(_, line, block)| match block {
+            Some(Block::Comment) => None,
+            Some(Block::Fence) => Some(Cow::Borrowed(line)),
+            None => Some(Cow::Owned(readiness::uncommented(line))),
+        })
+        .collect();
+    shown.join("\n")
 }
 
 struct Read {
