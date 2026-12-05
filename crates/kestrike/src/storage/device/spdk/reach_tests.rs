@@ -2423,15 +2423,14 @@ fn seen_at_the_next_detach(
     seen
 }
 
-fn serving_at<P: crate::storage::Platform, D: Disk>(
+fn authority_admits<P: crate::storage::Platform, D: Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
     now: u64,
 ) -> bool {
-    let (start, end, expired) = volume.serving_window();
-    expired.is_none()
-        && start.is_some_and(|start| start <= now)
-        && end.is_some_and(|end| now < end)
-        && volume.authority_state() == crate::failover::serving::State::Serving
+    let read = crate::failover::serving::Operation::Read;
+    inside_the_window(now)
+        && volume.serving_window().2.is_none()
+        && volume.admit_authority(read, volume.serving_token()).is_ok()
 }
 
 fn detach_seen<'l>(
@@ -2550,8 +2549,8 @@ fn relock(release: bool, bdf: &str) {
     );
     assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step a");
     assert!(
-        serving_at(&volume, 20),
-        "step a: the authority admits at 20"
+        authority_admits(&volume, now.get()),
+        "step a: the authority admits the read"
     );
 
     now.set(30);
@@ -2575,8 +2574,8 @@ fn relock(release: bool, bdf: &str) {
         "step b: the released volume admits no read"
     );
     assert!(
-        serving_at(&volume, 30),
-        "step b: the authority still admits at 30, so the refusal is the close's"
+        authority_admits(&volume, now.get()),
+        "step b: the authority still admits the read, so the refusal is the close's"
     );
     crate::host::renewal::read_naming(&mut volume);
     assert_eq!(
@@ -2585,8 +2584,8 @@ fn relock(release: bool, bdf: &str) {
         "step b: a further naming read reopens no admission"
     );
     assert!(
-        serving_at(&volume, 30),
-        "step b: behind the further naming read the authority still admits at 30"
+        authority_admits(&volume, now.get()),
+        "step b: behind the further naming read the authority still admits the read"
     );
     assert_eq!(storage.readiness.state(), Readiness::Closed, "step b");
     assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step b");
