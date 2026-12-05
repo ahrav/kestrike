@@ -1256,7 +1256,7 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str); 17] = [
+    let refused: [(&str, &[Plant], &str); 18] = [
         (
             "an fn right behind a cut is read in its statement",
             &[
@@ -1364,6 +1364,17 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
             "the input of a macro's call in parentheses is refused",
             &[
                 (SUMMARY, "let summary = wrap!(match &self.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        });",
+                ),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a raw keyword ahead of a ! names a macro, whose input is refused",
+            &[
+                (SUMMARY, "let summary = r#if!(match &self.run {"),
                 (
                     SUMMARY_END,
                     "None => return Ending::Suspect(\"no terminal\".into()),\n        });",
