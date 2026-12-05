@@ -313,9 +313,11 @@ impl Watermark {
         let hurried = above
             && record.checkpoint.is_some()
             && match seen {
-                Seen::Named(..) => false,
+                Seen::Named(generation, last) if generation == record.generation => {
+                    record.checkpoint != Some(last) && !stepped
+                }
                 Seen::Unnamed(generation, _) if generation == record.generation => !stepped,
-                Seen::Unnamed(generation, _) => {
+                Seen::Named(generation, _) | Seen::Unnamed(generation, _) => {
                     let gain = held.map(|held| version.get().saturating_sub(held.version.get()));
                     generation < record.generation && gain <= Some(1)
                 }
