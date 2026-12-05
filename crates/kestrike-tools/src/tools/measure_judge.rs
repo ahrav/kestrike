@@ -148,7 +148,7 @@ process's umask clears, before it fails on an absent file, and no option of the 
 that.
 measure-judge fio-run collects an output that a targets file can take. In order, it reads and fits
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; refuses a
---device, --job or --output whose resolution passes through /proc, where a name such as
+--device, --fio, --job or --output whose resolution passes through /proc, where a name such as
 /dev/stdout names one file in fio-run and another in fio; opens --device once with no create, a
 block device with O_EXCL so that one mounted or held open exclusively at that open is refused,
 requires a block device or a regular file, and reads its device number, inode, device type and
@@ -711,7 +711,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
         Workload::read(&bytes).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
     let text =
         fio::job_file(&workload).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
-    for name in [&run.device, &run.job, &run.output] {
+    for name in [&run.device, &run.fio, &run.job, &run.output] {
         if through_proc(name)? {
             return Err(format!(
                 "{name:?} resolves through /proc, where a name can name another file in fio"
@@ -826,7 +826,11 @@ fn entry(path: &Path) -> Result<(PathBuf, OsString), String> {
 /// first component that does not exist.
 fn through_proc(path: &Path) -> Result<bool, String> {
     let named = |error: io::Error| format!("{path:?}: {error}");
-    let procfs = fs::metadata("/proc").map_err(named)?.dev();
+    let procfs = match (fs::metadata("/proc"), fs::metadata("/")) {
+        (Ok(proc), Ok(root)) if proc.dev() != root.dev() => Some(proc.dev()),
+        (Ok(_) | Err(_), Ok(_)) => None,
+        (_, Err(error)) => return Err(named(error)),
+    };
     let mut pending: Vec<OsString> = Vec::new();
     let push = |pending: &mut Vec<OsString>, path: &Path| {
         let parts = path.components().rev();
@@ -849,7 +853,7 @@ fn through_proc(path: &Path) -> Result<bool, String> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(named(error)),
         };
-        if meta.dev() == procfs {
+        if Some(meta.dev()) == procfs {
             return Ok(true);
         }
         if meta.file_type().is_symlink() {
@@ -968,7 +972,13 @@ fn published(path: &Path, part: &Path, mut staged: File, bytes: &[u8]) -> Result
     let linked = staged
         .write_all(bytes)
         .and_then(|()| staged.sync_all())
-        .and_then(|()| fs::hard_link(part, path));
+        .and_then(|()| {
+            let (made, at) = (staged.metadata()?, fs::symlink_metadata(part)?);
+            match (made.dev(), made.ino()) == (at.dev(), at.ino()) {
+                true => fs::hard_link(part, path),
+                false => Err(io::Error::other("the .part name names another file")),
+            }
+        });
     drop(staged);
     if let Err(error) = linked {
         let reason = format!("{path:?}: the receipt is not written: {error}");

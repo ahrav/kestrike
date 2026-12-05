@@ -1665,7 +1665,7 @@ cat "$job" > "$dir/$name.job"
 [ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
 [ -f "$dir/$name.fifo" ] && { rm "$out"; mkfifo "$out"; exit 0; }
 [ -f "$dir/$name.empty" ] && exit 0
-cat "$dir/$name.report" > "$out"
+cat "$dir/$name.report" > "$out" || exit 1
 [ -f "$dir/$name.status" ] && exit "$(cat "$dir/$name.status")"
 [ -f "$dir/$name.kill" ] && kill -KILL $$
 exit 0
