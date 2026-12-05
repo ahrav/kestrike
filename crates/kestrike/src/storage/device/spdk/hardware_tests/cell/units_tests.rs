@@ -18,8 +18,8 @@ use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
     Unlaunched, Waited, awaited, census, closed, ended, jobs_words, launched, list_words,
     live_units, named, none_above, over_budget, own_unit, pending_ready_record, queued_units, ran,
-    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_status,
-    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by,
+    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -166,6 +166,20 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         publish(dir, "end", 1, &text);
         let read = stop_exit(dir, &base, false).map_err(drop);
         assert_eq!(read, exit, "no open record: {text}");
+    }
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Refused)),
+    );
+    for (text, exit) in [
+        (end_record(&base, 1, Ended::Failed), Ok(1)),
+        (pending_end_record(&base, 1), Err(())),
+    ] {
+        publish(dir, "end", 1, &text);
+        let read = stop_exit(dir, &base, false).map_err(drop);
+        assert_eq!(read, exit, "a refused open: {text}");
     }
 }
 
@@ -623,6 +637,43 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
 }
 
 #[test]
+fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    let live = || Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let wait = |units: &mut Fake| {
+        let mut reads = 0;
+        let mut unread = || {
+            reads += 1;
+            (reads > 1).then_some(u64::MAX)
+        };
+        let waited = awaited((dir, &base, 1), units, (&mut unread, u64::MAX));
+        (waited, reads)
+    };
+    assert_eq!(wait(&mut live()), (late.clone(), 1), "a live unit");
+    let refused = open_record(&base, 1, &record(Opened::Refused));
+    publish(dir, "open", 1, &refused);
+    let ended = wait(&mut Fake::default());
+    assert_eq!(ended, (late.clone(), 1), "a refused open at the unit's end");
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    for mut units in [live(), Fake::default()] {
+        assert_eq!(wait(&mut units), (late.clone(), 1), "a confirmed record");
+    }
+    let waited = awaited((dir, &base, 1), &mut live(), (&mut clock(), 9));
+    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+}
+
+#[test]
 fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -939,6 +990,69 @@ impl Units for Listed {
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.1.push(unit.to_owned());
         Ok(Stopped::Ended)
+    }
+}
+
+/// `stop_exit` answers a clean claim from the open record it validated, and counts each ready record's open record
+/// toward exit 1. The validated status determines the claim's result; `opened` keeps the ready loop's observation
+/// across the later scan.
+#[test]
+fn stop_exit_answers_from_the_open_records_it_read() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    let open = open_record(&base, 1, &record(Opened::Cold));
+    for (kind, text, exit) in [
+        ("end", pending_end_record(&base, 1), 1),
+        ("end", end_record(&base, 1, Ended::Clean), 0),
+        ("ready", ready_record(&base, 1, &"ab".repeat(32)), 1),
+    ] {
+        publish(dir, "open", 1, &open);
+        publish(dir, kind, 1, &text);
+        let mut reads = 0;
+        let mut once = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+            reads += 1;
+            let read = opening(dir, ordinal, base);
+            let _ = std::fs::remove_file(dir.join(record_name("open", ordinal)));
+            read
+        };
+        let read = stop_exit_by(dir, &base, false, &mut once);
+        assert_eq!(
+            (read, reads),
+            (Ok(exit), 1),
+            "the open record removed behind its first read, beside {kind}: {text}"
+        );
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
+
+    for (valid, torn) in [(1, 2), (2, 1)] {
+        for valid_first in [true, false] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+            for ordinal in [1, 2] {
+                let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+                publish(dir, "start", ordinal, &start);
+            }
+            let open = open_record(&base, valid, &record(Opened::Cold));
+            let mut opens = [(valid, open.as_str()), (torn, "{\n")];
+            if !valid_first {
+                opens.reverse();
+            }
+            for (ordinal, text) in opens {
+                publish(dir, "open", ordinal, text);
+            }
+            let what = format!("cell-open.{valid} parses, published first: {valid_first}");
+            let refused = stop_exit(dir, &base, false).unwrap_err();
+            let named = format!("cell-open.{torn} is no record");
+            assert_eq!(refused, named, "{what}");
+            let ready = ready_record(&base, valid, &"ab".repeat(32));
+            publish(dir, "ready", valid, &ready);
+            let refused = stop_exit(dir, &base, false).unwrap_err();
+            assert_eq!(refused, named, "{what}, behind a ready record's open");
+            std::fs::remove_file(dir.join(record_name("open", torn))).unwrap();
+            assert_eq!(stop_exit(dir, &base, false), Ok(1), "{what}");
+        }
     }
 }
 

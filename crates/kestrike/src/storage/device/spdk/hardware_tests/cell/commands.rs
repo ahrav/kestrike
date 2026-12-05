@@ -28,7 +28,7 @@ use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
-    prefix, ready_digest, ready_name, ready_record, stop_exit, unit_name,
+    prefix, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -934,32 +934,26 @@ enum Held {
     Unread(std::io::ErrorKind),
 }
 
-/// `held` returns `Other` for readable content that differs from both the pending and confirmed texts, including
-/// malformed content, and `Unread` where the read itself fails.
 fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     match state::read(dir, name) {
         Ok(Some(text)) if text == line => Held::Confirmed,
         Ok(Some(text)) if text == pending => Held::Pending,
         Ok(Some(_)) => Held::Other,
         Ok(None) => Held::Absent,
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Held::Other,
         Err(error) => Held::Unread(error.kind()),
     }
 }
 
-fn confirmed(
-    dir: &Path,
-    name: &str,
-    (pending, line): (&str, &str),
-    publish: Publish<'_>,
-) -> Option<Held> {
-    let error = publish(dir, name, line.as_bytes()).err()?;
+fn confirmed(dir: &Path, name: &str, (pending, line): (&str, &str), publish: Publish<'_>) -> Held {
+    let Err(error) = publish(dir, name, line.as_bytes()) else {
+        return Held::Confirmed;
+    };
     let read = held(dir, name, (pending, line));
     told(format_args!(
         "{name}'s confirmation: {:?}; {name} holds {read:?}",
         error.kind()
     ));
-    Some(read)
+    read
 }
 
 pub(crate) fn published(
@@ -1249,7 +1243,7 @@ pub(crate) fn end_published_by(
     }
     let line = end_record(base, ordinal, Ended::Clean);
     let read = confirmed(dir, &name, (&pending, &line), publish);
-    i32::from(read.is_some_and(|read| read != Held::Confirmed))
+    i32::from(read != Held::Confirmed)
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
@@ -1768,7 +1762,7 @@ pub(crate) fn announced(
     }
     let line = ready_record(base, ordinal, workload_sha256);
     let read = confirmed(dir, &name, (&pending, &line), &mut state::publish);
-    read.is_none_or(|read| matches!(read, Held::Confirmed | Held::Unread(_)))
+    matches!(read, Held::Confirmed | Held::Unread(_))
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
@@ -1784,14 +1778,15 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
             "start {last} holds an open record and no tenure record"
         ));
     }
-    match ready_digest(dir, last, base)? {
-        Some(loaded) if loaded != sha256_of(workload) => {
+    match super::units::ready_state(dir, last, base)? {
+        Some((loaded, _)) if loaded != sha256_of(workload) => {
             let name = Reader::name("WORKLOAD");
             Err(format!(
                 "{name}: the owner of start {last} loaded another workload"
             ))
         }
-        None if opening.open != Opened::Refused => Err(format!(
+        Some((_, true)) => Ok((last, opening)),
+        _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
         _ => Ok((last, opening)),
@@ -2154,8 +2149,8 @@ pub(crate) fn checked<C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let ended = end_status(dir, last, base);
-    if opening.open == Opened::Refused && matches!(ended, Ok(Some(0))) {
+    let ended = super::exercise::ending(dir, last, base);
+    if opening.open == Opened::Refused && matches!(ended, Ok(Some((_, true)))) {
         return failed("a clean end record stands beside a refused open");
     }
     let peered = peer.as_ref().map(beside);
@@ -2178,7 +2173,7 @@ pub(crate) fn checked<C: Call>(
     let ended = match ended {
         Err(error) => return failed(&error),
         Ok(None) => Ok(()),
-        Ok(Some(status)) => Err(format!(
+        Ok(Some((status, _))) => Err(format!(
             "the owner of start {last} has ended with status {status}"
         )),
     };

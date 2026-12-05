@@ -435,7 +435,8 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// and tests each `.rs` name for a regular file. An error of `kind`, or of `status` for a symlink,
 /// that is `EACCES` or `EPERM` ends the descent of that directory: after it, the second pass
 /// skips the remaining kind results, errors included, and continues testing `.rs` names. If
-/// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory.
+/// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory. The walk takes
+/// next the directory it found last, depth first, and returns the first fault it meets in that order.
 ///
 /// # Errors
 ///

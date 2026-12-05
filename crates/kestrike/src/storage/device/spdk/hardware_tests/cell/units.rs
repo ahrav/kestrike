@@ -7,9 +7,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use super::exercise::{
-    end_status, entered, last_start, opening, ordinals, pending_end_record, record_name, started,
-};
+use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
@@ -139,6 +137,15 @@ pub(crate) fn ready_digest(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<String>, String> {
+    let read = ready_state(dir, ordinal, base)?;
+    Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn ready_state(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(String, bool)>, String> {
     let name = ready_name(ordinal);
     let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
     let Some(text) = state::read(dir, &name).map_err(unread)? else {
@@ -150,10 +157,10 @@ pub(crate) fn ready_digest(
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     let formed = digest.len() == 64 && digest.bytes().all(hex);
     if formed && ready_record(base, ordinal, digest) == text {
-        return Ok(Some(digest.to_owned()));
+        return Ok(Some((digest.to_owned(), true)));
     }
     if formed && pending_ready_record(base, ordinal, digest) == text {
-        return Ok(None);
+        return Ok(Some((digest.to_owned(), false)));
     }
     Err(format!(
         "{name} is no ready record of this run, cycle and ordinal"
@@ -775,41 +782,48 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
 }
 
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
+    stop_exit_by(dir, base, ended_now, &mut opening)
+}
+
+pub(crate) type Opens<'o> =
+    &'o mut dyn FnMut(&Path, u64, &Base) -> Result<Option<(Opening, String)>, String>;
+
+pub(crate) fn stop_exit_by(
+    dir: &Path,
+    base: &Base,
+    ended_now: bool,
+    opening: Opens<'_>,
+) -> Result<i32, String> {
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
         started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
     }
+    let mut opened = false;
     for ordinal in ordinals(dir, "ready").map_err(unread)? {
         if opening(dir, ordinal, base)?.is_none() {
             let name = ready_name(ordinal);
             return Err(format!("{name} stands with no open record of its start"));
         }
+        opened = true;
     }
     if last > 0 {
         started(dir, last, base)?;
-        let ended = end_status(dir, last, base)?;
-        let claimed = state::read(dir, &record_name("end", last)).ok().flatten()
-            == Some(pending_end_record(base, last));
-        if ended == Some(0) || claimed {
+        if let Some((status, true)) = ending(dir, last, base)? {
             let (open, _) =
                 opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
-            if ended == Some(0) && open.open == Opened::Refused {
+            if open.open == Opened::Refused {
                 return Err("a clean end record stands beside a refused open".to_owned());
             }
-        }
-        if ended == Some(0) {
-            return Ok(0);
+            return Ok(i32::from(status != 0));
         }
     }
     if ended_now {
         return Ok(1);
     }
     for ordinal in ordinals(dir, "open").map_err(unread)? {
-        if opening(dir, ordinal, base)?.is_some() {
-            return Ok(1);
-        }
+        opened |= opening(dir, ordinal, base)?.is_some();
     }
-    Ok(0)
+    Ok(i32::from(opened))
 }
