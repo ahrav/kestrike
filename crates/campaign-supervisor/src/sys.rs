@@ -487,6 +487,10 @@ pub(crate) fn exec_gated(command: Command) -> io::Error {
 
 /// Starts `command` as [`spawn_contained`] does, with the umask of the
 /// calling process.
+///
+/// # Errors
+///
+/// `spawn_hardware` propagates spawn errors.
 pub(crate) fn spawn_hardware(
     mut command: Command,
     directory: &std::path::Path,
