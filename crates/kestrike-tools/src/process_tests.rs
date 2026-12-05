@@ -3261,6 +3261,8 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         };
         if freed {
             std::mem::forget(child);
+        } else {
+            drop(child);
         }
         let mut child = Held(group_leader("exec sleep 120"));
         let (mut asked, mut freed) = (0, false);
@@ -3276,6 +3278,8 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         };
         if freed {
             std::mem::forget(child);
+        } else {
+            drop(child);
         }
         let elsewhere = |stopped: &std::io::Result<super::GroupStopped>| {
             matches!(stopped, Ok(super::GroupStopped::ReapedElsewhere))
