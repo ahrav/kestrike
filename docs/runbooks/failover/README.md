@@ -262,17 +262,12 @@ only on the form it can read in full, and every other form is held:
   opens on, unless its `<` stands in a code span of that line and `check`
   can tell that line's code spans: the line keeps no backtick outside
   them, opens each behind plain text, and follows no line that does
-  otherwise, as stated above. In three places `check` does not take a pair
-  of backticks for a code span, since the page may read none there: in the
-  paragraph of a link definition, from its first line to the next blank
-  line; on a line where a pipe with no backslash ahead of it stands between
-  the two backticks, which ends a table cell; and inside a block of raw
-  HTML that a blank line does not end, which is a `pre`, `script`, `style`
-  or `textarea` element, a comment, a processing instruction, a
-  declaration or a CDATA section, from the line that holds its opener
-  through the line that holds its end. The opener counts wherever it
-  stands on its line, inside a pair of backticks too. There `check` joins
-  the text on the two sides of the pair and reads every `<`.
+  otherwise, as stated above. A pair of backticks can be no code on the
+  page, in a link definition, across two cells of a table or inside a
+  block of raw HTML. So `check` also reads each line as it did before it
+  took such a pair for code, with the text on the two sides of the pair
+  joined and each `<` between the two backticks read with the text ahead
+  of it and behind it, and refuses the line where either reading does.
   `check` reads a tag from a `<` to the next
   `>`, whatever stands between. Cite a
   source by path only where the procedure rests on it.
