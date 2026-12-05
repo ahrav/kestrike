@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1374,6 +1375,14 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual(harness_census(base, tracked), {"a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "\u00e9\udcff.rs"})
         (base / "dir.rs").mkdir()
         self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
+        os.mkfifo(base / "pipe.rs")
+        previous = signal.signal(signal.SIGALRM, lambda *_: self.fail("the census waited at a FIFO"))
+        signal.alarm(5)
+        try:
+            self.assertRaisesRegex(OSError, "pipe.rs'? is no regular file", harness_census, base, [b"pipe.rs"])
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
         (base / "late.rs").write_text("fn f() {}\n#[kani::proof]\n")
         read = os.read
         with mock.patch.object(os, "read", lambda descriptor, size: read(descriptor, min(size, 8))):
