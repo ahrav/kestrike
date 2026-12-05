@@ -262,7 +262,6 @@ pub fn output(
     let status = match waited {
         Ok(status) => status,
         Err(end) => {
-            cancel.close();
             let readers = [out, err];
             return Err(unanswered(end, readers, &finished, argv, cut, Instant::now));
         }
