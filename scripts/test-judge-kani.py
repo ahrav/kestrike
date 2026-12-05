@@ -230,11 +230,11 @@ def subject_faults(text, harness_files, tracked):
     R6, a nested root: where a directory at or above the harness file and below `<src>` holds a `lib.rs` or
     `main.rs`, each path is also read from the nearest such directory, M being the path below it, and the row
     holds what either reading names.
-    A row is what the rule names from the text, not what Rust resolves: the two readings of a `super` run can name a
-    file the harness does not reach, `lib.rs` among them, and a file the harness reaches can stand in no row, as the
-    module tree that `crates/kestrike/src/lib.rs` includes does at this list's writing. Such rows stand, and the
-    list makes no claim that no other file's change affects a harness. The rule reads no `#[path]` attribute: a
-    module it declares is read at its default place.
+    A row is the rule's reading of the text, which can differ from what Rust resolves: the two readings of a `super`
+    run can name a file the harness does not reach, `lib.rs` among them, and a file the harness reaches can stand in
+    no row, as the module tree that `crates/kestrike/src/lib.rs` includes does at this list's writing. Such rows
+    stand, and a change to a file that stands in no row can still affect a harness. The rule reads no `#[path]`
+    attribute: a module it declares is read at its default place.
     The list's program, which the maintainers hold outside this repository, applies the rule and writes no list
     where it cannot place a construct. Where the program is out of reach, an editor applies the rule by hand and
     brings each construct of the refusals below, and each `#[path]` on a harness file's module or on a module its
