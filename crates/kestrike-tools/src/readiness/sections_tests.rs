@@ -1022,3 +1022,35 @@ fn rested_digest_reports_the_first_fault_in_source_order() {
         "{found}"
     );
 }
+
+/// The address in a tag's `href` resolves with each line feed dropped. A name of the README with a
+/// line feed inside it, as a character reference or as written, cites the whole README, so the
+/// entry's digest covers every byte of it.
+#[test]
+fn a_readme_name_with_a_line_feed_inside_it_cites_the_whole_readme() {
+    for link in [
+        "Edit it as <a href=\"README.m&#10;d#editing-the-directory-file\">the README</a> states.\n",
+        "Edit it as <a href=\"README.m\nd#editing-the-directory-file\">the README</a> states.\n",
+    ] {
+        let cited = cited_anchors(link).expect("the link decodes");
+        assert_eq!(cited, BTreeSet::from([String::new()]), "{link:?}");
+    }
+    assert!(
+        cited_anchors("Edit it as README.m d.\n")
+            .expect("the text decodes")
+            .is_empty()
+    );
+}
+
+/// An anchor behind a code span leads no line, so the scan records none for it, and a README that
+/// holds one is outside the form in which a linked anchor resolves.
+#[test]
+fn an_anchor_behind_a_code_span_takes_the_readme_out_of_its_form() {
+    let shared = |first: &str| {
+        format!(
+            "# Runbooks\n\n{first}\n\nStep one.\n\n## Target\n\nStep two.\n\n## Other\n\nRead it.\n"
+        )
+    };
+    assert!(!sectioned(&shared("- `flag` <a id=\"target\"></a>")));
+    assert!(sectioned(&shared("- `flag` and no more")));
+}

@@ -792,3 +792,24 @@ fn the_words_of_a_risky_class_join_over_an_anchor_and_a_line_end_as_written() {
         Some(Effect::Marked)
     );
 }
+
+/// The letter in a code span's place keeps the texts on its two sides apart. Behind the mild header of
+/// the row `the mild header over plain text`, an anchor behind a span that leads its line leads
+/// nothing, so the class name it splits reads marked, and two brackets that a span parts form no link,
+/// so that line reads mild.
+#[test]
+fn a_code_span_parts_the_texts_on_its_two_sides_under_a_mild_header() {
+    let rows = documents_support::rows(&RECORDED);
+    let mild = rows
+        .iter()
+        .find(|row| row.used == "stated_effect" && row.name == "the mild header over plain text")
+        .expect("the mild header is recorded")
+        .input;
+    for (text, stated) in [
+        ("`IRRE`<a id=\"x\"></a>VERSIBLE\n", Effect::Marked),
+        ("Read [the note]`<dir>`[again] now.\n", Effect::Mild),
+    ] {
+        let found = stated_effect(&format!("{mild}\n{text}")).expect("it reads");
+        assert_eq!(found, Some(stated), "{text:?}");
+    }
+}
