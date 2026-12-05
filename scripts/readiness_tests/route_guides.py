@@ -1372,6 +1372,126 @@ class RouteGuides(unittest.TestCase):
                            "symbol": "pub(super) fn authority_terminal", "sha256": None},
                           entries["RB-retirement"]["actions"])
 
+    def test_the_committed_procedures_start_an_owners_next_tenure_only_over_a_type_2_report_with_one_host_id_a_key(
+            self):
+        # The restart's parse refuses a Report of reservation type 1 or 3 to 6, and one that holds a key under two
+        # host IDs, at its Report #1 and ahead of its bump, and the restart asks for the retirement again. It
+        # refuses the second also where the volume record lists one of the two pairs and classes the other
+        # `Registration::Ended`, a table the record's own tests admit. So each of the five places that send a
+        # registrant cause to the requester's own next tenure names a type-2 reservation and one host ID a key
+        # among its conditions, and says where a Report that fails either goes.
+        retirement = committed(f"{rd.RUNBOOKS}RB-retirement.md")
+        hold = committed(f"{rd.RUNBOOKS}RB-hold-device.md")
+        table = re.search(r"^## A full registrant table\n(.*?)(?=^#)", hold, re.M | re.S)
+        self.assertIsNotNone(table)
+        refused = "A Report of reservation type 1 or 3 to 6"
+        sites = (
+            ("RB-retirement step 2", step_field(retirement, "2", "Action"),
+             "For a `foreign-registrant` request step 4's Action names the tenure that removes the registrant, once "
+             "the volume record classes it as an ended attach's, the Report shows a type-2 reservation with this "
+             "owner's pair the one holder, and no key stands under two host IDs.",
+             "Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, that tenure does "
+             "not start: this owner's restart refuses such a Report at its Report #1, ahead of its bump (step 5's "
+             "Precondition), and the request stands at step 3's escalation."),
+            ("RB-retirement step 4, the first case", step_field(retirement, r"4 \(exit A\)", "Action"),
+             "At or below `owner.registrant_max`, where the Report shows a type-2 reservation that this owner's pair "
+             "holds, no other row carries this owner's host ID, no key stands under two host IDs, and every other "
+             "registrant holds nothing and is a pair the volume record lists or one it classes "
+             "`Registration::Ended`: the issuer is this owner's own next tenure.",
+             f"{refused}, or one with a key under two host IDs, is outside this case: this owner's restart refuses "
+             "it at its Report #1, ahead of its bump (step 5's Precondition), and the request takes the rule for "
+             "every other case below."),
+            ("RB-retirement step 5", step_field(retirement, r"5 \(exit A\)", "Precondition"),
+             "both issued right before the restart, show a type-2 reservation, at most `owner.registrant_max` "
+             "registrants, this owner's pair the one holder, this owner's host ID on the row of that pair and on no "
+             "other, no key under two host IDs, and every other registrant a pair the volume record lists or one "
+             "that test 4 of "
+             "[RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key) classes "
+             "`Registration::Ended`.",
+             f"{refused} puts the table outside this case, and so does one key under two host IDs, also where the "
+             "volume record lists one of the two pairs and test 4 classes the other `Registration::Ended`: the "
+             "restart's parse refuses such a Report at its Report #1, ahead of its bump, and the restart asks for "
+             "the retirement again as `not-holding` (`ReportError::ReservationType` and `ReportError::DuplicateKey` "
+             "in `storage/device/reservation.rs`; `parse_first` in `failover/restart.rs`). With either, the request "
+             "stands at step 3's escalation: no operator act changes a device's reservation or its registrants "
+             "(step 4's Action)."),
+            ("RB-hold-device, a full registrant table", " ".join(table.group(1).split()),
+             "At or below `N_reg`, where the Report shows a type-2 reservation that its pair still holds, its host "
+             "ID stands on no second row, no key stands under two host IDs, and every other registrant is a "
+             "recorded pair or a registration under an ended key and holds nothing, that owner's own next tenure is "
+             "the issuer, and RB-retirement step 5 starts it on step F1's classification.",
+             "Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, that owner's "
+             "restart refuses at its Report #1, ahead of its bump, and asks for the retirement again (RB-retirement "
+             "step 5's Precondition)."),
+            ("RB-hold-device step F2", step_field(hold, "F2", "Deviation"),
+             "Where the Report shows a type-2 reservation and counts at most `N_reg`, the owner's pair holds, no "
+             "other row carries the owner's host ID, no key stands under two host IDs, and step F1 reads every "
+             "other registrant as a pair the record lists or as `Registration::Ended`, none of them holding, the "
+             "owner's own next tenure is the issuer:",
+             "Where the Report shows a reservation of type 1 or 3 to 6, or a key under two host IDs, the owner's "
+             "restart refuses it at its Report #1, ahead of its bump, and asks for the retirement again "
+             "(RB-retirement step 5's Precondition): stop, and the request stands at that escalation as well."))
+        for site, text, conditions, refusal in sites:
+            with self.subTest("the two conditions stand once among the site's conditions", site=site):
+                self.assertEqual(text.count(conditions), 1)
+            with self.subTest("the site says once where a Report that fails either goes", site=site):
+                self.assertEqual(text.count(refusal), 1)
+            with self.subTest("the conditions stand ahead of the refused Reports", site=site):
+                self.assertLess(-1, text.find(conditions))
+                self.assertLess(text.find(conditions), text.find(refusal))
+        gate = sites[2][1]
+        with self.subTest("step 5 names the refused Reports behind the second own row and ahead of the blocked read"):
+            own_row = "under that step's rule for a `duplicate-own-record` cause. "
+            blocked = " That Report's read is `TBD - BLOCKS EXECUTION` (step F1)"
+            self.assertEqual(gate.count(own_row + sites[2][3] + blocked), 1)
+        for name, text, revision in (("RB-retirement", retirement, 17), ("RB-hold-device", hold, 14)):
+            with self.subTest("the revision that brought the conditions", runbook=name):
+                self.assertLessEqual(revision, int(header_row(text, "Revision")))
+        source = ROOT / "crates/kestrike/src"
+        parser, restart, rows = "storage/device/reservation.rs", "failover/restart.rs", "failover/restart_tests.rs"
+        for path, code in (
+                # The parse reads types 0 and 2 and refuses every other type byte. The refusal of a type NVMe defines
+                # rests on an observed Report, and so does the refusal of one key under two host IDs.
+                (parser, "        0 => ReservationType::None,\n        2 => ReservationType::ExclusiveAccess,\n"
+                 "        value => return Err(ReportError::ReservationType(value)),"),
+                (parser, "            Self::ReservationType(1 | 3..=6) => NotSole::ReservationType,"),
+                (parser, "    if entries.windows(2).any(|pair| {\n"
+                 "        pair[0].pair.key == pair[1].pair.key && pair[0].pair.exhid != pair[1].pair.exhid\n"
+                 "    }) {\n        return Err(ReportError::DuplicateKey);\n    }"),
+                (parser, "            Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,"),
+                ("failover/evidence.rs", "            Self::Unreadable => false,\n            Self::Excess\n"
+                 "            | Self::ReservationType\n            | Self::DuplicateOwnRecord\n"
+                 "            | Self::ForeignHolder\n            | Self::ForeignRegistrant\n"
+                 "            | Self::NotHolder => true,"),
+                # The restart parses Report #1 ahead of its admission and its bump, and an observed refusal there
+                # asks for the flip.
+                (restart, "            parse_first(own, &first, self.limits, &self.bounds, &mut entries)\n"
+                 "                .map_err(|refusal| refuse(Check::NotHolding(refusal)))?;"),
+                (restart, "    parse_extended_report(bytes, limits, 0, entries).map_err(|error| error.refusal())"),
+                (restart, "        Check::NotHolding(refusal) | Check::NotSole(refusal) if refusal.observed() => {\n"
+                 "            Disposition::Flip"),
+                # The record classes a second host ID under a listed ended pair's spent key as ended.
+                ("failover/records.rs", "        match self.spent_key(pair.key) {\n"
+                 "            true => Registration::Ended,"),
+                # The rows that run the two refusals at the restart, and the case that holds the second row's premise.
+                (rows, '        "Report #1 two host IDs under an ended key",\n'
+                 '        "Report #2 two host IDs under an ended key",\n'
+                 "        Some(NotSole::ForeignRegistrant),\n        || with_ended_twin().0,"),
+                (rows, '        ("Report #1 rtype 1", 1),\n        ("Report #1 rtype 3", 3),\n'
+                 '        ("Report #1 rtype 4", 4),\n        ("Report #1 rtype 5", 5),\n'
+                 '        ("Report #1 rtype 6", 6),'),
+                (rows, "        let mut row = report_row(name, Some(NotSole::ReservationType), ReportStep::First);\n"
+                 "        row.card.rtype = rtype;"),
+                (rows, "fn each_host_id_under_an_ended_key_alone_passes_the_restart() {"),
+                (rows, "    assert_eq!(record.registrant(&late), Registration::Recorded);\n"
+                 "    assert_eq!(record.registrant(&twin), Registration::Ended);")):
+            with self.subTest("the code the sentences are written from", path=path, code=code):
+                self.assertEqual((source / path).read_text(encoding="utf-8").count(code), 1)
+        entries = {entry["id"]: entry for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+        with self.subTest("the index anchors the declaration step 5 names in the parser"):
+            self.assertIn({"path": f"crates/kestrike/src/{parser}", "symbol": "pub enum ReportError",
+                           "sha256": None}, entries["RB-retirement"]["actions"])
+
     def test_the_committed_device_guide_records_no_end_of_a_lost_volume_on_a_status_that_can_leave_it_uncounted(self):
         # The count leaves out the active volume of a shard the tick did not read, whose row reads `Unobserved`, and
         # the alarm row's guard holds a record whose store read was incomplete and whose count is not above 0. A
