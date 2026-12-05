@@ -5245,6 +5245,8 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// Credits the version at the attempt's position only when a write the store received during that attempt's
+    /// call committed it.
     fn settle_drop(&mut self, attempt: &Attempt) -> Option<bool> {
         let Attempt { at, member, .. } = *attempt;
         let cell = &mut self.cells[at];
