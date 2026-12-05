@@ -900,7 +900,7 @@ fn scoped<'a, R: CellRig<'a>>(
     }
 }
 
-/// `open` attempts a warm load when the owner file identifies this serial and an earlier session. On load refusal, `open` falls back to a cold open under the next session. A missing owner file selects a cold open; any other owner file selects a cold fallback. Every cold open syncs owner-file removal before attaching.
+/// `open` attempts a warm load when [`scoped`] accepts an owner file of this serial and an earlier session. On load refusal, `open` falls back to a cold open under the next session. A missing owner file selects a cold open; any other owner file selects a cold fallback. Every cold open syncs owner-file removal before attaching.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,

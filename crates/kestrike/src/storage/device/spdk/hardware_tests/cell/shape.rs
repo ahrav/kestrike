@@ -271,7 +271,7 @@ impl<'p> Planner<'p> {
     }
 }
 
-/// `planned` returns the warm-attach charge in bytes if the charge fits `planner.budget`. A fresh heap arena models the next attach: its pools have all buffers free, including those the tenure's command table holds for reservation and maintenance in the live arena.
+/// `planned` returns the warm-attach charge in bytes if the charge fits `planner.budget`. A fresh heap arena models the next attach: its pools have all buffers free, including the reservation buffers the tenure's command table holds in the live arena.
 ///
 /// # Errors
 ///
