@@ -8,35 +8,25 @@ use std::path::{Component, Path};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
-use kestrike_tools::readiness::{self, Block};
 use kestrike_tools::text::{self, Text};
 
 use super::cuts::{Cut, Fault, Region, Step, cut_all, cut_element};
 use super::read::{Form, Keys, Row, read_file};
 use super::{shown, top};
 
-/// `document` applies [`without_comments`] to the text from [`source`]. A row's cuts and keys read
-/// the result.
+/// `document` reads `path` relative to the tree's top as UTF-8, normalizes `\r\n` and `\r` to
+/// `\n`, and returns the text as [`without_comments`] returns it. A row's cuts and keys read the
+/// result.
 ///
 /// # Errors
 ///
-/// `document` returns the errors of [`source`] and of [`without_comments`].
+/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
+/// UTF-8, and the refusal of [`without_comments`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
 }
 
-/// `source` reads `path` relative to the tree's top as UTF-8 and normalizes `\r\n` and `\r` to
-/// `\n`. `source` preserves Markdown comments for the judge.
-///
-/// # Errors
-///
-/// `source` returns `Err` for an absolute path, a `..` component, a non-regular file and invalid
-/// UTF-8.
-pub(crate) fn source(path: &str) -> Result<String, String> {
-    source_in(&top(), path)
-}
-
-fn source_in(root: &Path, path: &str) -> Result<String, String> {
+pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     let relative = Path::new(path);
     if relative.is_absolute() {
         return Err("the path is absolute".to_owned());
@@ -47,168 +37,33 @@ fn source_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    read_file(&root.join(relative)).map(text::newlines)
+    let text = read_file(&root.join(relative)).map(text::newlines)?;
+    without_comments(path, text)
 }
 
-pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
-    source_in(root, path).and_then(|text| without_comments(path, text))
-}
-
-/// A form of a line outside a fenced block that refuses its Markdown document.
-#[derive(Clone, Copy)]
-enum Refused {
-    Nested,
-    Raw,
-    Beside,
-    Trailing,
-}
-
-impl Refused {
-    fn words(self) -> &'static str {
-        match self {
-            Self::Nested => {
-                "starts with a fence run that opens no fence the reader takes; the reader takes a \
-                 fence whose run starts its line behind at most three spaces"
-            }
-            Self::Raw => {
-                "holds the tag of an element whose content a page shows as text, comment \
-                 markers included; the reader follows no HTML element, and a document that \
-                 needs the tag's characters writes them inside a fenced block"
-            }
-            Self::Beside => {
-                "holds a comment's opener beside other text, behind an indentation of four or \
-                 more columns, or behind a marker; a comment stands on lines of its own, \
-                 starting behind at most three spaces, and a document that needs the literal \
-                 opener writes it inside a fenced block"
-            }
-            Self::Trailing => {
-                "holds text after the closer of a comment block, or `--!>`, which closes a \
-                 comment on the page; a comment stands on lines of its own and closes with \
-                 `-->` at its line's end"
-            }
-        }
-    }
-}
-
-/// `led` returns `line` after its leading spaces, tabs, `>` and list markers. A list marker is
-/// `-`, `+`, `*`, or one to nine digits and `.` or `)`, with a space or a tab after it.
-fn led(line: &str) -> &str {
-    let mut rest = line;
-    loop {
-        rest = rest.trim_start_matches([' ', '\t', '>']);
-        let number = rest.trim_start_matches(|digit: char| digit.is_ascii_digit());
-        let marker = if (1..=9).contains(&(rest.len() - number.len())) {
-            number.strip_prefix(['.', ')'])
-        } else {
-            rest.strip_prefix(['-', '+', '*'])
-        };
-        match marker {
-            Some(item) if item.starts_with([' ', '\t']) => rest = item,
-            _ => return rest,
-        }
-    }
-}
-
-/// A page shows the content of each of these elements as text, comment markers included.
-const RAW: [&str; 3] = ["<textarea", "<xmp", "<plaintext"];
-
-/// `raw` returns whether `line` holds an opening tag of [`RAW`] in any case: the tag's name with a
-/// space, a tab, a form feed, `/`, `>` or the line's end after it.
-fn raw(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    RAW.iter().any(|tag| {
-        lower.match_indices(tag).any(|(at, _)| {
-            matches!(
-                lower[at + tag.len()..].chars().next(),
-                None | Some(' ' | '\t' | '\x0c' | '/' | '>')
-            )
-        })
-    })
-}
-
-/// An HTML parser closes a comment at each of these, which [`readiness::blocked`] and
-/// [`readiness::uncommented`] read as text of the comment.
-const ABRUPT: [&str; 3] = ["<!-->", "<!--->", "--!>"];
-
-/// `kept_line` returns `Some(line)` for a `line` outside every block that holds no `<!--`, and
-/// `None` for a comment line: a line that starts with `<!--` behind at most three spaces, holds
-/// no text of [`ABRUPT`], and that [`readiness::uncommented`] leaves with spaces and tabs alone.
+/// `without_comments` returns `text` as it stands: for a `path` that does not end in `.md`, and
+/// for a Markdown `text` that holds no `<!--`. The reader removes nothing from a document, so each
+/// row reads the lines the file holds, and a Markdown document holds no text that a rendered page
+/// hides in a comment.
 ///
 /// # Errors
 ///
-/// `kept_line` returns `Nested` where the text that [`led`] returns for the line starts with three
-/// backticks or three tildes, `Raw` where [`raw`] holds for the line, and `Beside` for every other
-/// line that holds `<!--` and is no comment line.
-fn kept_line(line: &str) -> Result<Option<&str>, Refused> {
-    let lead = led(line);
-    if lead.starts_with("```") || lead.starts_with("~~~") {
-        return Err(Refused::Nested);
-    }
-    if raw(line) {
-        return Err(Refused::Raw);
-    }
-    if !line.contains("<!--") {
-        return Ok(Some(line));
-    }
-    let comment = line.trim_start_matches(' ');
-    let alone = line.len() - comment.len() <= 3
-        && comment.starts_with("<!--")
-        && !ABRUPT.iter().any(|closer| line.contains(closer))
-        && readiness::uncommented(line)
-            .trim_matches([' ', '\t'])
-            .is_empty();
-    if alone {
-        Ok(None)
-    } else {
-        Err(Refused::Beside)
-    }
-}
-
-/// For a `path` that ends in `.md`, `without_comments` drops each line of `text` that
-/// [`readiness::blocked`] places in a comment block and each comment line of [`kept_line`] outside
-/// a block. Each line of a fenced block and each other line stays as written with its line feed.
-/// A fenced block is one that [`readiness::blocked`] reads: where it holds a fence open after the
-/// page's end of it, as after a list item whose fence no marker line closes, those lines stay as
-/// written, a comment among them. For every other `path` it returns `text` unchanged. `text` ends
-/// its lines with line feeds.
-///
-/// # Errors
-///
-/// The error names a line by its number in `text`, counted from 1, with the words of its
-/// [`Refused`] form: a form that [`kept_line`] returns for a line outside a block, `Raw` for a
-/// line of a comment block that [`raw`] holds for, and `Trailing` for a line of a comment block
-/// that holds `--!>` or more than spaces and tabs after its first `-->`.
+/// For a `path` that ends in `.md` whose `text` holds `<!--`, inside a fenced block or outside
+/// one, the error names the first line that holds it, counted from 1. `text` ends its lines with
+/// line feeds.
 pub(crate) fn without_comments(path: &str, text: String) -> Result<String, String> {
     if !path.ends_with(".md") {
         return Ok(text);
     }
-    let lines = readiness::blocked(&text);
-    let last = lines.len().saturating_sub(1);
-    let mut shown = String::with_capacity(text.len());
-    for (number, line, block) in lines {
-        let refused = |form: Refused| format!("line {} {}", number + 1, form.words());
-        match block {
-            Some(Block::Fence) => shown.push_str(line),
-            Some(Block::Comment) => {
-                if raw(line) {
-                    return Err(refused(Refused::Raw));
-                }
-                let tail = line.split_once("-->").map_or("", |(_, tail)| tail);
-                if line.contains(ABRUPT[2]) || !tail.trim_matches([' ', '\t']).is_empty() {
-                    return Err(refused(Refused::Trailing));
-                }
-                continue;
-            }
-            None => match kept_line(line).map_err(refused)? {
-                Some(kept) => shown.push_str(kept),
-                None => continue,
-            },
-        }
-        if number < last {
-            shown.push('\n');
-        }
+    match text.find("<!--") {
+        None => Ok(text),
+        Some(at) => Err(format!(
+            "line {} holds `<!--`; a Markdown document that the word tables read holds no HTML \
+             comment and no comment opener, inside a fenced block or outside one, so the writer \
+             takes it out of the document",
+            text[..at].matches('\n').count() + 1
+        )),
     }
-    Ok(shown)
 }
 
 struct Read {

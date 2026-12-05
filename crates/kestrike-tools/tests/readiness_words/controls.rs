@@ -88,7 +88,7 @@ pub(super) fn row_on(document: &str, region: &str, keys: &str) -> String {
     format!(r#"{{"case": "c", "document": "{document}", "region": {region}{keys}}}"#)
 }
 
-pub(super) fn words(region: &str, keys: &str) -> String {
+fn words(region: &str, keys: &str) -> String {
     row_on("doc.md", region, keys)
 }
 
@@ -688,7 +688,7 @@ fn every_row_of_the_committed_table_holds_through_held() {
 
 const LINE: &str = "tables/t.json row 0 case c: document doc.md: ";
 
-pub(super) fn failed(lines: Vec<String>, reasons: &[&str]) {
+fn failed(lines: Vec<String>, reasons: &[&str]) {
     failed_on("doc.md", lines, reasons);
 }
 

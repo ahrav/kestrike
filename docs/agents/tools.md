@@ -736,38 +736,11 @@ is `{"rows": [...]}`, and a row has one of three forms:
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
-For a `document` whose path ends in `.md`, a row is held to text a reader of the rendered
-document sees, by a reading of lines and not by a Markdown parser. A comment stands on lines of
-its own. Ahead of every cut and key the reader drops each line of an HTML comment block as
-`blocked` of `crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens the
-block, the lines inside it and the line that closes it, which holds nothing but blanks behind its
-closer) and each comment line outside a fenced block: a line that starts with `<!--` behind at
-most three spaces and that `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs`
-leaves blank, so it holds one or more comments and nothing else, and none of `<!-->`, `<!--->`
-and `--!>`, where a page ends a comment early. An `in` mark that stands only in
-such a comment is absent and an `out` mark that stands only there passes. A fenced block is one
-`blocked` reads, its run of backquotes or tildes at a line's start behind at most three spaces:
-its lines stay as written, comment markers among them, and where `blocked` holds a fence open
-behind the page's own end of it, as behind the end of a list item, those lines stay as written
-too. A document of another kind is cut from its raw text.
-
-A case that compares its result with a result of the judge (`stated_effect`, `routed`,
-`cited_anchors`) hands that function the file's own text through `source`, with its comments. A
-case that asks which anchors the page holds for a hand row or a link reads the reader's text
-through `document`. A comment on a heading's own line refuses its document, so the two readings
-give the same anchors wherever the reader returns a text.
-
-The reader refuses a Markdown document, and every row of it fails with the line's number and
-what a writer does about it, where a line outside a fenced block holds one of these: `<!--`
-beside other text, behind an indentation of four or more columns or behind a block-quote or list
-marker; text behind the closer of a comment block, or `--!>` inside one; the opening tag of
-`<textarea>`, `<xmp>` or `<plaintext>`, whose content a page can show as text, comment markers
-included; or a fence run that opens no fence for `blocked`, as one behind a block-quote marker,
-a list marker or an indentation of four or more spaces. So a comment beside a sentence, inside
-a code span, behind a backslash or in an indented code block refuses its document: the writer
-moves the comment onto lines of its own, starting behind at most three spaces, and a document
-that needs the literal opener or one of those tags' characters writes them inside a fenced
-block. The reader follows no HTML element.
+A Markdown document that the word tables read holds no HTML comment: for a `document` whose
+path ends in `.md`, the reader refuses one that holds the comment opener on any line, inside a
+fenced block or outside one, and every row of it fails with that line's number. The reader
+removes nothing, so a row is held to the lines the file holds. A document of another kind is
+read as its file stands.
 
 The cuts, each a JSON object:
 

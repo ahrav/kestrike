@@ -14,7 +14,7 @@ use kestrike_tools::readiness;
 use kestrike_tools::text::{self, Text};
 use regex::{Captures, Regex};
 
-use crate::readiness_words::{Region, Table, cut, document, hand, hand_rows, source, table};
+use crate::readiness_words::{Region, Table, cut, document, hand, hand_rows, table};
 
 const SHAPE: &str =
     "the_committed_catalog_holds_gd_1_to_gd_14_each_with_mode_oracle_guardrail_and_restoration";
@@ -609,7 +609,7 @@ fn reads(rules: &Rules) -> Result<(), String> {
             };
             if !texts.contains_key(file) {
                 let text =
-                    source(file).map_err(|error| format!("{}: {file}: {error}", package.id))?;
+                    document(file).map_err(|error| format!("{}: {file}: {error}", package.id))?;
                 texts.insert(file, text);
             }
             runbooks.push(file);

@@ -7,13 +7,12 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use super::{
-    CLOSER_BYTES, CLOSER_SEARCHES, COMMENT_AT, COMMENT_SEARCHES, Citations, DEFINED, EXTENSION,
-    LOCAL, MARKS_READ, OPENED, PARTS_WALKED, PATH_BYTES, PATHS_TAKEN, QUOTING, QUOTING_AT,
-    RANGE_PROBES, READINGS, RUN, Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG,
-    SPANNING_TAG_AT, SPELLED, STARTS_BUILT, STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES,
-    TAILS_COPIED, TAILS_READ, Tails, cited_sources, decoded, hidden, line_ends, linked_source,
-    matched, named, named_sources, production, source_citations, source_files, sourced, strip_str,
-    uncommented, untagged, urlsplit,
+    CLOSER_BYTES, CLOSER_SEARCHES, COMMENT_SEARCHES, Citations, DEFINED, EXTENSION, LOCAL,
+    MARKS_READ, OPENED, PARTS_WALKED, PATH_BYTES, PATHS_TAKEN, QUOTING, QUOTING_AT, RANGE_PROBES,
+    READINGS, RUN, Reading, SOURCE, SPANNING, SPANNING_AT, SPANNING_TAG, SPANNING_TAG_AT, SPELLED,
+    STARTS_BUILT, STOPS_BUILT, Stops, TAG, TAG_ONLY, TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails,
+    cited_sources, decoded, hidden, line_ends, linked_source, matched, named, named_sources,
+    production, source_citations, source_files, sourced, strip_str, untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
@@ -83,7 +82,6 @@ fn each_form_compiles() {
     for form in [
         &TAG,
         &TAG_ONLY,
-        &COMMENT_AT,
         &SPANNING,
         &SPANNING_TAG,
         &QUOTING,
@@ -761,140 +759,6 @@ fn untagged_searches_each_line_for_its_last_comment_closer() {
         comments: 1,
         closers: 2,
         searched: 2 * 12,
-        ..Work::default()
-    };
-    assert_eq!(work, expected);
-}
-
-/// Each row holds a text, what `uncommented` leaves of it and what `untagged` leaves of it.
-/// `uncommented` removes a comment with the tag inside it and keeps every tag outside a comment, a
-/// `<!--` with no `-->` at least four bytes after its start on the same line, and a `<!--` inside a
-/// tag's quoted value. A `<!--` inside a code span, after a backslash or on a later line of a tag
-/// that spans lines opens a comment for both functions.
-#[test]
-fn uncommented_removes_the_comments_of_each_line_and_keeps_its_tags() {
-    let rows = [
-        ("a<!-- x -->b", "ab", "ab"),
-        ("a<b>c<!--x-->d", "a<b>cd", "acd"),
-        ("<!-- one --><!-- two -->", "", ""),
-        ("a <!-- x --> b <!-- y --> c", "a  b  c", "a  b  c"),
-        (
-            "run `tool <volume>` <!-- hidden --> now",
-            "run `tool <volume>`  now",
-            "run `tool `  now",
-        ),
-        ("a<!--<b>-->c", "ac", "ac"),
-        ("a<!--b--><c>d-->e", "a<c>d-->e", "ad-->e"),
-        ("<!---->", "", ""),
-        ("<!--x>", "<!--x>", ""),
-        ("<!-->", "<!-->", ""),
-        ("<!--->", "<!--->", ""),
-        ("-->a<!--b", "-->a<!--b", "-->a<!--b"),
-        ("<a title=\"<!--\">x-->", "<a title=\"<!--\">x-->", "x-->"),
-        ("`<!--` and `-->` x", "`` x", "`` x"),
-        ("a \\<!-- b --> c", "a \\ c", "a \\ c"),
-        (
-            "<img\n alt=\"a <!-- b --> c\">",
-            "<img\n alt=\"a  c\">",
-            "<img\n alt=\"a  c\">",
-        ),
-        ("a<!--\nb-->c", "a<!--\nb-->c", "a<!--\nb-->c"),
-        ("x<!-- a -->\n<!-- b -->y\n", "x\ny\n", "x\ny\n"),
-    ];
-    for (text, comments, tags) in rows {
-        assert_eq!(uncommented(text), comments, "{text:?}");
-        assert_eq!(untagged(text), tags, "{text:?}");
-    }
-}
-
-/// `without` returns `part` with each range of `ranges` taken out, the ranges rising and disjoint.
-fn without(part: &str, ranges: &[std::ops::Range<usize>]) -> String {
-    let (mut kept, mut from) = (String::new(), 0);
-    for range in ranges {
-        kept.push_str(&part[from..range.start]);
-        from = range.end;
-    }
-    kept.push_str(&part[from..]);
-    kept
-}
-
-/// Over each text of one to five of the fragments in a row, `uncommented` keeps each line feed and
-/// removes from each line the matches of `matched` that open with `<!--`, close with `-->` and are
-/// seven bytes or longer, and `untagged` removes every match. 8,426 of the texts lose a comment, and
-/// in 53,844 `uncommented` keeps a match that `untagged` removes.
-#[test]
-fn uncommented_removes_the_matches_of_untagged_that_are_comments() {
-    let fragments = ["<!--", "-->", "<b>", "<", ">", "\"", "'", "-", "a", "\n"];
-    let texts = sequences(&fragments, 5);
-    assert_eq!(texts.len(), 111_110);
-    let (mut commented, mut tagged) = (0, 0);
-    for content in &texts {
-        let (mut comments, mut all) = (Vec::new(), Vec::new());
-        for part in content.split('\n') {
-            let ranges = matched(part, &TAG, &TAG_ONLY, part.rfind("-->"));
-            let closed: Vec<_> = ranges
-                .iter()
-                .filter(|range| {
-                    let found = &part[range.start..range.end];
-                    found.len() >= 7 && found.starts_with("<!--") && found.ends_with("-->")
-                })
-                .cloned()
-                .collect();
-            comments.push(without(part, &closed));
-            all.push(without(part, &ranges));
-        }
-        let (comments, all) = (comments.join("\n"), all.join("\n"));
-        let kept = uncommented(content);
-        assert_eq!(kept, comments, "{content:?}");
-        assert_eq!(untagged(content), all, "{content:?}");
-        assert_eq!(
-            kept.matches('\n').count(),
-            content.matches('\n').count(),
-            "{content:?}"
-        );
-        commented += usize::from(kept != *content);
-        tagged += usize::from(kept != all);
-    }
-    assert_eq!((commented, tagged), (8426, 53844));
-}
-
-/// Over 1,000 lines that each hold a tag and a comment, `uncommented` makes the searches that
-/// `untagged` makes: two of each line with the comment alternative and one of each line, and of the
-/// empty text after the last line feed, for its last comment closer. Over a run of 100,000 copies of
-/// `<!--x>` it searches once for a closer and keeps the text where no `-->` follows the run, and it
-/// removes the run in one search with the comment alternative where a `-->` follows. The counts
-/// cover the searches of `matched` and `last_closer`; the test of each match against `COMMENT_AT`
-/// reads that match's own bytes and stands outside the counts.
-#[test]
-fn uncommented_makes_the_searches_of_untagged() {
-    let lines = 1_000;
-    let content = "a<b>c<!--x-->\n".repeat(lines);
-    let (kept, work) = counted(|| uncommented(&content));
-    assert_eq!(kept, "a<b>c\n".repeat(lines));
-    let expected = Work {
-        comments: 2 * size(lines),
-        closers: size(lines) + 1,
-        searched: size(content.len() - lines),
-        ..Work::default()
-    };
-    assert_eq!(work, expected);
-    let openers = "<!--x>".repeat(100_000);
-    let open = format!("a{openers}b");
-    let (kept, work) = counted(|| uncommented(&open));
-    assert_eq!(kept, open);
-    let expected = Work {
-        closers: 1,
-        searched: size(open.len()),
-        ..Work::default()
-    };
-    assert_eq!(work, expected);
-    let closed = format!("a{openers}-->b");
-    let (kept, work) = counted(|| uncommented(&closed));
-    assert_eq!(kept, "ab");
-    let expected = Work {
-        comments: 1,
-        closers: 1,
-        searched: size(closed.len()),
         ..Work::default()
     };
     assert_eq!(work, expected);

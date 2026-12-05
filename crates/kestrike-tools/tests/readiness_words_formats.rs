@@ -1,7 +1,8 @@
 //! A hand case holds the root block's version literals in the indexed runbooks to the committed
 //! source; further cases hold its two scans, `root_version` and `stray_root_versions`, to texts
-//! written here. The stray scan reads each runbook's text with its comments, and the check that a
-//! named runbook writes the sealed literal reads the runbook through `readiness_words::document`.
+//! written here. The stray scan reads each runbook's text as its file holds it, and the check that
+//! a named runbook writes the sealed literal reads the runbook through
+//! `readiness_words::document`, which refuses a runbook that holds a comment.
 //!
 //! Each word the hand case compares with a committed file stands in the hand row `committed` of the
 //! word table `formats`; the walking cases of the word tables check that table's other rows.
@@ -175,11 +176,12 @@ fn the_hand_rows_of_the_formats_table_are_the_ones_this_file_reads() {
     assert_eq!(hand_rows(&formats()), [(CASE, LABEL)]);
 }
 
-/// A sealed literal that stands only inside a comment of a runbook is absent from the text the
-/// word tables' reader returns, so `unsealed` names the runbook. The literal in plain text and in a
-/// fenced block satisfies the check, and a refusal of the reader reaches the caller with the path.
+/// The word tables' reader refuses a runbook that holds a comment opener, so the check returns the
+/// refusal with the runbook's path and the opener's line, whether the sealed literal stands inside
+/// the comment, outside it or inside a fenced block. A runbook without an opener is read: the
+/// literal in a code span satisfies the check, and a runbook without it is named.
 #[test]
-fn a_sealed_literal_that_stands_in_a_comment_alone_leaves_its_runbook_unsealed() {
+fn a_runbook_that_holds_a_comment_is_refused_ahead_of_the_sealed_literal_check() {
     let names = ["a.md".to_owned()];
     let path = format!("{}a.md", rd::RUNBOOKS);
     let over = |text: &str| {
@@ -188,32 +190,20 @@ fn a_sealed_literal_that_stands_in_a_comment_alone_leaves_its_runbook_unsealed()
             without_comments(read, text.clone())
         })
     };
-    for hidden in [
-        "<!-- `0x8006` -->\n",
-        "<!--\n`0x8006`\n-->\n",
-        "The block\n<!-- `0x8006` -->\nis sealed.\n",
+    for (commented, line) in [
+        ("<!-- `0x8006` -->\n", 1),
+        ("The block `0x8006` is sealed.\n<!--\na note\n-->\n", 2),
+        ("The block <!-- `0x8006` --> is sealed.\n", 1),
+        ("```text\n<!-- `0x8006` -->\n```\n", 2),
     ] {
-        assert_eq!(over(hidden), Ok(vec![path.clone()]), "{hidden:?}");
-    }
-    for shown in [
-        "`0x8006`\n",
-        "```text\n<!-- `0x8006` -->\n```\n",
-        "<!-- a note -->\nThe block `0x8006` is sealed.\n",
-    ] {
-        assert_eq!(over(shown), Ok(Vec::new()), "{shown:?}");
-    }
-    for beside in [
-        "`0x8006` <!-- opens\ncloses -->\n",
-        "The block <!-- `0x8006` --> is sealed.\n",
-    ] {
-        let refused = over(beside).expect_err("the reader refuses");
+        let refused = over(commented).expect_err("the reader refuses");
         assert!(
-            refused.starts_with(&format!(
-                "{path}: line 1 holds a comment's opener beside other text"
-            )),
-            "{refused}"
+            refused.starts_with(&format!("{path}: line {line} holds `<!--`; ")),
+            "{commented:?}: {refused}"
         );
     }
+    assert_eq!(over("The block `0x8006` is sealed.\n"), Ok(Vec::new()));
+    assert_eq!(over("The block 0x8006 is sealed.\n"), Ok(vec![path]));
 }
 
 fn declarations(names: &HandRow, version: &str, sealed: &str) -> String {

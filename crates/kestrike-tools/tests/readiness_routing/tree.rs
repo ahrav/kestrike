@@ -18,7 +18,6 @@ use super::scans::{
 use crate::readiness_words::{
     Region, Table, cut, document, hand, hand_rows, links, table, table_lines, top,
 };
-use crate::readiness_words::{source, without_comments};
 
 pub(super) const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
 pub(super) const JOURNAL: &str =
@@ -297,7 +296,7 @@ pub(super) fn paging_procedures(read: &Read) -> Result<(), String> {
             .intersection(&files)
             .cloned()
             .collect();
-        let routed = readiness::routed(&judged(file, &text), &Text::from(id), &named)
+        let routed = readiness::routed(&text, &Text::from(id), &named)
             .map_err(|refusal| format!("row {id}: routed refuses {file}: {refusal:?}"))?;
         let expected: BTreeSet<Text> = linked
             .iter()
@@ -428,28 +427,4 @@ fn the_cases_over_the_tree_read_every_hand_row_of_the_routing_table() {
             (SENT, "sent"),
         ]
     );
-}
-
-/// `judged` returns the text that `readiness::routed` reads for the guide `file`. The judge reads
-/// the file as it stands, so where `text` is the committed source as the word tables' reader
-/// returns it, `judged` returns that source with its comments. For any other `text`, which a case
-/// planted, it returns `text`.
-fn judged(file: &str, text: &str) -> String {
-    match source(file) {
-        Ok(source) if without_comments(file, source.clone()).as_deref() == Ok(text) => source,
-        _ => text.to_owned(),
-    }
-}
-
-/// The reader strips the fixture's comments, so the test can distinguish the source from the
-/// reader's text.
-#[test]
-fn the_paging_case_hands_routed_a_committed_guide_s_source_and_a_planted_text_as_written() {
-    let fixture = "crates/kestrike-tools/tests/readiness_words/fixtures/comments.md";
-    let committed = source(fixture).unwrap_or_else(|failure| panic!("{fixture}: {failure}"));
-    let shown = document(fixture).unwrap_or_else(|failure| panic!("{fixture}: {failure}"));
-    assert_ne!(shown, committed);
-    assert_eq!(judged(fixture, &shown), committed);
-    assert_eq!(judged(fixture, "planted\n"), "planted\n");
-    assert_eq!(judged("docs/no-such-guide.md", "planted\n"), "planted\n");
 }

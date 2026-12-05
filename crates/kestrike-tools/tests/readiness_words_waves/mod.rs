@@ -21,9 +21,7 @@ use kestrike_tools::readiness::{self, Effect};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
-use crate::readiness_words::{
-    Region, cut, document, hand, hand_rows, source, table, top, without_comments,
-};
+use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top};
 use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
@@ -646,32 +644,18 @@ fn the_hand_rows_read_are_the_hand_rows_of_the_tables() {
     assert_eq!(rows, listed_read);
 }
 
-fn stated<'a>(
-    index: &'a Value,
-    read: &dyn Fn(&str) -> String,
-) -> BTreeMap<&'a str, Option<Effect>> {
-    let mut stated = BTreeMap::new();
-    for entry in items(at(index, "entries")) {
-        let file = string(at(entry, "file"));
-        let effect = readiness::stated_effect(&read(file))
-            .unwrap_or_else(|refusal| panic!("{file}: stated_effect refuses: {refusal}"));
-        stated.insert(file, effect);
-    }
-    stated
-}
-
-fn raw(path: &str) -> String {
-    source(path).unwrap_or_else(|failure| panic!("{path}: {failure}"))
-}
-
-/// The judge reads a runbook's file as it stands, so the case hands `stated_effect` each runbook's
-/// source, comments included.
 #[test]
 fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title() {
     let row = words("runbooks", EFFECTS, "effects");
     let index_path = string(at(&row, "index"));
     let index = parsed(index_path);
-    let stated = stated(&index, &raw);
+    let mut stated = BTreeMap::new();
+    for entry in items(at(&index, "entries")) {
+        let file = string(at(entry, "file"));
+        let effect = readiness::stated_effect(&read(file))
+            .unwrap_or_else(|refusal| panic!("{file}: stated_effect refuses: {refusal}"));
+        stated.insert(file, effect);
+    }
     let unstated: Vec<&&str> = stated
         .iter()
         .filter_map(|(file, effect)| effect.is_none().then_some(file))
@@ -688,38 +672,6 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
         (count(Effect::Mild), count(Effect::Risky)),
         (number(at(counts, "mild")), number(at(counts, "risky"))),
         "{index_path}: the (Mild, Risky) counts of {stated:?}"
-    );
-}
-
-/// A committed runbook of a mild effect that gains a comment reads `Marked` over its source, as
-/// the judge reads it, and every other runbook keeps its effect. The word tables' reader returns
-/// the same bytes without the comment, and `stated_effect` reads `Mild` over that text.
-#[test]
-fn a_mild_runbook_that_gains_a_comment_reads_marked_over_its_source() {
-    let row = words("runbooks", EFFECTS, "effects");
-    let index = parsed(string(at(&row, "index")));
-    let committed = stated(&index, &raw);
-    let mild = *committed
-        .iter()
-        .find(|(_, effect)| **effect == Some(Effect::Mild))
-        .expect("a committed runbook states a mild effect")
-        .0;
-    let commented = |file: &str| {
-        if file == mild {
-            format!("{}\n<!-- a note -->\n", raw(file))
-        } else {
-            raw(file)
-        }
-    };
-    let mut expected = committed.clone();
-    expected.insert(mild, Some(Effect::Marked));
-    assert_eq!(stated(&index, &commented), expected);
-    let shown = without_comments(mild, commented(mild))
-        .unwrap_or_else(|failure| panic!("{mild}: {failure}"));
-    assert_eq!(shown, format!("{}\n", raw(mild)));
-    assert_eq!(
-        readiness::stated_effect(&shown).ok().flatten(),
-        Some(Effect::Mild)
     );
 }
 
