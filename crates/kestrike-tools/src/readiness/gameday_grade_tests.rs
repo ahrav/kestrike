@@ -453,6 +453,19 @@ fn the_committed_table_confirms_the_rerun_s_package_alone() {
     let (package, confirm) = CONFIRMS[0];
     assert_eq!(package, PACKAGE);
     assert!(std::ptr::fn_addr_eq(confirm, confirmation as Confirm));
+    let ids = |packages: &[&'static str]| -> std::collections::BTreeSet<&'static str> {
+        packages.iter().copied().collect()
+    };
+    let confirmed: Vec<&str> = CONFIRMS.iter().map(|(package, _)| *package).collect();
+    let judged: Vec<&str> = crate::readiness::GAMEDAY_JUDGES
+        .iter()
+        .map(|(package, _)| *package)
+        .collect();
+    assert_eq!(
+        ids(&confirmed),
+        ids(&judged),
+        "the confirming table and the owning judges' table name one set of packages"
+    );
     let committed = rows()
         .iter()
         .filter(|row| members(row).get("case").is_none())
