@@ -2019,12 +2019,14 @@ class ShardRun(unittest.TestCase):
 
 class ShardCommands(unittest.TestCase):
     """The commands a shard's lane and its operator run: `identity --shard`, `artifact --shard` and `host-run`."""
-    QUINT = "/opt/quint/npm/node_modules/.bin/quint"
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="kestrike-quint-shard-")
         self.addCleanup(temporary.cleanup)
         self.evidence = Path(temporary.name).resolve() / "evidence"
+        # The identity records the Quint executable's resolved path. This one stands under the case's own
+        # resolved directory, so it reads the same on a host that holds a Quint install as on one that holds none.
+        self.quint = str(self.evidence.parent / "tools/quint")
         # The tools the identity records are stand-ins: the cases read the `shard` member, which names the run.
         self.tool = mock.Mock(return_value="stub 1.0")
         for name, stub in (("output", self.tool), ("install_digest", mock.Mock(return_value={"sha256": "0" * 64})),
@@ -2044,14 +2046,14 @@ class ShardCommands(unittest.TestCase):
 
     def identity(self, variables, *shard):
         code, _, err = self.command(variables, "identity", "--java", "/opt/quint/jdk/bin/java", "--node", "/opt/quint/node/bin/node",
-                                    "--apalache", "/opt/quint/home/apalache", "--quint", self.QUINT,
+                                    "--apalache", "/opt/quint/home/apalache", "--quint", self.quint,
                                     "--evidence", str(self.evidence), *shard)
         return code, err
 
     def test_a_shard_identity_names_its_run_by_kind(self):
         """A GitHub shard's identity record holds its run and attempt under `ci` and nothing else of a run. A host
         shard's holds the run's name under `host` and the digest of the registry it was selected under."""
-        produced = {"output": str(self.evidence / "quint"), "executable": self.QUINT}
+        produced = {"output": str(self.evidence / "quint"), "executable": self.quint}
         for run, named in ((GITHUB_RUN, {"ci": GITHUB_RUN}), (HOST_RUN, {"host": HOST_RUN, "registry": REGISTRY_DIGEST})):
             with self.subTest(run=run):
                 self.assertEqual(self.identity(run, "--shard", "1"), (judge_quint.CREDITED, ""))
