@@ -272,8 +272,8 @@ impl Walk<'_> {
     ///
     /// # Errors
     ///
-    /// `roots` prefixes a refusal of the manifest's read with `its manifest <path>: `. A fault of
-    /// `held` or of the read passes through.
+    /// `roots` prefixes a refusal of the manifest's read with `its manifest <path>: `, where `<path>`
+    /// is the manifest's path below the walk's root. A fault of `held` or of the read passes through.
     fn roots(&self, directory: &Place) -> Result<Roots, Refusal> {
         let manifest = directory.joined(&Text::from("Cargo.toml"));
         let Some(file) = self.held(&manifest)? else {
@@ -329,15 +329,16 @@ impl Walk<'_> {
         Ok(false)
     }
 
-    /// `declarations` lists the declarations of the parent module `path` from `data`, the bytes the
-    /// walk read from that file. `declarations` requires valid UTF-8.
+    /// `declarations` lists the declarations of `path`, a file above or beside the target, from
+    /// `data`, the bytes the walk read from that file, taken as UTF-8.
     ///
     /// # Errors
     ///
     /// `declarations` refuses `data` that is not UTF-8 with `its parent module <path>: the bytes are
-    /// not UTF-8 from byte <offset>`, where the offset is the length of the longest UTF-8 prefix of
-    /// `data`. Only valid UTF-8 reaches the lister. `declarations` prefixes a refusal of the lister
-    /// with `its parent module <path>: `, and a fault of the lister passes through.
+    /// not UTF-8 from byte <offset>`, where `<path>` is the file's path below the walk's root and
+    /// the offset is the length of the longest UTF-8 prefix of `data`. `declarations` prefixes a
+    /// refusal of the lister with `its parent module <path>: `, and a fault of the lister passes
+    /// through.
     fn declarations(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {
         let listed = match std::str::from_utf8(data) {
             Ok(content) => rust_declarations(self.sources, content),
@@ -523,7 +524,9 @@ impl Walk<'_> {
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
 /// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
-/// refusal of `Walk::declarations` for a parent module whose bytes `std::str::from_utf8` rejects.
+/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a file above
+/// `target` that is not UTF-8, and for a file beside `target` that [`PATHED`] matches and that is
+/// not UTF-8 where no line of a file beside answers ungated.
 /// It returns a fault when `target` is outside the root, when the walk is deeper than [`DEPTH`]
 /// modules, when `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a
 /// NUL byte in the path, when the lister or the runner of Git's listing faults, and when the walk's
