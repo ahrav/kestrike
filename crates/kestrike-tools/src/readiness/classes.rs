@@ -647,8 +647,9 @@ fn class_row<'a>(
         .collect()
 }
 
-/// The acceptance record's classes are the names [`DELEGATED_FAILURE_CLASSES`] binds; otherwise the
-/// refusal names both lists. Each source of `sources` is an object of exactly the keys `kind`, `owner`
+/// The acceptance record's classes, read as an object's keys, an array's elements or a text's code
+/// points, are the names [`DELEGATED_FAILURE_CLASSES`] binds; otherwise the refusal names both lists.
+/// Each source of `sources` is an object of exactly the keys `kind`, `owner`
 /// and `evidence`, its `kind` one of [`KINDS`] and the other two filled. The source table reserves
 /// `gameday`, `acceptance` and every name in `ctx.acceptance_cited.sources`. The class table is
 /// non-empty, every source and class name satisfies [`is_name`], and each row passes [`check_class`] in
