@@ -259,6 +259,10 @@ fn code(line: &str, reason: &str) -> bool {
     line.contains(&format!("\"reason_code\": \"{reason}\""))
 }
 
+fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
+    line.contains(&format!("\"failure\": \"{failure:?}\", "))
+}
+
 #[test]
 fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -3379,23 +3383,37 @@ fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-marked-close");
     let device = media(MEDIA);
+    let mut key = None;
+    let begun = Cell::new(None);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let token = a_marked_fill_behind_a_renewal(scene, lock);
+        key = scene.soak.filling.as_ref().map(|fill| fill.key);
         let control = scene.soak.device.clone().unwrap();
         super::AT_ADVANCE
             .with_borrow_mut(|hook| *hook = Some(Box::new(move || control.release(token))));
+        begun.set(Some(std::time::Instant::now()));
     })
     .unwrap();
+    let closed_in = begun.get().expect("premise: the drive ran").elapsed();
     assert!(
         super::AT_ADVANCE.with_borrow(Option::is_none),
         "premise: the close's first poll released the write behind its device tick"
     );
+    let key = key.expect("premise: the marked fill's key");
+    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
-        "{run:?}"
+        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        "the lifecycle line names the failed fill's key: {run:?}"
     );
+    assert!(
+        closed_in < CONFIG.patience,
+        "the close read the failed terminal inside its patience: {closed_in:?}"
+    );
+    let resident = run.resident.as_ref().expect("premise: a reader");
+    assert!(!resident.contains(&key), "the close published: {run:?}");
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    assert!(run.line.contains("\"commands_pending\": 0, "), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -3518,6 +3536,10 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
     .unwrap();
     let key = key.expect("premise: the fill's key");
     assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert!(
+        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        "the lifecycle line names the failed fill's key: {run:?}"
+    );
     let resident = run.resident.as_ref().expect("premise: a reader");
     assert!(!resident.contains(&key), "the close published: {run:?}");
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
@@ -3527,61 +3549,218 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
 }
 
 #[test]
-fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
-    for polled in [false, true] {
-        let (storage, arena) = fixture();
-        let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
-        let volume = Volume::attach(
-            &storage,
-            &arena,
-            disk,
-            crate::storage::portable::scripted::ScriptedClock::trusted(),
-            crate::storage::ServingAuthority::fixture(),
-            DEPTH,
-            TICK,
-            &mut EngineBudget::new(1 << 24),
-        )
-        .map_err(|(error, _)| error)
-        .expect("attach");
-        let reader = storage.register().unwrap();
-        let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
-        soak.device = Some(control.clone());
-        let mut token = None;
-        for _ in 0..400 {
-            let before = write_tokens(&control).len();
-            let _ = soak.step();
-            if soak.filling.is_some()
-                && let Some(&staged) = write_tokens(&control).get(before)
-            {
-                token = Some(staged);
-                break;
-            }
-        }
-        let token = token.expect("a staged fill's write");
+fn an_unmarked_fill_whose_write_fails_on_the_close_s_first_poll_fails_the_run_with_its_key() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-unmarked-close-poll");
+    let device = media(MEDIA);
+    let mut key = None;
+    let begun = Cell::new(None);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let token = staged_fill(scene).expect("a staged fill's write");
+        key = scene.soak.filling.as_ref().map(|fill| fill.key);
         control.hold(token);
         control.fault(token, failed_write(-5));
-        assert_eq!(
-            soak.volume.window_basis(),
-            Some(crate::storage::Basis::Report)
-        );
-        assert_eq!(soak.failure(), None);
         control.release(token);
-        if polled {
-            soak.poll();
-            let fill = soak.filling.as_ref().expect("premise: the fill stays open");
+        let fill = scene.soak.filling.as_ref().expect("premise: an open fill");
+        assert!(!fill.paused, "premise: no pause marked the fill");
+        assert!(
+            !fill.fill.terminal_failed(&scene.soak.volume)
+                && fill.fill.outstanding_commands(&scene.soak.volume) == 1,
+            "premise: no poll ahead of the close collected the write's terminal"
+        );
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        assert_eq!(scene.soak.failure(), None);
+        begun.set(Some(std::time::Instant::now()));
+    })
+    .unwrap();
+    let closed_in = begun.get().expect("premise: the drive ran").elapsed();
+    let key = key.expect("premise: the fill's key");
+    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert!(
+        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        "the lifecycle line names the failed fill's key: {run:?}"
+    );
+    assert!(
+        closed_in < CONFIG.patience,
+        "the close read the failed terminal inside its patience: {closed_in:?}"
+    );
+    let resident = run.resident.as_ref().expect("premise: a reader");
+    assert!(!resident.contains(&key), "the close published: {run:?}");
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    assert!(run.line.contains("\"commands_pending\": 0, "), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leaves_its_command_pending()
+ {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    for marked in [false, true] {
+        let (state, mut lock) = scratch(&format!("reach-close-pending-{marked}"));
+        let device = media(MEDIA);
+        let mut key = None;
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live));
+            let control = scene.soak.device.clone().unwrap();
+            let token = staged_fill(scene).expect("a staged fill's write");
+            key = scene.soak.filling.as_ref().map(|fill| fill.key);
+            control.hold(token);
+            if marked {
+                close_by_an_unavailable_read(scene, lock);
+                scene.now.set(2 * PERIOD);
+                scene.step();
+                assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+            }
+            let fill = scene.soak.filling.as_ref().expect("premise: an open fill");
+            assert_eq!(fill.paused, marked, "premise: the fill's mark");
             assert!(
-                fill.fill.terminal_failed(&soak.volume),
-                "premise: the poll applied the failed terminal"
+                !fill.fill.terminal_failed(&scene.soak.volume)
+                    && fill.fill.outstanding_commands(&scene.soak.volume) == 1,
+                "premise: the held write has no terminal"
             );
-            assert_eq!(soak.failure(), None, "premise: no turn read it");
-        }
-        let ended = soak.close();
-        let line = lifecycle(&ended.receipt);
-        assert_eq!(ended.failure, None, "polled={polled}: {line}");
-        assert!(line.contains("\"failure\": \"None\""), "{line}");
-        assert!(line.contains("\"aborted_fill\": true"), "{line}");
-        assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
+            assert_eq!(scene.soak.failure(), None);
+            scene.soak.config.patience = std::time::Duration::from_millis(20);
+        })
+        .unwrap();
+        let key = key.expect("premise: the fill's key");
+        let fill = Some(SoakFailure::Fill { key });
+        assert_eq!(run.failure, fill, "marked={marked}: {run:?}");
+        assert!(names_failure(&run.line, fill), "marked={marked}: {run:?}");
+        assert!(
+            run.line.contains("\"lifecycle\": \"retained\"")
+                && run.line.contains("\"commands_pending\": 1, "),
+            "marked={marked}: the receipt counts the write the device still owes: {run:?}"
+        );
+        assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+        let resident = run.resident.as_ref();
+        assert!(
+            resident.is_none_or(|resident| !resident.contains(&key)),
+            "marked={marked}: the close published: {run:?}"
+        );
+        drop(lock);
+        remove(&state);
     }
+}
+
+enum History {
+    FailedBeforeTheClose,
+    FailedInTheClose,
+    Pending,
+}
+
+fn a_report_basis_close_with_an_open_fill(history: History) {
+    use History::{FailedBeforeTheClose, FailedInTheClose, Pending};
+    let (storage, arena) = fixture();
+    let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control.clone());
+    let mut token = None;
+    for _ in 0..400 {
+        let before = write_tokens(&control).len();
+        let _ = soak.step();
+        if soak.filling.is_some()
+            && let Some(&staged) = write_tokens(&control).get(before)
+        {
+            token = Some(staged);
+            break;
+        }
+    }
+    let token = token.expect("a staged fill's write");
+    let key = soak.filling.as_ref().expect("premise: an open fill").key;
+    control.hold(token);
+    assert_eq!(
+        soak.volume.window_basis(),
+        Some(crate::storage::Basis::Report)
+    );
+    assert_eq!(soak.failure(), None);
+    let collected = |soak: &SimSoak<'_, '_>| {
+        let fill = soak.filling.as_ref().expect("premise: the fill stays open");
+        assert!(!fill.paused, "premise: no pause marked the fill");
+        fill.fill.terminal_failed(&soak.volume)
+    };
+    let (ending, pending) = match history {
+        FailedBeforeTheClose => {
+            control.fault(token, failed_write(-5));
+            control.release(token);
+            soak.poll();
+            assert!(
+                collected(&soak),
+                "premise: a poll ahead of the close applied the failed terminal"
+            );
+            ("drained", 0)
+        }
+        FailedInTheClose => {
+            control.fault(token, failed_write(-5));
+            control.release(token);
+            assert!(
+                !collected(&soak),
+                "premise: no poll ahead of the close collected the terminal"
+            );
+            ("drained", 0)
+        }
+        Pending => {
+            assert!(!collected(&soak), "premise: the held write has no terminal");
+            soak.config.patience = std::time::Duration::from_millis(20);
+            ("retained", 1)
+        }
+    };
+    assert_eq!(soak.failure(), None, "premise: no turn read the write");
+    let begun = std::time::Instant::now();
+    let ended = soak.close();
+    let closed_in = begun.elapsed();
+    let line = lifecycle(&ended.receipt);
+    let fill = Some(SoakFailure::Fill { key });
+    assert_eq!(ended.failure, fill, "{line}");
+    assert!(names_failure(&line, fill), "{line}");
+    assert!(
+        closed_in < CONFIG.patience,
+        "the close read the write inside its patience: {closed_in:?}"
+    );
+    assert!(line.contains("\"aborted_fill\": true"), "{line}");
+    assert!(
+        line.contains(&format!("\"lifecycle\": \"{ending}\""))
+            && line.contains(&format!("\"commands_pending\": {pending}, ")),
+        "the receipt tells a write the device failed from one it still owes: {line}"
+    );
+    let published = storage.register().ok().is_some_and(|mut reader| {
+        let found = reader.lookup(&super::key(key), super::TRIES, &mut super::budget());
+        found.is_ok()
+    });
+    assert!(!published, "the close published key {key}: {line}");
+}
+
+#[test]
+fn a_report_basis_close_fails_the_run_fill_for_a_write_whose_failure_an_earlier_poll_applied() {
+    a_report_basis_close_with_an_open_fill(History::FailedBeforeTheClose);
+}
+
+#[test]
+fn a_report_basis_close_fails_the_run_fill_for_a_write_that_fails_on_its_first_poll() {
+    a_report_basis_close_with_an_open_fill(History::FailedInTheClose);
+}
+
+#[test]
+fn a_report_basis_close_fails_the_run_fill_for_a_write_outstanding_at_its_bound() {
+    a_report_basis_close_with_an_open_fill(History::Pending);
 }
 
 #[test]

@@ -1337,14 +1337,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
-        if let Some(filling) = self.filling.take_if(|filling| !filling.paused) {
-            if self.volume.window_basis() == Some(crate::storage::Basis::Record)
-                && filling.fill.terminal_failed(&self.volume)
-            {
-                self.fail(SoakFailure::Fill { key: filling.key });
-            }
-            filling.fill.abort();
-            self.aborted_fill = true;
+        if let Some(filling) = &mut self.filling {
+            filling.paused = true;
         }
         self.poll();
         for at in 0..self.reads.len() {
