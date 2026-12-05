@@ -179,7 +179,9 @@ pub(super) fn anchored(
 /// `rust_constants` returns a fault for a root or a blob limit other than the one `constants` holds.
 /// A refusal of the read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as
 /// given. A production `value` row without ` = ` returns a fault, and the faults of the read and
-/// the lister pass through.
+/// the lister pass through. `rust_constants` refuses a file whose bytes are not UTF-8 with
+/// `Rust source <path>: the bytes are not UTF-8 from byte <offset>`, where the offset is the length
+/// of the file's longest UTF-8 prefix.
 fn rust_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -212,7 +214,9 @@ fn rust_constants(
             ))));
         }
     };
-    let rows = rust_declarations(sources, &String::from_utf8_lossy(&data)).map_err(wrapped)?;
+    let content =
+        std::str::from_utf8(&data).map_err(|error| wrapped(Refusal::refused(undecoded(&error))))?;
+    let rows = rust_declarations(sources, content).map_err(wrapped)?;
     let listed = |kind: &'static str| {
         rows.iter()
             .filter(move |row| *row.build() == "production" && *row.kind() == kind)
@@ -329,7 +333,11 @@ pub fn declared(
 /// # Errors
 ///
 /// `crate_constants` returns a fault for a root or a blob limit other than the one `constants`
-/// holds, and propagates file-read refusals and walk faults unchanged.
+/// holds, and propagates file-read refusals and walk faults unchanged. `crate_constants` refuses a
+/// file of the crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8
+/// from byte <offset>`, where `<file>` is the crate path `shown` followed by `/` and each
+/// successive component of the file's relative path, and the offset is the length of the file's
+/// longest UTF-8 prefix.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -351,8 +359,10 @@ fn crate_constants(
             held.push_str("/");
             held.push_text(name);
         }
-        let content = String::from_utf8_lossy(&data);
-        for name in constant_names(&content) {
+        let content = std::str::from_utf8(&data).map_err(|error| {
+            Refusal::refused(text!("Rust source ", &held, ": ", undecoded(&error)))
+        })?;
+        for name in constant_names(content) {
             holders
                 .entry(Text::from(name))
                 .or_default()
@@ -362,6 +372,10 @@ fn crate_constants(
     let holders = Arc::new(holders);
     constants.crates.insert(shown, Arc::clone(&holders));
     Ok(holders)
+}
+
+fn undecoded(error: &std::str::Utf8Error) -> Text {
+    text!("the bytes are not UTF-8 from byte ", error.valid_up_to())
 }
 
 /// `parts` splits `path` into its root (`/`, `//`, or the empty string) and its names, skipping

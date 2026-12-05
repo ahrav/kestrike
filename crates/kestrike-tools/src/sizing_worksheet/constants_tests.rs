@@ -15,7 +15,7 @@ use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::replay::replay;
 use crate::measurement_frame::test_support::{items, members};
-use crate::measurement_frame::tracked_tree::{repository, sources, starts};
+use crate::measurement_frame::tracked_tree::{git, repository, sources, starts};
 use crate::measurement_frame::{Sources, resolve};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -550,6 +550,113 @@ fn a_cast_to_a_type_outside_the_twelve_reads_none_beside_one_inside() {
 #[test]
 fn a_path_not_rooted_at_crate_reads_none_beside_one_that_is() {
     answers("a_path_not_rooted_at_crate_reads_none_beside_one_that_is");
+}
+
+/// `rooted` plants the recorded tree `rooted`, whose `crate/src/lib.rs` declares `MIDDLE` as
+/// `crate::outer::inner::B`. `rooted` applies `edits` in order: it writes each file, adds it to
+/// the index and, if the edit includes a reply, stores the stand-in reply under the file's
+/// bytes.
+fn rooted(edits: &[Edit]) -> (Planted, Result<Option<u128>, Refusal>) {
+    let case = case("a_path_not_rooted_at_crate_reads_none_beside_one_that_is");
+    let planted = planted(tree(case, "rooted"));
+    let rows = planted
+        .log
+        .parent()
+        .expect("the log stands beside the rows");
+    for (path, bytes, reply) in edits {
+        fs::write(planted.root.join(path), bytes).expect("the file is written");
+        git(&planted.root, &["add", "--", path]);
+        if let Some(reply) = reply {
+            replied(rows, &planted.root, path, reply);
+        }
+    }
+    let (path, name) = (planted.path("crate/src/lib.rs"), Text::from("MIDDLE"));
+    let found = constant(&mut planted.sources(), &mut Constants::new(), &path, &name);
+    (planted, found)
+}
+
+type Edit = (&'static str, &'static [u8], Option<&'static str>);
+
+const LAYOUT: &str = "crate/src/layout.rs";
+const MARRED: Edit = ("crate/src/outer/mod.rs", b"pub mod inner;\n// \xff\n", None);
+const SECOND: Edit = (
+    LAYOUT,
+    b"pub const A: usize = 4;\npub const B: usize = 7;\n",
+    Some(
+        "production\titem\tpub const A\nproduction\tvalue\tpub const A = 4\n\
+         production\titem\tpub const B\nproduction\tvalue\tpub const B = 7\n",
+    ),
+);
+const STRAY: &str = "crate/src/outer/main.rs";
+
+fn refused_source(planted: &Planted, found: Result<Option<u128>, Refusal>) -> String {
+    let refusal = found.expect_err("a crate source that is not UTF-8 is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    word(&planted.shown(refusal.sentence())).to_owned()
+}
+
+/// `crate/src/outer/mod.rs` declares the module of `crate/src/outer/inner.rs`, the one file that
+/// declares `B`. With the byte 0xFF in a comment of that parent, the lookup of `B` across the crate
+/// refuses the parent at its byte 18; the recorded tree gives 9.
+#[test]
+fn a_crate_source_that_is_not_utf_8_refuses_a_lookup_across_the_crate() {
+    assert_eq!(rooted(&[]).1, Ok(Some(9)));
+    let (planted, found) = rooted(&[MARRED]);
+    assert_eq!(
+        refused_source(&planted, found),
+        "Rust source <root>/crate/src/outer/mod.rs: the bytes are not UTF-8 from byte 18"
+    );
+}
+
+/// With a second production declaration of `B` in `crate/src/layout.rs`, lookup returns `Ok(None)`.
+/// The byte 0xFF in the parent of the other declaring file
+/// refuses the lookup because establishing whether the `layout.rs` declaration is unique requires
+/// reading the other module's parent. The crate scan also reads `crate/src/outer/main.rs`, a tracked file
+/// outside the declared module tree: valid UTF-8 preserves `Ok(None)`, and with the byte 0xFF the
+/// crate scan refuses it.
+#[test]
+fn a_crate_source_that_is_not_utf_8_refuses_a_name_with_a_second_declaration() {
+    assert_eq!(rooted(&[SECOND]).1, Ok(None));
+    let (planted, found) = rooted(&[SECOND, MARRED]);
+    assert_eq!(
+        refused_source(&planted, found),
+        "Rust source <root>/crate/src/outer/mod.rs: the bytes are not UTF-8 from byte 18"
+    );
+    assert_eq!(
+        rooted(&[SECOND, (STRAY, b"// stray\n", Some(""))]).1,
+        Ok(None)
+    );
+    let (planted, found) = rooted(&[SECOND, (STRAY, b"// \xff\n", None)]);
+    assert_eq!(
+        refused_source(&planted, found),
+        "Rust source <root>/crate/src/outer/main.rs: the bytes are not UTF-8 from byte 3"
+    );
+}
+
+/// `rust_constants` checks UTF-8 before starting the stand-in, so invalid bytes in a trailing
+/// comment cause a refusal at the first invalid byte.
+#[test]
+fn a_file_of_constants_that_is_not_utf_8_is_refused() {
+    let case = case("a_path_not_rooted_at_crate_reads_none_beside_one_that_is");
+    let listed = |bytes: Option<&[u8]>| {
+        let planted = planted(tree(case, "rooted"));
+        if let Some(bytes) = bytes {
+            fs::write(planted.root.join(LAYOUT), bytes).expect("the file is rewritten");
+        }
+        let (mut sources, mut constants) = (planted.sources(), Constants::new());
+        let found = rust_constants(&mut sources, &mut constants, &planted.path(LAYOUT));
+        let found = found.map(|items| items.keys().cloned().collect::<Vec<Text>>());
+        (
+            planted.starts(),
+            found.map_err(|refusal| planted.refusal(&refusal)),
+        )
+    };
+    assert_eq!(listed(None), (1, Ok(vec![Text::from("A")])));
+    let (starts, found) = listed(Some(b"pub const A: usize = 4;\n// \xff\n"));
+    let sentence = "Rust source <root>/crate/src/layout.rs: the bytes are not UTF-8 from byte 27";
+    let mut refused = Object::new();
+    refused.insert("refused", Value::String(Text::from(sentence)));
+    assert_eq!((starts, found), (0, Err(Value::Object(refused))));
 }
 
 #[test]
