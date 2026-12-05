@@ -640,8 +640,7 @@ fn the_reader_and_the_writer_refuse_paths_the_kernel_resolves_otherwise() {
                 let path = entry.expect("the directory lists").path();
                 if path.is_file() && path != root.join("package.json") {
                     let file = File::options().write(true).open(&path).expect("opens");
-                    file.set_len(FILE_LIMIT + 1)
-                        .expect("the file takes its length");
+                    crate::hit_gate::test_support::sparse(&file, FILE_LIMIT + 1);
                 }
             }
         }

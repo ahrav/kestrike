@@ -98,10 +98,18 @@ fn row(name: &str) -> &'static Object {
 /// The exit and both streams of one call of [`command`].
 type Ran = (u8, String, String);
 
+/// `ran` runs [`command`] with the thread's allocation limit lifted. A case that needs a limit
+/// calls [`ran_within`].
 fn ran(args: &[&str], sources: &mut Sources) -> Ran {
+    ran_within(usize::MAX, args, sources)
+}
+
+/// `ran_within` builds the argument list, runs [`command`] alone with `limit` as the thread's
+/// allocation limit, and decodes the two streams after [`crate::heap::limited`] returns.
+fn ran_within(limit: usize, args: &[&str], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = command(&args, sources, &mut out, &mut err);
+    let code = crate::heap::limited(limit, || command(&args, sources, &mut out, &mut err));
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
     (code, text(out), text(err))
 }
@@ -3565,8 +3573,8 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
     let small = scratch.0.join("small.json");
     written(&small, b"{\"pad\": [0]}");
     let unpadded = ["check", "--record", small.to_str().expect("UTF-8")];
-    let fitting = crate::heap::limited(limit, || ran(&unpadded, &mut sources));
-    let refused = crate::heap::limited(limit, || ran(&args, &mut sources));
+    let fitting = ran_within(limit, &unpadded, &mut sources);
+    let refused = ran_within(limit, &args, &mut sources);
     assert_eq!(refused, (2, String::new(), refusal("")));
     let (code, out, err) = ran(&args, &mut sources);
     assert_eq!(

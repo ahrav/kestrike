@@ -2075,10 +2075,9 @@ fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
     let oversized = |directory: &Path| {
         let origin = fs::OpenOptions::new()
             .write(true)
-            .open(directory.join("origin.jsonl"));
-        origin
-            .and_then(|file| file.set_len((64 << 20) + 1))
-            .expect("the origin log grows");
+            .open(directory.join("origin.jsonl"))
+            .expect("the origin log opens");
+        crate::hit_gate::test_support::sparse(&origin, (64 << 20) + 1);
     };
     let big = admission.evidence(Some(&oversized));
     let (items, shown, _) = admission.admitted(Some(&big), &kept, None, true, None);
