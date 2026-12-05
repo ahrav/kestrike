@@ -2156,7 +2156,7 @@ class JudgeKani(unittest.TestCase):
         is no commit object id, a record of none included."""
         root = Path(self.temp.name) / "unborn"
         root.mkdir()
-        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, env=fixture_git_env())
         (root / "untracked.txt").write_text("u\n")
         with mock.patch.object(judge_kani, "ROOT", root), mock.patch.object(judge_kani.rc11, "ROOT", root):
             self.assertIsNone(judge_kani.rc11.git_revision())
