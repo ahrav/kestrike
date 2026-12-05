@@ -283,9 +283,10 @@ def subject_faults(text, harness_files, tracked):
             faults += [f"the {member} row of {key} names {path}, no tracked file" for path in row if path not in files]
             if key in row:
                 faults.append(f"the {member} row of {key} holds its own key")
-    form = {member: {key: sorted(set(table[key])) for key in sorted(table, key=lambda key: key[2:] if key.startswith("./") else key)}
-            for member, table in (("harnesses", value["harnesses"]), ("by_hand", value.get("by_hand"))) if table}
-    if text != subject_text({"harnesses": {}, **form}):
+    def in_form(table):
+        return {name: sorted(set(table[name])) for name in sorted(table, key=lambda entry: entry[2:] if entry.startswith("./") else entry)}
+    form = {"harnesses": in_form(value["harnesses"]), **({"by_hand": in_form(value["by_hand"])} if value.get("by_hand") else {})}
+    if text != subject_text(form):
         faults.append("the subject list is not its own value written in the form")
     return faults
 
@@ -1341,11 +1342,12 @@ class JudgeKani(unittest.TestCase):
         # The key order compares `./z.rs` as `z.rs`, which sorts after the keys in `rows`.
         last = {**rows, "./z.rs": []}
         admitted = {"a root harness last": (written(last), []), "a root harness first": (written({"./z.rs": [], **rows}), [form]),
-                    "a hand row": (written(last, by_hand={key: [other]}), []),
+                    "a hand row": (written(last, by_hand={key: [other], "./z.rs": []}), []),
                     "a root file in a row": (written({**last, key: sorted(rows[key] + ["./Cargo.toml"])}), [])}
         for name, (planted, expected) in admitted.items():
             with self.subTest(admitted=name):
                 self.assertEqual(subject_faults(planted, harnesses | {"z.rs"}, tracked | {"z.rs"}), expected)
+        self.assertEqual(subject_faults(subject_text({"harnesses": {}}), set(), tracked), [])
         for end in ("\r\n", "\r"):
             with self.subTest(line_end=repr(end)):
                 (Path(self.temp.name) / "subjects.json").write_bytes(text.replace("\n", end).encode("utf-8"))
