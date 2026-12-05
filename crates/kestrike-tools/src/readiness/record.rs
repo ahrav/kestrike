@@ -17,7 +17,7 @@ use crate::hit_gate::{self, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::EVIDENCE;
 use crate::python;
-use crate::text::{Text, is_space, text};
+use crate::text::{Piece, Text, is_space, text};
 
 /// The subject a refusal of the readiness record names, as [`need`]'s `what`.
 pub const SUBJECT: &str = "readiness record";
@@ -530,6 +530,28 @@ pub fn need_index(condition: bool, message: impl FnOnce() -> Text) -> Result<(),
     need(condition, message, RUNBOOK_INDEX)
 }
 
+/// The refusal `malformed runbook index: <message>`, which [`need_index`] returns for a false
+/// condition.
+pub(super) fn refused_index(message: Text) -> Refusal {
+    Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
+}
+
+/// Whether the keys of `object` are exactly `keys`, a list of distinct names.
+pub(super) fn keyed(object: &Object, keys: &[&str]) -> bool {
+    object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
+}
+
+/// `items` in order as Python writes a list of texts: `['a', 'b']`, each text as [`Text::repr`]
+/// writes it.
+pub(super) fn listed<P: Piece>(items: impl IntoIterator<Item = P>) -> String {
+    python::repr(&Value::Array(
+        items
+            .into_iter()
+            .map(|item| Value::String(text!(item)))
+            .collect(),
+    ))
+}
+
 /// Whether `value` is a text that holds a code point other than white space, as [`is_space`] reads it.
 pub fn filled(value: &Value) -> bool {
     matches!(value, Value::String(text) if text.code_points().any(|code| !is_space(code)))
@@ -679,7 +701,7 @@ pub fn pin_digests<'a>(
     files: &'a [(&'static str, Option<Vec<u8>>)],
     table: &'a [(&'static str, &'a str, Option<&'a str>)],
 ) -> impl Iterator<Item = Result<(&'static str, Option<String>), Refusal>> + 'a {
-    let values = keyed(pins, table);
+    let values = pin_values(pins, table);
     let head = need(
         values.is_some(),
         || text!("pins are not ", sorted_keys(table)),
@@ -710,7 +732,7 @@ fn through_first_error<T, E>(
 
 /// The member of `pins` under each key of `table`, in its order, where the keys of `pins` and of
 /// `table` form one set.
-fn keyed<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Vec<&'a Value>> {
+fn pin_values<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Vec<&'a Value>> {
     let Value::Object(pins) = pins else {
         return None;
     };
@@ -726,11 +748,7 @@ fn sorted_keys(table: &[(&str, &str, Option<&str>)]) -> String {
     let mut keys: Vec<&str> = table.iter().map(|(key, ..)| *key).collect();
     keys.sort_unstable();
     keys.dedup();
-    python::repr(&Value::Array(
-        keys.into_iter()
-            .map(|key| Value::String(Text::from(key)))
-            .collect(),
-    ))
+    listed(keys)
 }
 
 fn digest(

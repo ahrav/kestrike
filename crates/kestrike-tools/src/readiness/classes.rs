@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::record::listed;
 use super::{
     CLASS_KEYS, Cited, Context, DELEGATE, DELEGATED_FAILURE_CLASSES, FAILURE_CLASSES, GAMEDAY,
     GAMEDAYS, KINDS, MODE_KINDS, SUBJECT, filled, is_name, is_requirement, need,
@@ -31,16 +32,7 @@ fn string(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
-fn listed<T: crate::text::Piece>(items: impl IntoIterator<Item = T>) -> Text {
-    python::str_of(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
-}
-
-fn kinds() -> Text {
+fn kinds() -> String {
     listed(KINDS)
 }
 
