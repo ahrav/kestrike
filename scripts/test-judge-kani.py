@@ -295,11 +295,6 @@ def subject_text(value):
     return json.dumps(value, indent=1) + "\n"
 
 
-def subject_list(path):
-    """The subject list's text at `path`: its bytes decoded as strict UTF-8, each line end as the file holds it."""
-    return Path(path).read_bytes().decode("utf-8")
-
-
 def harness_census(root, tracked):
     """The files of `tracked` named `*.rs` whose text under `root` holds a line that fits `HARNESS_LINE`; a tracked
     file that the work tree lacks is no harness file."""
@@ -1271,7 +1266,7 @@ class JudgeKani(unittest.TestCase):
         """The committed subject list, the harness files and the tracked files, the tracked files from git's index."""
         listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
         tracked = {name for name in listing.decode("utf-8", "surrogateescape").split("\0") if name}
-        return subject_list(ROOT / SUBJECTS), harness_census(ROOT, tracked), tracked
+        return judge_kani.verus.utf8_text(ROOT / SUBJECTS), harness_census(ROOT, tracked), tracked
 
     def test_the_subject_list_keys_each_harness_file_and_names_only_tracked_files(self):
         text, harnesses, tracked = self.subject_inputs()
@@ -1348,10 +1343,15 @@ class JudgeKani(unittest.TestCase):
             with self.subTest(admitted=name):
                 self.assertEqual(subject_faults(planted, harnesses | {"z.rs"}, tracked | {"z.rs"}), expected)
         self.assertEqual(subject_faults(subject_text({"harnesses": {}}), set(), tracked), [])
-        for end in ("\r\n", "\r"):
-            with self.subTest(line_end=repr(end)):
-                (Path(self.temp.name) / "subjects.json").write_bytes(text.replace("\n", end).encode("utf-8"))
-                self.assertEqual(subject_faults(subject_list(Path(self.temp.name) / "subjects.json"), harnesses, tracked), [form])
+        read, path = judge_kani.verus.utf8_text, Path(self.temp.name) / "subjects.json"
+        for name, (data, expected) in {"CRLF": (text.replace("\n", "\r\n"), form), "lone CR": (text.replace("\n", "\r"), form),
+                                       "a final CRLF": (text[:-1] + "\r\n", form), "a byte order mark": ("\ufeff" + text, "the subject list is no JSON")}.items():
+            with self.subTest(read=name):
+                self.assertNotEqual(data, text, "the plant left the list unchanged")
+                path.write_bytes(data.encode("utf-8"))
+                self.assertEqual(subject_faults(read(path), harnesses, tracked), [expected])
+        path.write_bytes(text.encode("utf-8") + b"\xff")
+        self.assertRaisesRegex(judge_kani.verus.Refusal, "subjects.json is not UTF-8", read, path)
 
     def test_the_cargo_config_census_reads_every_tracked_entry(self):
         # `git ls-files -z` prints names unquoted and unterminated by newlines, so a name Git would quote, a name that
