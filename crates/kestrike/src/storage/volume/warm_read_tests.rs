@@ -3042,6 +3042,7 @@ enum Confirmed {
     Short,
     Stalled,
     Latched,
+    LatchedAtPick,
     Cut(Cut),
 }
 
@@ -3082,6 +3083,7 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
         );
         match ending {
             Confirmed::Whole | Confirmed::Latched => {}
+            Confirmed::LatchedAtPick => control.latch_gone_at_pick(),
             Confirmed::Failed => control.fault(token, Fault::Status(DeviceStatus::Kernel(-5))),
             Confirmed::Short => control.fault(token, Fault::Status(DeviceStatus::Kernel(2048))),
             Confirmed::Stalled => control.hold(token),
@@ -3128,6 +3130,10 @@ fn the_cold_answer_permits_only_behind_the_confirming_reads_whole_completion() {
         ),
         (
             Confirmed::Latched,
+            (unanswered, false, true, State::Withheld),
+        ),
+        (
+            Confirmed::LatchedAtPick,
             (unanswered, false, true, State::Withheld),
         ),
         (

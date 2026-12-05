@@ -609,6 +609,7 @@ struct Core {
     halted: bool,
     gone: bool,
     latch: bool,
+    latch_pick: bool,
     quiesce: QuiesceMode,
     /// The block size the geometry reports.
     block_size: u32,
@@ -892,6 +893,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         halted: false,
         gone: false,
         latch: false,
+        latch_pick: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
@@ -1929,6 +1931,7 @@ unsafe impl Disk for SimDisk {
                 }
             }
             core.log(Event::Delivered(posted.completion.token));
+            core.gone |= std::mem::take(&mut core.latch_pick);
         }
     }
 
@@ -2576,6 +2579,10 @@ impl SimControl {
     /// The next submit the device accepts also marks it gone; its command stays outstanding.
     pub(crate) fn latch_gone_at_accept(&self) {
         self.0.borrow_mut().latch = true;
+    }
+
+    pub(crate) fn latch_gone_at_pick(&self) {
+        self.0.borrow_mut().latch_pick = true;
     }
 
     /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes
