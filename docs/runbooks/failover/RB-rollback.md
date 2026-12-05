@@ -199,7 +199,9 @@ generations only rise across it.
   can wait and one tick period more. A shorter margin can read `Refused` with `authorization`, which the deviation
   below corrects.
 - **Action:** before each send of the rollback, the first included, read step 1's two lists again and apply its
-  stops; where a list changed, return to step 1. Where a list cannot be read or a stop holds, do not send: the
+  stops; where a list changed, return to step 1, whose reads and comparison ask no state of the gate and so
+  apply to a rollback already installed as to a first send. Where a list cannot be read or a stop holds, do not
+  send: the
   procedure ends here with that send not made, and the read and the stop it met are recorded. Where an earlier
   send of this rollback was accepted, the wave it installed goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. That

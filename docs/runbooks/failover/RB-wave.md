@@ -184,7 +184,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `failover/rollout/gate.rs`, which refuses the start `authorization` when one fails. A release names no zone
   and a color order, not one color.
 - **Action:** before each send of a `Start`, the first included, read step 1's two lists again and apply its
-  stops; where a list changed, return to step 1. Where a list cannot be read or a stop holds, do not send: the
+  stops.
+  Where a list changed and no wave is installed, return to step 1. Where a list changed and a wave is installed,
+  as for the renewal of an authorization under a `Held` wave (step 4) or a batch behind a halt (step 6), do not
+  return to step 1, whose invariant asks `gate.state` `Idle` or `Done`: read each changed list whole with each
+  build's declared format set, apply step 1's two stops to the send's target under the hold below, and where
+  neither stop holds send under the preconditions and approvals of the step that sent the operator here. Example:
+  a wave stands `Held` with `authorization`, and the first list shows a build it did not show at the last send.
+  Where that build declares writes of volume formats 2 to 3 alone, no stop holds: the read, then the `Start`
+  under the renewed authorization. Where it declares writes of volume format 4 and volume format 4 lies outside
+  the target's volume read range, or the list cannot be read: the read, then no `Start`, then the stop of the
+  installed wave as below.
+  Where a list cannot be read or a stop holds, do not send: the
   procedure ends here with that send not made, and the read and the stop it met are recorded. Where a wave of
   this release is installed, it goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md), and
   record each host it restarted toward the target. That read excludes no later writer. A controller's hold, taken
