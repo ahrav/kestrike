@@ -1840,13 +1840,6 @@ fn arrow(head: &[&str]) -> bool {
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Bar {
-    Closure,
-    Operator,
-    Unsure,
-}
-
 /// `close` must index a `}`.
 fn pair(tokens: &[&str], close: usize) -> Option<usize> {
     let mut depth = 0_usize;
@@ -1861,9 +1854,9 @@ fn pair(tokens: &[&str], close: usize) -> Option<usize> {
     tokens[..=close].iter().rposition(matched)
 }
 
-fn headed(tokens: &[&str], at: usize, open: usize) -> Bar {
+fn headed(tokens: &[&str], at: usize, open: usize) -> bool {
     let Some(start) = head_of(tokens, at) else {
-        return Bar::Operator;
+        return false;
     };
     let from = start + prefix(&tokens[start..open]);
     let named = |first: char| first.is_alphanumeric() || first == '_';
@@ -1875,16 +1868,13 @@ fn headed(tokens: &[&str], at: usize, open: usize) -> Bar {
         [head, ..] => BLOCKS.contains(head),
     };
     let inner = start.checked_sub(1).filter(|close| tokens[*close] == "}");
-    match inner.and_then(|close| pair(tokens, close)) {
-        _ if block => Bar::Closure,
-        Some(inner) if headed(tokens, inner, open) != Bar::Operator => Bar::Unsure,
-        _ => Bar::Operator,
-    }
+    let inner = inner.and_then(|close| pair(tokens, close));
+    block || inner.is_some_and(|inner| headed(tokens, inner, open))
 }
 
 /// `close` must index a `}`.
-fn block_statement(tokens: &[&str], close: usize) -> Bar {
-    pair(tokens, close).map_or(Bar::Closure, |open| headed(tokens, open, open))
+fn block_statement(tokens: &[&str], close: usize) -> bool {
+    pair(tokens, close).is_none_or(|open| headed(tokens, open, open))
 }
 
 fn rest(tokens: &[&str], from: usize) -> usize {
@@ -1914,24 +1904,18 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
             at += 1;
             continue;
         }
-        let bar = match at.checked_sub(1).map(|before| tokens[before]) {
-            Some("}") => block_statement(tokens, at - 1),
-            Some(before) if operand(before) => Bar::Operator,
-            _ => Bar::Closure,
-        };
-        let closed = tokens[at + 1..].iter().position(|token| *token == "|");
-        match (bar, closed) {
-            (Bar::Closure, Some(closed)) => {
+        let operand = at.checked_sub(1).is_some_and(|before| {
+            operand(tokens[before]) && !(tokens[before] == "}" && block_statement(tokens, before))
+        });
+        let list = &tokens[at + 1..rest(tokens, at + 1)];
+        let closed = list.iter().position(|token| *token == "|");
+        match (operand, closed) {
+            (false, Some(closed)) => {
                 let body = at + closed + 2;
                 found.push((body, closure_end(tokens, body)));
                 at = body;
             }
-            (Bar::Unsure, _) => {
-                let body = at + 1 + usize::from(closed == Some(0));
-                found.push((body, rest(tokens, body)));
-                at = body;
-            }
-            (Bar::Operator, Some(0)) => at += 2,
+            (true, Some(0)) => at += 2,
             _ => at += 1,
         }
     }
@@ -2099,7 +2083,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 107] = [
+    let planted: [(&str, Read); 112] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2580,6 +2564,30 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn make() -> impl FnOnce(u8, u8) {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { y }\n    |a: u8, b: u8| c.status()\n}\n",
             &[(4, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce(Vec<u8>) {\n    let g = spawn_quiet();\n    if x { y } else { z }\n    |v: Vec<u8>| c.status()\n}\nfn b() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false), (8, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    const MASK: u8 = Flags { bits: 1 } | low | c.status().code();\n    union |= Flags { bits: 1 } | low | c.output().len();\n    pub(crate) static WIDE: u8 = Flags { bits: 1 } | low | c.spawn().id();\n}\n",
+            &[
+                (3, ".status()", true),
+                (4, ".output()", true),
+                (5, ".spawn()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if check(Flags { bits: 1 } | low | c.status().is_ok()) { y }\n    let v = [0; { WIDE } | low | c.output().len()];\n}\n",
+            &[(3, ".status()", true), (4, ".output()", true)],
+        ),
+        (
+            "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::Cycle { .. } if ready => a,\n        Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } | Mode::Wide => c.status(),\n    };\n}\n",
+            &[(5, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let ok = ready || low | c.status().code();\n}\n",
+            &[(3, ".status()", true)],
         ),
     ];
     for (text, expected) in planted {
