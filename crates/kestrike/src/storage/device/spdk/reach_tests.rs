@@ -2423,6 +2423,42 @@ fn seen_at_the_next_detach(
     seen
 }
 
+fn serving_at<P: crate::storage::Platform, D: Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+    now: u64,
+) -> bool {
+    let (start, end, expired) = volume.serving_window();
+    expired.is_none()
+        && start.is_some_and(|start| start <= now)
+        && end.is_some_and(|end| now < end)
+        && volume.authority_state() == crate::failover::serving::State::Serving
+}
+
+fn detach_seen<'l>(
+    disk: SpdkDisk<'l, Scripted>,
+    undone: &crate::native::Unregistered<'_>,
+    (setup, bdf): (&Setup, &str),
+    storage: &std::rc::Rc<RelockStorage>,
+    now: &std::rc::Rc<std::cell::Cell<u64>>,
+) -> Option<SpdkDisk<'l, Scripted>> {
+    let seen = seen_at_the_next_detach(setup, bdf, storage, now);
+    let detached = disk.detach(undone);
+    let at = seen.take().expect("step d: the native detach ran");
+    assert_eq!(
+        (at.lock, at.readiness),
+        (
+            Err(std::io::ErrorKind::WouldBlock),
+            crate::storage::Readiness::Closed
+        ),
+        "step d: inside the native detach, refused or not: {detached:?}"
+    );
+    assert!(
+        inside_the_window(at.now),
+        "step d premise: the clock reads inside the window: {at:?}"
+    );
+    detached.err()
+}
+
 fn polls<P: crate::storage::Platform, D: Disk>(
     volume: &mut crate::storage::Volume<'_, '_, P, D>,
     count: usize,
@@ -2513,7 +2549,10 @@ fn relock(release: bool, bdf: &str) {
         "step a: no loan while admission is open"
     );
     assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step a");
-    assert!(inside_the_window(volume.serving_now()), "step a");
+    assert!(
+        serving_at(&volume, 20),
+        "step a: the authority admits at 20"
+    );
 
     now.set(30);
     let mut volume = if release {
@@ -2525,10 +2564,19 @@ fn relock(release: bool, bdf: &str) {
         volume
     };
     assert!(!volume.is_lost(), "step b: the released volume is not lost");
+    let read = volume.read_raw(&raw, u64::MAX).map(drop);
+    assert!(
+        release || read.is_ok(),
+        "control premise: the unreleased volume admits step b's read: {read:?}"
+    );
     assert_eq!(
-        volume.read_raw(&raw, u64::MAX).map(drop),
+        read,
         Err(ReadRefusal::Closed),
         "step b: the released volume admits no read"
+    );
+    assert!(
+        serving_at(&volume, 30),
+        "step b: the authority still admits at 30, so the refusal is the close's"
     );
     crate::host::renewal::read_naming(&mut volume);
     assert_eq!(
@@ -2536,9 +2584,12 @@ fn relock(release: bool, bdf: &str) {
         Err(ReadRefusal::Closed),
         "step b: a further naming read reopens no admission"
     );
+    assert!(
+        serving_at(&volume, 30),
+        "step b: behind the further naming read the authority still admits at 30"
+    );
     assert_eq!(storage.readiness.state(), Readiness::Closed, "step b");
     assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step b");
-    assert!(inside_the_window(volume.serving_now()), "step b");
 
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
     let mut released = None;
@@ -2560,32 +2611,17 @@ fn relock(release: bool, bdf: &str) {
         .unwrap();
     let undone = registration_tests::undone(registration);
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
-    let seen = seen_at_the_next_detach(&setup, bdf, &storage, &now);
-    let disk = disk
-        .detach(&undone)
-        .expect_err("step d: the scripted detach is refused");
-    let refused = seen.take().expect("step d: the refused native detach ran");
-    assert_eq!(
-        (refused.lock, refused.readiness),
-        (Err(WouldBlock), Readiness::Closed),
-        "step d: inside the refused native detach"
-    );
-    assert!(inside_the_window(refused.now), "step d: {refused:?}");
+    let disk = detach_seen(disk, &undone, (&setup, bdf), &storage, &now)
+        .expect("step d: the scripted detach is refused");
     assert_eq!(
         relocked(&setup, bdf),
         Err(WouldBlock),
         "step d: the refused driver keeps the device lock"
     );
-    let seen = seen_at_the_next_detach(&setup, bdf, &storage, &now);
-    disk.detach(&undone)
-        .expect("step d: the second detach succeeds");
-    let detached = seen.take().expect("step d: the native detach ran");
-    assert_eq!(
-        (detached.lock, detached.readiness),
-        (Err(WouldBlock), Readiness::Closed),
-        "step d: inside the native detach"
+    assert!(
+        detach_seen(disk, &undone, (&setup, bdf), &storage, &now).is_none(),
+        "step d: the second detach succeeds"
     );
-    assert!(inside_the_window(detached.now), "step d: {detached:?}");
     assert_eq!(
         relocked(&setup, bdf),
         Ok(()),
