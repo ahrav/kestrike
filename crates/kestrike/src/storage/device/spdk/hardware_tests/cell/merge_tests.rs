@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use super::binding::OwnerLock;
+use super::commands_tests::private_scratch;
 use super::measure::{PATTERN_BYTES, generator, published, sealed, share_ppm};
 use super::measure_tests::{inputs, provenance};
 use super::merge::{
@@ -172,7 +173,7 @@ impl Pair {
             planted(units[1].path(), SAMPLES, "vol0b", 2),
         ];
         Self {
-            run: Scratch::new(),
+            run: private_scratch(),
             units,
             records,
             _quiet: quiet,
@@ -778,14 +779,20 @@ fn stepped_units(
     })
 }
 
-fn four_cpus() -> Vec<usize> {
-    let permitted: Vec<usize> = CpuSet::current().unwrap().cpus().collect();
-    let count = permitted.len();
-    assert!(
-        count >= 4,
-        "two units of two CPUs each need four permitted CPUs, and the thread may use {count}"
-    );
-    permitted
+/// A unit's owner is its thread's current CPU, either CPU of the unit's mask, and the merge admits an owner below the driver's lcore bound alone.
+fn four_cpus() -> Option<Vec<usize>> {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let low: Vec<usize> = (CpuSet::current().unwrap().cpus())
+        .filter(|cpu| *cpu < bound)
+        .take(4)
+        .collect();
+    if low.len() < 4 {
+        eprintln!(
+            "skipped: two units of two CPUs each need four permitted CPUs below the driver's lcore bound {bound}: {low:?}"
+        );
+        return None;
+    }
+    Some(low)
 }
 
 fn unit_parts(dir: &Path) -> Vec<Part> {
@@ -795,8 +802,10 @@ fn unit_parts(dir: &Path) -> Vec<Part> {
 #[test]
 fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
     let _quiet = super::binding::spawn_quiet();
-    let permitted = four_cpus();
-    let (run, units) = (Scratch::new(), [Scratch::new(), Scratch::new()]);
+    let Some(permitted) = four_cpus() else {
+        return;
+    };
+    let (run, units) = (private_scratch(), [Scratch::new(), Scratch::new()]);
     let dirs = [units[0].path(), units[1].path()];
     let masks = [&permitted[..2], &permitted[2..4]];
     let records = stepped_units(dirs, masks, None);
@@ -870,8 +879,10 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
 #[test]
 fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no_samples_file() {
     let _quiet = super::binding::spawn_quiet();
-    let permitted = four_cpus();
-    let (run, units) = (Scratch::new(), [Scratch::new(), Scratch::new()]);
+    let Some(permitted) = four_cpus() else {
+        return;
+    };
+    let (run, units) = (private_scratch(), [Scratch::new(), Scratch::new()]);
     let dirs = [units[0].path(), units[1].path()];
     let records = stepped_units(
         dirs,
@@ -897,8 +908,10 @@ fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no
 #[test]
 fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let _quiet = super::binding::spawn_quiet();
-    let permitted = four_cpus();
-    let (run, units) = (Scratch::new(), [Scratch::new(), Scratch::new()]);
+    let Some(permitted) = four_cpus() else {
+        return;
+    };
+    let (run, units) = (private_scratch(), [Scratch::new(), Scratch::new()]);
     let dirs = [units[0].path(), units[1].path()];
     let clock = AtomicU64::new(5_000_000);
     for (k, mask) in [&permitted[..2], &permitted[2..4]].into_iter().enumerate() {
@@ -926,7 +939,7 @@ fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
 #[test]
 fn a_run_directory_that_holds_an_identity_is_a_usage_refusal_and_keeps_its_files() {
     let pair = Pair::golden();
-    let third = Scratch::new();
+    let third = private_scratch();
     let record = planted(third.path(), SAMPLES, "vol0c", 4);
     let units = [pair.units[0].path(), pair.units[1].path()];
     let (exit, printed) = merging(third.path(), &units, None);
@@ -1058,15 +1071,24 @@ fn the_merge_s_entry_turns_the_file_size_signal_into_an_error_ahead_of_the_comma
 }
 
 #[test]
-fn a_unit_s_directory_given_through_a_link_is_refused_by_its_unit() {
-    let (pair, side) = (Pair::golden(), Scratch::new());
-    let link = side.path().join("unit");
-    std::os::unix::fs::symlink(pair.units[1].path(), &link).unwrap();
-    let (exit, record) = merging(pair.run.path(), &[pair.units[0].path(), &link], None);
-    let refusal = record["refusal"].as_str().unwrap();
-    let named = refusal.starts_with("unit 2 ") && refusal.contains("a directory of mode 0700");
-    assert!(exit == 1 && named, "{record}");
-    assert_eq!(read(pair.run.path(), CELL_SAMPLES), None);
+fn a_unit_s_directory_given_through_a_link_with_or_without_a_trailing_slash_or_dot_is_refused() {
+    for spelling in ["", "/", "/.", "/./"] {
+        let (pair, side) = (Pair::golden(), Scratch::new());
+        let link = side.path().join("unit");
+        std::os::unix::fs::symlink(pair.units[1].path(), &link).unwrap();
+        let given = format!("{}{spelling}", link.display());
+        let units = [pair.units[0].path(), Path::new(&given)];
+        let (exit, record) = merging(pair.run.path(), &units, None);
+        let refusal = record["refusal"].as_str().unwrap_or_default();
+        let named = refusal.starts_with("unit 2 ") && refusal.contains("a directory of mode 0700");
+        assert!(exit == 1 && named, "{spelling:?}: {record}");
+        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{spelling:?}");
+    }
+    let pair = Pair::golden();
+    let given = format!("{}/.", pair.units[1].path().display());
+    let units = [pair.units[0].path(), Path::new(&given)];
+    let (exit, record) = merging(pair.run.path(), &units, None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
 }
 
 #[test]
@@ -1128,6 +1150,47 @@ fn a_record_whose_publication_fails_reads_exit_1_or_stands_no_longer() {
         assert_eq!(read(run, CELL_SAMPLES), None);
         let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
         assert_eq!(stored, again.then_some(printed));
+    }
+}
+
+#[test]
+fn a_refusal_stands_ahead_of_the_failure_of_its_record_s_first_publication() {
+    use std::io::Error;
+    for samples_fail in [false, true] {
+        let mut pair = Pair::golden();
+        if !samples_fail {
+            set(&mut pair, 1, "exit", 1.into());
+        }
+        let (run, units) = (
+            pair.run.path(),
+            [pair.units[0].path(), pair.units[1].path()],
+        );
+        let mut records = 0;
+        let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != RECORD {
+                return match samples_fail {
+                    true => Err(Error::other("ahead of the rename")),
+                    false => state::publish(dir, name, bytes),
+                };
+            }
+            records += 1;
+            let published = state::publish(dir, name, bytes);
+            match records {
+                1 => published.and_then(|()| Err(Error::other("behind the rename"))),
+                _ => published,
+            }
+        };
+        let (exit, printed) = merging_through(run, &units, None, &mut failing);
+        assert_eq!((exit, records), (1, 2), "{printed}");
+        let earlier = match samples_fail {
+            true => "cell-samples: Other".to_owned(),
+            false => format!("unit 2 {}: cell-record reads exit 1", units[1].display()),
+        };
+        let named = format!("{earlier}; cell-record: Other");
+        assert_eq!(printed["refusal"], named.as_str());
+        assert_eq!(read(run, CELL_SAMPLES), None);
+        let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
+        assert_eq!(stored, Some(printed));
     }
 }
 
@@ -1221,7 +1284,7 @@ fn a_run_directory_claimed_between_its_check_and_its_lock_is_a_usage_refusal_and
 fn a_run_directory_given_through_a_link_under_another_spelling_is_a_usage_refusal_and_keeps_its_files()
  {
     for spelling in ["", "/", "/.", "/./"] {
-        let (pair, side) = (Pair::golden(), Scratch::new());
+        let (pair, side) = (Pair::golden(), private_scratch());
         let run = pair.run.path();
         state::publish(run, RECORD, b"earlier\n").unwrap();
         state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
@@ -2085,6 +2148,80 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     ];
     for change in changes {
         unit_refused(&identified(1, change), 1, other);
+    }
+}
+
+/// A derived struct decoder accepts array elements in field declaration order.
+#[test]
+fn a_record_member_the_measure_command_writes_as_an_object_is_refused_as_an_array_of_its_values() {
+    let other = "cell-record is not of the form the measure command writes";
+    let counts = "gets_reported_from_draining";
+    let full = || {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            set(&mut pair, at, "shape", shape("a", 0));
+            let pages = json!({"share": 4, "arena": 3, "free": 100});
+            set(&mut pair, at, "hugepages", pages);
+        }
+        pair
+    };
+    let (exit, record) = full().merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let objects: [(&str, &[&str]); 4] = [
+        ("cpus", &["owner", "recovery"]),
+        (
+            "generator",
+            &[
+                "pattern_bytes",
+                "pattern_us",
+                "hit_bytes",
+                "compared_bytes",
+                "span_us",
+                "share_ppm",
+            ],
+        ),
+        ("hugepages", &["share", "arena", "free"]),
+        (
+            "shape",
+            &[
+                "read_ops",
+                "read_commands",
+                "read_ahead",
+                "buffer_bytes",
+                "table_depth",
+                "metadata_commands",
+                "sha256",
+            ],
+        ),
+    ];
+    for (key, members) in objects {
+        let mut pair = full();
+        let (dir, record) = pair.unit(1);
+        let values: Vec<Value> = (members.iter())
+            .map(|member| record[key][*member].clone())
+            .collect();
+        assert!(values.iter().all(|value| !value.is_null()), "{key}");
+        record[key] = values.into();
+        rewritten(dir, record);
+        let refusal = refused(&pair, None);
+        let named = refusal.starts_with("unit 2 ") && refusal.ends_with(other);
+        assert!(named, "{key}: {refusal}");
+    }
+    let drained: [fn(&mut Value); 2] = [
+        |record| record["gets_reported_from_draining"]["steady"] = json!([0, 0]),
+        |record| {
+            let counts = &mut record["gets_reported_from_draining"];
+            let values: Vec<Value> = WORDS.iter().map(|phase| counts[*phase].clone()).collect();
+            *counts = values.into();
+        },
+    ];
+    for change in drained {
+        let mut pair = full();
+        let (dir, record) = pair.unit(1);
+        assert_eq!(record[counts]["steady"], json!({"hit": 0, "other": 0}));
+        change(record);
+        rewritten(dir, record);
+        unit_refused(&pair, 1, other);
     }
 }
 

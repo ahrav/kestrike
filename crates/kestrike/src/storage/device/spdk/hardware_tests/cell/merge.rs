@@ -2,13 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::marker::PhantomData;
 use std::ops::Range;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
 use serde_json::{Map, Value, json};
 
 use super::binding::{OwnerLock, serial_admitted};
@@ -36,7 +40,8 @@ Required variables:
                                no cell-identity, which every unit's directory holds; each missing level is
                                made with mode 0700
   KESTRIKE_CELL_UNITS          the units' state directories, 1 to 64 absolute paths joined by ':', each once,
-                               no two of them one directory by device and inode
+                               no two of them one directory by device and inode, and each with a last name
+                               that is no symbolic link, with or without a trailing / or /.
 Optional:
   KESTRIKE_CELL_GENERATOR_PPM  the bound on each unit's generator share in parts per million, 1 to 1000000;
                                250000 where unset
@@ -85,7 +90,8 @@ merge compares their readings as they stand. No
 judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record are written and RECORD is printed. Exit 1: a refusal,
 with the record's refusal and no samples file, or a write that failed. Behind a record's write that failed the
-merge writes the record again with exit 1, or removes it, before it removes the samples file; a removal that
+merge writes the record again with exit 1, or removes it, before it removes the samples file; the record
+written again holds the refusal the first one held, then the write's failure; a removal that
 fails is named in the printed refusal and on standard error, and its file may stand. Where the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Exit 2: this text, for a
@@ -352,6 +358,27 @@ fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>,
     String::deserialize(source).map(Some)
 }
 
+/// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
+struct Keyed<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Keyed<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        struct Object<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        source.deserialize_map(Object(PhantomData)).map(Keyed)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -366,11 +393,11 @@ struct Count {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Drained {
-    load: Count,
-    steady: Count,
-    saturation: Count,
-    restart: Count,
-    refill: Count,
+    load: Keyed<Count>,
+    steady: Keyed<Count>,
+    saturation: Keyed<Count>,
+    restart: Keyed<Count>,
+    refill: Keyed<Count>,
 }
 
 #[derive(Deserialize)]
@@ -453,14 +480,14 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     io: Option<Map<String, Value>>,
     #[serde(deserialize_with = "stated")]
-    shape: Option<Shaped>,
-    cpus: Owned,
+    shape: Option<Keyed<Shaped>>,
+    cpus: Keyed<Owned>,
     #[serde(deserialize_with = "stated")]
-    generator: Option<Generated>,
+    generator: Option<Keyed<Generated>>,
     #[serde(deserialize_with = "stated")]
-    hugepages: Option<Pages>,
+    hugepages: Option<Keyed<Pages>>,
     opens: Vec<Value>,
-    gets_reported_from_draining: Drained,
+    gets_reported_from_draining: Keyed<Drained>,
     #[serde(deserialize_with = "stated")]
     cut: Option<String>,
     #[serde(deserialize_with = "stated")]
@@ -511,7 +538,7 @@ impl Record {
             &self.limit,
             &self.unsynced,
         ];
-        let drained = &self.gets_reported_from_draining;
+        let Keyed(drained) = &self.gets_reported_from_draining;
         let phases = [
             &drained.load,
             &drained.steady,
@@ -521,13 +548,13 @@ impl Record {
         ];
         marks.iter().any(|mark| mark.is_some())
             || self.kernel_read.is_none()
-            || phases.iter().any(|count| count.hit > 0)
+            || phases.iter().any(|Keyed(count)| count.hit > 0)
     }
 
     fn header(&self) -> Option<String> {
         let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
         let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
-        let shaped = |shape: &Shaped| {
+        let shaped = |Keyed(shape): &Keyed<Shaped>| {
             let above_zero = [
                 shape.read_ops,
                 shape.read_commands,
@@ -570,7 +597,7 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
-    let Some(generator) = &read.generator else {
+    let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
     let (hit_bytes, compared_bytes) = (generator.hit_bytes, generator.compared_bytes);
@@ -596,7 +623,7 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
     }
     let hugepages = match &read.hugepages {
         None => None,
-        Some(pages)
+        Some(Keyed(pages))
             if 1 <= pages.arena && pages.arena <= pages.share && pages.share <= pages.free =>
         {
             Some((pages.share, pages.free))
@@ -613,7 +640,7 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
             "{IDENTITY} is of another run or cycle than {RECORD}"
         ));
     }
-    let Owned { owner, recovery } = read.cpus;
+    let Keyed(Owned { owner, recovery }) = read.cpus;
     let device = serial_admitted(&identity.serial) && node_name(&identity.namespace);
     let owned =
         owner < u64::from(spdk_sys::RTE_MAX_LCORE) && (1..MAX_CPUS as u64).contains(&recovery);
@@ -952,6 +979,12 @@ fn unmarked(state: &Path) -> Result<(), String> {
     }
 }
 
+/// For a path ending in `name/` or `name/.`, `components` makes `name` the final component that `state_rule` checks.
+fn entry_rule(dir: &Path, user: u32) -> Result<(), String> {
+    let entry: PathBuf = dir.components().collect();
+    state_rule(&entry, user)
+}
+
 /// `prepared` rejects a unit whose device/inode pair from `placed` matches the run directory's or an earlier unit's. If `placed` returns `NotFound` for a unit, `prepared` continues to the next unit.
 pub(crate) fn prepared(
     given: &Given,
@@ -960,9 +993,7 @@ pub(crate) fn prepared(
 ) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     settled(&given.state, user)?;
-    // `components` drops a trailing separator and a trailing `.`, so `state_rule` checks the last name itself and refuses a symbolic link there.
-    let entry: PathBuf = given.state.components().collect();
-    state_rule(&entry, user).map_err(stated)?;
+    entry_rule(&given.state, user).map_err(stated)?;
     let run = placed(&given.state).map_err(|error| stated(format!("{:?}", error.kind())))?;
     let mut seen = HashMap::new();
     for (k, dir) in given.units.iter().enumerate() {
@@ -1044,7 +1075,7 @@ pub(crate) fn command(
         return usage(&why);
     }
     let ruled = (given.units.iter().enumerate())
-        .try_for_each(|(k, dir)| state_rule(dir, user).map_err(named(k, dir)));
+        .try_for_each(|(k, dir)| entry_rule(dir, user).map_err(named(k, dir)));
     let (units, outcome) = match ruled.and_then(|()| read_units(&given, FILE_LIMIT)) {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
@@ -1062,26 +1093,22 @@ pub(crate) fn command(
             false
         }
     };
-    let noted = |why: &str, left: &[String]| [&[why.to_owned()], left].concat().join("; ");
-    let (phases, (samples_sha256, refusal)) = match outcome {
-        Ok((text, phases)) => {
-            let published = publish(&given.state, SAMPLES, text.as_bytes());
-            let ended = match published {
-                Ok(()) => (Some(sha256_of(text.as_bytes())), None),
-                Err(error) => {
-                    discard(SAMPLES, &mut left);
-                    (None, Some(format!("{SAMPLES}: {:?}", error.kind())))
-                }
-            };
-            (phases, ended)
-        }
-        Err(why) => (Value::Array(Vec::new()), (None, Some(why))),
+    let noted = |why: &[String], left: &[String]| [why, left].concat().join("; ");
+    let (phases, samples_sha256, mut why) = match outcome {
+        Ok((text, phases)) => match publish(&given.state, SAMPLES, text.as_bytes()) {
+            Ok(()) => (phases, Some(sha256_of(text.as_bytes())), Vec::new()),
+            Err(error) => {
+                discard(SAMPLES, &mut left);
+                (phases, None, vec![format!("{SAMPLES}: {:?}", error.kind())])
+            }
+        },
+        Err(why) => (Value::Array(Vec::new()), None, vec![why]),
     };
-    let refusal = refusal.map(|why| noted(&why, &left));
+    let refusal = (!why.is_empty()).then(|| noted(&why, &left));
     let mut written = record(&given, &units, phases, (samples_sha256, refusal));
     let line = format!("{written}\n");
     if let Err(error) = publish(&given.state, RECORD, line.as_bytes()) {
-        let why = format!("{RECORD}: {:?}", error.kind());
+        why.push(format!("{RECORD}: {:?}", error.kind()));
         written["samples_sha256"] = Value::Null;
         written["refusal"] = noted(&why, &left).into();
         written["exit"] = 1.into();
