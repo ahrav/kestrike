@@ -1,4 +1,4 @@
-//! The ledger starts with a header line and records each acknowledgment in a synced line. `Book::open` and `commands::peer_rows` use `streamed`, which buffers one row of at most `Bounds::row` bytes including its line feed, consumes at most `Bounds::cap` bytes, stops at the first refused row, and drops an unterminated tail after a valid header. `Ledger::parse` applies the same row syntax to an entire input string.
+//! The ledger starts with a header line and records each acknowledgment in a synced line. `Book::open` and `commands::peer_rows` use `streamed`, which buffers one row of at most `Bounds::row` bytes including its line feed, consumes at most `Bounds::cap` bytes, stops at the first refused row, and drops an unterminated tail after a valid header. `Ledger::parse` reads an input string through `streamed` under `BOUNDS`.
 //!
 //! `Book::create` hard-links the synced staged header and writes its line feed after `state::sync_directory` succeeds. The line feed makes the header a whole row. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
 //!
@@ -104,21 +104,11 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    /// Parses the lines of `text` up to its last line feed and ignores the unterminated rest.
-    ///
-    /// # Errors
-    ///
-    /// `parse` reads newline-terminated rows. The header must satisfy `header.form == FORM` and `named(&header.run)` and match `expected` when supplied. Each `Line` must satisfy `admissible(&line, header.keys)`. The `seq` values count from zero, and `session` values are nondecreasing across lines.
+    /// `Ledger::parse` and `Book::open` enforce the same input limits (`BOUNDS`).
     pub(crate) fn parse(text: &str, expected: Option<&Header>) -> Result<Self, String> {
-        let whole = text.rfind('\n').map_or(0, |at| at + 1);
-        let mut rows = text[..whole].lines();
-        let header = header_of(rows.next().ok_or(NO_HEADER)?, expected)?;
-        let mut lines: Vec<Line> = Vec::new();
-        for (at, row) in rows.enumerate() {
-            let line = line_of(at, row, &header, lines.last())?;
-            lines.push(line);
-        }
-        Ok(Self { header, lines })
+        (streamed(text.as_bytes(), expected, BOUNDS, &mut Vec::new()))
+            .map(|read| read.ledger)
+            .map_err(refusal)
     }
 
     pub(crate) fn last(&self, key: u64) -> Option<&Line> {
@@ -197,10 +187,10 @@ pub(crate) struct Streamed {
 ///
 /// # Errors
 ///
-/// `streamed` returns `Unread::Cap` before consuming a chunk that would exceed `Bounds::cap`, even in an unterminated tail. Within the cap, it returns `Unread::Header` after consuming the chunk that takes the header past `Bounds::row`, and `Unread::Row` after the line feed that ends an oversized data row. For complete rows within both bounds, invalid UTF-8 yields `Unread::Text`; `Unread::Row` carries the error text from `header_of` or `line_of`. An input that ends before a whole header row yields `Unread::Row` with `NO_HEADER`. After a valid header, `streamed` discards an unterminated tail. A reservation failure or a successfully parsed data row beyond `Bounds::lines` yields `Unread::Row` with `MEMORY`.
+/// `streamed` returns `Unread::Cap` before consuming a chunk that would exceed `Bounds::cap`, even in an unterminated tail. Within the cap, it returns `Unread::Header` after consuming the chunk that takes the header past `Bounds::row`, and `Unread::Row` after the line feed that ends an oversized data row. For complete rows within both bounds, invalid UTF-8 yields `Unread::Text`; `Unread::Row` carries the error text from `header_of` or `line_of`. The header must satisfy `header.form == FORM` and `named(&header.run)` and match `expected` when supplied. Each `Line` must satisfy `admissible(&line, header.keys)`. The `seq` values count from zero, and `session` values are nondecreasing across lines. An input that ends before a whole header row yields `Unread::Row` with `NO_HEADER`. After a valid header, `streamed` discards an unterminated tail. A reservation failure or a successfully parsed data row beyond `Bounds::lines` yields `Unread::Row` with `MEMORY`.
 pub(crate) fn streamed(
     mut reader: impl BufRead,
-    expected: &Header,
+    expected: Option<&Header>,
     bounds: Bounds,
     row: &mut Vec<u8>,
 ) -> Result<Streamed, Unread> {
@@ -268,7 +258,7 @@ pub(crate) fn streamed(
             }
             lines.push(line);
         } else {
-            header = Some(header_of(text, Some(expected)).map_err(Unread::Row)?);
+            header = Some(header_of(text, expected).map_err(Unread::Row)?);
         }
         (last, whole, digest) = (whole, taken, hashed(row));
     }
@@ -418,7 +408,7 @@ impl Book {
             return Err("the ledger is no regular file of a ledger's size".to_owned());
         }
         let mut row = Vec::new();
-        let read = streamed(io::BufReader::new(&file), expected, BOUNDS, &mut row);
+        let read = streamed(io::BufReader::new(&file), Some(expected), BOUNDS, &mut row);
         let read = read.map_err(refusal)?;
         #[cfg(test)]
         if let Some(scanned) = SCANNED.take() {
