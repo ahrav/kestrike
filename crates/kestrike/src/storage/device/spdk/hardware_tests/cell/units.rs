@@ -794,7 +794,7 @@ pub(crate) fn stop_exit_by(
     ended_now: bool,
     opening: Opens<'_>,
 ) -> Result<i32, String> {
-    let (source, mut read) = (opening, Vec::new());
+    let (source, mut read, opens) = (opening, Vec::new(), ordinals(dir, "open").map_err(unread)?);
     let mut opening = |dir: &Path, ordinal: u64, base: &Base| {
         if let Some((_, open)) = read.iter().find(|(seen, _)| *seen == ordinal) {
             return Ok::<Option<(Opening, String)>, String>(Clone::clone(open));
@@ -831,7 +831,7 @@ pub(crate) fn stop_exit_by(
     if ended_now {
         return Ok(1);
     }
-    for ordinal in ordinals(dir, "open").map_err(unread)? {
+    for ordinal in opens {
         if opening(dir, ordinal, base)?.is_none() {
             return Err(record_name("open", ordinal) + " was listed and its read found no record");
         }
