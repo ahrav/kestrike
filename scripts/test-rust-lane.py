@@ -345,9 +345,10 @@ class Terminated(BaseException):
 def build_tool(command, bound):
     """Run `command` from the checkout's top in a session of its own for up to `bound` seconds and return the
     failure's text, or None for a run that exits 0. SIGINT and SIGTERM stay blocked from before the start until the
-    child is held, and the child unblocks them ahead of its exec. Where the wait ends by the bound, by SIGINT, by
-    SIGTERM or by another exception, the session's group is killed and the child reaped; then the bound's text is
-    returned, SIGTERM is sent again under the process's own disposition, and any other exception is raised again."""
+    child is held and again from the wait's end through the cleanup, and the child unblocks them ahead of its exec.
+    Where the wait ends by the bound, by SIGINT, by SIGTERM or by another exception, the session's group is killed
+    and the child reaped; then a SIGTERM is sent again under the process's own disposition, the bound's text is
+    returned, and any other exception is raised again."""
     stopping = {signal.SIGINT, signal.SIGTERM}
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
     disposition = signal.getsignal(signal.SIGTERM)
@@ -369,6 +370,7 @@ def build_tool(command, bound):
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         _, err = process.communicate(timeout=bound)
     except BaseException as error:
+        signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         for stream in (process.stdout, process.stderr):
@@ -376,12 +378,15 @@ def build_tool(command, bound):
                 stream.close()
         process.wait()
         signal.signal(signal.SIGTERM, disposition)
-        if isinstance(error, subprocess.TimeoutExpired):
-            return f"the qualified-envelope tool did not build within {bound} s"
         if isinstance(error, Terminated):
             os.kill(os.getpid(), signal.SIGTERM)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if isinstance(error, subprocess.TimeoutExpired):
+            return f"the qualified-envelope tool did not build within {bound} s"
         raise
+    signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
     signal.signal(signal.SIGTERM, disposition)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     return None if process.returncode == 0 else f"the qualified-envelope tool did not build: {err}"
 
 
@@ -6472,8 +6477,14 @@ class EnvelopeBuild(unittest.TestCase):
         with unittest.mock.patch.object(subprocess, "Popen", interrupted), self.assertRaises(KeyboardInterrupt):
             build_tool([str(self.standin), str(self.marker)], 60)
         self.assertIsNotNone(held[0].returncode, "the launcher is reaped")
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(held[0].pid, 0)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                os.killpg(held[0].pid, 0)
+            except ProcessLookupError:
+                break
+            self.assertLess(time.monotonic(), deadline, "the group's last member is reaped")
+            time.sleep(0.05)
 
     def test_a_failed_build_returns_its_text_with_each_undecodable_byte_replaced(self):
         self.standin.write_text("#!/bin/bash\nprintf '\\377 broken\\n' >&2\nexit 1\n")

@@ -44,10 +44,10 @@ def printed_as_here(value):
         return [printed_as_here(item) for item in value]
 
     def printed(match):
-        run, code = match[1], chr(int(match[2] or match[3], 16))
-        if len(run) % 2 == 0 or not code.isprintable():
+        run, point = match[1], int(match[2] or match[3], 16)
+        if len(run) % 2 == 0 or point > sys.maxunicode or not chr(point).isprintable():
             return match[0]
-        return run[:-1] + code
+        return run[:-1] + chr(point)
     return re.sub(r"(\\+)(?:u([0-9a-f]{4})|U([0-9a-f]{8}))", printed, value)
 
 
@@ -4904,6 +4904,7 @@ class Aggregate(unittest.TestCase):
         self.assertEqual(printed_as_here("a \\u00e9, b \\\\\\u00e9, c \\\\u00e9, d \\udc80, e \\u0378, f \\U000000e9"),
                          "a \u00e9, b \\\\\u00e9, c \\\\u00e9, d \\udc80, e \\u0378, f \u00e9")
         self.assertEqual(printed_as_here(["\\u00e9", "\\\\u0041"]), ["\u00e9", "\\\\u0041"])
+        self.assertEqual(printed_as_here("\\\\Uffffffff \\Uffffffff"), "\\\\Uffffffff \\Uffffffff")
 
     def test_a_later_wording_stands_only_for_its_own_recorded_text(self):
         """Every key of `LATER_WORDINGS` is a recorded row's text, and a wording stands for its own key alone."""
