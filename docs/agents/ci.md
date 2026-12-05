@@ -392,8 +392,8 @@ when the step's test selection or the nightly pin changes.
   weight 1, the profile holds 51 harnesses. All four sort into the last
   batch, and the cut is four batches of 17, 4, 14 and 16 with the three
   other batches unchanged. Measured alone under the lane's CBMC argument,
-  their CBMC processes peaked at 0.25, 0.40, 0.89 and 1.06 GiB resident and
-  wrote 276, 267, 796 and 817 MB of JSON. Under the runner's limits, on a
+  their CBMC processes peaked at 0.24, 0.40, 0.89 and 1.06 GiB resident and
+  wrote 276, 268, 796 and 816 MB of JSON. Under the runner's limits, on a
   32-vCPU Graviton4 share with nothing else at work, three runs of the
   51-harness cut peaked at 9.50, 8.35 and 8.33 GiB in 991, 869 and 863
   seconds with no memory-high event; the first built the crate inside its
