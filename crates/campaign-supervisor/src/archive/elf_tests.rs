@@ -500,26 +500,27 @@ fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
 #[test]
 fn a_permission_change_that_keeps_every_identity_is_refused() {
     let _processes = processes();
-    for point in [Point::BeforeUse, Point::DuringUse] {
+    let rows = [0o400, 0o411]
+        .into_iter()
+        .flat_map(|mode| [(mode, Point::BeforeUse), (mode, Point::DuringUse)]);
+    for (mode, point) in rows {
+        let row = format!("mode {mode:o}, {point:?}");
         let case = Case::new();
         let marker = case.root.join("ran");
         let (_, output) = library_archive(&case, &count(&marker));
         let mut archive = Archive::load(&output).expect("it loads");
         let worker = output.join("worker");
         let change = changed_under_stamp(&mut archive, &worker, &marker, point, |worker| {
-            fs::set_permissions(worker, fs::Permissions::from_mode(0o400)).expect("it is chmodded");
+            fs::set_permissions(worker, fs::Permissions::from_mode(mode)).expect("it is chmodded");
         });
-        assert!(change.held, "{point:?}: the change keeps the identity");
-        assert!(
-            change.control,
-            "{point:?}: the control runs the interpreter"
-        );
+        assert!(change.held, "{row}: the change keeps the identity");
+        assert!(change.control, "{row}: the control runs the interpreter");
         let refused = &change.refused;
         assert!(
             matches!(refused, Err(Invalid::Elf(why)) if why.contains("execute permission")),
-            "{point:?}: {refused:?}"
+            "{row}: {refused:?}"
         );
-        assert!(!change.rerun, "{point:?}: the interpreter does not run");
+        assert!(!change.rerun, "{row}: the interpreter does not run");
     }
 }
 
