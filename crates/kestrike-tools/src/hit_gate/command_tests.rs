@@ -1171,7 +1171,7 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
     let name = "a receipt over an earlier one under the mask 022";
     let row = row(name);
     let arranged = Arranged::of(row);
-    let mut opens = Opens::of(&arranged.scratch.0);
+    let mut opens = Opens::own(&arranged.scratch.0);
     let helped = arranged.under(|args| {
         let mut args = args.to_vec();
         args.push(OsString::from("-h"));
@@ -1185,7 +1185,7 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
             err: String::new(),
         }
     );
-    assert_eq!(opens.opened(), [""; 0], "the help request opened a file");
+    assert_eq!(opens.present(), [""; 0], "the help request opened a file");
     let receipt = arranged.scratch.0.join("receipt.json");
     assert_eq!(
         fs::read(&receipt).expect("the receipt reads"),
@@ -1193,7 +1193,7 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
     );
     let judged = arranged.ran(&top());
     assert_eq!(judged, recorded_ran(row), "{name}");
-    let opened = opens.opened();
+    let opened = opens.present();
     assert!(
         opened.iter().any(|file| file == "manifest.json"),
         "{opened:?}"

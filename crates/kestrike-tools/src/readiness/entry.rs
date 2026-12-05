@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
@@ -21,23 +22,10 @@ use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{COMMIT, Sources, digest};
 use crate::python;
 use crate::recovery_packages;
-use crate::text::{Piece, Text, text};
+use crate::text::{Text, text};
 
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
-
-fn listed<P: Piece>(items: impl IntoIterator<Item = P>) -> String {
-    python::repr(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
-}
-
-fn keyed(object: &Object, keys: &[&str]) -> bool {
-    object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
-}
 
 fn member<'e>(entry: &'e Object, key: &str) -> Result<&'e Value, Refusal> {
     entry
@@ -75,17 +63,13 @@ pub fn read_index(data: Option<&[u8]>) -> Result<(Vec<Value>, Vec<Value>), Refus
     {
         return Ok((entries, sections));
     }
-    Err(refused(text!(
+    Err(refused_index(text!(
         "the index is not {'index': ",
         Text::from(INDEX.index).repr(),
         ", 'version': ",
         INDEX.version.to_string(),
         "} with a sections list and an entries list"
     )))
-}
-
-fn refused(message: Text) -> Refusal {
-    Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
 }
 
 /// `holds` returns whether `item` is a member of the list `value`, a substring of the text `value` or
@@ -125,7 +109,7 @@ pub fn check_rehearsal(
         _ => None,
     };
     if rehearsal.is_none() && *held != Value::Null {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             "runbook ",
             name,
             " rehearsal is neither null nor ",
@@ -375,13 +359,13 @@ pub fn check_entry(
 ) -> Result<(Option<Text>, String), Refusal> {
     let entry = match entry {
         Value::Object(entry) if keyed(entry, &ENTRY_KEYS) => entry,
-        _ => return Err(refused(text!("an entry is not ", listed(ENTRY_KEYS)))),
+        _ => return Err(refused_index(text!("an entry is not ", listed(ENTRY_KEYS)))),
     };
     let id = member(entry, "id")?;
     let name = match id {
         Value::String(name) if runbook_slug(id) => name,
         _ => {
-            return Err(refused(text!(
+            return Err(refused_index(text!(
                 "runbook id ",
                 python::repr(id),
                 " is no slug"
@@ -391,7 +375,7 @@ pub fn check_entry(
     let file = member(entry, "file")?;
     let path = match file {
         Value::String(path) if filled(file) => path,
-        _ => return Err(refused(text!("runbook ", name, " names no file"))),
+        _ => return Err(refused_index(text!("runbook ", name, " names no file"))),
     };
     let (data, content) = runbook_file(name, path, root, INPUT_LIMIT)?;
     let defined = anchors(&content);
@@ -533,7 +517,7 @@ fn acted(
         _ => None,
     };
     let Some(actions) = actions else {
-        return Err(refused(text!(
+        return Err(refused_index(text!(
             "runbook ",
             name,
             " actions are no ",
