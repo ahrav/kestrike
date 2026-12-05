@@ -2,8 +2,9 @@
 //! the catalog's check holds against the files its reading of the declarations excludes.
 //!
 //! The record is the dependency file rustc writes for one unit: one rule for each output,
-//! `<output>: <file> <file> ...`, then one rule `<file>:` for each file the build read, and `#`
-//! lines. rustc escapes spaces in the files' paths as `\ `. rustc writes paths relative to its
+//! `<output>: <file> <file> ...`, then one rule `<file>:` for each file the build read, and lines
+//! that start with `# `. rustc escapes spaces in the files' paths as `\ `, so a `<file>:` rule
+//! holds no `: ` and an output's rule holds one. rustc writes paths relative to its
 //! starting directory. For a build of the workspace the starting directory is the checkout's top.
 //!
 //! [`listed`] takes the record's files from the `<file>:` rules and reads `\ ` in a name as a space.
@@ -122,17 +123,13 @@ impl Record {
                 }
                 Err(_) => continue,
             };
-            let Some(place) = place.to_str() else {
-                continue;
-            };
             let status = status.ok().filter(fs::Metadata::is_file);
             let changed = status.and_then(|status| status.modified().ok());
             if stale.is_none() && changed.is_none_or(|changed| changed > written) {
-                stale = Some(place.to_owned());
+                stale = Some(place.to_string_lossy().into_owned());
             }
-            if place.starts_with(&inside) {
-                sources.insert(place.to_owned());
-            }
+            let place = place.to_str().filter(|place| place.starts_with(&inside));
+            sources.extend(place.map(str::to_owned));
         }
         if sources.is_empty() {
             return Err(refuse(&format!("lists no source under {CRATE}")));
@@ -164,18 +161,19 @@ impl Record {
 }
 
 /// `listed` returns the files of the record `text` in the order of its per-file rules, with each
-/// `\ ` as a space. A per-file rule is a non-comment line ending in `:`, and the file's name is the
-/// part before that `:`. Every other line that is neither empty nor a `#` line is an output's rule:
+/// `\ ` as a space. `listed` passes over an empty line, the line `#` and a line that starts with
+/// `# `. A per-file rule is a line that holds no `: ` and ends in `:`, and the file's name is the
+/// part before that `:`. A line that holds `: ` is an output's rule:
 /// the output, `: ` and the per-file names, as written, joined by single spaces.
 ///
 /// # Errors
 ///
-/// `listed` returns an error if a per-file rule has an empty name, if an output rule fails to
-/// match the required format, or if no output satisfies [`is_library`].
+/// `listed` returns an error if a per-file rule has an empty name, if a line is of neither kind, if
+/// an output rule fails to match the required format, or if no output satisfies [`is_library`].
 fn listed(text: &str) -> Result<Vec<String>, String> {
     let rules = || {
         let lines = text.split('\n').enumerate();
-        lines.filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+        lines.filter(|(_, line)| !line.is_empty() && *line != "#" && !line.starts_with("# "))
     };
     let unruled = |at: usize| {
         format!(
@@ -184,16 +182,15 @@ fn listed(text: &str) -> Result<Vec<String>, String> {
         )
     };
     let mut names = Vec::new();
-    for (at, line) in rules() {
+    for (at, line) in rules().filter(|(_, line)| !line.contains(": ")) {
         match line.strip_suffix(':') {
-            Some("") => return Err(unruled(at)),
-            Some(name) => names.push(name),
-            None => {}
+            Some(name) if !name.is_empty() => names.push(name),
+            _ => return Err(unruled(at)),
         }
     }
     let files = format!(": {}", names.join(" "));
     let mut library = false;
-    for (at, line) in rules().filter(|(_, line)| !line.ends_with(':')) {
+    for (at, line) in rules().filter(|(_, line)| line.contains(": ")) {
         let output = line.strip_suffix(&files);
         let output = output.filter(|output| !output.is_empty());
         library |= is_library(output.ok_or_else(|| unruled(at))?);

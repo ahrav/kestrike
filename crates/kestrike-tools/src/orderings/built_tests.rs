@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
@@ -94,8 +94,11 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
         "inner/y.rs",
         "a dir/sp ace.rs",
         "x\\",
+        "end:",
     ];
     let (scratch, top) = checkout("built-places", &sources);
+    written(&top.join("odd\\"), b"", built(0));
+    written(&top.join("#top.rs"), b"", built(0));
     symlink("live", top.join(SOURCES).join("linked")).expect("linked");
     written(&top.join("Cargo.toml"), b"", built(0));
     written(&top.join("crates/kestrike/Cargo.toml"), b"", built(0));
@@ -114,6 +117,10 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
         format!("{SOURCES}/../Cargo.toml"),
         away,
         "../../outside/out.rs".to_owned(),
+        "#top.rs".to_owned(),
+        "odd\\".to_owned(),
+        format!("{SOURCES}/live/second.rs"),
+        format!("{SOURCES}/end:"),
     ];
     let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
     let path = record(&top, &listed);
@@ -126,6 +133,7 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
         "a dir/sp ace.rs",
         "live/second.rs",
         "inner/y.rs",
+        "end:",
     ];
     for source in held {
         assert!(read.lists(&format!("{SOURCES}/{source}")), "{source}");
@@ -240,7 +248,7 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
     }
     let bound = usize::try_from(BOUND).expect("the bound fits");
     let mut padded = whole.into_bytes();
-    padded.extend_from_slice(b"#");
+    padded.extend_from_slice(b"# ");
     padded.resize(bound, b'x');
     written(&path, &padded, built(0));
     let read = Record::read(&top, &path).expect("a record of the bound's size reads");
@@ -356,7 +364,18 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     assert!(read().lists(&c));
     fs::remove_file(top.join(&b)).expect("removed");
     fs::create_dir(top.join(&b)).expect("made");
+    let directory = fs::File::open(top.join(&b)).expect("opens");
+    directory.set_modified(built(0)).expect("the time is set");
     assert_eq!(read().line().to_string(), stale(&b));
+    fs::remove_dir(top.join(&b)).expect("removed");
+    written(&top.join(&b), b"", built(0));
+    let unnamed = top.join(SOURCES).join(OsStr::from_bytes(b"\xff.rs"));
+    written(&unnamed, b"", built(1));
+    symlink(&unnamed, top.join(SOURCES).join("alias.rs")).expect("linked");
+    let path = record(&top, &[&a, &format!("{SOURCES}/alias.rs"), &b]);
+    let read = Record::read(&top, &path).expect("the record reads");
+    let lossy = format!("{SOURCES}/\u{fffd}.rs");
+    assert_eq!(read.line().to_string(), stale(&lossy));
     let path = record(&top, &[&a, &gone, &c]);
     let read = Record::read(&top, &path).expect("the record reads");
     assert_eq!(read.line().to_string(), stale(&gone));

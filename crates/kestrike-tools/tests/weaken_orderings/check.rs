@@ -126,7 +126,8 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
     let empty = listing(&scratch.0);
-    let record = std::env::var_os(RECORD).map(PathBuf::from);
+    let record = std::env::var_os(RECORD).map(std::path::absolute);
+    let record = record.map(|record| record.expect("the working directory resolves"));
     let mut args = vec!["check"];
     match &record {
         Some(record) => {

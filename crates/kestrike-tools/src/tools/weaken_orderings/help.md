@@ -484,7 +484,8 @@ before any other input, and a record `check` refuses ends it with exit
 
 The record's form is one rule for each output of the build, the output,
 `: ` and every file the build read, then one line `<file>:` for each of
-those files, with a space in a file's name written `\ `, and `#` lines.
+those files, with a space in a file's name written `\ `, and lines
+that start with `# `.
 `check` takes the files from the `<file>:` lines, so each name stands on
 its own line, and requires each output's rule to be the output, `: ` and
 those names joined by single spaces; it refuses a record whose lines
@@ -748,7 +749,8 @@ reported as `{"error": ...}` on standard output. A build record is
 refused, before any other input is read, where FILE names no regular
 file, cannot be read, is larger than the bound, is empty, is no UTF-8 text
 without a NUL, holds a `<file>:` line that names no file or another
-line that is neither empty, a `#` line nor an output's rule over the
+line that is neither empty, a line that starts with `# ` nor an
+output's rule, which holds `: `, over the
 files of the `<file>:` lines, holds no rule for
 `libkestrike-<hex>.rlib`, or lists
 no source under `crates/kestrike/src`. A path leaves the

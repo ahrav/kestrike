@@ -391,9 +391,14 @@ fn a_record_the_check_cannot_take_exits_2_with_its_sentence() {
     let outside = tree.scratch.0.join("outside");
     written(&outside.join("out.rs"), "", built(0));
     symlink(&outside, tree.top.join(SOURCES).join("away")).expect("linked");
+    symlink("loop.rs", tree.top.join(SOURCES).join("loop.rs")).expect("linked");
     let rows = [
         ("../../../../outside/out.rs", "holds a .. component"),
         ("away/out.rs", "leaves the checkout through a link"),
+        (
+            "loop.rs",
+            "cannot be followed to a place under the checkout",
+        ),
     ];
     for (path, reason) in rows {
         let listed = format!("{SOURCES}/{path}");
@@ -402,7 +407,9 @@ fn a_record_the_check_cannot_take_exits_2_with_its_sentence() {
             format!("a path outside the checkout: {RECORD}: the listed path {listed} {reason}");
         refused(path, sentence);
     }
-    fs::remove_file(tree.top.join(SOURCES).join("away")).expect("removed");
+    for link in ["away", "loop.rs"] {
+        fs::remove_file(tree.top.join(SOURCES).join(link)).expect("removed");
+    }
     tree.build(&[&tree.leaf]);
     let excluded = [tree.leaf.as_str()];
     let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
