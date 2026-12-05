@@ -226,26 +226,25 @@ release and its escalation.
   a holder whose key lies outside the recorded pairs (SUPERSEDED-TENURE-PREEMPT), and the restart's lineage arm
   preempts a recorded holder alone (`admit` in `failover/restart.rs`). While that holder stands, no tenure serves
   on the device. A foreign registrant is one the volume record neither records nor classes
-  `Registration::Ended`, and the serving owner's removal refuses its key while the record classes it so
-  (`EndedRefusal::Unknown`), whoever serves. For these two the escalation decides. A request whose
+  `Registration::Ended`; the serving owner's removal refuses its key (`EndedRefusal::Unknown` if earlier checks
+  pass), whoever serves. For these two the escalation decides. A request whose
   cause step 2 read as `entries.registrants` `reservation-type`, `duplicate-own-record`, `not-holder` or `excess`
   takes neither exit either. The first three name a reading of the Report and the fourth a count: the label does
   not say which registrant stands behind it, so it names none of the three cases, and the read of the device's
   registrants that would is `TBD - BLOCKS EXECUTION` (step 2). No operator act changes a device's reservation or
   its registrants (step 4's Action), so the cause cannot be removed; such a request waits on nothing this
-  procedure can name, and the escalation decides. A `foreign-holder` or `foreign-registrant` request is held to
-  the same rule where step 2's reads do not show its holder to be one the volume record does not list, or its
-  registrant to be one the record classes unknown: neither label reads the record's class. The holder label reads
-  a recorded holder and an unrecorded one alike (`NotSole` in `failover/evidence.rs`), and a serving authority
-  whose last recorded set lacks a newly enrolled pair asks for the flip on a holder that a later read of the
-  volume record lists. The registrant label reads a registrant outside the set the authority recorded at its
-  activation or at the last owner's poll that read a volume record, and it reads a Report the parser refuses for
-  one key under two host IDs or for an identity outside the codec (`Volume::authority_terminal` in
-  `storage/volume/authority.rs`). While its deferrals hold fewer than `owner.registrant_max` pairs, the authority
-  asks for no flip on such a registrant: the flip then comes from an owner's poll, over a volume record that
-  classes the registrant unknown. The authority asks for the flip itself, and reads no volume record for it, on
-  every Report the parser refuses in that way and, once its deferrals hold that many pairs, on the Report that
-  lists one more registrant outside the set. So a `foreign-registrant` request can stand over a registrant that
+  procedure can name, and the escalation decides. Hold a `foreign-holder` or `foreign-registrant` request at the
+  escalation where step 2's reads do not show which case stands: neither label alone establishes the volume
+  record's class. The holder label reads recorded and unrecorded holders alike, and an authority whose last set
+  lacks a newly enrolled pair can ask for the flip on a holder a later volume read lists.
+  The registrant label reads a non-holder outside the authority's last admitted set when no earlier check
+  refuses, or a Report refused for one key under two host IDs or an identity outside the codec
+  (`Volume::authority_terminal` in `storage/volume/authority.rs`).
+  With the own pair the sole holder, the authority defers a foreign non-holder within the bound and window; on
+  lapse it withdraws without a flip, and a poll can ask for one if a fresh Report and the record still show an
+  unknown registrant. Where it can still request a flip, the authority does so without a volume read on either
+  parse refusal, or when a Report overflows `owner.registrant_max` deferrals and keeps the foreign-registrant
+  refusal. So a `foreign-registrant` request can stand over a registrant that
   a later read of the volume record lists or classes `Registration::Ended`.
   This rule reads the cause and not the field: an entry whose cause is another one, such as an
   `entries.withdrawal` `attachment`, takes its exit by that cause whatever its `entries.registrants` reads.
