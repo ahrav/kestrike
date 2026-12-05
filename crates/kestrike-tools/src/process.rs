@@ -40,7 +40,8 @@
 //! A start that registers [`exec_last`]'s hook last reports the kernel's refusal of a file as its
 //! error: that hook calls `execve` on each candidate path of the program. The standard library's own
 //! start after a hook calls `execvp`, which in glibc runs a file the kernel refuses with `ENOEXEC`
-//! by `/bin/sh`; `start_leader` of `test_run::supervise` starts that way.
+//! by `/bin/sh`; each of the crate's starts that registers a hook of its own calls [`exec_last`]
+//! directly ahead of the start.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr};
