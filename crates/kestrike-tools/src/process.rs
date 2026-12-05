@@ -1254,16 +1254,6 @@ impl Identity {
     /// the open and for `EINVAL` from `waitid` on the descriptor, the error names the minimum kernel
     /// of the stop, Linux 5.4.
     fn of(pid: u32) -> io::Result<Self> {
-        let unstopped = |call: &str, lacking: i32, error: &io::Error| {
-            let floor = if error.raw_os_error() == Some(lacking) {
-                "; the stop needs Linux 5.4 or later"
-            } else {
-                ""
-            };
-            let text =
-                format!("the group of the leader {pid} was not stopped: {call}: {error}{floor}");
-            io::Error::new(error.kind(), text)
-        };
         let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
         // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of
         // the caller.
@@ -1272,7 +1262,7 @@ impl Identity {
             let error = io::Error::last_os_error();
             return match error.raw_os_error() {
                 Some(libc::ESRCH | libc::EINVAL) => Ok(Self(None)),
-                _ => Err(unstopped("pidfd_open", libc::ENOSYS, &error)),
+                _ => Err(unstopped(pid, "pidfd_open", libc::ENOSYS, &error)),
             };
         }
         let opened = RawFd::try_from(opened).expect("a descriptor fits an int");
@@ -1282,6 +1272,7 @@ impl Identity {
             Ok(Held::Gone) => Ok(Self(None)),
             Ok(Held::Running | Held::Ended(_)) => Ok(leader),
             Err(error) => Err(unstopped(
+                pid,
                 "waitid on the leader's descriptor",
                 libc::EINVAL,
                 &error,
@@ -1339,6 +1330,20 @@ impl Identity {
         }
         Err(io::Error::last_os_error())
     }
+}
+
+/// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message
+/// identifies `call`, includes `error`, and says that the group of the leader `pid` was not
+/// stopped. Where `error` is the code `lacking`, which `call` returns on a kernel older than the
+/// stop needs, the message names Linux 5.4.
+fn unstopped(pid: u32, call: &str, lacking: i32, error: &io::Error) -> io::Error {
+    let floor = if error.raw_os_error() == Some(lacking) {
+        "; the stop needs Linux 5.4 or later"
+    } else {
+        ""
+    };
+    let text = format!("the group of the leader {pid} was not stopped: {call}: {error}{floor}");
+    io::Error::new(error.kind(), text)
 }
 
 /// How [`stop_group`] stops the process group a child leads.
