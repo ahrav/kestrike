@@ -82,7 +82,10 @@ record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
-and, where the last open names no owner file, a record of an earlier start. stop exits 0 in three cases, each with the device released before the limit:
+and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
+or cold open with no pattern record, which it reads ahead of the end record. fill and check exit 2 too where the
+pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
+stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
@@ -100,10 +103,14 @@ and waits one limit for that start's end; where the start still runs then, stop 
 nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
+A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
+stop ended no unit now and the last start's end record claims no clean stop, stop makes a final scan. In its final
+scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
-or cold open, the last start's owner has ended; behind a refused open, a clean end record stands, the socket's
+or cold open with a pattern record, the last start's owner has ended; behind a refused open, a clean end record
+stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
@@ -112,8 +119,10 @@ pattern's; a check with no event, of a cut or of a replace finds its open under 
 line's; a check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
-Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with
-the ledger as it stood.
+fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
+those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1
+behind an unreadable end record, an ended owner or a clean end record beside a refused open. A ledger that the
+reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -366,18 +375,30 @@ pub(crate) enum Ended {
 }
 
 pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
+    format!("{}\n", end_value(base, ordinal, ended))
+}
+
+pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
+    pending(end_value(base, ordinal, Ended::Clean))
+}
+
+pub(crate) fn pending(mut value: Value) -> String {
+    value["pending"] = true.into();
+    format!("{value}\n")
+}
+
+fn end_value(base: &Base, ordinal: u64, ended: Ended) -> Value {
     let status = match ended {
         Ended::Clean => 0,
         Ended::Failed => 1,
     };
-    let value = json!({
+    json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "status": status,
-    });
-    format!("{value}\n")
+    })
 }
 
 pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
@@ -409,24 +430,31 @@ fn held(dir: &Path, kind: &str, ordinal: u64, base: &Base) -> Result<Option<Valu
         .ok_or(format!("{name} is of another form, run, cycle or ordinal"))
 }
 
-/// `one_of` returns the index of the line of `lines` that the record `name` holds byte for byte, `None` for a missing record, and an error for any other content.
-fn one_of(dir: &Path, name: &str, lines: &[String]) -> Result<Option<usize>, String> {
+fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Option<T>, String> {
     let read = state::read(dir, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     let Some(text) = read else {
         return Ok(None);
     };
-    (lines.iter().position(|line| *line == text))
-        .map(Some)
+    (lines.iter().find(|(line, _)| *line == text))
+        .map(|&(_, value)| Some(value))
         .ok_or(format!(
             "{name} is no record of this run, cycle and ordinal"
         ))
 }
 
-/// `end_status` accepts only the two lines `end_record` writes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
+/// `end_status` accepts only the three lines `end_record` and `pending_end_record` write for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error. The pending clean text reads as status 1.
 pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
-    let lines = [Ended::Clean, Ended::Failed].map(|ended| end_record(base, ordinal, ended));
-    let status = one_of(dir, &record_name("end", ordinal), &lines)?;
-    Ok(status.map(|status| status as i64))
+    Ok(ending(dir, ordinal, base)?.map(|(status, _)| status))
+}
+
+/// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1.
+pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
+    let read = [
+        (end_record(base, ordinal, Ended::Clean), (0, true)),
+        (end_record(base, ordinal, Ended::Failed), (1, false)),
+        (pending_end_record(base, ordinal), (1, true)),
+    ];
+    one_of(dir, &record_name("end", ordinal), &read)
 }
 
 pub(crate) fn opening(
@@ -529,13 +557,14 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
             let name = record_name(kind, before);
             return Err(format!("{name} stands with no tenure record of its start"));
         }
-        let ended = end_status(dir, before, base)?;
+        let (ended, claimed) = ending(dir, before, base)?
+            .map_or((None, false), |(status, claimed)| (Some(status), claimed));
         let entered = match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => false,
             Some(_) => return Ok(ended == Some(0)),
             None => tenured,
         };
-        if ended == Some(0) {
+        if claimed {
             let name = record_name("end", before);
             return Err(format!(
                 "{name} reads a clean stop of a start with no accepted open"
@@ -550,7 +579,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 
 pub(crate) fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
     let name = record_name("tenure", ordinal);
-    Ok(one_of(dir, &name, &[tenure_record(base, ordinal)])?.is_some())
+    Ok(one_of(dir, &name, &[(tenure_record(base, ordinal), ())])?.is_some())
 }
 
 /// The drain budget is one quarter of the command limit.
