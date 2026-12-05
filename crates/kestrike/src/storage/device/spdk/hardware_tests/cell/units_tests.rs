@@ -637,6 +637,43 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
 }
 
 #[test]
+fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    let live = || Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let wait = |units: &mut Fake| {
+        let mut reads = 0;
+        let mut unread = || {
+            reads += 1;
+            (reads > 1).then_some(u64::MAX)
+        };
+        let waited = awaited((dir, &base, 1), units, (&mut unread, u64::MAX));
+        (waited, reads)
+    };
+    assert_eq!(wait(&mut live()), (late.clone(), 1), "a live unit");
+    let refused = open_record(&base, 1, &record(Opened::Refused));
+    publish(dir, "open", 1, &refused);
+    let ended = wait(&mut Fake::default());
+    assert_eq!(ended, (late.clone(), 1), "a refused open at the unit's end");
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    for mut units in [live(), Fake::default()] {
+        assert_eq!(wait(&mut units), (late.clone(), 1), "a confirmed record");
+    }
+    let waited = awaited((dir, &base, 1), &mut live(), (&mut clock(), 9));
+    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+}
+
+#[test]
 fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));

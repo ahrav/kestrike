@@ -3220,6 +3220,30 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
         let custody = (1, None, false);
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
+        let base = base(dir);
+        let unpublished = || Err(std::io::Error::other("a publication"));
+        let mut refusing = |_: &Path, _: &str, _: &[u8]| unpublished();
+        for ended in [Ended::Failed, Ended::Clean] {
+            assert_eq!(end_published_by(&base, 1, ended, &mut refusing), 1);
+        }
+        let mut calls = 0;
+        let mut unconfirmed = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            match calls {
+                1 => state::publish(dir, name, bytes),
+                _ => unpublished(),
+            }
+        };
+        let ended = end_published_by(&base, 1, Ended::Clean, &mut unconfirmed);
+        assert_eq!((ended, calls), (1, 2), "the clean line's diagnostic");
+        let warm = opened(Opened::Warm);
+        for (kind, ordinal) in [("ready", 1), ("open", 2)] {
+            std::fs::create_dir(dir.join(record_name(kind, ordinal))).unwrap();
+            assert!(
+                !announced(&base, ordinal, &warm, &loaded_digest()),
+                "{kind}"
+            );
+        }
         return;
     }
     let _quiet = super::binding::spawn_quiet();
@@ -3809,25 +3833,31 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
     let cell = Cell::new(Opened::Warm);
-    let end = end_record(&cell.exercise.base, 1, super::exercise::Ended::Clean);
-    state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+    let base = &cell.exercise.base;
     let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
     state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
     let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
         panic!("a command connected behind an ended owner")
     };
     let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
-    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(
-        &cell.exercise,
-        &seen,
-        (probed, refused),
-        &mut clock,
-        &mut out,
-    );
-    assert_eq!((exit, out.as_slice()), (1, &b""[..]));
-    assert_eq!(filled(&cell.exercise, refused), 1);
+    for end in [
+        end_record(base, 1, super::exercise::Ended::Clean),
+        end_record(base, 1, super::exercise::Ended::Failed),
+        pending_end_record(base, 1),
+    ] {
+        state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let exit = checked(
+            &cell.exercise,
+            &seen,
+            (probed, refused),
+            &mut clock,
+            &mut out,
+        );
+        assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{end}");
+        assert_eq!(filled(&cell.exercise, refused), 1, "{end}");
+    }
     std::fs::write(cell.dir().join(record_name("end", 1)), b"{").unwrap();
     assert_eq!(
         filled(&cell.exercise, refused),
@@ -3968,6 +3998,38 @@ fn fill_and_check_of_other_weights_than_the_pattern_record_exit_2() {
     let asked = mem.asked;
     let (exit, out) = whole.check(&seen("b1", true), Some(&mut mem));
     assert_eq!((exit, out.as_str(), mem.asked), (2, "", asked));
+}
+
+#[test]
+fn fill_and_check_refuse_a_pattern_record_that_cannot_be_read() {
+    let effects: [(&str, Effect); 3] = [
+        ("a directory", |path| std::fs::create_dir(path).unwrap()),
+        ("bytes of no text", |path| {
+            std::fs::write(path, b"\xff\n").unwrap()
+        }),
+        ("a link", |path| {
+            std::os::unix::fs::symlink("cell-open.1", path).unwrap()
+        }),
+    ];
+    for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
+        for (entry, effect) in effects {
+            let cell = Cell::new(open);
+            effect(&cell.dir().join("cell-pattern"));
+            let before = tree(cell.dir());
+            let what = format!("{open:?}, {entry}");
+            let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+                panic!("{what}: a command connected")
+            };
+            let probed = |_: &Path| -> Result<bool, String> { panic!("{what}: check probed") };
+            assert_eq!(filled(&cell.exercise, dial), 2, "{what}");
+            assert_eq!(tree(cell.dir()), before, "{what}: fill");
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            let seen = seen("b1", true);
+            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
+            assert_eq!(tree(cell.dir()), before, "{what}: check");
+        }
+    }
 }
 
 #[test]
@@ -4972,6 +5034,10 @@ fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_p
     assert_eq!(end_status(dir, 1, &base), Ok(Some(0)));
     assert_eq!(end_published(&base, 2, Ended::Failed), 1);
     assert_eq!(end_status(dir, 2, &base), Ok(Some(1)));
+    for (ordinal, ended) in [(1, Ended::Clean), (2, Ended::Failed)] {
+        let held = std::fs::read_to_string(dir.join(record_name("end", ordinal))).unwrap();
+        assert_eq!(held, end_record(&base, ordinal, ended), "{ended:?}");
+    }
     std::fs::create_dir(dir.join(record_name("end", 3))).unwrap();
     assert_eq!(
         end_published(&base, 3, Ended::Clean),
