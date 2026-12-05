@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -137,27 +137,27 @@ measure-judge fio-run collects an output that a targets file can take. In order,
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; opens --device
 once with no create, requires a block device or a regular file, and reads its device number,
 inode, device type and file type through that descriptor; takes DEVICE from the path by the colon
-rule above and holds it to the rules of form above; refuses where --job, --output, --receipt and
-the name of --receipt with .part behind it are not four names or where one of them exists, and
-writes the fio-job text to --job by an exclusive create; starts --fio, an
-absolute path, with exactly the arguments of the command above, standard input null and its
-standard output on the tool's standard error, and waits for its exit with no timeout and no retry,
-so a caller bounds the run; reads the identity of --device again and requires the first; reads the
-output under its 16 MiB bound behind a sync of it; and writes the receipt whole, syncs it and its
-directory and exits 0. --job and
---output stand with ./ ahead of them or as absolute paths, and each path is UTF-8. A failed start,
-a status other than 0, an end by a signal or a refused step leaves no receipt and exits 1, and
-fio-run writes nothing to standard output. A refusal behind the job file's create leaves the job
-file, and one behind fio's start leaves the output, so a run after it names new paths. The receipt
-is one JSON object of form 1: the workload
-file's SHA-256, the fio-job text's, the argument vector, the device (the path given, DEVICE, device
-number, inode, device type, file type and the byte length read behind fio's exit), the output's
-SHA-256 and fio's exit status. It is written to a new file beside --receipt whose name ends in
-.part, synced, linked to --receipt, which the link makes only where no file stands there, and the
-.part name is removed. fio opens DEVICE by name itself, so the two reads of the identity bracket
-its open and do not pin it: a replacement during the run that leaves the same identity at the
-second read is not seen, and the length, which the prefill extends for a short regular file, is no
-part of the identity compared. A receipt is the runner's record of one fio process and no proof
+rule above and holds it to the rules of form above; refuses where two of --job, --output, --receipt
+and the name of --receipt with .part behind it name one file of one directory, compared by the
+directory's resolved path and the last name, or where one of them exists, and writes the fio-job
+text to --job by an exclusive create; starts --fio, an absolute path, with exactly the arguments of
+the command above, standard input null and its standard output on the tool's standard error, and
+waits for its exit with no timeout and no retry, so a caller bounds the run; reads the identity of
+--device again and requires the first; opens the output once, requires a regular file, syncs it
+and its directory and reads it under its 16 MiB bound through that descriptor; and writes the
+receipt whole, syncs it and its directory and exits 0. --job and --output stand with ./ ahead of
+them or as absolute paths, and each path is UTF-8. A failed start, a status other than 0, an end by
+a signal or a refused step leaves no receipt and exits 1, and fio-run writes nothing to standard
+output. A refusal behind the job file's create leaves the job file, and one behind fio's start
+leaves the output, so a run after it names new paths. The receipt is one JSON object of form 1: the
+workload file's SHA-256, the fio-job text's, the argument vector, the device (the path given,
+DEVICE, device number, inode, device type, file type and the byte length read behind fio's exit),
+the output's SHA-256 and fio's exit status. It is written to a new file beside --receipt whose name
+ends in .part, synced, linked to --receipt, which the link makes only where no file stands there,
+and the .part name is removed. fio opens DEVICE by name itself, so the two reads of the identity
+bracket its open and do not pin it: a replacement during the run that leaves the same identity at
+the second read is not seen, and the length, which the prefill extends for a short regular file, is
+no part of the identity compared. A receipt is the runner's record of one fio process and no proof
 against a forged receipt or output.
 measure-judge fio takes --receipt FILE, read up to 1 MiB. With --targets and no receipt it refuses
 the output as unbound. With a receipt it refuses, each by its own reason and in this order, a
@@ -657,9 +657,14 @@ fn collected(run: &FioRun) -> Result<(), String> {
     part.push(".part");
     let part = PathBuf::from(part);
     let names = [&run.job, &run.output, &run.receipt, &part];
-    if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
+    let places = names
+        .iter()
+        .map(|name| place(name))
+        .collect::<Result<Vec<(PathBuf, OsString)>, String>>()?;
+    if (1..places.len()).any(|at| places[..at].contains(&places[at])) {
         return Err(
-            "--job, --output, --receipt and the receipt's .part name are one name".to_owned(),
+            "two of --job, --output, --receipt and the receipt's .part name are one file"
+                .to_owned(),
         );
     }
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
@@ -698,11 +703,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
             run.device
         ));
     }
-    File::open(&run.output)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| named(&run.output, error.to_string()))?;
-    let bytes =
-        input::file(&run.output, OUTPUT_MAX_BYTES).map_err(|reason| named(&run.output, reason))?;
+    let bytes = settled(&run.output).map_err(|reason| named(&run.output, reason))?;
     let receipt = RunReceipt {
         workload: workload.sha256().to_owned(),
         job: sha256::hex(text.as_bytes()),
@@ -718,6 +719,47 @@ fn collected(run: &FioRun) -> Result<(), String> {
 
 fn utf8<'p>(path: &'p Path, flag: &str) -> Result<&'p str, String> {
     path.to_str().ok_or(format!("{flag} {path:?} is not UTF-8"))
+}
+
+fn directory(path: &Path) -> &Path {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    parent.unwrap_or(Path::new("."))
+}
+
+fn place(path: &Path) -> Result<(PathBuf, OsString), String> {
+    let name = path
+        .file_name()
+        .ok_or(format!("{path:?} ends in no file name"))?;
+    let resolved =
+        fs::canonicalize(directory(path)).map_err(|error| format!("{path:?}: {error}"))?;
+    Ok((resolved, name.to_owned()))
+}
+
+fn settled(path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = input::open_regular(path).map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    File::open(directory(path))
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("its directory is not synced: {error}"))?;
+    let longer = || format!("the file is longer than {OUTPUT_MAX_BYTES} bytes");
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    if length > OUTPUT_MAX_BYTES {
+        return Err(longer());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length as usize + 1)
+        .map_err(|_| longer())?;
+    let read = (&mut file)
+        .take(OUTPUT_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    match read as u64 > OUTPUT_MAX_BYTES {
+        true => Err(longer()),
+        false => Ok(bytes),
+    }
 }
 
 fn identity(path: &Path) -> Result<(DeviceIdentity, u64), String> {
@@ -773,10 +815,7 @@ fn published(path: &Path, part: &Path, bytes: &[u8]) -> Result<(), String> {
     let removed = fs::remove_file(part);
     linked.map_err(|error| format!("{path:?}: the receipt is not written: {error}"))?;
     removed.map_err(|error| withdrawn(path, format!("{part:?} is not removed: {error}")))?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    let parent = parent.unwrap_or(Path::new("."));
+    let parent = directory(path);
     File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| withdrawn(path, format!("{parent:?} is not synced: {error}")))

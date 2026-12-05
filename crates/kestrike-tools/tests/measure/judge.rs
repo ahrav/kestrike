@@ -1665,6 +1665,7 @@ cat "$job" > "$dir/$name.job"
 [ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
 [ -f "$dir/$name.grow" ] && truncate -s "$(cat "$dir/$name.grow")" "$device"
 [ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
+[ -f "$dir/$name.fifo" ] && { mkfifo "$out"; exit 0; }
 cat "$dir/$name.report" > "$out"
 "#;
 
@@ -1964,6 +1965,29 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         "{}",
         stderr(&run)
     );
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for sentence in [
+        "refuses where two of --job, --output, --receipt and the name of --receipt with .part \
+         behind it name one file of one directory, compared by the directory's resolved path and \
+         the last name, or where one of them exists,",
+        "opens the output once, requires a regular file, syncs it and its directory and reads it \
+         under its 16 MiB bound through that descriptor;",
+        "A failed start, a status other than 0, an end by a signal or a refused step leaves no \
+         receipt and exits 1, and fio-run writes nothing to standard output. A refusal behind the \
+         job file's create leaves the job file, and one behind fio's start leaves the output, so \
+         a run after it names new paths.",
+        "fio opens DEVICE by name itself, so the two reads of the identity bracket its open and do \
+         not pin it: a replacement during the run that leaves the same identity at the second \
+         read is not seen,",
+        "A receipt is the runner's record of one fio process and no proof against a forged \
+         receipt or output.",
+        "With --targets and no receipt it refuses the output as unbound.",
+        "With no --targets and no receipt it prints the seven lines, and standard error calls \
+         them diagnostic",
+    ] {
+        assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
+    }
     let short = scratch.sparse("short.img", 4096);
     scratch.file("short.json.report", named_output(&short).as_bytes());
     let run = collected(&dir, &fio, &short, "short");
@@ -2020,7 +2044,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let relative_fio = ["./fio", &fio];
     let reasons = [
         "--fio stands as an absolute path",
-        "the receipt's .part name are one name",
+        "the receipt's .part name are one file",
     ];
     for (fio, reason) in relative_fio.into_iter().zip(reasons) {
         let run = judge(&[
@@ -2042,6 +2066,49 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         assert!(stderr(&run).contains(reason), "{reason}: {}", stderr(&run));
         assert!(!dir.join("one.json").exists(), "{fio}");
     }
+    std::os::unix::fs::symlink(&dir, dir.join("link")).expect("the link is made");
+    let linked = dir
+        .join("link/one.json")
+        .to_str()
+        .expect("UTF-8")
+        .to_owned();
+    let part = format!("{receipt}.part");
+    for (job, output) in [
+        (one.as_str(), linked.as_str()),
+        (linked.as_str(), part.as_str()),
+    ] {
+        let run = judge(&[
+            "fio-run",
+            "--workload",
+            &workload,
+            "--device",
+            &device,
+            "--fio",
+            &fio,
+            "--job",
+            job,
+            "--output",
+            output,
+            "--receipt",
+            &receipt,
+        ]);
+        assert_eq!(
+            run.status.code(),
+            Some(1),
+            "{job} {output}: {}",
+            stderr(&run)
+        );
+        let reason = "the receipt's .part name are one file";
+        assert!(
+            stderr(&run).contains(reason),
+            "{job} {output}: {}",
+            stderr(&run)
+        );
+        assert!(!dir.join("one.json").exists(), "{job} {output}");
+    }
+    scratch.file("fifo.json.fifo", b"");
+    let run = collected(&dir, &fio, &device, "fifo");
+    no_receipt("fifo", &run, "the opened file is no regular file");
     let colon = scratch.sparse("c:d.img", SPAN);
     let word = colon.replace(':', "\\:");
     scratch.file("colon.json.report", named_output(&word).as_bytes());
@@ -2197,4 +2264,26 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
         "measure-judge: {output:?}: the output has no receipt, so its lines are diagnostic\n"
     );
     assert_eq!(stderr(&run), diagnostic);
+    let made = String::from_utf8(bytes.clone()).expect("UTF-8");
+    let named = "\"filename\" : \"/dev/made\",\n    ";
+    assert_eq!(made.matches(named).count(), 1);
+    let unnamed = made.replacen(named, "", 1);
+    let unnamed_output = scratch.file("unnamed.json", unnamed.as_bytes());
+    let receipt = made_receipt(&read(&golden("job.fio")), "/dev/made", unnamed.as_bytes());
+    let receipt = scratch.file("unnamed.receipt", receipt.as_bytes());
+    let run = judge(&[
+        "fio",
+        "--workload",
+        &workload,
+        "--output",
+        &unnamed_output,
+        "--receipt",
+        &receipt,
+        "--targets",
+        &targets,
+    ]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let refusal = format!("{unnamed_output:?}: global options: filename names no one device");
+    assert!(stderr(&run).contains(&refusal), "{}", stderr(&run));
 }
