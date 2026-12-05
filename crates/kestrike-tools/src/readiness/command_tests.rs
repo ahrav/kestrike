@@ -676,10 +676,10 @@ fn dashes_role() {
         replayed_at(&hand, "--");
     }
     let stale = |names: &[String]| names.iter().any(|name| name == "--");
-    let during = opens.opened();
+    let during = opens.present();
     assert!(!stale(&during), "{during:?}");
     assert_eq!(fs::read("--").expect("the stale file reads"), STALE);
-    let behind = opens.opened();
+    let behind = opens.present();
     assert!(stale(&behind), "{behind:?}");
 }
 
