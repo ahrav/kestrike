@@ -27,7 +27,9 @@ use crate::failover::zone_loop::evidence::{
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
 };
-use crate::failover::zone_loop::plan::{Context, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, plan};
+use crate::failover::zone_loop::plan::{
+    Context, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, plan, presized,
+};
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, ShardState, VerdictCounts, ZoneStatus,
@@ -8328,4 +8330,21 @@ fn a_designation_without_a_census_entry_holds_no_place_under_the_standby_limit()
     let plan = scene.plan();
     assert_eq!(state_of(&plan, 1), (ShardState::Protected, None));
     assert_eq!(reserves(&plan), [(fresh, 16)], "{:?}", plan.shards);
+}
+
+/// A candidate list holds its items in the order they came, takes its one allocation, of `bound` entries, at the
+/// first item, and takes none for no item. A run longer than `bound` is held whole.
+#[test]
+fn a_candidate_list_takes_one_allocation_at_its_first_item_and_none_for_no_item() {
+    let odd = |count: u32| (0..2 * count).filter(|n| n % 2 == 1);
+    let allocations = crate::instrument::allocations();
+    let list = presized(33, odd(17));
+    assert_eq!(crate::instrument::allocations() - allocations, 1);
+    assert!(list.capacity() >= 33, "{}", list.capacity());
+    assert_eq!(list, odd(17).collect::<Vec<_>>());
+    let allocations = crate::instrument::allocations();
+    let none = presized(33, odd(0));
+    assert_eq!(crate::instrument::allocations(), allocations);
+    assert_eq!(none.capacity(), 0);
+    assert_eq!(presized(1, odd(5)), [1, 3, 5, 7, 9]);
 }

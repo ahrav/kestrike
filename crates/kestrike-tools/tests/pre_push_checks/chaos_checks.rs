@@ -187,6 +187,78 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
     );
 }
 
+/// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
+#[cfg(target_os = "linux")]
+const SUITE_CASES: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
+
+/// The line the stand-in `cargo` logs for the suite tool's row.
+#[cfg(target_os = "linux")]
+const SUITE_RUN: &str =
+    "cargo test --locked --package kestrike-tools --test tools -- suite_with_selection::";
+
+/// A push that changes a file the selection judge loads runs the suite tool's cases only at a tip that
+/// holds them, with a base or with none, in the launcher's target directory under the checkout's top, and
+/// their failure fails the push. A push that removes the cases runs the row, whose filter then matches no
+/// case, and the weakened-test scan blocks the removal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
+    let fx = Fixture::new();
+    let input = "scripts/test-inventory.json";
+    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
+    let cargo = |fx: &Fixture| -> Vec<String> {
+        fx.ran()
+            .into_iter()
+            .filter(|line| line.starts_with("cargo"))
+            .collect()
+    };
+    let head = fx.commit(&[(input, "{}\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo(&fx), Vec::<String>::new());
+    let held = fx.commit(&[(SUITE_CASES, "")]);
+    let tip = fx.commit(&[(input, "{}\n\n")]);
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo(&fx), [SUITE_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        assert!(
+            run.stderr.contains(&format!("failed: {SUITE_RUN}")),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.contains("no comparison base"),
+            remote == ZERO,
+            "{}",
+            run.stderr
+        );
+    }
+    fx.git(&["rm", "-q", "--", SUITE_CASES]);
+    fx.git(&["commit", "-q", "-m", "remove"]);
+    let removed = fx.git(&["rev-parse", "HEAD"]);
+    fx.clear();
+    let run = fx.push(&[(&removed, &tip)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo(&fx), [SUITE_RUN]);
+    assert_eq!(fx.targets(), [target.as_str()]);
+    assert!(
+        run.stderr
+            .contains("blocks case-removed:crates/kestrike-tools/tests/suite_with_selection"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains(&format!("failed: {SUITE_RUN}")),
+        "{}",
+        run.stderr
+    );
+}
+
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 #[cfg(target_os = "linux")]
 pub const HOST_STOP_CASES: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";

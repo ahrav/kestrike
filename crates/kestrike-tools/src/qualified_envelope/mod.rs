@@ -14,6 +14,9 @@ mod deadline;
 mod fault;
 mod host;
 mod measurement;
+mod records;
+mod refusal;
+mod writer;
 
 pub use deadline::{FACTORS, deadline_gaps, unmeasured_seconds};
 pub use fault::Fault;
@@ -22,6 +25,8 @@ pub use measurement::{
     ACCELERATORS, Basis, DEADLINES, Domain, FIGURE_BOUND, GUEST_RESOURCES, Kinds, figures,
     measured_host, measurement_gaps, positive,
 };
+pub use refusal::{Refusal, WriterFault};
+pub use writer::{Accel, Args, AsanArgs, QemuArgs, Run, envelope, envelope_text};
 
 #[cfg(test)]
 #[path = "gaps_tests.rs"]

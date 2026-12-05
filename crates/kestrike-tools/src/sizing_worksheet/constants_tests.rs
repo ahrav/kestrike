@@ -1598,6 +1598,49 @@ fn a_refused_kind_query_ends_its_directory_s_descent_beside_an_ignored_error_and
     }
 }
 
+/// The walk takes next the directory it found last, so of two faults in sibling directories it
+/// returns the later sibling's; a fault in the earlier sibling alone shows that the walk reaches it.
+/// The walk is depth first: a fault in a directory below the later sibling comes ahead of the
+/// earlier sibling's.
+#[test]
+fn of_two_faults_in_sibling_directories_the_walk_returns_that_of_the_one_it_found_last() {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    written(&root.join("lib.rs"), b"");
+    for side in ["a", "b", "b/c"] {
+        written(&root.join(side).join("x"), b"");
+    }
+    let fault_of = |list: fn(&Path) -> io::Result<Vec<fs::DirEntry>>, faulting: &[&str]| {
+        let faulting: Vec<PathBuf> = faulting.iter().map(|side| root.join(side)).collect();
+        walked(
+            &root,
+            list,
+            |entry| {
+                let parent = entry.path().parent().map(Path::to_path_buf);
+                if entry.file_name() == "x"
+                    && parent.is_some_and(|parent| faulting.contains(&parent))
+                {
+                    return Err(io::Error::from_raw_os_error(libc::EIO));
+                }
+                entry.file_type()
+            },
+            fs::metadata,
+        )
+        .expect_err("a kind query that fails with EIO is a fault")
+    };
+    let sentence = |side: &str| {
+        text!(
+            Text::from_os(root.join(side).join("x").as_os_str()).repr(),
+            ": ",
+            io::Error::from_raw_os_error(libc::EIO).to_string()
+        )
+    };
+    assert_eq!(fault_of(sorted, &["a", "b"]).sentence(), &sentence("b"));
+    assert_eq!(fault_of(reversed, &["a", "b"]).sentence(), &sentence("a"));
+    assert_eq!(fault_of(sorted, &["a"]).sentence(), &sentence("a"));
+    assert_eq!(fault_of(sorted, &["a", "b/c"]).sentence(), &sentence("b/c"));
+}
+
 #[test]
 fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_without_it() {
     let scratch = Scratch::new("constants-walk");
