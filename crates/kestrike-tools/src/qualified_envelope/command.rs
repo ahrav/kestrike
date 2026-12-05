@@ -162,8 +162,8 @@ fn accel_check(text: &Text) -> Result<(), String> {
 /// descriptor 2. `run` returns 0 on success, 1 for a refusal or writer fault, 2 for a usage fault, and
 /// 120 for a failed standard-stream write. Help uses only built-in text; an envelope reads
 /// `GITHUB_RUN_ATTEMPT`, `GITHUB_RUN_ID` and the measurement of its domain under the resolved `top`.
-/// Where SIGXFSZ stands at its default action, a write past the soft file size limit ends the
-/// process; the tool's root catches SIGXFSZ, so `run` returns 120 when the write fails.
+/// Where SIGXFSZ is unblocked at its default action, a write past the soft file size limit ends the
+/// process; where the signal is caught or blocked, that write fails and `run` returns 120.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(

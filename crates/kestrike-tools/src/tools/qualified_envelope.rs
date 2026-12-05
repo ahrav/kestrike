@@ -2,7 +2,7 @@
 
 pub const NAME: &str = "qualified-envelope";
 
-/// Where SIGXFSZ cannot be caught, `run` blocks the signal in its one thread and writes one line on
+/// Where SIGXFSZ cannot be caught, `run` blocks the signal in the calling thread and writes one line on
 /// standard error, returning 2, or 120 where that write returns an error; where the block fails as
 /// well, it returns 120 and writes nothing, since a write past the soft file size limit could then
 /// end the process. Otherwise it returns the exit of [`crate::qualified_envelope::run`], whose write

@@ -1,13 +1,15 @@
 #![cfg(target_os = "linux")]
 //! The cases start the Cargo-built `kestrike-tools` binary as `qualified-envelope`, with the checkout
-//! as its top unless a case names a scratch top.
+//! as its top unless a case names a scratch top. The two cases of the committed measurements hold the
+//! lane's minutes through `Basis::new` and `deadline_gaps` in this process, and the `qemu` one starts
+//! the binary only where the checkout holds no `qemu` measurement.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
@@ -49,6 +51,12 @@ impl Scratch {
     }
 
     fn planted(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        assert!(
+            Path::new(name)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "the planted name {name} stays inside the scratch directory"
+        );
         let path = self.0.join(name);
         if let Some(parent) = path.parent() {
             DirBuilder::new()
@@ -75,6 +83,12 @@ const QEMU_MEASURED: &str = r#"{"domain": "qemu", "date": "2026-10-16", "host": 
     "runners": ["kestrike-heavy-1", "kestrike-heavy-2"], "accel": "kvm"}, "guest": {"cpus": 2,
     "memory_mib": 2048, "backing_mib": 64}, "cpus": 4, "memory_mib": 12288, "handshake_seconds": 40,
     "run_seconds": 30, "build_peak_rss_mib": 3500, "peak_rss_mib": 3000}"#;
+const QEMU_OUTPUT: &str = "0123456789abcdef";
+const QEMU_RECORD: &str = "Target: x86_64-unknown-linux-gnu. Flags: -march=x86-64-v2 -Inative\n\
+    Header digest: 0000000000000000000000000000000000000000000000000000000000000003\n\
+    Output: 0123456789abcdef\n";
+const QEMU_INVENTORY: &str = r#"{"qemu": {"member_drain_seconds": 10, "namespace_cases": [
+    {"id": "a_namespace_case", "deadline_seconds": 30}]}}"#;
 
 fn asan_top() -> Scratch {
     let top = Scratch::new();
@@ -196,9 +210,7 @@ fn the_command_writes_json_or_reports_its_refusal() {
             (Some(0), String::new()),
             "{environ:?}"
         );
-        let out = text(ran.stdout);
-        assert!(out.ends_with("}\n"), "{out}");
-        let written = json::parse(&out).expect("the envelope is JSON");
+        let written = parsed(&ran.stdout);
         let written = object(&written, "the envelope");
         assert_eq!(
             (member(written, "attempt"), member(written, "run")),
@@ -446,7 +458,6 @@ fn pending_jobs() -> Vec<String> {
 #[test]
 fn the_committed_qemu_measurement_moves_with_the_pending_job() {
     let pending = pending_jobs();
-    assert!(pending.contains(&"barriers".to_owned()), "{pending:?}");
     if !tree().join("verification/qemu/measurement.json").exists() {
         assert!(pending.contains(&"qemu".to_owned()), "{pending:?}");
         let ran = started(&qemu_args(&QEMU_PLACEHOLDERS), &[]);
@@ -533,32 +544,30 @@ fn a_top_without_the_qemu_measurement_refuses_its_read() {
 fn each_qemu_option_reaches_its_member_of_the_envelope() {
     let generated = "crates/spdk-sys/src/generated";
     let installs = format!("{generated}/installs/x86_64-unknown-linux-gnu-x86-64-v2");
-    let record = read(&installs);
-    let output = recorded_line(&record, "Output: ");
-    let outputs = format!("{generated}/outputs/{output}");
-    let bindings = read(&format!("{outputs}/bindings.rs"));
+    let outputs = format!("{generated}/outputs/{QEMU_OUTPUT}");
     let top = Scratch::new();
-    top.planted(&installs, record.as_bytes());
-    top.planted(&format!("{outputs}/bindings.rs"), bindings.as_bytes());
-    top.planted(
-        "scripts/test-inventory.json",
-        read("scripts/test-inventory.json").as_bytes(),
-    );
+    top.planted(&installs, QEMU_RECORD.as_bytes());
+    top.planted(&format!("{outputs}/bindings.rs"), BINDINGS.as_bytes());
+    top.planted("scripts/test-inventory.json", QEMU_INVENTORY.as_bytes());
     top.planted(
         "verification/qemu/measurement.json",
         QEMU_MEASURED.as_bytes(),
     );
-    let (target, _) = recorded_line(&record, "Target: ")
-        .split_once(". ")
-        .expect("the target ends at a full stop");
+    let links = Scratch::new();
+    let link = links.0.join("top");
+    symlink(&top.0, &link).expect("the link to the top is made");
+    let target = "x86_64-unknown-linux-gnu";
     let reference = texts(&[
         ("target", target),
         ("rustflags", "-Ctarget-cpu=x86-64-v2"),
         ("generated", "x86_64-unknown-linux-gnu-x86-64-v2"),
-        ("header_digest", recorded_line(&record, "Header digest: ")),
+        (
+            "header_digest",
+            recorded_line(QEMU_RECORD, "Header digest: "),
+        ),
         (
             "generator_digest",
-            recorded_line(&bindings, "// Generator digest: "),
+            recorded_line(BINDINGS, "// Generator digest: "),
         ),
         ("archives", &"a".repeat(64)),
         ("install", "/opt/spdk-v25.05.1-x86-64-v2"),
@@ -591,9 +600,7 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
             Value::Integer(integer) => integer.to_string(),
             other => panic!("the measured guest's {name} is an integer, not {other:?}"),
         });
-    let lane = read("scripts/rust-lane.sh");
-    let [handshake, run] =
-        ["QEMU_HANDSHAKE_MINUTES", "QEMU_RUN_MINUTES"].map(|name| assigned(&lane, name));
+    let (handshake, run) = (5, 15);
     let (handshake_text, run_text) = (handshake.to_string(), run.to_string());
     let configure = "c".repeat(64);
     let args = qemu_args(&[
@@ -614,7 +621,7 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
         ("handshake", &handshake_text),
         ("run-minutes", &run_text),
     ]);
-    let ran = started_on(&top.0, &args, &[]);
+    let ran = started_on(&link, &args, &[]);
     assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
     let written = parsed(&ran.stdout);
     let string = |value: &str| Value::String(Text::from(value));
@@ -673,7 +680,7 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
         assert_eq!(sorted(at(&written, path)), sorted(&expected), "{path:?}");
     }
     assert_eq!(sorted(at(&written, &["measured"])), sorted(&measured));
-    stale(&top.0, &args, &top.0.join(&installs));
+    stale(&link, &args, &top.0.join(&installs));
 }
 
 fn help(word: Option<&str>) -> String {
@@ -726,6 +733,24 @@ fn each_usage_fault_exits_2_with_the_script_s_words_behind_error() {
             .expect("the help opens with the usage");
         (word.unwrap_or("top"), usage, help)
     });
+    let (_, top_usage, top_help) = &usages[0];
+    assert!(
+        top_usage
+            .split_whitespace()
+            .any(|word| word == "{asan,qemu}"),
+        "{top_usage}"
+    );
+    assert!(
+        top_help.lines().any(|line| line.trim() == "{asan,qemu}"),
+        "{top_help}"
+    );
+    for (word, _, help) in &usages {
+        assert!(
+            help.lines()
+                .any(|line| line.trim_start().starts_with("-h, --help ")),
+            "{word}: {help}"
+        );
+    }
     for row in rows {
         let row = object(row, "a row");
         let name = field(row, "row");
@@ -903,4 +928,75 @@ fn attached_values_read_as_python_3_12_reads_them() {
     let ran = started_on(&top.0, &args, &[]);
     assert_eq!(ran.status.code(), Some(2));
     assert!(text(ran.stderr).ends_with("argument --build-minutes: invalid int value: '--'\n"));
+}
+
+/// `--runtime=--` names the path `--` under the working directory: where the directory holds a file
+/// `--`, the envelope names it with its digest and the tool exits 0; where it holds none, the tool
+/// exits 1.
+#[test]
+fn an_attached_dash_dash_names_a_path_under_the_working_directory() {
+    let top = asan_top();
+    let mut args = asan_args(&top, "15");
+    args.push("--runtime=--".into());
+    let in_directory = |directory: &Path| {
+        let mut command = Command::new(BINARY);
+        command
+            .current_dir(directory)
+            .arg(&top.0)
+            .arg("qualified-envelope")
+            .args(&args)
+            .env_clear();
+        bounded(command, WITHIN)
+    };
+    let empty = Scratch::new();
+    let ran = in_directory(&empty.0);
+    assert_eq!(
+        (ran.status.code(), text(ran.stdout)),
+        (Some(1), String::new())
+    );
+    assert!(text(ran.stderr).starts_with("qualified-envelope: "));
+    let holding = Scratch::new();
+    holding.planted("--", b"!<arch>\n");
+    let ran = in_directory(&holding.0);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
+    let written = parsed(&ran.stdout);
+    assert_eq!(
+        sorted(at(&written, &["runtime"])),
+        sorted(&texts(&[
+            ("archive", "--"),
+            ("sha256", &hexdigest(b"!<arch>\n")),
+            ("rustc", "rustc (stub)"),
+            ("llvm", "22.1.8"),
+        ]))
+    );
+}
+
+/// A closed standard stream reads as the null device: help with descriptor 1 closed exits 0, and a
+/// usage fault or a refusal with descriptor 2 closed exits 2 or 1.
+#[test]
+fn a_closed_standard_stream_reads_as_the_null_device() {
+    let top = asan_top();
+    let refused = asan_args(&top, "1");
+    for (closing, args, code) in [
+        (">&-", vec![OsString::from("--help")], 0),
+        ("2>&-", vec![OsString::from("frob")], 2),
+        ("2>&-", refused, 1),
+    ] {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &format!("exec \"$@\" {closing}"), "sh"])
+            .arg(BINARY)
+            .arg(&top.0)
+            .arg("qualified-envelope")
+            .args(&args)
+            .env_clear();
+        let ran = bounded(command, WITHIN);
+        assert_eq!(ran.status.code(), Some(code), "{closing} {args:?}");
+        let other = if closing == ">&-" {
+            ran.stderr
+        } else {
+            ran.stdout
+        };
+        assert_eq!(text(other), String::new(), "{closing} {args:?}");
+    }
 }

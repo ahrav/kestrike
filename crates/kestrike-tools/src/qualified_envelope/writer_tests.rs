@@ -1970,6 +1970,19 @@ fn the_verifiers_envelope_tables_name_the_writers_fields() {
     );
     let qemu_written =
         written(named(&qemu_found, "the qemu envelope").expect("the row locks nothing"));
+    let order_found = group("each check of the order once");
+    let short = sentence(
+        named(&order_found, "an artifact reference short of every field")
+            .expect("the row locks nothing"),
+    );
+    let (_, lacked) = short
+        .split_once(" lacks [")
+        .expect("the refusal lists the names it lacks");
+    let lacked: Vec<&str> = lacked.split('\'').skip(1).step_by(2).collect();
+    let (_, artifact) = qemu
+        .split_once("\"artifact\": (")
+        .expect("the table holds artifact");
+    assert_eq!(strings(artifact), lacked);
     for (written, table, name) in [
         (&asan, envelope, "native"),
         (&asan, enveloped, "runtime"),
