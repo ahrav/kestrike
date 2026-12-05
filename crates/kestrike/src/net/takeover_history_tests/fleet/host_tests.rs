@@ -15139,17 +15139,17 @@ enum Cut {
 }
 
 /// A report cut to fewer shards and as many shard rows holds its shape's rows (`oracles::listed`), so the host
-/// rules build its witnesses ahead of the dependency-fault judgment, with no rule in front of them. A witness
-/// that reads a shard's row finds none at a place the cut removed, and reads as unreached: the restart and the
-/// warm restart of the stalled shard in the two impairment scenarios, s2's takeover of the quorum loss, the
-/// reclaimed attach of the closed attach's cell, the spare's service of the earlier format's s3, the rerun of
-/// the duty cell in the two regression scenarios and the namespace scenario, and the recovery of the handed
-/// shard in the handoffs, the planned ones and a withdrawn transfer's included. Each case holds its witness
-/// unreached as the host rules' verdict (`Cut`). An unknown-reply cell names no witness that reads the duty
-/// cell's row, and its fault is that shard's: cut below the row it fails by its shard rows
-/// (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The earlier format's, the planned handoffs' and the
-/// withdrawn transfer's cuts also drop the histories of the cut shards: with those histories the checkpoint rule
-/// fails the report ahead of the witnesses.
+/// rules build its witnesses ahead of the dependency-fault judgment, with one rule of the cut in front of them,
+/// the unknown-reply cell's below. A witness that reads a shard's row finds none at a place the cut removed, and
+/// reads as unreached: the restart and the warm restart of the stalled shard in the two impairment scenarios,
+/// s2's takeover of the quorum loss, the reclaimed attach of the closed attach's cell, the spare's service of
+/// the earlier format's s3, the rerun of the duty cell in the two regression scenarios and the namespace
+/// scenario, and the recovery of the handed shard in the handoffs, the planned ones and a withdrawn transfer's
+/// included. Each case holds its witness unreached as the host rules' verdict (`Cut`). An unknown-reply cell's
+/// witnesses read the duties and the hosts' log, and its fault is the duty shard's: cut below that shard's row
+/// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
+/// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
+/// shards: with those histories the checkpoint rule fails the report ahead of the witnesses.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {
     use super::handoff_faults::HandoffFault;
