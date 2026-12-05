@@ -142,7 +142,8 @@ generations only rise across it.
   finished wave with no unreleased action (`Gate::latch`), so a later report of a build whose format set the
   release lacks, or of one that fails `rollout::compatible`, halts nothing. The gate restarts no host there and
   has compared nothing for the host with no fresh report: wait for that host's fresh report and compare its set by
-  this step before the controller moves a host of the color outside the gate. A family fails in
+  this step before the controller moves a host of the color outside the gate, and move it only behind step 3's
+  read of both lists under the hold. A family fails in
   either direction: the gate will refuse; the procedure ends here with the current artifact in place. A wave in
   flight goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that refusal.
@@ -213,7 +214,8 @@ generations only rise across it.
   zone that was admitted before the hold can complete behind the read. That read counts for a send only where
   each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
   of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold. Where the procedure ends on a refusal with no wave of this rollback
-  installed, the hold ends with that refusal: no wave is left to finish or stop.
+  installed, the hold ends with that refusal: no wave is left to finish or stop. A `Done` ends the hold only once
+  no host of the color that owns no shard is left for the controller to move outside the gate (step 3).
   The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.
@@ -293,7 +295,12 @@ generations only rise across it.
   stopped with every unreleased restart toward the artifact accounted for. Ahead of a `Resume` of this wave,
   alone or in a batch, read both lists of step 1 again and apply both of its stops to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states; where a list cannot be read or a stop holds, send no `Resume`, leave
-  the halt latched and escalate to `{escalation_owner}`.
+  the halt latched and escalate to `{escalation_owner}`. A host of the color that owns no shard takes no restart
+  of the wave: its move to the earlier artifact is the controller's act outside the gate
+  (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
+  again and apply both of its stops to the earlier artifact, with the hold of step 2's action standing from
+  before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown
+  to stand, the host is not moved.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.

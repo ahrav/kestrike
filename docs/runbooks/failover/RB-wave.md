@@ -196,8 +196,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
   zone that was admitted before the hold can complete behind the read. That read counts for a send only where
   each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
-  of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold. Where the wave ends on a refusal with no wave of the release
-  installed, the hold ends with that refusal: no wave is left to finish or stop. The send:
+  of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold.
+  Where the wave ends on a refusal with no wave of the release
+  installed, the hold ends with that refusal: no wave is left to finish or stop. A `Done` ends the hold only once
+  no host of the color that owns no shard is left for the controller to move outside the gate (step 3). The send:
   `TBD - BLOCKS EXECUTION`. The start is
   `Command::Start { release, authorization }` through
   `ZoneLoop::command`; the reconciler service never opens the deploy phase (`ZoneLoop::open_deploy` needs
@@ -247,7 +249,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `gate.reason` labels of `failover/report/status_contract.json`). This runbook writes a state as `gate.state`
   prints it and a reason as its label: `gate.reason` prints `ControlPlane` where a step reads `control-plane`.
   This step reads the gate and the fresh reports and neither list of step 1: the hold of step 2's action stands
-  while the wave admits and delivers restarts.
+  while the wave admits and delivers restarts. A host of the color that owns no shard takes no restart of the
+  wave: its move to the target digest is the controller's act outside the gate (What the code does), and that act
+  reads neither list. Ahead of each such move read step 1's two lists again and apply its stops to the target,
+  with the hold of step 2's action standing from before that read until the move has ended; where a list cannot
+  be read, a stop holds or the hold is not shown to stand, the host is not moved.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a
