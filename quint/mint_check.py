@@ -57,6 +57,10 @@ MUTANTS = {
         "invariant": "MintAfterBump", "after": 6,
         "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
                      'val accepted = i.phase == "issued" and i.sent == 0')},
+    "mint-mutant-second-copy-acknowledges": {
+        "invariant": "MintAfterBump", "after": 7,
+        "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
+                     'val accepted = target == slot and i.phase == "issued"')},
     "mint-mutant-refusal-acknowledges": {
         "invariant": "MintAfterBump", "after": 7,
         "mutation": ('st\' = if (accepted and i.bump == "committed")', "st' = if (accepted)")},
