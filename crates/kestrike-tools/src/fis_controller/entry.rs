@@ -69,6 +69,26 @@ pub fn entry(
 
 const STREAM_FAILED: u8 = 120;
 
+/// Standard error of one run. `failed` is true once a write or a flush of it has failed.
+struct Tracked<'a> {
+    err: &'a mut dyn Write,
+    failed: bool,
+}
+
+impl Write for Tracked<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let wrote = self.err.write_all(bytes);
+        self.failed |= wrote.is_err();
+        wrote.map(|()| bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let flushed = self.err.flush();
+        self.failed |= flushed.is_err();
+        flushed
+    }
+}
+
 fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
     match result {
         Ok(()) => code,
@@ -79,6 +99,7 @@ fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
     }
 }
 
+/// `run` returns 120 once a write or a flush of `err` has failed, whatever code the run reached.
 #[allow(clippy::too_many_arguments)]
 pub fn run<S: Seam>(
     seam: &mut S,
@@ -90,7 +111,9 @@ pub fn run<S: Seam>(
     err: &mut dyn Write,
     delivered: &Delivered,
 ) -> u8 {
-    match checked(seam, files, top, command, environ, out, err, delivered) {
+    let mut err = Tracked { err, failed: false };
+    let err = &mut err;
+    let code = match checked(seam, files, top, command, environ, out, err, delivered) {
         Ok(code) => written(out.flush(), code, err),
         Err(Ended::Rejected(classed)) => {
             let line = text!("rejected input: ", classed);
@@ -105,7 +128,8 @@ pub fn run<S: Seam>(
             let _ = writeln!(err, "{TOOL}: {shown}");
             written(out.flush(), 1, err)
         }
-    }
+    };
+    if err.failed { STREAM_FAILED } else { code }
 }
 
 fn written_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {

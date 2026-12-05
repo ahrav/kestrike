@@ -464,6 +464,29 @@ impl io::Write for Sink {
     }
 }
 
+/// A stream that refuses each write that starts with `refused` and takes every other.
+pub(crate) struct Refusing {
+    pub(crate) refused: Option<&'static str>,
+    pub(crate) taken: Vec<u8>,
+}
+
+impl io::Write for Refusing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self
+            .refused
+            .is_some_and(|refused| bytes.starts_with(refused.as_bytes()))
+        {
+            return Err(io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        self.taken.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The bytes of the regular file at `path`, a stand-in text for a directory or a link that stands
 /// there, and none where no entry stands.
 fn standing(path: &Path) -> Option<Vec<u8>> {
@@ -668,7 +691,10 @@ impl Scene {
             Parsed::Run(command) => command,
             other => panic!("the command's words are read, not {other:?}"),
         };
-        let mut err = Vec::new();
+        let mut err = Refusing {
+            refused: self.err_refused,
+            taken: Vec::new(),
+        };
         let fired = vec![false; taps.len()];
         let mut tapped = Tapped {
             stage: Stage {
@@ -696,7 +722,7 @@ impl Scene {
         let handle = self.handle.as_ref().expect("the scene holds its case");
         Campaigned {
             code,
-            err: String::from_utf8(err).expect("the error lines are UTF-8"),
+            err: String::from_utf8(err.taken).expect("the error lines are UTF-8"),
             calls: fis.calls(),
             receipt,
             marker: fs::read(self.marker()).ok(),

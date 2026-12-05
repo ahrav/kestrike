@@ -494,26 +494,6 @@ fn a_line_standard_output_refuses_exits_120_with_the_error_on_standard_error() {
     drop(holder);
 }
 
-/// Standard output that refuses each write that starts with `refused` and takes every other.
-struct Refusing {
-    refused: &'static str,
-    taken: Vec<u8>,
-}
-
-impl std::io::Write for Refusing {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.starts_with(self.refused.as_bytes()) {
-            return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
-        }
-        self.taken.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 fn a_verdict_an_unrun_or_the_matrix_line_that_standard_output_refuses_is_rejected_input() {
     let fixture = Fixture::new("entry-refused-line");
@@ -532,8 +512,8 @@ fn a_verdict_an_unrun_or_the_matrix_line_that_standard_output_refuses_is_rejecte
     ];
     for (refused, before) in rows {
         fresh_lock(&fixture);
-        let mut out = Refusing {
-            refused,
+        let mut out = crate::fis_support::close_out::Refusing {
+            refused: Some(refused),
             taken: Vec::new(),
         };
         let mut err = Vec::new();
@@ -1252,6 +1232,16 @@ fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, 
     (code, String::from_utf8(out).expect("UTF-8"))
 }
 
+/// The base episode's words with `--aws` naming the absent `no-such-aws`, so the episode ends
+/// `INCONCLUSIVE` at the target check with a receipt.
+fn undescribed(fixture: &Fixture) -> Vec<OsString> {
+    let absent = fixture.at("no-such-aws");
+    let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
+    let mut args = table_args(fixture, &Inputs::base());
+    spelled(&mut args, "--aws", quoted.to_os().expect("a path"));
+    args
+}
+
 #[test]
 fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
     let fixture = Fixture::new("entry-broken-err");
@@ -1273,28 +1263,38 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
     assert!(whole.err.starts_with("fis-controller: RecursionError: "));
     assert_eq!(
         into_broken_err(&nested, &environ),
-        (1, String::new()),
-        "the line of an uncaught error is written with its result unchecked"
+        (120, String::new()),
+        "the line of an uncaught error that standard error refuses"
     );
 
-    let absent = fixture.at("no-such-aws");
-    let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
-    let mut args = table_args(&fixture, &Inputs::base());
-    spelled(&mut args, "--aws", quoted.to_os().expect("a path"));
+    let args = undescribed(&fixture);
     let verdict = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
     let rejected = "rejected input: BrokenPipeError: [Errno 32] Broken pipe\n";
     fresh_lock(&fixture);
     let whole = enter(&args, &environ);
     assert_eq!((whole.code, whole.out.as_str()), (Some(1), verdict));
     assert!(whole.err.starts_with("receipt: "), "{whole:?}");
+    let receipt = fixture.at("artifacts/fis-fis-read-latency-e1.json");
+    let written = fs::read(&receipt).expect("the control wrote its receipt");
+    let custody = crate::fis_support::listing(&fixture.at("custody"));
+    fs::remove_file(&receipt).expect("the control's receipt is removed");
     fresh_lock(&fixture);
     assert_eq!(
         into_broken_err(&args, &environ),
-        (2, format!("{verdict}{rejected}")),
-        "the receipt's line is a checked write: its failure turns exit 1 into the rejection's 2"
+        (120, format!("{verdict}{rejected}")),
+        "the receipt's line that standard error refuses is rejected input, and the run exits 120"
+    );
+    assert_eq!(
+        fs::read(&receipt).expect("the receipt is written"),
+        written,
+        "the receipt holds the bytes the control wrote"
+    );
+    assert_eq!(
+        crate::fis_support::listing(&fixture.at("custody")),
+        custody,
+        "the custody directory holds what the control left"
     );
 
-    let receipt = fixture.at("artifacts/fis-fis-read-latency-e1.json");
     fs::remove_file(&receipt).expect("the receipt of the run before is removed");
     fs::create_dir(&receipt).expect("a directory stands at the receipt's name");
     fs::write(receipt.join("kept"), "").expect("the directory holds a file");
@@ -1305,8 +1305,8 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
     fresh_lock(&fixture);
     assert_eq!(
         into_broken_err(&args, &environ),
-        (2, rejected.to_owned()),
-        "the line of an unwritten receipt is a checked write"
+        (120, rejected.to_owned()),
+        "the line of an unwritten receipt that standard error refuses"
     );
 
     let help = [OsString::from("--help")];
@@ -1336,6 +1336,87 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
     assert_eq!(
         code, 120,
         "the line that names a failed standard output is written with its result unchecked"
+    );
+}
+
+#[test]
+fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_refuses() {
+    let rejected = Fixture::new("entry-broken-err-rejected");
+    let marked = Fixture::new("entry-broken-err-marked");
+    let custody = plant(&marked, &[("a.json", "no json")]);
+    let held = [format!("{} (unreadable)", custody.join("a.json").display())];
+    let locked = Fixture::new("entry-broken-err-locked");
+    let lock = plant(&locked, &[]).join("fis.lock");
+    let holder = fs::File::create(&lock).expect("the lock opens");
+    holder.lock().expect("the lock is taken");
+    let rows = [
+        (
+            &rejected,
+            Inputs::changed(REJECTIONS[0].changes),
+            2,
+            format!("rejected input: Rejected: {}\n", REJECTIONS[0].sentence),
+        ),
+        (&marked, Inputs::base(), 4, held_line(&custody, &held)),
+        (
+            &locked,
+            Inputs::base(),
+            4,
+            format!(
+                "another sweep or FIS controller holds this host through {}\n",
+                lock.display()
+            ),
+        ),
+    ];
+    for (fixture, inputs, code, line) in rows {
+        let args = table_args(fixture, &inputs);
+        let environ = fixture.environ(&[]);
+        let whole = enter(&args, &environ);
+        assert_eq!(
+            (whole.code, whole.out.as_str(), whole.err.as_str()),
+            (Some(i32::from(code)), line.as_str(), ""),
+            "the run writes its line on standard output alone"
+        );
+        if !std::ptr::eq(fixture, &locked) {
+            fresh_lock(fixture);
+        }
+        assert_eq!(
+            into_broken_err(&args, &environ),
+            (code, line),
+            "a standard error that takes no write leaves a run that writes none there as it was"
+        );
+    }
+    drop(holder);
+}
+
+#[test]
+fn a_receipt_line_the_full_device_refuses_is_rejected_input_with_the_device_s_error_and_exit_120() {
+    let fixture = Fixture::new("entry-full-err");
+    let environ = fixture.environ(&[]);
+    let args = undescribed(&fixture);
+    let verdict = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
+    let whole = enter(&args, &environ);
+    assert_eq!((whole.code, whole.out.as_str()), (Some(1), verdict));
+    assert!(whole.err.starts_with("receipt: "), "{whole:?}");
+    fresh_lock(&fixture);
+    let mut full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens for writing");
+    let mut out = Vec::new();
+    let code = kestrike_tools::fis_controller::entry(
+        &crate::fis_support::tree(),
+        &args,
+        &environ.clone(),
+        &mut out,
+        &mut full,
+        crate::fis_support::delivered(),
+    );
+    assert_eq!(
+        (code, String::from_utf8(out).expect("UTF-8")),
+        (
+            120,
+            format!("{verdict}rejected input: OSError: [Errno 28] No space left on device\n")
+        )
     );
 }
 
