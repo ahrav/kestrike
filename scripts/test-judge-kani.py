@@ -265,8 +265,9 @@ def subject_faults(text, harness_files, tracked):
     neither read, so its file is a key only where another of its lines fits `HARNESS_LINE`; a proof file spells its
     attribute on one line as `HARNESS_LINE` reads it. The refusals of a package's name and of an import inside an
     included file pass where `by_hand` holds a row for the harness, whatever paths that row holds, and the
-    maintainer who writes the row names in it the file of each such path and import; every other refusal stands
-    whatever `by_hand` holds, and `subject_faults` checks none of them.
+    maintainer who writes the row names in it the file of each such path and import; a row of either table leaves
+    out its own harness file, the hand row included; every other refusal stands whatever `by_hand` holds, and
+    `subject_faults` checks none of them.
 
     Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark included, or no object of `harnesses`
     and an optional `by_hand` each mapping strings to lists of strings; a harness file is no key; a key is no
