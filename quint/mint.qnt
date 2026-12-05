@@ -169,10 +169,10 @@ module mint {
     val i = st.incs.get(a)
     i.sent == 2 and i.phase == "issued" and i.bump == "committed"
   })
-  /// Slots stopped outside a bump's flight: one ahead of its issue, and one behind its accepted reply and that
-  /// reply's second delivery.
-  val witnessStopOutsideIssue = SLOTS.exists(a => st.incs.get(a).end == "Stopped" and st.incs.get(a).bump == "none") and
-    SLOTS.exists(b => st.incs.get(b).end == "Stopped" and st.incs.get(b).bump == "committed" and st.incs.get(b).sent == 2)
+  /// Slots stopped ahead of their mint and outside a bump's flight, each in `quit`: one ahead of its issue, and one
+  /// behind its accepted reply, both of whose deliveries are spent.
+  val witnessStopOutsideIssue = SLOTS.exists(a => st.quit.contains(a) and st.incs.get(a).bump == "none") and
+    SLOTS.exists(b => st.quit.contains(b) and st.incs.get(b).end == "Stopped" and st.incs.get(b).sent == 2)
   /// The losing race: two incarnations read one version, one committed, and the other's bump was refused and
   /// minted nothing.
   val witnessStaleRefused = SLOTS.exists(a => SLOTS.exists(b => {

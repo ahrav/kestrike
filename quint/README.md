@@ -8260,7 +8260,7 @@ cutoff and the label is "exhaustive within the instance and `BOUND` 22".
 
 ### The cases
 
-[mint_check.py](mint_check.py) declares thirty-six cases. `mint-typecheck`
+[mint_check.py](mint_check.py) declares forty cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -8272,7 +8272,8 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 - `mint-run-three-runs` steps the three-run history from `E = 1` as a
   directed run of 17 actions and requires its last state: the record at
   `E = 3`, version 2, bound to slot 3, slot 1 ended unknown, slot 2
-  refused, and one mint and one crossing, slot 3's under epoch 6.
+  refused, both in `quit`, and one mint and one crossing, slot 3's under
+  epoch 6.
   `mint-run-three-runs-reached` shows that the run reaches that state.
   `mint-run-three-runs-fresh` and its `-reached` case step the same
   history from `E = 0` in 15 actions: the first two runs are fresh, and
@@ -8296,11 +8297,11 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessWriteRefuses` | from `E = 0` a fresh run's bump that the outside write alone refuses |
 | `witnessWriteRefusesRestart` | the same for a restart's bump from `E = 1` |
 | `witnessDeliveriesSpent` | both deliveries of a committed reply spent with its sender's bump still in flight |
-| `witnessStopOutsideIssue` | a slot stopped ahead of its issue beside one stopped behind its accepted reply and that reply's second delivery |
+| `witnessStopOutsideIssue` | two slots in `quit`: one stopped ahead of its issue beside one stopped behind its accepted reply, both of whose deliveries are spent |
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Thirteen mutations each change one line of the model's copy, and each
+Seventeen mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other one holds on a completed search.
@@ -8310,16 +8311,20 @@ case's scheduler and recipe; every other one holds on a completed search.
 | `mint-mutant-mint-from-the-read-phase` | `mint` from the read phase, the model's form of the plant `MintWithoutBump` | `MintAfterBump` | `NoEpochReuse` |
 | `mint-mutant-lost-reply-adopts-the-record` | a slot whose reply is lost adopts the record's higher `E` at its stop, in a directed run of 14 actions: two slots read one `E`, the first commits and crosses, the second's refusal is never delivered, and it adopts and crosses under the same session | `NoEpochReuse` | `MintAfterBump`, `EndedMintsNothing` |
 | `mint-mutant-late-reply-acknowledges` | a slot stopped with its outcome unknown accepts its reply | `EndedMintsNothing` | `MintAfterBump` |
+| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the same change | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
+| `mint-mutant-stopped-slot-mints` | a slot stopped behind its accepted acknowledgment mints | `EndedMintsNothing` | none: the commit and the acknowledgment are present |
 | `mint-mutant-reply-to-another-slot-acknowledges` | a reply that reached another slot acknowledges its sender | `MintAfterBump`, the commit present | none |
 | `mint-mutant-second-copy-acknowledges` | the sender accepts a second copy behind a first that reached another slot | `MintAfterBump`: `acks` counts first deliveries | none |
-| `mint-mutant-refusal-acknowledges` | an accepted refusal acknowledges | `MintAfterBump`, the acknowledgment present | `NoEpochReuse` |
+| `mint-mutant-refusal-acknowledges` | an accepted refusal acknowledges, in a directed run of 10 actions: two slots read one `E`, the store commits the first bump and refuses the second, and the second slot mints behind its accepted refusal | `MintAfterBump`: the acknowledgment is the slot's own and the commit of that value another slot's | none |
 | `mint-mutant-store-ignores-the-version` | the store commits every bump | `NoEpochReuse` | `InDomain` |
 | `mint-mutant-commit-keeps-the-binding` | a commit keeps the record's binding | `InDomain` | none |
 | `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
 | `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
 | `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E` | none |
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |
 | `mint-mutant-crossing-ahead-of-the-mint` | the crossing from the acknowledged phase | `CrossBehindMint` | none |
+| `mint-mutant-crossing-under-the-record` | a minted slot crosses under the session of the record's last commit | `CrossBehindMint`: the slot minted another session | `NoEpochReuse` |
 
 ### Trusted base
 

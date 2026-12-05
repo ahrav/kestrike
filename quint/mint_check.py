@@ -16,14 +16,14 @@ RUNS = {
          "deliver(2, 2)", "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
         'st.rec == {e: 3, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 1), (3, 2)) and st.acks == Set((3, 2)) and st.mints == Set((3, 6)) and "
-        "st.crossings == Set((3, 6))",
+        "st.crossings == Set((3, 6)) and st.quit == Set(1, 2)",
         {"STARTS": "Set(1)"}),
     "mint-run-three-runs-fresh": (
         ["read(1)", "issue(1)", "stop(1)", "read(2)", "decide(1)", "issue(2)", "decide(2)", "deliver(2, 2)",
          "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
         'st.rec == {e: 2, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 0), (3, 1)) and st.acks == Set((3, 1)) and st.mints == Set((3, 4)) and "
-        "st.crossings == Set((3, 4))",
+        "st.crossings == Set((3, 4)) and st.quit == Set(1, 2)",
         {"STARTS": "Set(0)"}),
     "mint-run-stray-then-second-delivery": (
         ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)", "decide(2)",
@@ -40,6 +40,10 @@ RUNS = {
 # adopts the record's higher `E` as its acknowledgment, and crosses under epoch 4 on the last action.
 ADOPTION = ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)", "deliver(1, 1)",
             "mint(1)", "crossing(1)", "decide(2)", "stop(2)", "mint(2)", "crossing(2)"]
+REFUSAL = ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)", "decide(2)",
+           "deliver(2, 2)", "mint(2)"]
+LATE = ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
+        'val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown") and i.sent == 0')
 # `after` is the number of steps in the shortest history that ends in a free-scheduler mutant's violation.
 MUTANTS = {
     "mint-mutant-mint-from-the-read-phase": {
@@ -51,10 +55,13 @@ MUTANTS = {
         "mutation": ('held(st, slot, stopped(i))',
                      'held(st, slot, if (i.phase == "issued" and st.rec.e > i.e) {...i, phase: "acknowledged"} '
                      'else stopped(i))')},
-    "mint-mutant-late-reply-acknowledges": {
+    "mint-mutant-late-reply-acknowledges": {"invariant": "EndedMintsNothing", "after": 7, "mutation": LATE},
+    "mint-mutant-late-reply-acknowledges-outside-the-flight": {"invariant": "MintAfterBump", "after": 7, "mutation": LATE},
+    "mint-mutant-stopped-slot-mints": {
         "invariant": "EndedMintsNothing", "after": 7,
-        "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
-                     'val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown") and i.sent == 0')},
+        "mutation": ('pure def canMint(i: Inc): bool = i.phase == "acknowledged" and i.ready',
+                     'pure def canMint(i: Inc): bool = (i.phase == "acknowledged" or i.end == "Stopped") and '
+                     'i.bump == "committed" and i.ready')},
     "mint-mutant-reply-to-another-slot-acknowledges": {
         "invariant": "MintAfterBump", "after": 6,
         "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
@@ -64,7 +71,7 @@ MUTANTS = {
         "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
                      'val accepted = target == slot and i.phase == "issued"')},
     "mint-mutant-refusal-acknowledges": {
-        "invariant": "MintAfterBump", "after": 7,
+        "invariant": "MintAfterBump", "recipe": REFUSAL, "settings": {"STARTS": "Set(1)"},
         "mutation": ('st\' = if (accepted and i.bump == "committed")', "st' = if (accepted)")},
     "mint-mutant-store-ignores-the-version": {
         "invariant": "NoEpochReuse", "after": 14,
@@ -81,6 +88,9 @@ MUTANTS = {
     "mint-mutant-write-skips-a-version": {
         "invariant": "InDomain", "after": 1,
         "mutation": ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}")},
+    "mint-mutant-write-moves-the-binding": {
+        "invariant": "InDomain", "recipe": ["write"], "settings": {"STARTS": "Set(1)"},
+        "mutation": ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}")},
     "mint-mutant-epoch-off-the-rule": {
         "invariant": "InDomain", "after": 6,
         "mutation": ("pure def epoch(n: int): int = 2 * n + 2", "pure def epoch(n: int): int = 2 * n + 3")},
@@ -88,6 +98,10 @@ MUTANTS = {
         "invariant": "CrossBehindMint", "after": 5,
         "mutation": ('pure def canCross(i: Inc): bool = i.phase == "minted"',
                      'pure def canCross(i: Inc): bool = i.phase == "minted" or i.phase == "acknowledged"')},
+    "mint-mutant-crossing-under-the-record": {
+        "invariant": "CrossBehindMint", "after": 11,
+        "mutation": ("crossings: st.crossings.union(Set((slot, epoch(i.e))))",
+                     "crossings: st.crossings.union(Set((slot, epoch(st.rec.e - 1))))")},
 }
 
 
