@@ -2313,7 +2313,8 @@ fn a_substitute_copies_into_the_medium_every_attached_device_reads() {
 
 #[test]
 fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
-    use super::sim::{media, sim_over, substitute};
+    use super::identify_fixture::{HDD_CD02, facts_sized};
+    use super::sim::{media, sim_attached, sim_over, substitute};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let arena = arena();
     let config = config(
@@ -2322,21 +2323,39 @@ fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
             backing_len: TWO_MIB,
         },
     );
-    for (stage, held_as) in [
-        ("accepted", (1, 0, 0, 0)),
-        ("executed", (1, 1, 0, 0)),
-        ("posted", (0, 0, 1, 0)),
-        ("gated", (0, 0, 0, 1)),
+    for (stage, op, held_as) in [
+        ("accepted", Operation::Write, (1, 0, 0, 0, 1)),
+        ("executed", Operation::Write, (1, 1, 0, 0, 1)),
+        ("executed read", Operation::Read, (1, 1, 0, 0, 1)),
+        ("posted", Operation::Write, (0, 0, 1, 0, 1)),
+        ("covered", Operation::Write, (0, 0, 0, 0, 1)),
+        ("gated", Operation::Write, (0, 0, 0, 1, 1)),
     ] {
         let held = media(config.capacity);
-        let (mut disk, control) = sim_over(config, Rc::clone(&held));
-        let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-        control.write_host(write.offset(), &[0x22; LEN as usize]);
-        submit(&mut disk, Operation::Write, 1, block(0), &write).unwrap();
+        let (mut disk, control) = match stage {
+            // The facts report a write cache, so a write's success completion waits for the flush step that covers it.
+            "covered" => sim_attached(
+                SimConfig {
+                    max_transfer: HDD_CD02.limits.command,
+                    ..config
+                },
+                Rc::clone(&held),
+                facts_sized(HDD_CD02, config.capacity / SECTOR as u64),
+            ),
+            _ => sim_over(config, Rc::clone(&held)),
+        };
+        control.write_device(0, &[0x33; LEN as usize]);
+        let (pool, moved) = match op {
+            Operation::Write => (PoolKind::ReceiveWrite, 0x22),
+            Operation::Read => (PoolKind::ReadResponse, 0x33),
+        };
+        let buffer = arena.acquire(pool).unwrap();
+        control.write_host(buffer.offset(), &[0x22; LEN as usize]);
+        submit(&mut disk, op, 1, block(0), &buffer).unwrap();
         match stage {
             "accepted" => {}
-            "executed" => control.execute(token(1)),
-            "posted" => control.post(token(1)),
+            "executed" | "executed read" => control.execute(token(1)),
+            "posted" | "covered" => control.post(token(1)),
             _ => {
                 control.select(Stage::Post, 0).unwrap();
             }
@@ -2346,10 +2365,11 @@ fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
                 control.pending(),
                 control.executed_unposted(),
                 control.deliverable(),
-                control.candidates(Stage::Admit).len()
+                control.candidates(Stage::Admit).len(),
+                control.outstanding()
             ),
             held_as,
-            "premise, {stage}: the device holds the write undelivered"
+            "premise, {stage}: the device holds the command undelivered"
         );
         let before = held.borrow().clone();
         let with = media(config.capacity);
@@ -2359,7 +2379,7 @@ fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
         }));
         assert!(
             refused.is_err(),
-            "{stage}: a device with an undelivered write refuses the substitute"
+            "{stage}: a device with an undelivered command refuses the substitute"
         );
         assert!(
             *held.borrow() == before,
@@ -2371,20 +2391,28 @@ fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
         }
         let (done, _) = pick(&mut disk, 1);
         assert_eq!(
-            (done.len(), control.pending(), control.deliverable()),
-            (1, 0, 0),
-            "premise, {stage}: the write's completion is delivered"
+            (
+                done.len(),
+                done[0].status.classify(LEN),
+                control.pending(),
+                control.outstanding()
+            ),
+            (1, Classification::Success, 0, 0),
+            "premise, {stage}: the command's completion is delivered"
         );
         assert_eq!(
-            control.device(0, LEN as usize),
-            vec![0x22; LEN as usize],
-            "premise, {stage}: the write lands on its own medium"
+            (
+                control.device(0, LEN as usize),
+                control.host(buffer.offset(), LEN as usize)
+            ),
+            (vec![moved; LEN as usize], vec![moved; LEN as usize]),
+            "premise, {stage}: the command moved its bytes against its own medium"
         );
         substitute(&held, &with, &[&control]);
         assert_eq!(
             control.device(0, LEN as usize),
             vec![0x5a; LEN as usize],
-            "control, {stage}: once the write is delivered, the substitute takes the replacement"
+            "control, {stage}: once the command is delivered, the substitute takes the replacement"
         );
         let read = arena.acquire(PoolKind::ReadResponse).unwrap();
         control.write_host(read.offset(), &[0xe7; LEN as usize]);
@@ -2402,7 +2430,7 @@ fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
         );
         drop(read);
         stop(&mut disk, &control);
-        drop(write);
+        drop(buffer);
     }
     let held = media(config.capacity);
     let (mut first_disk, first) = sim_over(config, Rc::clone(&held));
