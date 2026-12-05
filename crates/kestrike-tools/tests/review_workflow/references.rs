@@ -63,6 +63,12 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| {
 static HEADING_LINK: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"!?\[([^\[\]]*)\]\([^()]*(?:\([^()]*\)[^()]*)*\)"));
 static DROPPED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"[^{WORD}\- ]")));
+/// A code point unassigned in Unicode 13.0, or U+0295, U+1734 or U+1171E: the code points whose Cased or
+/// Case_Ignorable property can differ from Unicode 13.0's. Lowercasing reads those two properties of the
+/// code points beside a capital sigma to choose its final or medial form.
+static CASED_APART: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"[^\p{Age=V13_0}]|[\x{295}\x{1734}\x{1171e}]"));
+static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[^\p{Age=V13_0}]"));
 
 fn destination() -> String {
     format!(r"(?:<([^>]*)>|([^)>{SPACE}]+))")
@@ -234,7 +240,9 @@ fn status(path: &Path) -> Option<std::fs::Metadata> {
 /// # Panics
 ///
 /// `heading_anchors` panics where `ownership::open_regular` returns an error, or if it fails to read the
-/// regular file as UTF-8.
+/// regular file as UTF-8. It panics with the file and the heading where a title holds a capital sigma
+/// (U+03A3) and a code point of [`CASED_APART`], or a code point unassigned in Unicode 13.0 whose
+/// lowercase is another text than the code point.
 pub fn heading_anchors(path: &Path) -> HashSet<String> {
     if path.extension() != Some(OsStr::new("md")) {
         return HashSet::new();
@@ -248,10 +256,30 @@ pub fn heading_anchors(path: &Path) -> HashSet<String> {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let mut seen: HashMap<String, u64> = HashMap::new();
     for line in prose_lines(&newlines(text)) {
-        let Some(title) = HEADING.captures(&line) else {
+        let Some(heading) = HEADING.captures(&line) else {
             continue;
         };
-        let title = HEADING_LINK.replace_all(&title[1], "${1}").to_lowercase();
+        let title = HEADING_LINK.replace_all(&heading[1], "${1}");
+        assert!(
+            !(title.contains('\u{3a3}') && CASED_APART.is_match(&title)),
+            "{}: the heading {:?} holds a capital sigma beside a code point whose casing this check does \
+             not read as the guides' check did",
+            path.display(),
+            &heading[1],
+        );
+        let later_capital = UNASSIGNED
+            .find_iter(&title)
+            .find(|code| code.as_str().to_lowercase() != code.as_str());
+        if let Some(code) = later_capital {
+            panic!(
+                "{}: the heading {:?} holds {:?}, a code point that Unicode 13.0 leaves unassigned and \
+                 that this check lowercases where the guides' check did not",
+                path.display(),
+                &heading[1],
+                code.as_str(),
+            );
+        }
+        let title = title.to_lowercase();
         let slug = DROPPED.replace_all(&title, "").replace(' ', "-");
         let mut anchor = slug.clone();
         while seen.contains_key(&anchor) {

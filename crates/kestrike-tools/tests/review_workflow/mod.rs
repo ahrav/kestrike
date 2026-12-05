@@ -1430,6 +1430,61 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
     );
 }
 
+/// U+1ACE, a mark of Unicode 14.0, and U+1734 can have Cased or Case_Ignorable values that differ from
+/// those in Unicode 13.0, so `heading_anchors` panics and names the file and the heading when a title
+/// holds a capital sigma and either code point. U+A7CB, a capital of Unicode 16.0, lowercases to U+0264,
+/// a letter of Unicode 13.0, so `heading_anchors` refuses a title that holds U+A7CB. It drops U+1E290, a
+/// letter of Unicode 14.0 that lowercases to itself. For the Greek title of `plain.md`, the anchor takes
+/// the forms of sigma that Python 3.9.25's `str.lower` gives: `ΟΔΟΣ`, `ΣΟΦΟΣ` and `ΑΣ\u{301}` end
+/// in U+03C2, and `ΑΣ\u{301}Β` and the first sigma of `ΣΟΦΟΣ` take U+03C3.
+#[test]
+fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
+    let scratch = Scratch::new();
+    for (name, title, refusal) in [
+        (
+            "mark.md",
+            "\u{391}\u{3a3}\u{1ace}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "sign.md",
+            "\u{391}\u{3a3}\u{1734}\u{392}",
+            "holds a capital sigma",
+        ),
+        (
+            "capital.md",
+            "A\u{a7cb}B",
+            "holds \"\u{a7cb}\", a code point",
+        ),
+    ] {
+        let doc = scratch.path().join(name);
+        write(&doc, &format!("# Head\n\n## {title}\n"));
+        let refused = std::panic::catch_unwind(|| heading_anchors(&doc))
+            .expect_err("a title whose lowercase Unicode 13.0 reads apart is refused");
+        let message = refused
+            .downcast_ref::<String>()
+            .expect("the refusal's payload is a formatted message");
+        let named = format!("{}: the heading {title:?} {refusal}", doc.display());
+        assert!(message.starts_with(&named), "{message}");
+    }
+    let doc = scratch.path().join("later.md");
+    write(&doc, "## A\u{1e290}B\n");
+    assert_eq!(heading_anchors(&doc), HashSet::from(["ab".to_owned()]));
+    let doc = scratch.path().join("plain.md");
+    write(
+        &doc,
+        "## \u{39f}\u{394}\u{39f}\u{3a3} \u{3a3}\u{39f}\u{3a6}\u{39f}\u{3a3} \
+         \u{391}\u{3a3}\u{301}\u{392} \u{391}\u{3a3}\u{301}\n",
+    );
+    let expected = [
+        "\u{3bf}\u{3b4}\u{3bf}\u{3c2}-\u{3c3}\u{3bf}\u{3c6}\u{3bf}\u{3c2}-\u{3b1}\u{3c3}\u{3b2}-\u{3b1}\u{3c2}",
+    ];
+    assert_eq!(
+        heading_anchors(&doc),
+        expected.map(String::from).into_iter().collect()
+    );
+}
+
 #[test]
 fn reference_check_keeps_a_byte_outside_utf8_apart_from_its_escape() {
     use std::os::unix::ffi::OsStrExt;
