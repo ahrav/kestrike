@@ -877,6 +877,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         assert_eq!(unreaped(), 0);
 
         let (child, release) = held_child();
+        let (unpolled, held_past) = held_child();
         let pid = child.id();
         let began = Instant::now();
         drop(child);
@@ -890,6 +891,21 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         reap_unreaped(None);
         assert_eq!(unreaped(), 1, "a failed wait drops a kept child");
         assert_eq!(state_of(pid), Some('Z'));
+
+        let pid = unpolled.id();
+        let began = Instant::now();
+        drop(unpolled);
+        let took = began.elapsed();
+        assert!(took < GRACE, "{took:?}");
+        assert_eq!(unreaped(), 2, "a failed poll drops the child it polled");
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "the child ended ahead of its release"
+        );
+        drop(held_past);
+        exits(pid);
+        reap_unreaped(None);
+        assert_eq!(unreaped(), 2);
     });
 }
 

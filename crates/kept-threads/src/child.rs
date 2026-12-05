@@ -100,9 +100,8 @@ static READERS: Kept<()> = Kept::new();
 /// the supervisor's `SIGKILL` with an error other than `ESRCH`.
 pub const GRACE: Duration = Duration::from_secs(5);
 
-/// The children that still ran when [`GRACE`] ended. Each start of a
-/// supervisor and each later addition reaps the listed children that have
-/// exited.
+/// At startup, each supervisor tries to reap exited children from
+/// [`UNREAPED`].
 static UNREAPED: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 
 fn reap_unreaped(kept: Option<Child>) {
@@ -537,12 +536,12 @@ impl ExactChild {
         let until = Instant::now() + GRACE;
         loop {
             match self.child().try_wait() {
+                Ok(Some(_)) => return true,
                 Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
-                Ok(None) => {
+                Ok(None) | Err(_) => {
                     reap_unreaped(self.child.take());
                     return false;
                 }
-                Ok(Some(_)) | Err(_) => return true,
             }
         }
     }
