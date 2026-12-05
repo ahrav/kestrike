@@ -24,7 +24,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
@@ -1240,7 +1240,7 @@ impl Host {
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<String>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
@@ -1266,7 +1266,7 @@ impl Host {
     /// and is unreadable.
     fn target_backing_pass(
         &self,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &Pass<'_>,
     ) -> Result<Vec<String>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
@@ -1375,7 +1375,7 @@ impl Host {
     fn gadget_lun_files<'a>(
         &self,
         mounts: &Mounts<'_>,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("gadgets");
@@ -1408,7 +1408,7 @@ impl Host {
     fn gadget_lun_pass(
         &self,
         mounts: &Mounts<'_>,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &Pass<'_>,
     ) -> Result<Vec<Node>, IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("gadgets");
@@ -1512,7 +1512,7 @@ impl Host {
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
@@ -1538,7 +1538,7 @@ impl Host {
     /// namespace cannot be watched or its `enable` or an enabled namespace's
     /// `device_path` is unreadable, or an enabled namespace's `device_path`
     /// resolves to no node.
-    fn target_pass(&self, at: &[PathBuf], changes: &Pass<'_>) -> Result<Vec<Node>, IdentityError> {
+    fn target_pass(&self, at: &[Pinned], changes: &Pass<'_>) -> Result<Vec<Node>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         let listing = |path: &Path| match changes.watch(path).and_then(|()| fs::read_dir(path)) {
             Ok(entries) => entries
@@ -1624,7 +1624,7 @@ impl Host {
         &self,
         mounts: &Mounts<'_>,
         configfs: &[(usize, &str, bool)],
-    ) -> Option<Vec<PathBuf>> {
+    ) -> Option<Vec<(PathBuf, Option<u64>)>> {
         let conventional = self.sys.join("kernel/config");
         let (_, placed) = self.placed(mounts, &conventional)?;
         let mut listed = false;
@@ -1634,12 +1634,13 @@ impl Host {
         }
         let mut dirs = Vec::new();
         if !listed && !self.sysfs_covered(mounts, &conventional) {
-            dirs.push(conventional);
+            dirs.push((placed, None));
         }
-        for &(_, at, covered) in configfs {
+        for &(index, at, covered) in configfs {
             if !covered {
                 let at = unescaped(at)?;
-                dirs.push(self.under_root(&at));
+                let at = at.strip_prefix("/").unwrap_or(&at).to_path_buf();
+                dirs.push((at, Some(mounts.table[index].id)));
             }
         }
         Some(dirs)
@@ -1661,7 +1662,10 @@ impl Host {
     /// its file systems in `proc/filesystems`, so such a table refuses when
     /// that list names configfs, cannot be read, or sits under a mount that
     /// [covers](Self::shown) it.
-    fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<PathBuf>, IdentityError> {
+    ///
+    /// `configfs_reached` then [pins](Self::pinned) each directory beneath
+    /// the resolved root and returns the pinned directories.
+    fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<Pinned>, IdentityError> {
         let listed = configfs_mounts(mounts);
         let shown = match listed.first() {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
@@ -1692,13 +1696,9 @@ impl Host {
                     })
             })
         };
-        let dirs = self
-            .configfs_dirs(mounts, &listed)
-            .ok_or(IdentityError::Unverifiable("configfs"))?;
-        let conventional = self.sys.join("kernel/config");
-        let inside = self.placed(mounts, &conventional);
-        let hidden = (dirs.contains(&conventional)
-            && inside.is_some_and(|(_, at)| mounted_inside(None, &at)))
+        let refused = || IdentityError::Unverifiable("configfs");
+        let dirs = self.configfs_dirs(mounts, &listed).ok_or_else(refused)?;
+        let hidden = (dirs.iter()).any(|(at, id)| id.is_none() && mounted_inside(None, at))
             || listed
                 .iter()
                 .filter(|&&(_, _, covered)| !covered)
@@ -1707,11 +1707,75 @@ impl Host {
                         mounted_inside(Some(line), at.strip_prefix("/").unwrap_or(&at))
                     })
                 });
-        if shown && !hidden {
-            Ok(dirs)
-        } else {
-            Err(IdentityError::Unverifiable("configfs"))
+        if !shown || hidden {
+            return Err(refused());
         }
+        let (root, _) = self.placed(mounts, &self.sys).ok_or_else(refused)?;
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(root)
+            .map_err(|_| refused())?;
+        (dirs.iter())
+            .filter_map(|(at, id)| self.pinned(&root, at, *id).transpose())
+            .collect()
+    }
+
+    fn pinned(
+        &self,
+        root: &File,
+        at: &Path,
+        id: Option<u64>,
+    ) -> Result<Option<Pinned>, IdentityError> {
+        let refused = IdentityError::Unverifiable("configfs");
+        // When `id` is `None`, holding the parent lets the readers find the
+        // conventional directory if it appears during the check.
+        let (dir, name) = match id {
+            Some(_) => (at, None),
+            None => (at.parent().unwrap_or(at), at.file_name()),
+        };
+        let held = match beneath(root, dir) {
+            Ok(held) => held,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && id.is_none() => {
+                return Ok(None);
+            }
+            Err(_) => return Err(refused),
+        };
+        if id.is_some_and(|id| self.mount_root_id(&held) != Some(id)) {
+            return Err(refused);
+        }
+        let mut path = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
+        path.extend(name);
+        Ok(Some(Pinned { _held: held, path }))
+    }
+
+    fn mount_root_id(&self, held: &File) -> Option<u64> {
+        #[cfg(test)]
+        if self.file_nodes {
+            let planted = format!("/proc/thread-self/fd/{}/.mount-id", held.as_raw_fd());
+            return Self::read(Path::new(&planted))?.parse().ok();
+        }
+        let mut found = MaybeUninit::<libc::statx>::uninit();
+        // SAFETY: the empty path is NUL-terminated and `found` is writable
+        // for one `statx` record.
+        let result = unsafe {
+            libc::statx(
+                held.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_MNT_ID,
+                found.as_mut_ptr(),
+            )
+        };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        let found = unsafe { found.assume_init() };
+        let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
+        let reported =
+            found.stx_mask & libc::STATX_MNT_ID != 0 && found.stx_attributes_mask & root != 0;
+        (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
     }
 
     /// Detects mount coverage that makes a missing `entry`, a path under
@@ -2048,7 +2112,7 @@ impl Host {
     fn passed_through<'a>(
         &self,
         namespace: &str,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(bool, Pass<'a>), IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("targets");
@@ -2283,7 +2347,7 @@ impl Host {
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,
-        dirs: &[PathBuf],
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<String>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("heartbeats");
@@ -2502,6 +2566,56 @@ fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Vec<(usize, &'a str, bool)> {
         (at, mount.at, covered)
     });
     listed.collect()
+}
+
+struct Pinned {
+    _held: File,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Pinned {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[repr(C)]
+struct OpenHow {
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+}
+
+fn beneath(root: &File, at: &Path) -> io::Result<File> {
+    let path = CString::new(at.as_os_str().as_bytes())?;
+    let how = OpenHow {
+        flags: u64::try_from(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .map_err(io::Error::other)?,
+        mode: 0,
+        resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
+    };
+    // SAFETY: `path` is NUL-terminated and `how` is one `open_how` record,
+    // both alive for the call, and the size passed is that record's.
+    let opened = unsafe {
+        let how: *const OpenHow = &how;
+        let size = size_of::<OpenHow>();
+        libc::syscall(
+            libc::SYS_openat2,
+            root.as_raw_fd(),
+            path.as_ptr(),
+            how,
+            size,
+        )
+    };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
+    // SAFETY: a non-negative result is a descriptor the kernel opened for
+    // this call, which nothing else owns.
+    Ok(unsafe { File::from_raw_fd(opened) })
 }
 
 /// Whether `opened` is a block device whose device number is `number`.

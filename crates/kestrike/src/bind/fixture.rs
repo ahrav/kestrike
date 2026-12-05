@@ -376,7 +376,21 @@ impl Fixture {
         for &(table, root) in parts {
             records.push_str(&numbered(table, root, 20 + records.lines().count()));
         }
-        self.file("proc/thread-self/mountinfo", &records);
+        self.table(&records);
+    }
+
+    pub(super) fn table(&self, records: &str) {
+        self.file("proc/thread-self/mountinfo", records);
+        for mount in super::identity::records(records).flatten() {
+            let at = super::identity::unescaped(mount.at);
+            let at = at.filter(|at| super::identity::beneath_root(at).is_some());
+            if let Some(at) = at.filter(|_| mount.kind == "configfs") {
+                let dir = self.host.under_root(&at);
+                if fs::create_dir_all(&dir).is_ok() {
+                    fs::write(dir.join(".mount-id"), format!("{}\n", mount.id)).unwrap();
+                }
+            }
+        }
     }
 
     /// Loop device `name` configured over the file at absolute host path

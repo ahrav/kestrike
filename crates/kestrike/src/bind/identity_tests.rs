@@ -3070,7 +3070,7 @@ fn a_mount_over_or_inside_configfs_is_placed_by_its_parent_link() {
     let checked = |mounts: &str| {
         let root =
             "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
-        fixture.file("proc/thread-self/mountinfo", &format!("{root}{mounts}"));
+        fixture.table(&format!("{root}{mounts}"));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     let configfs = "31 20 0:61 / /config rw - configfs configfs rw\n";
@@ -8169,7 +8169,7 @@ fn a_mount_on_the_root_directory_of_an_omitted_mount_is_hidden_with_the_mounts_b
         "22 5 0:40 / / rw - tmpfs tmpfs rw\n",
     );
     let check = |rows: &str| {
-        fixture.file("proc/thread-self/mountinfo", &format!("{seen}{rows}"));
+        fixture.table(&format!("{seen}{rows}"));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -8320,7 +8320,7 @@ fn the_conventional_configfs_directory_is_scanned_only_where_the_table_lists_no_
              22 20 0:40 / / rw - tmpfs tmpfs rw\n23 {parent} 0:41 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
              24 20 0:30 / /config rw - configfs configfs rw\n"
         );
-        fixture.file("proc/thread-self/mountinfo", &table);
+        fixture.table(&table);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -8421,5 +8421,76 @@ fn a_sys_base_whose_link_leaves_the_root_is_refused() {
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("dev")),
         "sys links to a tree outside the root"
+    );
+}
+
+#[test]
+fn a_configfs_mount_whose_ancestor_is_renamed_behind_the_table_read_is_not_read_as_no_export() {
+    const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+        configfs /mnt/config configfs rw 0 0\n";
+    let check = |exported: bool, renamed: bool, replaced: bool| {
+        let fixture = Fixture::new(4096);
+        fixture.mounts(TABLE);
+        if exported {
+            let namespace = "mnt/config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+            fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+            fixture.file(&format!("{namespace}/enable"), "1\n");
+        }
+        if renamed {
+            fs::rename(fixture.root.join("mnt"), fixture.root.join("moved")).unwrap();
+        }
+        if replaced {
+            fs::create_dir_all(fixture.root.join("mnt/config")).unwrap();
+        }
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(false, false, false),
+        Ok(()),
+        "premise: an idle host with its one whole configfs at /mnt/config"
+    );
+    assert_eq!(
+        check(true, false, false),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "premise: a live export under that configfs"
+    );
+    let refused = Err(IdentityError::Unverifiable("configfs"));
+    assert_eq!(
+        check(true, true, false),
+        refused,
+        "/mnt renamed after the table read, the listed path absent"
+    );
+    assert_eq!(
+        check(true, true, true),
+        refused,
+        "/mnt renamed after the table read and an empty directory at the listed path"
+    );
+}
+
+#[test]
+fn a_held_configfs_directory_counts_only_as_the_root_of_its_listed_mount() {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n",
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the fixture's planted mount ID matches the record"
+    );
+    let live = Host {
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    assert_eq!(
+        live.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("configfs")),
+        "statx reads the planted directory as no mount's root"
+    );
+    fixture.file("config/.mount-id", "99\n");
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("configfs")),
+        "a held directory of another mount ID"
     );
 }
