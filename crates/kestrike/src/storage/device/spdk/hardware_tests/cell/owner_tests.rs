@@ -7106,6 +7106,39 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     charge
 }
 
+#[test]
+fn a_clean_stop_over_an_arena_on_node_one_charges_as_the_same_pools_on_node_zero() {
+    use crate::storage::device::{BufferConfig, PoolSpec};
+    use crate::storage::placement::NodeMask;
+    let shaped = broad().pools().unwrap();
+    let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
+        .map(|kind| shaped.pool(kind))
+        .filter(|spec| spec.count > 0)
+        .collect();
+    let one = NodeMask::from_nodes(&[1]).unwrap();
+    let validated = BufferConfig {
+        hugepage: shaped.hugepage(),
+        nodes: one,
+        pools: &specs,
+    }
+    .validate()
+    .unwrap();
+    let platform = TestPlatform::heap(4096);
+    platform.fake_page_nodes(vec![1]);
+    let mut unlimited = crate::storage::EngineBudget::new(usize::MAX);
+    let arena = BufferArena::initialize(&validated, platform, &mut unlimited).unwrap();
+    assert_eq!(arena.placement().nodes, one);
+    let of_shape = broad().arena(TestPlatform::heap(4096));
+    for kind in PoolKind::ALL {
+        let (made, shaped) = (arena.report(kind), of_shape.report(kind));
+        assert_eq!(
+            (made.count, made.buffer_len),
+            (shaped.count, shaped.buffer_len)
+        );
+    }
+    assert_eq!(cut_below(&arena), cut_below(&of_shape));
+}
+
 /// A warm tenure that only read keeps its owner file, scope line and checkpoint units through a clean stop that the budget cuts: with the budget restored, the next open is warm and every filled key reads a hit.
 #[test]
 fn a_warm_tenure_that_only_read_keeps_its_owner_file_through_a_refused_charge() {

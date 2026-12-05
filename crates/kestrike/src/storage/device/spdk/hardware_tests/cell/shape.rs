@@ -13,7 +13,9 @@ use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
 use crate::failover::records::{Layout, NamedCheckpoint};
+use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::Session;
 use crate::storage::volume_fixture::facts_for;
@@ -271,7 +273,7 @@ pub(crate) struct Planner {
     pub(crate) budget: usize,
 }
 
-/// `planned` computes the warm-attach charge using `disk`'s reports and a fresh heap arena configured by `pools`, with every buffer free.
+/// `planned` computes the warm-attach charge using `disk`'s reports and a fresh heap arena on node 0 that holds `pools`' nonempty pools and hugepage size, with every buffer free.
 ///
 /// # Errors
 ///
@@ -284,8 +286,19 @@ pub(crate) fn planned(
     session: Session,
 ) -> Result<usize, String> {
     let storage = shape.storage(true)?;
+    let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
+        .map(|kind| pools.pool(kind))
+        .filter(|spec| spec.count > 0)
+        .collect();
+    let fresh = BufferConfig {
+        hugepage: pools.hugepage(),
+        nodes: NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+        pools: &specs,
+    }
+    .validate()
+    .map_err(|error| format!("arena config: {error:?}"))?;
     let free = BufferArena::initialize(
-        pools,
+        &fresh,
         TestPlatform::heap(PAGE),
         &mut EngineBudget::new(usize::MAX),
     )
