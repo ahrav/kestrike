@@ -48,6 +48,7 @@ exclude_globs = [
     "crates/kestrike/src/failover/tenure_search.rs",
     "crates/kestrike/src/storage/conservation.rs",
     "crates/kestrike/src/exact_child.rs",
+    "crates/kestrike/src/seccomp.rs",
     "crates/kestrike/src/storage/credit_steps.rs",
 ]
 exclude_re = ["tests::"]
