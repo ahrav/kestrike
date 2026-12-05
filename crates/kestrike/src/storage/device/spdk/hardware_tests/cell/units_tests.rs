@@ -750,7 +750,7 @@ other-4-1.service loaded active running other
         ["stop", "--", "-dash-1-4-1.service"]
     );
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
-    let words = run_words("made-run-1-4-1", 60, &env, Path::new("/opt/kestrike-test"));
+    let words = run_words("made-run-1-4-1", 60, &env, "/opt/kestrike-test");
     assert_eq!(
         words,
         [
@@ -1633,7 +1633,7 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
 fn the_unit_s_words_name_the_owner_case_they_are_given() {
     use super::units::cased_words;
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
-    let executable = Path::new("/opt/kestrike-test");
+    let executable = "/opt/kestrike-test";
     let words = run_words("made-run-1-4-1", 60, &env, executable);
     let ebs = cased_words("made-run-1-4-1", 60, &env, executable, OWNER_CASE);
     assert_eq!(words, ebs);

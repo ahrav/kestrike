@@ -596,19 +596,24 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
-/// start history, tears the environment down once and frees the lock. The mappings record, both driver overrides,
-/// the custody mark and the `took` record retain their values. For the last start, `held_last` returns the lock and
-/// the environment intact.
+/// start history, calls teardown once while holding the lock, and releases the lock even if teardown fails.
+/// The mappings record, both driver overrides, the custody mark and the `took` record retain their values, with and
+/// without an early custody mark; without the mark the binder then releases the same record. For the last start,
+/// `held_last` returns the lock and the environment and leaves the state directory as it was.
 #[test]
 fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let _quiet = super::binding::spawn_quiet();
     let later: Effect = |dir| started(dir, 2);
     let unreadable: Effect = |dir| std::fs::write(dir.join("cell-start.x"), b"").unwrap();
-    for (code, plant) in [("superseded", later), ("history", unreadable)] {
+    let rows = [("superseded", later), ("history", unreadable)];
+    let rows = rows
+        .into_iter()
+        .flat_map(|row| [true, false].map(|early| (row, early)));
+    for ((code, plant), early) in rows {
         let bound = Bound::on("nvme");
         let (state, (_, boot)) = (bound.state.as_path(), bound.mappings.pair());
         started(state, 1);
-        taken(state, 1, boot, true).unwrap();
+        taken(state, 1, boot, early).unwrap();
         let base = base(state);
         let took = || state::read(state, &record_name("took", 1)).unwrap();
         let standing = || {
@@ -619,18 +624,24 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
                 took(),
             )
         };
+        let (ahead, files) = (standing(), tree(state));
         let kept = held_last(&base, 1, (locked(state), ()), |()| -> Result<(), String> {
             panic!("the last start tears nothing down")
         });
         let (lock, ()) = kept.expect("the last start keeps its lock");
         drop(lock);
+        assert_eq!(
+            (standing(), tree(state)),
+            (ahead, files),
+            "{code}: the kept start"
+        );
         assert_eq!(super::exercise::opening(state, 1, &base), Ok(None));
         plant(state);
         let before = standing();
         let files = tree(state);
         assert!(
-            before.0.is_some() && before.2,
-            "{code}: the record and the mark stand"
+            before.0.is_some() && before.2 == early && before.3.is_some(),
+            "{code} {early}: the record, the mark and the took record stand"
         );
         let teardowns = std::cell::Cell::new(0);
         let teardown = |()| {
@@ -642,8 +653,18 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
                 Err(std::io::ErrorKind::WouldBlock),
                 "the lock is held"
             );
+            let published = super::exercise::opening(state, 1, &base).unwrap();
+            let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+            assert_eq!(
+                published,
+                Some((Opened::Refused, code.to_owned())),
+                "ahead of the teardown"
+            );
             teardowns.set(teardowns.get() + 1);
-            Ok(())
+            match early {
+                true => Err(format!("{code}: the teardown fails")),
+                false => Ok(()),
+            }
         };
         assert!(held_last(&base, 1, (locked(state), ()), teardown).is_none());
         assert_eq!(teardowns.get(), 1, "{code}: one teardown");
@@ -663,6 +684,15 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
             OwnerLock::acquire(state).is_ok(),
             "{code}: the lock is free"
         );
+        if !early {
+            let released = bound.binder().release(SERIAL, None);
+            assert!(
+                released.is_ok(),
+                "{code}: the control releases: {released:?}"
+            );
+            assert_eq!(bound.record(), None, "{code}: the control frees the record");
+            assert_ne!(bound.overrides(), before.1, "{code}: the control restores");
+        }
     }
 
     let source = include_str!("commands.rs");
@@ -3034,11 +3064,7 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
         "refused mappings-volume",
     ];
     assert_eq!(*binder.2.borrow(), steps);
-    let (replacement, moved) = swapped.take().unwrap();
-    assert_eq!(bound.record(), Some(replacement), "the replacement stands");
-    assert_eq!(std::fs::read_to_string(moved).unwrap(), UNRESTORED);
-    let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
-    assert_eq!(bound.overrides(), unrestored);
+    replacement_stands(&bound, swapped.take().unwrap());
 
     let source = include_str!("commands.rs");
     let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
@@ -3431,7 +3457,7 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
-        let words = super::units::cased_words("unit", 1, &[], &executable, case);
+        let words = super::units::cased_words("unit", 1, &[], executable.to_str().unwrap(), case);
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -5462,7 +5488,7 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
     assert!(untaken.ends_with(relinquished), "{untaken}");
     let unbound = concat!(
         "Err(refused)=>{noted(&refusal(&refused.code));",
-        "ifletErr(unfinished)=unbound(env){eprintln!(\"\");}",
+        "ifletErr(unfinished)=unbound(env){told(format_args!(\"\"));}",
         "hand.back(lock,Some(&binding),true);returnfalse;}};",
     );
     assert!(unplaced.ends_with(unbound), "{unplaced}");
@@ -5533,11 +5559,14 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         launched.find(text).unwrap()
     };
     let order = [
+        "letexecutable=std::env::current_exe().map(std::path::PathBuf::into_os_string);",
+        "letSome(executable)=executable.ok().and_then(|path|path.into_string().ok())else{",
         "letheld=matchstate_held(dir,0){",
+        "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))};",
         "prelaunch(bound,custody,release)",
-        "letadmitted=(device.serial.as_str(),wrote.as_ref());",
+        "letSome(admitted)=wrote.as_ref()else{",
         "submitted(var,binder,(base,ordinal,&executable),admitted,units,&clock_us,)",
     ];
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
@@ -5731,8 +5760,8 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let submitted = tokens(&submitted[..submitted.find("\n}\n").unwrap()]);
     let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
     let unwinding = concat!(
-        "letceasing=ceasing(unlaunched.as_ref(),||units.shows(&unit,dir,ordinal));",
-        "letrelease=|limit|released(binder,serial,wrote,(&mut||clock(),limit));",
+        "letceasing=ceasing(ran.as_ref().err(),||units.shows(&unit,dir,ordinal));",
+        "letrelease=|limit|released(binder,serial,Some(admitted),(&mut||clock(),limit));",
         "ifletErr(why)=unwound(ceasing,(units,base,ordinal),&mut||clock(),release){",
     );
     assert_eq!(behind.matches(unwinding).count(), 1, "{behind}");
@@ -5768,6 +5797,7 @@ struct Recording<'h> {
     ran: Vec<Vec<String>>,
     shown: Vec<(String, std::path::PathBuf, u64)>,
     stopped: Vec<String>,
+    journal: std::cell::RefCell<Vec<String>>,
     launch: &'h dyn Fn() -> Result<(), Unlaunched>,
 }
 
@@ -5777,13 +5807,15 @@ impl<'h> Recording<'h> {
             ran: Vec::new(),
             shown: Vec::new(),
             stopped: Vec::new(),
+            journal: std::cell::RefCell::default(),
             launch,
         }
     }
 }
 
 impl Units for Recording<'_> {
-    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+    fn active(&mut self, _: &str, limit: u64) -> Result<Vec<Live>, String> {
+        self.journal.borrow_mut().push(format!("active {limit}"));
         Ok(Vec::new())
     }
 
@@ -5795,11 +5827,13 @@ impl Units for Recording<'_> {
 
 impl super::units::Runner for Recording<'_> {
     fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+        self.journal.borrow_mut().push("run".to_owned());
         self.ran.push(words.to_vec());
         (self.launch)()
     }
 
     fn deadline(&self) -> Result<u64, String> {
+        self.journal.borrow_mut().push("deadline".to_owned());
         Ok(9 * 1_000_000)
     }
 
@@ -5815,6 +5849,8 @@ const PAIRED: [(&str, &str); 2] = [
     ("KESTRIKE_CELL_PAIRED_B", "second"),
 ];
 const PAIRED_CASE: &str = "storage::paired::owner";
+const EXECUTABLE: &str = "/opt/cell/cell-tests";
+const LAUNCHED: &str = "made-run-1-4-1";
 
 fn paired<'h>(
     bound: &Bound,
@@ -5828,58 +5864,77 @@ fn paired<'h>(
     Told(bound.binder(), Ok(None), steps.clone(), seams)
 }
 
+type Steps = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
+fn launched_on<'h>(
+    bound: &Bound,
+    steps: &Steps,
+    launch: &'h dyn Fn() -> Result<(), Unlaunched>,
+    clock: &dyn Fn() -> Option<u64>,
+) -> (i32, Recording<'h>) {
+    use super::commands::submitted;
+    let (base, binding) = admitted_on(bound);
+    let vars = vars(&bound.state);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let binder = paired(bound, steps);
+    let mut units = Recording::new(launch);
+    let given = (&base, 1, EXECUTABLE);
+    let exit = submitted(&var, &binder, given, &binding, &mut units, clock);
+    (exit, units)
+}
+
+fn options(units: &Recording<'_>) -> Vec<String> {
+    let [words] = units.ran.as_slice() else {
+        panic!("one run: {:?}", units.ran)
+    };
+    let at = words.iter().position(|word| word == EXECUTABLE);
+    let (ahead, lane) = words.split_at(at.unwrap_or_else(|| panic!("{words:?}")));
+    let cased = ["--exact".to_owned(), PAIRED_CASE.to_owned()];
+    assert_eq!(lane.get(1..3), Some(&cased[..]), "{words:?}");
+    let optioned = |word: &&String| word.starts_with("--unit=") || word.starts_with("--setenv=");
+    assert_eq!(lane.iter().filter(optioned).count(), 0, "{words:?}");
+    ahead.to_vec()
+}
+
 /// A launch whose wait ends with an empty listing and an absent open record submits one unit with the kind's two
 /// variables and the ordinal once each, and its unwind stops that unit.
 #[test]
 fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit() {
-    use super::commands::submitted;
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
-    let (base, binding) = admitted_on(&bound);
-    let vars = vars(&bound.state);
-    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
-    let steps = std::rc::Rc::default();
-    let binder = paired(&bound, &steps);
+    let steps = Steps::default();
     let launch = || Ok(());
-    let mut units = Recording::new(&launch);
     let now = std::cell::Cell::new(0);
-    let executable = Path::new("/opt/cell/cell-tests");
-    let exit = submitted(
-        &var,
-        &binder,
-        (&base, 1, executable),
-        (SERIAL, Some(&binding)),
-        &mut units,
-        &|| stepped(&now),
-    );
+    let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
     assert_eq!(exit, 1, "the wait ends with an absent open record");
-    let unit = "made-run-1-4-1";
-    let [words] = units.ran.as_slice() else {
-        panic!("one run: {:?}", units.ran)
-    };
-    let count = |word: &str| words.iter().filter(|given| *given == word).count();
-    let named: Vec<_> = (words.iter())
-        .filter(|word| word.starts_with("--unit="))
-        .collect();
-    assert_eq!(named, [&format!("--unit={unit}")], "{words:?}");
-    for (name, value) in PAIRED {
-        assert_eq!(count(&format!("--setenv={name}={value}")), 1, "{words:?}");
-        let named = (words.iter()).filter(|word| word.starts_with(&format!("--setenv={name}=")));
-        assert_eq!(named.count(), 1, "{words:?}");
+    let journal = units.journal.borrow().clone();
+    let asked = ["run", "deadline", "active 9000000"].map(str::to_owned);
+    assert_eq!(journal.get(..3), Some(&asked[..]), "{journal:?}");
+    assert_eq!(journal.iter().filter(|call| *call == "deadline").count(), 1);
+    let ahead = options(&units);
+    let count = |word: &str| ahead.iter().filter(|given| *given == word).count();
+    let named = |name: &str| ahead.iter().filter(|word| word.starts_with(name)).count();
+    assert_eq!(named("--unit="), 1, "{ahead:?}");
+    assert_eq!(count(&format!("--unit={LAUNCHED}")), 1, "{ahead:?}");
+    let starter = vars(&bound.state).into_iter();
+    let ordinal = ("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let paired = PAIRED.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    for (name, value) in starter.chain([ordinal]).chain(paired) {
+        assert_eq!(count(&format!("--setenv={name}={value}")), 1, "{ahead:?}");
+        assert_eq!(named(&format!("--setenv={name}=")), 1, "{ahead:?}");
     }
-    let ordinal = (words.iter()).filter(|word| word.starts_with("--setenv=KESTRIKE_CELL_ORDINAL="));
-    let ordinal: Vec<_> = ordinal.collect();
-    assert_eq!(ordinal, ["--setenv=KESTRIKE_CELL_ORDINAL=1"], "{words:?}");
-    let at = words.iter().position(|word| word == "/opt/cell/cell-tests");
-    let lane = at.and_then(|at| words.get(at + 1..at + 3));
-    assert_eq!(
-        lane,
-        Some(&["--exact".to_owned(), PAIRED_CASE.to_owned()][..]),
-        "{words:?}"
-    );
-    let shown = [(unit.to_owned(), bound.state.clone(), 1)];
+    let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
+    assert_eq!(count(&stated), 1, "{ahead:?}");
+    let timeout = super::units::stop_timeout_ms(2);
+    let timeout = format!("--property=TimeoutStopSec={timeout}ms");
+    assert_eq!(count(&timeout), 1, "{ahead:?}");
+    let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
-    assert_eq!(units.stopped, [unit], "the unwind stops the submitted unit");
+    assert_eq!(
+        units.stopped,
+        [LAUNCHED],
+        "the unwind stops the submitted unit"
+    );
     assert_eq!(
         bound.record(),
         None,
@@ -5889,25 +5944,52 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
 
     let bound = Bound::on("nvme");
-    let (base, binding) = admitted_on(&bound);
-    let steps = std::rc::Rc::default();
-    let binder = paired(&bound, &steps);
-    let mut units = Recording::new(&launch);
-    let exit = submitted(
-        &var,
-        &binder,
-        (&base, 1, executable),
-        (SERIAL, Some(&binding)),
-        &mut units,
-        &|| None,
-    );
+    let steps = Steps::default();
+    let (exit, units) = launched_on(&bound, &steps, &launch, &|| None);
     assert_eq!(exit, 1, "an unreadable clock");
+    let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
+    let ahead = options(&units);
+    assert_eq!(ahead.iter().filter(|word| **word == stated).count(), 1);
+    assert_eq!(units.shown, [(LAUNCHED.to_owned(), bound.state.clone(), 1)]);
     assert!(units.stopped.is_empty(), "{:?}", units.stopped);
     assert!(released_steps(&steps).is_empty(), "{:?}", steps.borrow());
     assert!(
         bound.record().is_some(),
         "an unreadable clock releases nothing"
     );
+}
+
+#[test]
+fn start_accepts_an_open_record_read_ahead_of_the_runner_s_deadline_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    for (from, accepted) in [(7_000_000, true), (8_000_000, false)] {
+        let bound = Bound::on("nvme");
+        let steps = Steps::default();
+        let planted = || {
+            let base = base(&bound.state);
+            readied(&base, 1, &"a".repeat(64))?;
+            let open = open_record(&base, 1, &opened(Opened::Warm));
+            state::publish(&bound.state, &record_name("open", 1), open.as_bytes())
+        };
+        let launch = || planted().map_err(|error| Unlaunched::Unknown(format!("{error:?}")));
+        let now = std::cell::Cell::new(from);
+        let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
+        let released = released_steps(&steps);
+        match accepted {
+            true => {
+                assert_eq!(exit, 0, "{from}");
+                assert!(units.shown.is_empty() && units.stopped.is_empty(), "{from}");
+                assert!(released.is_empty(), "{:?}", steps.borrow());
+                assert!(bound.record().is_some(), "the owner keeps the record");
+            }
+            false => {
+                assert_eq!(exit, 1, "the record stands at the deadline");
+                assert_eq!(units.stopped, [LAUNCHED], "{from}");
+                assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
+                assert_eq!(bound.record(), None, "{from}");
+            }
+        }
+    }
 }
 
 fn released_steps(steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>) -> Vec<&'static str> {
@@ -5920,39 +6002,95 @@ fn released_steps(steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>) ->
 
 #[test]
 fn a_failed_launch_refuses_a_record_replaced_behind_its_admission() {
-    use super::commands::submitted;
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
-    let (base, binding) = admitted_on(&bound);
-    let vars = vars(&bound.state);
-    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
-    let steps = std::rc::Rc::default();
-    let binder = paired(&bound, &steps);
+    let steps = Steps::default();
     let swapped = std::cell::RefCell::new(None);
     let launch = || {
         swapped.replace(Some(replaced(&bound)));
         Err(Unlaunched::Unstarted("systemd-run: refused".to_owned()))
     };
-    let mut units = Recording::new(&launch);
     let now = std::cell::Cell::new(0);
-    let exit = submitted(
-        &var,
-        &binder,
-        (&base, 1, Path::new("/opt/cell/cell-tests")),
-        (SERIAL, Some(&binding)),
-        &mut units,
-        &|| stepped(&now),
-    );
+    let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
     assert_eq!(exit, 1);
     assert_eq!(units.ran.len(), 1);
+    assert_eq!(
+        *units.journal.borrow(),
+        ["run"],
+        "an unstarted launch asks no deadline"
+    );
     assert!(units.shown.is_empty() && units.stopped.is_empty());
     let refused = ["release whole", "refused mappings-volume"];
     assert_eq!(released_steps(&steps), refused, "{:?}", steps.borrow());
-    let (replacement, moved) = swapped.take().unwrap();
+    replacement_stands(&bound, swapped.take().unwrap());
+}
+
+fn replacement_stands(bound: &Bound, (replacement, moved): (Vec<u8>, std::path::PathBuf)) {
     assert_eq!(bound.record(), Some(replacement), "the replacement stands");
     assert_eq!(std::fs::read_to_string(moved).unwrap(), UNRESTORED);
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), unrestored);
+}
+
+#[test]
+fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device() {
+    const FULL: &str = "KESTRIKE_CELL_CASE_FULL_LAUNCH";
+    let _quiet = super::binding::spawn_quiet();
+    if std::env::var_os(FULL).is_some() {
+        let bound = Bound::on("nvme");
+        let steps = Steps::default();
+        let launch = || Err(Unlaunched::Unstarted("systemd-run: refused".to_owned()));
+        let now = std::cell::Cell::new(0);
+        let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
+        assert_eq!(exit, 1);
+        assert!(units.shown.is_empty() && units.stopped.is_empty());
+        assert_eq!(
+            released_steps(&steps),
+            ["release whole"],
+            "{:?}",
+            steps.borrow()
+        );
+        assert_eq!(
+            bound.record(),
+            None,
+            "the unwind released the admitted record"
+        );
+        return;
+    }
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device",
+    );
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(FULL, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(full.unwrap())
+        .status()
+        .unwrap();
+    assert!(ended.success(), "{ended}");
+    let source = include_str!("commands.rs");
+    let body = |name: &str| {
+        let from = &source[source.find(name).unwrap()..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let spans = [
+        "\npub(crate) fn settle_held(",
+        "\npub(crate) fn released_by(",
+        "\npub(crate) fn held_last<",
+        "\npub(crate) fn prelaunch<",
+        "\npub(crate) fn opened_by(",
+        "\npub(crate) fn submitted(",
+    ];
+    for span in spans.map(body) {
+        assert!(span.contains("told(format_args!("), "{span}");
+        assert_eq!(
+            span.matches("print!(").count() + span.matches("println!(").count(),
+            0
+        );
+    }
 }
 
 /// `Told` calls `hook`, when present, after its binder's `Reads::held` returns, while the caller still holds the

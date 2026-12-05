@@ -349,7 +349,8 @@ pub(crate) fn settle_held(
         Err(why) => (Err(why), None),
     };
     if let Ok(Some(false)) = held {
-        eprintln!("cell: the mappings file is of an earlier boot: stop reads the block node");
+        let earlier = "the mappings file is of an earlier boot: stop reads the block node";
+        told(format_args!("{earlier}"));
     }
     (settle_step(held), read)
 }
@@ -449,6 +450,9 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// `settled_on` releases against `caller` when `caller` holds a record, and against the record its settle step read
+/// under the owner lock when `caller` is `None`. The binder reports `mappings-volume` for a standing record that differs
+/// from the record selected. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
@@ -547,12 +551,12 @@ pub(crate) fn released_by(
     out: &mut impl std::io::Write,
 ) -> bool {
     if let Err(error) = &released {
-        eprintln!("cell: {error}");
+        told(format_args!("{error}"));
     }
     let line = serde_json::json!({"kernel_read": read}).to_string();
     let written = tagged(out, "RELEASE", &line);
     if let Err(error) = &written {
-        eprintln!("cell: standard output: {:?}", error.kind());
+        told(format_args!("standard output: {:?}", error.kind()));
     }
     released.is_ok() && written.is_ok()
 }
@@ -830,8 +834,10 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     }
 }
 
-/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise it publishes
-/// the open refusal with the code from [`still_last`], calls `teardown(env)`, drops `lock` and returns `None`.
+/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
+/// may hold the device, so `held_last` preserves the mappings record and the custody mark, attempts to publish the open
+/// refusal with the code from [`still_last`], calls `teardown(env)` under `lock`, drops `lock`, and returns `None`
+/// regardless of the publication outcome.
 pub(crate) fn held_last<E>(
     base: &Base,
     ordinal: u64,
@@ -843,7 +849,7 @@ pub(crate) fn held_last<E>(
     };
     open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
     if let Err(unfinished) = teardown(env) {
-        eprintln!("cell: {unfinished}");
+        told(format_args!("{unfinished}"));
     }
     drop(lock);
     None
@@ -1045,7 +1051,7 @@ fn tenure(
         return false;
     };
     if let Err(refused) = taken(dir, ordinal, &boot, hand.early) {
-        eprintln!("cell: {}", refused.why());
+        told(format_args!("{}", refused.why()));
         noted(&refusal("custody"));
         match relinquished(dir, (ordinal, &boot, hand.early), &refused, unbound(env)) {
             true => hand.back(lock, Some(&binding), false),
@@ -1059,7 +1065,7 @@ fn tenure(
         Err(refused) => {
             noted(&refusal(&refused.code));
             if let Err(unfinished) = unbound(env) {
-                eprintln!("cell: {unfinished}");
+                told(format_args!("{unfinished}"));
             }
             hand.back(lock, Some(&binding), true);
             return false;
@@ -1371,11 +1377,11 @@ pub(crate) fn prelaunch<T>(
             let Err(why) = custody() else {
                 return None;
             };
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             release(None);
         }
         Err((why, standing)) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             let _ = handed_back(standing, |wrote| Ok(release(wrote)));
         }
     }
@@ -1391,10 +1397,10 @@ pub(crate) fn opened_by(
     match opened {
         Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
             Ok(()) => return opening.open != Opened::Refused,
-            Err(error) => eprintln!("cell: standard output: {:?}", error.kind()),
+            Err(error) => told(format_args!("standard output: {:?}", error.kind())),
         },
-        Ok(None) => eprintln!("cell: the unit ended with no open record"),
-        Err(error) => eprintln!("cell: {error}"),
+        Ok(None) => told(format_args!("the unit ended with no open record")),
+        Err(error) => told(format_args!("{error}")),
     }
     false
 }
@@ -1497,7 +1503,8 @@ fn launched(
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
-    let Ok(executable) = std::env::current_exe() else {
+    let executable = std::env::current_exe().map(std::path::PathBuf::into_os_string);
+    let Some(executable) = executable.ok().and_then(|path| path.into_string().ok()) else {
         return failed("the test executable's path is unreadable");
     };
     let held = match state_held(dir, 0) {
@@ -1541,7 +1548,9 @@ fn launched(
     if let Some(exit) = prelaunch(bound, custody, release) {
         return exit;
     }
-    let admitted = (device.serial.as_str(), wrote.as_ref());
+    let Some(admitted) = wrote.as_ref() else {
+        return failed("start holds no record of its bind: the binding stands for stop");
+    };
     submitted(
         var,
         binder,
@@ -1553,17 +1562,17 @@ fn launched(
 }
 
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record. On a launch, deadline or open-record failure, `submitted` passes [`unwound`] a callback that releases
-/// `serial` against `wrote`.
+/// record. It returns 0 when [`opened_by`] accepts the record and writes its `OPEN` line. Otherwise `submitted` passes
+/// [`unwound`] a callback that releases the volume against `admitted`, and `submitted` returns 1.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
-    (base, ordinal, executable): (&Base, u64, &Path),
-    (serial, wrote): (&str, Option<&Recorded>),
+    (base, ordinal, executable): (&Base, u64, &str),
+    admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
 ) -> i32 {
-    let dir = base.state.as_path();
+    let (dir, serial) = (base.state.as_path(), admitted.serial());
     let mut env = unit_env(var, ordinal);
     env.extend(binder.passed());
     if no_iommu_allowed() {
@@ -1572,18 +1581,17 @@ pub(crate) fn submitted(
     let unit = unit_name(base, ordinal);
     let words = cased_words(&unit, base.limit_s, &env, executable, binder.case());
     let ran = units.run(&words);
-    let unlaunched = ran.as_ref().err().cloned();
-    let opened = ran
-        .map_err(|unlaunched| unlaunched.to_string())
+    let opened = (ran.as_ref())
+        .map_err(ToString::to_string)
         .and_then(|()| units.deadline())
         .and_then(|limit| awaited((dir, base, ordinal), units, (&mut || clock(), limit)));
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
-    let ceasing = ceasing(unlaunched.as_ref(), || units.shows(&unit, dir, ordinal));
-    let release = |limit| released(binder, serial, wrote, (&mut || clock(), limit));
+    let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
+    let release = |limit| released(binder, serial, Some(admitted), (&mut || clock(), limit));
     if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut || clock(), release) {
-        eprintln!("cell: {why}");
+        told(format_args!("{why}"));
     }
     1
 }

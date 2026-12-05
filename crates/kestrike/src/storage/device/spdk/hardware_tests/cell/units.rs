@@ -96,6 +96,7 @@ pub(crate) trait Units {
 pub(crate) trait Runner: Units {
     fn run(&mut self, words: &[String]) -> Result<(), Unlaunched>;
 
+    /// `deadline` returns an absolute time in microseconds on the caller's clock for the open-record wait.
     fn deadline(&self) -> Result<u64, String>;
 
     fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String>;
@@ -322,7 +323,7 @@ pub(crate) fn run_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
-    executable: &Path,
+    executable: &str,
 ) -> Vec<String> {
     cased_words(unit, limit_s, env, executable, OWNER_CASE)
 }
@@ -332,7 +333,7 @@ pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
-    executable: &Path,
+    executable: &str,
     case: &str,
 ) -> Vec<String> {
     let mut words = vec![
@@ -346,7 +347,7 @@ pub(crate) fn cased_words(
         env.iter()
             .map(|(name, value)| format!("--setenv={name}={value}")),
     );
-    words.push(executable.display().to_string());
+    words.push(executable.to_owned());
     let lane = [
         "--exact",
         case,
