@@ -2018,17 +2018,19 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
          behind it name one file of one directory, compared by the directory's resolved path and \
          the last name, or where one of them exists,",
         "makes --job with the fio-job text, --output empty and the .part name, each by an \
-         exclusive create;",
+         exclusive create at mode 0644 under the umask;",
         "requires that --output still names the file it made, which fio truncates and writes, \
          refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
          through the descriptor of its create;",
         "A failed start, a status other than 0, an end by a signal or a refused step leaves no \
          receipt and exits 1, and fio-run writes nothing to standard output. A refusal behind the \
-         creates leaves the job file and the output and removes the .part name, so a run after \
-         it names new paths.",
-        "fio runs in fio-run's process group, and fio-run sends it no signal: a caller that ends \
-         a run ends that group and waits until no fio of the run uses DEVICE before DEVICE is \
-         used again.",
+         creates leaves the job file and the output and removes the .part name unless it names \
+         another file, which stays, so a run after it names new paths.",
+        "A run ended by a signal to fio-run leaves the job file, the output and the .part name.",
+        "fio starts in fio-run's process group, and fio-run sends it no signal; fio's job \
+         processes can run in sessions of their own. A caller that ends a run starts fio-run in \
+         a process group of its own, ends that group and waits until no process of the run, \
+         fio's jobs included, uses DEVICE before DEVICE is used again.",
         "fio opens DEVICE by name itself, so the two reads of the identity bracket its open and do \
          not pin it: a replacement during the run that leaves the same identity at the second \
          read is not seen,",

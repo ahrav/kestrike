@@ -150,26 +150,31 @@ measure-judge fio-run collects an output that a targets file can take. In order,
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; refuses a
 --device, --fio, --job or --output whose resolution passes through /proc, where a name such as
 /dev/stdout names one file in fio-run and another in fio; opens --device once with no create, a
-block device with O_EXCL so that one mounted or held open exclusively at that open is refused,
+block device with O_EXCL so that one mounted or held open exclusively is refused from that open
+to the second read below,
 requires a block device or a regular file, and reads its device number, inode, device type and
 file type through that descriptor; takes DEVICE from the path by the colon rule above and holds it
 to the rules of form above; refuses where two of --job, --output, --receipt and the name of
 --receipt with .part behind it name one file of one directory, compared by the directory's
 resolved path and the last name, or where one of them exists, and makes --job with the fio-job
-text, --output empty and the .part name, each by an exclusive create; starts --fio, an absolute
+text, --output empty and the .part name, each by an exclusive create at mode 0644 under the
+umask; starts --fio, an absolute
 path, with exactly the arguments of the command above, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
-caller bounds the run; reads the identity of --device again and requires the first, holding a
-regular file open from the first read to the second; requires that --output still names the file
+caller bounds the run; reads the identity of --device again and requires the first, holding the
+first descriptor open from the first read to the second; requires that --output still names the file
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
 under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
 paths, and --device, --fio, --job and --output are UTF-8. A failed start, a status other than 0,
 an end by a signal or a refused step leaves no receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
-.part name, so a run after it names new paths. fio runs in fio-run's process group, and fio-run
-sends it no signal: a caller that ends a run ends that group and waits until no fio of the run
-uses DEVICE before DEVICE is used again. The operator verifies that DEVICE is disposable and that
+.part name unless it names another file, which stays, so a run after it names new paths. A run
+ended by a signal to fio-run leaves the job file, the output and the .part name. fio starts in
+fio-run's process group, and fio-run sends it no signal; fio's job processes can run in sessions
+of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
+group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
+used again. The operator verifies that DEVICE is disposable and that
 nothing else uses it until fio exits, and keeps the directories of --job, --output and --receipt
 writable by the operator alone during the run: fio opens --job and --output by name, and fio-run
 links and removes the receipt's names by name. The receipt is one JSON object of form 1 with the
@@ -741,7 +746,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
     }
     let create = |path: &Path, read: bool| {
         let mut options = OpenOptions::new();
-        options.read(read).write(true).create_new(true);
+        options.read(read).write(true).create_new(true).mode(0o644);
         options
             .open(path)
             .map_err(|error| named(path, error.to_string()))
@@ -751,7 +756,10 @@ fn collected(run: &FioRun) -> Result<(), String> {
         .map_err(|error| named(&run.job, error.to_string()))?;
     let reserved = create(&run.output, true)?;
     let staged = create(&part, false)?;
-    let held = (before.kind == DeviceKind::Regular).then_some(first);
+    // The first descriptor stays open until the second identity read: it keeps a regular file's
+    // inode from reuse, and a block device's O_EXCL claim refuses a mount or another exclusive
+    // opener while fio runs. fio opens DEVICE by name while fio-run holds the first descriptor.
+    let held = first;
     let ran = || -> Result<RunReceipt, String> {
         // Exclusive creates detect collisions between names that reach the same directory entry
         // through different paths. Publication creates the receipt entry, so this check covers it
@@ -974,11 +982,18 @@ fn published(path: &Path, part: &Path, mut staged: File, bytes: &[u8]) -> Result
         .and_then(|()| staged.sync_all())
         .and_then(|()| {
             let (made, at) = (staged.metadata()?, fs::symlink_metadata(part)?);
-            match (made.dev(), made.ino()) == (at.dev(), at.ino()) {
-                true => fs::hard_link(part, path),
-                false => Err(io::Error::other("the .part name names another file")),
-            }
+            Ok((made.dev(), made.ino()) == (at.dev(), at.ino()))
         });
+    let linked = match linked {
+        Ok(true) => fs::hard_link(part, path),
+        Ok(false) => {
+            drop(staged);
+            return Err(format!(
+                "{path:?}: the receipt is not written: {part:?} names another file, which stays"
+            ));
+        }
+        Err(error) => Err(error),
+    };
     drop(staged);
     if let Err(error) = linked {
         let reason = format!("{path:?}: the receipt is not written: {error}");
