@@ -531,6 +531,17 @@ when the step's test selection or the nightly pin changes.
   shards share a VM: each TLC case claims its server port by holding the UDP
   socket of the same number, and a runner that finds the number claimed
   draws another port.
+  Outside GitHub the two shards and their join run under a host run, whose
+  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  holds in the place of GitHub's run and attempt:
+  `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
+  and `bash scripts/rust-lane.sh quint join`, as
+  [the Quint guide](../../quint/README.md) lays out. The judge refuses a
+  join of one host shard and one GitHub shard, a host run's name in a CI
+  variable and a number in the host variable. A host join's receipt credits
+  at `scripts/verify-receipts.py credit --job quint --receipt` and in the
+  acceptance and readiness judges, as an unsharded host run's does; the
+  workflow's aggregate credits a receipt of the workflow's run alone.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -687,10 +698,22 @@ when the step's test selection or the nightly pin changes.
   requires `atomics` on every processor. The guard checks only that a
   non-exempt aarch64 compilation of kestrike has the feature; it says
   nothing about the flags of a deployed binary built outside the repository.
+- The `fuzz` and `fuzz-smoke` lanes build the instrumented worker, a release
+  build of the `sim_worker` test target, at 16 codegen units
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane sets on that
+  build and names in `pins.txt`), while the release profile builds one unit.
+  The target holds Kestrike's module tree, the worker ships nowhere,
+  and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
+  build keeps the count it had before the profile named one.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
   `tag-compare-aarch64` (`scripts/scan-tag-compare.py`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
-  confirms the inspected artifact and procedure on the pull request.
+  confirms the inspected artifact and procedure on the pull request. The
+  inspected artifact is the library test executable of a release build at
+  16 codegen units (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane
+  sets and its build identity records), while the release profile that ships
+  builds one unit: at one unit the compiler of the library test target does
+  not fit a build runner's memory.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
@@ -3410,7 +3433,8 @@ pull request that cites a mutation report, follow
   `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
   the directory's physical path before its judge, `scripts/judge-quint.py`,
   writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard keeps the value the fold left.
+  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
+  the value the fold left.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as
@@ -3434,7 +3458,10 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
-  with `RUSTFLAGS="--cfg loom"`; for the ASan lane, the `NIGHTLY` pin,
+  with `RUSTFLAGS="--cfg loom"`, where `--release` makes
+  `scripts/reproduce-test.py` build at the lane's 16 codegen units
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
+  `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, the workspace profile variables,

@@ -6,6 +6,8 @@ Usage:
   judge-quint.py identity --java PATH --node PATH --apalache DIR --quint PATH --evidence DIR
   judge-quint.py judge --evidence DIR [--revision SHA]
   judge-quint.py shard --shard 0|1
+  judge-quint.py artifact --shard 0|1
+  judge-quint.py host-run
   judge-quint.py pins --evidence DIR [--revision SHA]
 
 `verification/quint/expected.json` declares the JDK, Node.js, Apalache and
@@ -85,25 +87,58 @@ directory of `quint/check.py` alone lacks `identity.json`, `quint.argv` and
 `quint.exit`, and evidence moved to another path fails the command check, so
 both are refused.
 
-The CI shards select a disjoint partition of the same declaration. Their
-producer identities and result records bind the run and attempt. The join
-reconstructs each shard's argv from its recorded producer paths, reads the
-case files only from the downloaded artifact, and credits one full receipt
-only after both exact case sets pass. The receipt binds the raw artifact
-names and their input digests in `quint-shards.json`. A refused join writes
-the same files: its manifest and `pins.txt` hold the shards judged before the
-refusal, so its receipt binds the sharded evidence whatever the verdict.
+The shards select a disjoint partition of the same declaration. A shard runs
+under one run, which the judge reads from the environment and from no record:
+a GitHub run and attempt in `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, each a
+positive number, or, outside GitHub, a host run's name in `QUINT_HOST_RUN`.
+`host-run` mints that name, `host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`,
+the UTC second of the minting and eight hexadecimal digits from the system's
+random source. The name stands in the place of both CI variables. The
+operator mints one name for a run and a new name for a run started again; of
+that rule the judge holds only what the start window below refuses. An
+environment that sets the host variable beside either CI variable, a host
+run's name in a CI variable, a value of another form in the host variable and
+an environment that names no run are refused, for a shard and for a join.
+`artifact` prints the name of the directory a join reads the shard from:
+`quint-shard-INDEX-RUN-ATTEMPT`, or `quint-shard-INDEX-NAME` under a host run.
 
-The join takes the run and attempt it requires of the shards from
-`GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` alone. Outside its workflow attempt,
-as `verify-receipts.py credit --receipt --read-only` and the acceptance and
-readiness judges run it, a join is re-derived from a checkout at the run's
-revision and a directory, at any path, that holds the files of the
-`evidence-quint` artifact and, under `shards/`, a copy of both raw artifacts
-as directories named `quint-shard-INDEX-RUN-ATTEMPT`, with the two variables
-set to the producing run and attempt for that command. A directory with no
-`shards/` is judged as a single run and refused, and shards judged with no
-run identity, or with another run's, are refused.
+A shard's producer identity and result record bind its run. The identity holds
+a GitHub run and attempt under `ci`, or a host run's name under `host` beside
+the digest of the registry the shard's cases were selected under; the results
+hold the CI variables under `ci` and the host variable under `host`. The join
+reconstructs each shard's argv from its recorded producer paths, reads the
+case files only from the shard's directory, and credits one full receipt
+only after both exact case sets pass. It requires each shard's directory
+name, identity record and results record to name the one run it judges and no
+other, so one host shard and one GitHub shard join under neither run. Of a
+host shard it also requires the registry digest of its own checkout and a
+runner start, the `date` of the results record, no earlier than
+`HOST_CLOCK_SLACK_MINUTES` ahead of the second the run's name states and no
+later than the lane's runner deadline, `SHARD_DEADLINE_MINUTES`, and that
+slack behind it. With the revision every shard's results must name, two
+shards of one name at two commits, under two registries or a day apart join
+nothing. The receipt binds the raw artifact names and their input digests in
+`quint-shards.json`. A host join's receipt holds the run's name under `host`
+and a `ci` of nulls, and a GitHub join's holds no `host` member, so a receipt
+names one kind of run. A refused join writes the same files: its manifest and
+`pins.txt` hold the shards judged before the refusal, so its receipt binds
+the sharded evidence whatever the verdict.
+
+The join takes the run it requires of the shards from the environment alone.
+Outside its workflow attempt, as `rust-lane.sh quint join`,
+`verify-receipts.py credit --receipt --read-only` and the acceptance and
+readiness judges run it, a join is judged from a checkout at the run's
+revision and a directory, at any path, that holds, under `shards/`, a copy of
+both shards' evidence as directories of the names `artifact` prints, and, to
+re-derive a written join, the join's files, with the variables of the
+producing run set for that command and the other kind's unset. A directory
+with no `shards/` is judged as a single run and refused, and shards judged
+with no run, or with another run's, are refused.
+
+Of a host run the judge leaves unshown where and when it ran, since the name
+and the start are the producer's own statements; that its two shards ran in
+one attempt; and that a shard ran once, since a shard run again inside the
+window under a kept name reads as the first.
 
 The manifest's optional `blocked` mapping names declared cases and nonempty
 external gates. Each case must still reach its outcome; its report sets
@@ -112,6 +147,7 @@ external gates. Each case must still reach its outcome; its report sets
 
 import argparse
 import collections
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -129,6 +165,13 @@ VERDICTS = {CREDITED: "credited", MISMATCH: "outcome mismatch", TOOL_FAILURE: "t
 INTERRUPTED = (124, 130, 143)
 SHARDS = (0, 1)
 SHARD_INPUTS = ("identity.json", "quint.argv", "quint.exit", "quint.txt", "results.json")
+CI_RUN = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
+HOST_RUN = "QUINT_HOST_RUN"
+HOST_NAME = re.compile(r"host-([0-9]{8}T[0-9]{6})Z-[0-9a-f]{8}")
+# The minutes `scripts/rust-lane.sh` gives a shard's runner, and the minutes by which the clock of a host that runs a
+# shard may differ from the clock of the host that minted the run's name.
+SHARD_DEADLINE_MINUTES = 360
+HOST_CLOCK_SLACK_MINUTES = 5
 # RuntimeError covers RecursionError, which a fixture nested past the parser's recursion limit raises.
 MALFORMED = (TypeError, ValueError, KeyError, AttributeError, IndexError, RuntimeError, SyntaxError, ImportError)
 
@@ -331,12 +374,70 @@ def shard_cases(cases, index):
     return selected
 
 
-def shard_attempt():
-    """Read the numeric run identity of this assembly, not the runner's recorded identity."""
-    ci = {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+def minted(name):
+    """The UTC second a host run's name states, or None for a value that is no host run's name: `host-`, a calendar
+    second as `YYYYMMDDTHHMMSSZ`, a hyphen and eight lower-case hexadecimal digits, and nothing else."""
+    match = HOST_NAME.fullmatch(name)
+    if match is None:
+        return None
+    try:
+        return datetime.datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def shard_run():
+    """Read the run of this assembly from the environment, not from a runner's record: GitHub's run and attempt, each a
+    positive number, or a host run's name. An environment that names a run of each kind, a value of another form in
+    a variable and an environment that names no run are refused, so a host run's name never stands in a CI variable
+    and a number never stands in the host variable."""
+    ci = {key: os.environ.get(key) for key in CI_RUN}
+    host = os.environ.get(HOST_RUN)
+    if host is not None:
+        beside = [key for key in CI_RUN if ci[key] is not None]
+        if beside:
+            raise Refusal(TOOL_FAILURE, f"Quint shards name one run: {HOST_RUN} is set beside {' and '.join(beside)}")
+        if minted(host) is None:
+            raise Refusal(TOOL_FAILURE, f"{HOST_RUN} holds {host!r}, which is no host run's name")
+        return {HOST_RUN: host}
     if not all(re.fullmatch(r"[1-9][0-9]*", value or "") for value in ci.values()):
-        raise Refusal(TOOL_FAILURE, "Quint shards require a GitHub run and attempt")
+        raise Refusal(TOOL_FAILURE, f"Quint shards require a GitHub run and attempt in {' and '.join(CI_RUN)}, or a host "
+                                    f"run's name in {HOST_RUN}, which `python3 scripts/judge-quint.py host-run` mints")
     return ci
+
+
+def run_record(run):
+    """The `ci` and `host` members a record of `run` holds, each with a null for a variable the run does not name."""
+    return {"ci": {key: run.get(key) for key in CI_RUN}, "host": {HOST_RUN: run.get(HOST_RUN)}}
+
+
+def named_run(record):
+    """The `ci` and `host` members of `record`, each as `run_record` writes it for no run where the record has none: a
+    GitHub shard's identity holds no `host` member and a host shard's no `ci` member."""
+    absent = run_record({})
+    return {member: record.get(member, absent[member]) for member in absent}
+
+
+def shard_name(index, run):
+    """The name of the directory a join of `run` reads shard `index` from, under `shards/`."""
+    return f"quint-shard-{index}-" + (run[HOST_RUN] if HOST_RUN in run else "-".join(run[key] for key in CI_RUN))
+
+
+def check_start(shard, date, name):
+    """Refuse host shard `shard` unless `date`, the start its runner recorded, lies in the window the run's name `name`
+    opens: from the second the name states, less the clock slack, through the runner's deadline behind that second,
+    plus the slack. A shard run again under a kept name, or days behind the other shard, starts outside it."""
+    try:
+        started = datetime.datetime.fromisoformat(date)
+    except (TypeError, ValueError):
+        started = None
+    if started is None or started.tzinfo is None:
+        raise Refusal(TOOL_FAILURE, f"Quint shard {shard}'s results record the start {date!r}, no time with a UTC offset")
+    opened, slack = minted(name), datetime.timedelta(minutes=HOST_CLOCK_SLACK_MINUTES)
+    if not opened - slack <= started <= opened + datetime.timedelta(minutes=SHARD_DEADLINE_MINUTES) + slack:
+        raise Refusal(TOOL_FAILURE, f"Quint shard {shard}'s runner started at {date}, outside the {SHARD_DEADLINE_MINUTES} "
+                                    f"minutes behind the second its run's name {name} states and the "
+                                    f"{HOST_CLOCK_SLACK_MINUTES}-minute clock slack")
 
 
 def producer_path(value):
@@ -363,6 +464,8 @@ def output(argv):
 
 
 def identity(args):
+    # A shard's run is read ahead of the tools, so a shard that names no run ends before a tool runs.
+    run = None if args.shard is None else shard_run()
     modules = Path(args.quint).absolute().parents[1]
     record = {
         "java": {"path": args.java, "version": (output([args.java, "-version"]).splitlines() or [""])[0],
@@ -376,8 +479,9 @@ def identity(args):
     }
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    if args.shard is not None:
-        record["shard"] = {"index": args.shard, "ci": shard_attempt(),
+    if run is not None:
+        named = {"host": run, "registry": sha256(EXPECTED)} if HOST_RUN in run else {"ci": run}
+        record["shard"] = {"index": args.shard, **named,
                            "output": str((evidence / "quint").resolve()),
                            "executable": str(Path(args.quint).resolve())}
     write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
@@ -512,9 +616,10 @@ def judge(evidence, expected, record, revision=None, *, pinned=True):
     return mark_blocked(outcomes, expected)
 
 
-def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, shard=None, evidence_digest=None, ci=None):
-    """Judge one exact case set; read imported artifacts only under the evidence directory. A shard's records must name
-    `ci`, the run and attempt the join judges."""
+def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, shard=None, evidence_digest=None, run=None):
+    """Judge one exact case set; read imported artifacts only under the evidence directory. A shard's identity record
+    and results record must name `run`, the run the join judges, and no other. A host shard's identity record must
+    also name the registry of this checkout, and its results a start inside the window of `check_start`."""
     check_identity(expected, record)
     try:
         argv = (evidence / "quint.argv").read_text().splitlines()
@@ -533,8 +638,11 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
     else:
         marker = record.get("shard")
         if not isinstance(marker, dict) or type(marker.get("index")) is not int or marker["index"] != shard \
-                or marker.get("ci") != ci:
+                or named_run(marker) != run_record(run):
             raise Refusal(TOOL_FAILURE, f"Quint shard {shard} records another shard, run or attempt")
+        if HOST_RUN in run and marker.get("registry") != sha256(EXPECTED):
+            raise Refusal(TOOL_FAILURE, f"Quint shard {shard} records another registry than this checkout's "
+                                        f"{EXPECTED.relative_to(ROOT)}: {marker.get('registry')!r}")
         output = producer_path(marker.get("output"))
         executable = producer_path(marker.get("executable"))
         launcher = producer_path(record["quint"]["path"])
@@ -558,8 +666,10 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
     results = read_json(evidence / "results.json")
     if results.get("revision") != revision:
         raise Refusal(TOOL_FAILURE, f"runner revision {results.get('revision')!r} differs from receipt revision {revision!r}")
-    if shard is not None and results.get("ci") != ci:
+    if shard is not None and named_run(results) != run_record(run):
         raise Refusal(TOOL_FAILURE, f"Quint shard {shard}'s results record another run or attempt")
+    if shard is not None and HOST_RUN in run:
+        check_start(shard, results.get("date"), run[HOST_RUN])
     if results.get("failure") is not None:
         raise Refusal(MISMATCH, f"the runner's record names a failure: {results.get('failure')}")
     if results.get("complete") is not True:
@@ -586,13 +696,12 @@ def mark_blocked(outcomes, expected):
     return outcomes
 
 
-def judge_shards(evidence, expected, revision, shards, *, pinned, ci=None):
-    """Rejudge every artifact of the attempt `ci`, this assembly's `shard_attempt()` by default, before forming a full
-    Quint receipt. Each shard that passes adds its manifest entry to `shards`, in index order, so a refusal leaves the
+def judge_shards(evidence, expected, revision, shards, *, pinned, run):
+    """Rejudge both shards of `run`, a GitHub run and attempt or a host run's name, before forming a full Quint
+    receipt. Each shard that passes adds its manifest entry to `shards`, in index order, so a refusal leaves the
     entries of the shards judged before it."""
-    ci = shard_attempt() if ci is None else ci
     directory = evidence / "shards"
-    names = {index: f"quint-shard-{index}-{ci['GITHUB_RUN_ID']}-{ci['GITHUB_RUN_ATTEMPT']}" for index in SHARDS}
+    names = {index: shard_name(index, run) for index in SHARDS}
     if directory.is_symlink() or {path.name for path in directory.iterdir()} != set(names.values()):
         raise Refusal(INCOMPLETE, f"Quint needs precisely this attempt's shard artifacts: {list(names.values())}")
     check, cases = runner(), declared_cases(expected, pinned=pinned)
@@ -606,7 +715,7 @@ def judge_shards(evidence, expected, revision, shards, *, pinned, ci=None):
         record = read_json(raw / "identity.json")
         digest = hashlib.sha256()
         judged = judge_cases(raw, expected, record, revision, check, shard_cases(cases, index),
-                             pinned=pinned, shard=index, evidence_digest=digest, ci=ci)
+                             pinned=pinned, shard=index, evidence_digest=digest, run=run)
         if outcomes.keys() & judged.keys():
             raise Refusal(TOOL_FAILURE, "Quint shard results overlap")
         outcomes.update(judged)
@@ -644,17 +753,19 @@ def pins(evidence, revision):
     return ",\n".join(lines)
 
 
-def derive(evidence, revision, *, pinned=True, ci=None):
+def derive(evidence, revision, *, pinned=True, run=None):
     """Judge the evidence directory and return the report and the receipt it supports, writing neither. `pinned` false
-    leaves out the comparisons with the `cases` map; `ci` names the run and attempt whose shards the join judges, this
-    assembly's `shard_attempt()` by default."""
+    leaves out the comparisons with the `cases` map; `run` names the run whose shards the join judges, this
+    assembly's `shard_run()` by default. The receipt of a join under a host run names that run under `host` and holds
+    a `ci` of nulls, so a receipt names one kind of run."""
     code, reason, results, expected, completion = CREDITED, None, {}, {}, "completed"
     shards = None
     try:
         expected = read_json(EXPECTED)
         if (evidence / "shards").is_dir():
             shards = {}
-            results = judge_shards(evidence, expected, revision, shards, pinned=pinned, ci=ci)
+            run = shard_run() if run is None else run
+            results = judge_shards(evidence, expected, revision, shards, pinned=pinned, run=run)
         else:
             results = judge(evidence, expected, read_json(evidence / "identity.json"), revision, pinned=pinned)
     except Refusal as refusal:
@@ -684,6 +795,7 @@ def derive(evidence, revision, *, pinned=True, ci=None):
     except (OSError, ValueError, SyntaxError, AttributeError) as error:
         code, reason, completion = TOOL_FAILURE, f"unreadable receipt input: {error!r}", "tool failure"
     credited_cases = {name: bounds for name, bounds in results.items() if "blocked" not in bounds}
+    hosted = run is not None and HOST_RUN in run
     report = {"code": code, "verdict": VERDICTS[code], "credited": code == CREDITED, "reason": reason, "cases": results}
     if shards is not None:
         report["shards"] = shards
@@ -733,7 +845,8 @@ def derive(evidence, revision, *, pinned=True, ci=None):
         "executed": sorted(credited_cases) if code == CREDITED else [], "failed": [],
         "blocked": expected.get("blocked", {}),
         "replay": "bash scripts/rust-lane.sh quint",
-        "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")},
+        "ci": {key: None if hosted else os.environ.get(key) for key in (*CI_RUN, "GITHUB_JOB")},
+        **({"host": run} if hosted else {}),
     }
     return report, receipt
 
@@ -753,20 +866,26 @@ def print_pins(evidence, revision):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Pin the Quint installation and judge the Quint models' cases.")
-    parser.add_argument("command", choices=["trees", "identity", "judge", "pins", "shard"])
+    parser.add_argument("command", choices=["trees", "identity", "judge", "pins", "shard", "artifact", "host-run"])
     parser.add_argument("--shard", type=int, choices=SHARDS)
     for flag in ("--java", "--node", "--apalache", "--quint", "--modules", "--evidence", "--revision"):
         parser.add_argument(flag)
     args = parser.parse_args(argv)
     needs = {"trees": ("node", "modules"), "identity": ("java", "node", "apalache", "quint", "evidence"), "judge": ("evidence",),
-             "pins": ("evidence",), "shard": ()}
-    if args.command == "shard" and args.shard is None:
-        parser.error("shard needs --shard")
-    if args.shard is not None and args.command not in ("shard", "identity"):
-        parser.error("--shard selects a shard or records its producer identity")
+             "pins": ("evidence",), "shard": (), "artifact": (), "host-run": ()}
+    if args.command in ("shard", "artifact") and args.shard is None:
+        parser.error(f"{args.command} needs --shard")
+    if args.shard is not None and args.command not in ("shard", "artifact", "identity"):
+        parser.error("--shard selects a shard, names its artifact or records its producer identity")
     if not all(getattr(args, flag) for flag in needs[args.command]):
         parser.error(f"{args.command} needs its arguments; see the usage")
     try:
+        if args.command == "host-run":
+            print(f"host-{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}-{os.urandom(4).hex()}")
+            return CREDITED
+        if args.command == "artifact":
+            print(shard_name(args.shard, shard_run()))
+            return CREDITED
         if args.command == "shard":
             print("\n".join(shard_cases(declared_cases(read_json(EXPECTED)), args.shard)))
             return CREDITED
