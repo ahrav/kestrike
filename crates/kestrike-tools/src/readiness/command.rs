@@ -295,8 +295,8 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 /// # Errors
 ///
 /// A reservation that fails for the report's text or for the verdict's line returns
-/// [`Refusal::unfit`], which [`command`] prints as `readiness: refused: ` with exit 2 and nothing
-/// on standard output.
+/// [`Refusal::unfit`], which [`command`] writes as the refusal line `readiness: refused: ` with
+/// nothing on standard output.
 fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
     let subject = Text::from(SUBJECT);
     let data = hit_gate::read_file(given, Form::Text, &subject, Some(RECORD_LIMIT))?;
@@ -570,9 +570,9 @@ fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal
 ///
 /// A receipt that holds a NaN or an infinity is the fault `Out of range float values are not JSON
 /// compliant: ` with the first such float in the layout's order, as [`python::repr_float`] writes
-/// it. For a receipt of finite floats, a reservation that fails for the text or for its line feed
-/// returns [`Refusal::unfit`]: [`judged`] passes it on ahead of the write to `--output`, and
-/// [`command`] prints `readiness: refused: ` with exit 2 and nothing on standard output.
+/// it. For a receipt of finite floats, a reservation that fails in [`hit_gate::render`] returns
+/// [`Refusal::unfit`]: [`judged`] passes it on ahead of the write to `--output`, and [`command`]
+/// writes it as the refusal line `readiness: refused: ` with nothing on standard output.
 fn rendered(receipt: &Value) -> Result<String, Refusal> {
     if let Some(number) = non_finite(receipt) {
         return Err(Refusal::fault(text!(
@@ -580,10 +580,7 @@ fn rendered(receipt: &Value) -> Result<String, Refusal> {
             python::repr_float(number)
         )));
     }
-    let mut text = json::try_indented_by_nonfinite(receipt, 1)?;
-    text.try_reserve(1).map_err(|_| Refusal::unfit())?;
-    text.push('\n');
-    Ok(text)
+    hit_gate::render(receipt)
 }
 
 /// `non_finite` returns the first NaN or infinity in `value` in sorted layout order: an object's
