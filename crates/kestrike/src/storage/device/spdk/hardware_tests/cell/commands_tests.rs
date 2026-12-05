@@ -5559,8 +5559,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         launched.find(text).unwrap()
     };
     let order = [
-        "letexecutable=std::env::current_exe().map(std::path::PathBuf::into_os_string);",
-        "letSome(executable)=executable.ok().and_then(|path|path.into_string().ok())else{",
+        "letSome(executable)=spelled(std::env::current_exe())else{",
         "letheld=matchstate_held(dir,0){",
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
@@ -6036,27 +6035,26 @@ fn replacement_stands(bound: &Bound, (replacement, moved): (Vec<u8>, std::path::
 fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device() {
     const FULL: &str = "KESTRIKE_CELL_CASE_FULL_LAUNCH";
     let _quiet = super::binding::spawn_quiet();
-    if std::env::var_os(FULL).is_some() {
+    if let Some(dir) = std::env::var_os(FULL) {
         let bound = Bound::on("nvme");
         let steps = Steps::default();
         let launch = || Err(Unlaunched::Unstarted("systemd-run: refused".to_owned()));
         let now = std::cell::Cell::new(0);
         let (exit, units) = launched_on(&bound, &steps, &launch, &|| stepped(&now));
-        assert_eq!(exit, 1);
-        assert!(units.shown.is_empty() && units.stopped.is_empty());
-        assert_eq!(
+        let asked = (units.shown.len(), units.stopped.len());
+        let ended = format!(
+            "{exit} {asked:?} {:?} {}",
             released_steps(&steps),
-            ["release whole"],
-            "{:?}",
-            steps.borrow()
+            bound.record().is_none()
         );
-        assert_eq!(
-            bound.record(),
-            None,
-            "the unwind released the admitted record"
-        );
+        let mut opened = std::fs::OpenOptions::new();
+        let mut file = (opened.write(true).create_new(true))
+            .open(Path::new(&dir).join("ended"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, ended.as_bytes()).unwrap();
         return;
     }
+    let scratch = Scratch::new();
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
@@ -6064,12 +6062,19 @@ fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device(
     );
     let ended = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", case, "--nocapture", "--test-threads=1"])
-        .env(FULL, "1")
+        .env(FULL, scratch.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(full.unwrap())
         .status()
         .unwrap();
+    let read = std::fs::read_to_string(scratch.path().join("ended"));
+    let unwound = "1 (0, 0) [\"release whole\"] true";
+    assert_eq!(
+        read.as_deref().ok(),
+        Some(unwound),
+        "the child's end: {ended}"
+    );
     assert!(ended.success(), "{ended}");
     let source = include_str!("commands.rs");
     let body = |name: &str| {
@@ -6091,6 +6096,22 @@ fn a_refused_launch_releases_its_record_where_the_error_stream_is_a_full_device(
             0
         );
     }
+}
+
+#[test]
+fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
+    use super::commands::spelled;
+    use std::os::unix::ffi::OsStrExt;
+    let unspelled = std::ffi::OsStr::from_bytes(b"/opt/\xff/cell-tests");
+    assert_eq!(spelled(Ok(unspelled.into())), None);
+    let replaced = "/opt/\u{fffd}/cell-tests";
+    assert_eq!(spelled(Ok(replaced.into())).as_deref(), Some(replaced));
+    assert_eq!(spelled(Err(std::io::ErrorKind::NotFound.into())), None);
+    let source = include_str!("commands.rs");
+    let launched = &source[source.find("\nfn launched(").unwrap()..];
+    let launched = &launched[..launched.find("\n}\n").unwrap()];
+    let at = |text: &str| launched.find(text).unwrap();
+    assert!(at("spelled(std::env::current_exe())") < at("state_held(dir, 0)"));
 }
 
 /// `Told` calls `hook`, when present, after its binder's `Reads::held` returns, while the caller still holds the

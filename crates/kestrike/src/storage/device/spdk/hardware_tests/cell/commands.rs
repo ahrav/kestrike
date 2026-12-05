@@ -450,9 +450,8 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// `settled_on` releases against `caller` when `caller` holds a record, and against the record its settle step read
-/// under the owner lock when `caller` is `None`. The binder reports `mappings-volume` for a standing record that differs
-/// from the record selected. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
+/// `settled_on` releases against `caller`, or against the record its settle step read under the owner lock where
+/// `caller` is `None`. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
@@ -1485,6 +1484,10 @@ pub(crate) fn start_by<U: Units>(
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
+pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<String> {
+    path.ok()?.into_os_string().into_string().ok()
+}
+
 fn launched(
     var: Var<'_>,
     binder: &dyn Owner,
@@ -1503,8 +1506,7 @@ fn launched(
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
-    let executable = std::env::current_exe().map(std::path::PathBuf::into_os_string);
-    let Some(executable) = executable.ok().and_then(|path| path.into_string().ok()) else {
+    let Some(executable) = spelled(std::env::current_exe()) else {
         return failed("the test executable's path is unreadable");
     };
     let held = match state_held(dir, 0) {
