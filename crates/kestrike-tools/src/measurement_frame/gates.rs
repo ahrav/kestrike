@@ -6,10 +6,12 @@
 //! ungated line declares the target. A crate root ends a walk as ungated. Each recursive call adds
 //! a distinct file to the trail, and a trail of [`DEPTH`] files ends the walk with a fault.
 //!
-//! A declaring file that no file declares places nothing. The walk keeps that refusal, the first
-//! one it meets, and reads on: one ungated line of a placed file answers ungated, and where none is
-//! found the kept refusal is the answer. A file above the target that cannot be read or listed
-//! refuses the target at once; the refusal of a file beside it that cannot is kept the same way.
+//! The walk above a declaring file can return a refusal, whatever its reason: no file declares that
+//! file, or a file on its own walk cannot be read or listed. Such a file places nothing. The walk
+//! keeps the first such refusal it meets and reads on: one ungated line of a placed file answers
+//! ungated, and where none is found the kept refusal is the answer. A file directly above the target
+//! that cannot itself be read or listed refuses the target at once; the refusal of a file beside the
+//! target that cannot is kept the same way.
 //!
 //! A [`Place`] holds a path's text as its caller spelled it. The walk compares places, looks names
 //! up among the tracked names, matches a module's name against the lister's rows and writes its
