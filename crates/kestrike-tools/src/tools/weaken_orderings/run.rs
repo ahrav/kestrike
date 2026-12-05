@@ -58,7 +58,9 @@ fn texts(items: &[Text]) -> String {
 /// exits nonzero counts as a difference, and `differs` writes the call's standard error to `err`.
 /// `differs` returns `None` only when both Git calls succeed, `git status` emits nothing, and
 /// every nonempty `git ls-files -v` entry starts with `H `. Both calls run with the file-system
-/// monitor off, and the status compares each submodule's checked-out commit. Git reads
+/// monitor off, and the status compares each submodule's checked-out commit. Both calls pass
+/// `--work-tree=.` behind `-C top`, so they read `top` as the work tree whatever `core.worktree`
+/// of the repository's configuration names. Git reads
 /// each object as the repository stores it, as the copy's Git calls do.
 ///
 /// # Errors
@@ -69,6 +71,7 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<Option<Text>, Halt> {
         let mut git = Command::new("git");
         git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
             .arg(top)
+            .arg("--work-tree=.")
             .args(args)
             .arg("--")
             .args(JUDGING)
