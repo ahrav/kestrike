@@ -40,19 +40,8 @@ fn a_control_child() {
     report(&entered(CONTROL));
     match std::env::var(SCENARIO).as_deref() {
         Ok("pass") => report("passing"),
-        Ok("release") => {
-            let (told, ended) = std::sync::mpsc::channel();
-            let reader = std::thread::spawn(move || {
-                let mut held = Vec::new();
-                let _ = told.send(io::stdin().read_to_end(&mut held));
-            });
-            let Ok(read) = ended.recv_timeout(STRAY) else {
-                std::process::exit(5);
-            };
-            read.expect("premise: the child's standard input is a pipe");
-            reader.join().unwrap();
-            report("passing");
-        }
+        Ok("release") => released(None),
+        Ok("chatter") => released(Some(Duration::from_millis(1))),
         Ok("bears") => {
             let mut borne = Command::new("cat")
                 .stdout(Stdio::null())
@@ -88,6 +77,32 @@ fn a_control_child() {
         }
         scenario => panic!("no scenario {scenario:?}"),
     }
+}
+
+/// The child reports `passing` on stdin EOF and exits with code 5 if the
+/// wait reaches [`STRAY`]. With `chatter` it reports a line at each period
+/// while it waits.
+fn released(chatter: Option<Duration>) {
+    let (told, ended) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        let _ = told.send(io::stdin().read_to_end(&mut held));
+    });
+    let start = Instant::now();
+    let read = loop {
+        let left = STRAY.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            std::process::exit(5);
+        }
+        match ended.recv_timeout(chatter.map_or(left, |period| period.min(left))) {
+            Ok(read) => break read,
+            Err(_) if chatter.is_some() => report("chattering"),
+            Err(_) => {}
+        }
+    };
+    read.expect("premise: the child's standard input is a pipe");
+    reader.join().unwrap();
+    report("passing");
 }
 
 fn control(scenario: &str) -> ExactChild {
@@ -197,6 +212,41 @@ fn run_runs_its_body_in_the_child_alone() {
         assert!(is_child(id));
         report("the body ran");
     });
+}
+
+#[test]
+fn a_drain_of_a_running_childs_pipe_ends_at_its_deadline() {
+    let (send, lines) = std::sync::mpsc::channel();
+    for line in ["one", "two", "three"] {
+        send.send(line.to_owned()).unwrap();
+    }
+    let mut pipe = super::Lines {
+        lines,
+        reader: None,
+    };
+    let began = Instant::now();
+    let open = pipe.drain_until(began + Duration::from_millis(200), true);
+    let took = began.elapsed();
+    assert_eq!(open, ["one", "two", "three"]);
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+    send.send("late".to_owned()).unwrap();
+    let past = pipe.drain_until(Instant::now(), true);
+    assert_eq!(
+        past,
+        Vec::<String>::new(),
+        "a drain of a running child's pipe takes a line behind its deadline"
+    );
+    assert_eq!(
+        pipe.drain_until(Instant::now(), false),
+        ["late"],
+        "a drain of a reaped child's pipe leaves a queued line behind"
+    );
+    drop(send);
+    let closed = pipe.drain_until(Instant::now() + Duration::from_secs(5), false);
+    assert_eq!(closed, Vec::<String>::new());
 }
 
 /// A child that has ended with both its pipes closed leaves no reader
@@ -876,14 +926,15 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
         answered(&[libc::SYS_pidfd_send_signal], refusal);
         let slack = Duration::from_secs(5);
-        let held_child = || {
-            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let held_as = |scenario: &str| {
+            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, scenario)])
                 .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
             let release = HELD.take().expect("the start made the child's pipe");
             (child, release)
         };
+        let held_child = || held_as("release");
 
-        let (child, release) = held_child();
+        let (child, release) = held_as("chatter");
         let pid = child.id();
         let probed = send(child.descriptor.as_raw_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
@@ -894,7 +945,17 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         let (sent, began) = (signals_sent(), Instant::now());
         let outcome = child.finish(began);
         let took = began.elapsed();
-        assert!(matches!(outcome, Outcome::Unreaped { .. }), "{outcome:?}");
+        let Outcome::Unreaped { stdout, .. } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        let chatter = stdout
+            .iter()
+            .filter(|line| line.ends_with("chattering"))
+            .count();
+        assert!(
+            chatter > 100,
+            "premise: the child wrote while the cleanup ran: {chatter} lines"
+        );
         assert!(!credited(CONTROL, &outcome), "{outcome:?}");
         assert!(
             format!("{outcome:?}").starts_with("left running behind a refused kill\n"),

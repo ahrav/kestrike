@@ -447,8 +447,14 @@ impl ExactChild {
                 }
                 Ok(None) => {
                     let reaped = self.kill_and_reap();
-                    let stdout = self.drain_stdout();
-                    let stderr = self.stderr.drain();
+                    let mut stdout = std::mem::take(&mut self.seen);
+                    let stderr = if reaped {
+                        stdout.extend(self.stdout.drain());
+                        self.stderr.drain()
+                    } else {
+                        stdout.extend(self.stdout.drain_running());
+                        self.stderr.drain_running()
+                    };
                     let reports = reports(&stdout);
                     let outcome = if reaped {
                         Outcome::Stalled {
@@ -1119,10 +1125,23 @@ impl Lines {
     /// still open at the bound, which a process the child started can hold,
     /// keeps its handle.
     fn drain(&mut self) -> Vec<String> {
-        let until = Instant::now() + DRAIN;
+        self.drain_until(Instant::now() + DRAIN, false)
+    }
+
+    /// Collects the lines of a child that still runs until [`DRAIN`]
+    /// passes. When the loop observes the deadline, any remaining lines
+    /// stay queued.
+    fn drain_running(&mut self) -> Vec<String> {
+        self.drain_until(Instant::now() + DRAIN, true)
+    }
+
+    fn drain_until(&mut self, until: Instant, running: bool) -> Vec<String> {
         let mut drained = Vec::new();
         loop {
             let left = until.saturating_duration_since(Instant::now());
+            if running && left.is_zero() {
+                break;
+            }
             match self.lines.recv_timeout(left) {
                 Ok(line) => drained.push(line),
                 Err(RecvTimeoutError::Timeout) => break,
