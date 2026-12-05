@@ -24,7 +24,8 @@ is rejected. The runner runs on Linux alone: it reads the umask the
 score's file takes from the `Umask:` line of `/proc/thread-self/status`
 before any worktree, and a host without it ends the run there with exit 4.
 In that checkout the
-run writes `target/plants/score.json`, a path the repository ignores, and
+run writes `target/plants/score.json`, a path the repository ignores, in
+directories it makes where the checkout holds none, and
 leaves the index, the refs,
 the stash, the configuration and every other file as they were. Its Git
 commands read no replacement object (`refs/replace`). Its work lies
@@ -204,7 +205,9 @@ a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
 no verdict, is not live or has a patch that does not apply, so the score
 counts fewer plants than the run selected. Exit 4: the run could not write its score, left a
 worktree it could not remove or could not list, failed to write a line to standard
-error, could not read its umask, or failed outside a plant, SIGCHLD ignored at its start included.
+error, could not read its umask, could not read the entry of the plant store, of its parent, of
+`target` or of `target/plants` to test it, or failed outside a plant otherwise, SIGCHLD ignored at
+its start included.
 Exit 120: standard output refused its last lines, the score's lines once the score is written,
 which stays, or the help, with no score written. Exit 2:
 rejected input, found before any worktree: a plant whose record or patch is

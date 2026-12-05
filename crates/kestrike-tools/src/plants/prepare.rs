@@ -33,7 +33,7 @@ use crate::text::{Text, strip_str, text};
 
 /// The score's path under the checkout's top: a file of the build directory, which the repository's
 /// `.gitignore` names.
-pub const SCORE: &str = "target/plants/score.json";
+const SCORE: &str = "target/plants/score.json";
 
 /// The checked inputs of a run, each read once.
 #[derive(Debug)]

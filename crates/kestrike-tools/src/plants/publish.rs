@@ -16,7 +16,8 @@
 //! target. A gate that fails after a successful rename leaves the published file in place.
 //! [`PublishError`] records whether this call's rename succeeded. The rename replaces the target
 //! atomically for concurrent readers. Persistence after a crash needs a sync of the published file
-//! and of its directory after the rename; the caller is responsible for both syncs.
+//! and of its directory after the rename, and of the parent of each directory [`publish`] created;
+//! the caller must perform these syncs.
 
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Write};
@@ -231,7 +232,10 @@ fn staging_with(
 
 /// `publish` creates each missing directory above `target` and then replaces `target` with `written`
 /// as [`publish_with`] does with [`Creation::Masked`] of `mask`, so the file takes mode 0666 less
-/// `mask`.
+/// `mask`. `publish` resolves the directory by path: a link on that path that resolves to a directory
+/// leads `publish` to that directory. The plant runner rejects links at the checkout's build directory
+/// and at its `plants` directory at the run's start. The rename replaces a link at the score's own
+/// path, whose referent stays.
 ///
 /// # Errors
 ///

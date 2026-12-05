@@ -33,6 +33,7 @@ use kestrike_tools::json::{self, Object, Value};
 
 use super::repository::{executable, write};
 use super::standins::wrapper;
+pub(crate) use crate::host_stop_controller::listing_top as names_in;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -585,6 +586,11 @@ impl Fixture {
         fixture
     }
 
+    /// `score_dir` returns the repository's `target/plants` directory.
+    pub fn score_dir(&self) -> &Path {
+        self.score.parent().expect("the score lies in a directory")
+    }
+
     /// `git` runs Git in the repository with the fixture's environment and returns its output.
     pub fn git(&self, args: &[&str]) -> String {
         super::repository::git_in(&self.repo, &self.env, args)
@@ -975,22 +981,6 @@ pub fn which(program: &str, path: &str) -> String {
         .unwrap_or_else(|| panic!("no {program} on {path}"))
         .to_string_lossy()
         .into_owned()
-}
-
-/// `names_in` lists the names of the entries of `directory` in sorted order.
-pub fn names_in(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
-        .map(|entry| {
-            entry
-                .expect("an entry reads")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
 }
 
 /// `text_of` is a JSON string's text, or its JSON text otherwise.

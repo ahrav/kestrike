@@ -564,21 +564,24 @@ fn the_store_comes_before_the_lock_and_the_lock_before_the_campaign() {
 
 fn no_score_directory(place: &Path, kind: &str) -> String {
     format!(
-        "rejected: {} is {kind}; the score's directory must be a directory of the checkout",
-        shown(place)
+        "rejected: {}",
+        super::repository::no_score_directory(place, kind)
     )
 }
 
 /// The test expects the refusal to name either path for a link, dangling link, or regular file. It
 /// tests a FIFO only at `target`. A file or link at `plants` behind a `target` link leaves `target` as
-/// the reported path.
+/// the reported path. A lookup through a link whose referent is a name of 300 bytes fails with
+/// `ENAMETOOLONG`, which the checks report as a failure, so the last two rows pass only where the
+/// check reads the link's own entry.
 #[test]
 fn the_score_s_directories_are_no_links_and_no_other_entries() {
     let fifo = |path: PathBuf| {
         let made = std::process::Command::new("mkfifo").arg(path).status();
         assert!(made.is_ok_and(|status| status.success()), "mkfifo runs");
     };
-    let rows: [(&str, &str, Change); 9] = [
+    let long = "n".repeat(300);
+    let rows: [(&str, &str, Change); 11] = [
         ("target", "a link", &|r| {
             symlink(&r.tmp, r.path("target")).expect("linked");
         }),
@@ -605,6 +608,13 @@ fn the_score_s_directories_are_no_links_and_no_other_entries() {
         ("target", "a link", &|r| {
             symlink(&r.bin, r.tmp.join("plants")).expect("linked");
             symlink(&r.tmp, r.path("target")).expect("linked");
+        }),
+        ("target", "a link", &|r| {
+            symlink(&long, r.path("target")).expect("linked");
+        }),
+        ("target/plants", "a link", &|r| {
+            private_dir(&r.path("target"));
+            symlink(&long, r.path("target/plants")).expect("linked");
         }),
     ];
     for (place, kind, change) in rows {
@@ -641,51 +651,72 @@ fn an_absent_score_directory_passes_and_the_checks_make_none() {
 }
 
 /// When faults coexist, the check reports a store mismatch or an unknown `--plant` before a
-/// score-directory fault, and a score-directory fault before a missing `Cargo.lock`.
+/// score-directory fault, and a score-directory fault before a missing `Cargo.lock` and before a
+/// missing `campaign` binary.
 #[test]
 fn the_score_s_directory_comes_after_the_store_and_before_the_lock() {
-    let repository = Repository::new();
-    let target = repository.path("target");
-    symlink(&repository.tmp, &target).expect("linked");
-    fs::remove_file(repository.path("Cargo.lock")).expect("removed");
-    assert_eq!(
-        repository.refused(&repository.call(&["--plant", "zeta"])),
-        "rejected: no plant named zeta"
-    );
-    repository.write("verification/plants/notes.txt", "notes\n");
-    assert_eq!(
-        repository.refused(&repository.call(&[])),
-        "rejected: the plant store differs from HEAD at verification/plants/notes.txt; commit the plants \
-         first"
-    );
-    fs::remove_file(repository.path("verification/plants/notes.txt")).expect("removed");
-    assert_eq!(
-        repository.refused(&repository.call(&[])),
-        no_score_directory(&target, "a link")
-    );
-    fs::remove_file(&target).expect("unlinked");
-    assert_eq!(repository.refused(&repository.call(&[])), NO_LOCK);
+    for place in ["target", "target/plants"] {
+        let repository = Repository::new();
+        let linked = repository.path(place);
+        if place == "target/plants" {
+            private_dir(&repository.path("target"));
+        }
+        symlink(&repository.tmp, &linked).expect("linked");
+        let absent = ["--campaign", "nothing"];
+        assert_eq!(
+            repository.refused(&repository.call(&["--campaign", "nothing", "--plant", "zeta"])),
+            "rejected: no plant named zeta",
+            "{place}"
+        );
+        repository.write("verification/plants/notes.txt", "notes\n");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            "rejected: the plant store differs from HEAD at verification/plants/notes.txt; commit the \
+             plants first",
+            "{place}"
+        );
+        fs::remove_file(repository.path("verification/plants/notes.txt")).expect("removed");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            no_score_directory(&linked, "a link"),
+            "{place}: ahead of the campaign binary"
+        );
+        fs::remove_file(repository.path("Cargo.lock")).expect("removed");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            no_score_directory(&linked, "a link"),
+            "{place}: ahead of the lock"
+        );
+        fs::remove_file(&linked).expect("unlinked");
+        assert_eq!(
+            repository.refused(&repository.call(&absent)),
+            NO_LOCK,
+            "{place}"
+        );
+    }
 }
 
-/// A `target` the user cannot search hides the entry of `target/plants`: the check fails outside a
-/// plant with the operating system's error. Root searches every directory, so the case returns early
-/// for root.
+/// A `target` the process cannot search hides the entry of `target/plants`: the check fails outside a
+/// plant with the operating system's error, makes no path and leaves `git status` as it was. The case
+/// probes `target/plants` with `fs::symlink_metadata` and runs the assertion only on
+/// `PermissionDenied`. Other results trigger a diagnostic and an early return, as for root.
 #[test]
 fn a_score_directory_whose_entry_cannot_be_read_is_a_failure() {
-    if is_root() {
-        return;
-    }
     let repository = Repository::new();
+    let plants = repository.path("target/plants");
     private_dir(&repository.path("target"));
     chmod(&repository.path("target"), 0o000);
-    let Outcome::Failed(reason) = repository.prepare(&repository.call(&[])) else {
-        panic!("an unreadable entry fails");
-    };
+    let denied = fs::symlink_metadata(&plants)
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    if !denied {
+        eprintln!("the unsearchable row did not run: this process searches a directory of mode 0");
+        return;
+    }
     assert_eq!(
-        reason.to_string(),
+        repository.refused(&repository.call(&[])),
         format!(
-            "the score's directory cannot be tested: {}: Permission denied (os error 13)",
-            shown(&repository.path("target/plants"))
+            "failed: the score's directory cannot be tested: {}: Permission denied (os error 13)",
+            shown(&plants)
         )
     );
 }

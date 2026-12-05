@@ -1,5 +1,6 @@
-//! The cases of the checkout a run judges: it stays as it was but for the score, the score's file is
-//! written through a staging file beside it, each worktree goes, and a signal stops the running child,
+//! The run preserves the checkout's Git state except for the score, which the
+//! run writes through a staging file beside it in `target/plants`, a directory the run makes with
+//! `target` when both directories are missing. The run removes its worktrees. A signal stops the running child,
 //! removes the worktrees and exits 128 plus the signal with no score.
 
 use std::time::Duration;
@@ -12,7 +13,9 @@ use crate::scratch_support::{
     FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
 };
 
-/// A run of every plant but those that need a signal leaves the checkout as it was but for the score.
+/// A run of every plant but those that need a signal leaves the checkout's Git state as it was but for
+/// the score. The run creates `target/plants` and its parent. Only `target/plants/score.json` remains
+/// in `target/plants`.
 #[test]
 fn the_starting_checkout_stays_unchanged_but_for_the_score() {
     let mut fx = Fixture::new();
@@ -28,10 +31,7 @@ fn the_starting_checkout_stays_unchanged_but_for_the_score() {
     let done = fx.run(&names, &[]);
     assert_eq!(done.code, 1, "{}", done.stderr);
     fx.verdict("p-lock", "missed", "each expected profile reached 300 runs");
-    assert_eq!(
-        names_in(fx.score.parent().expect("a directory")),
-        ["score.json"]
-    );
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
     std::fs::remove_file(&fx.score).expect("the score is removed");
     assert_eq!(fx.state(), before);
 }
@@ -48,12 +48,12 @@ fn a_run_of_the_whole_store_selects_no_plant_in_its_settings() {
     assert_eq!(shown(settings.get("plants")), "null");
 }
 
-/// A file or a link at a staging name beside the score stays as it was, and the score takes mode 0666
-/// less the umask.
+/// A file `score.json.tmp` and a link `.score.json.link` beside the score stay as they were, and the
+/// score has mode `0o640` under umask `0o027`.
 #[test]
 fn a_staging_file_or_link_beside_the_score_stays_as_it_was() {
     let mut fx = Fixture::new();
-    let beside = fx.score.parent().expect("a directory").to_path_buf();
+    let beside = fx.score_dir().to_path_buf();
     std::fs::create_dir_all(&beside).expect("made");
     let (sentinel, target) = (beside.join("score.json.tmp"), fx.scratch.join("target"));
     std::fs::write(&sentinel, "a sentinel\n").expect("written");
@@ -102,7 +102,7 @@ fn a_score_that_is_a_link_is_replaced_and_its_target_stays() {
     let mut fx = Fixture::new();
     let target = fx.scratch.join("elsewhere.json");
     std::fs::write(&target, "another file\n").expect("written");
-    std::fs::create_dir_all(fx.score.parent().expect("a directory")).expect("made");
+    std::fs::create_dir_all(fx.score_dir()).expect("made");
     std::os::unix::fs::symlink(&target, &fx.score).expect("linked");
     let done = fx.run(&["p-noprofile"], &[]);
     assert_eq!(done.code, 0, "{}", done.stderr);
@@ -306,6 +306,10 @@ fn signal_run(
         std::fs::read_to_string(fx.scratch.join("terminated")).expect("the stand-in ended");
     assert_eq!(terminated, libc::SIGTERM.to_string());
     assert!(!fx.score.exists());
+    assert!(
+        fx.repo.join("target").symlink_metadata().is_err(),
+        "a run that a signal ends makes no target"
+    );
     assert_eq!(fx.state(), before);
     ended
 }
@@ -660,10 +664,7 @@ fn a_score_past_the_file_size_limit_exits_4_and_keeps_the_earlier_score() {
         std::fs::read_to_string(&fx.score).expect("reads"),
         "earlier\n"
     );
-    assert_eq!(
-        names_in(fx.score.parent().expect("a directory")),
-        ["score.json"]
-    );
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
 }
 
 /// `git_first` writes `text` to `fx.bin/git` and returns two variables for the run: `PATH` with

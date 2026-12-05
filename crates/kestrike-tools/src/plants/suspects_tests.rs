@@ -224,7 +224,9 @@ fn caught_in_a_test_source(score: &str) -> Vec<Text> {
 /// `commit` member of the document `score_recorded.json`.
 const RECORDED: &str = include_str!("score_recorded.json");
 
-/// The planted test-source panic guards against a classifier that rejects every catch.
+/// The planted row shows that the classifier marks a test-source panic, so the empty result for the
+/// recorded document cannot come from a classifier that marks nothing. The planted production panic
+/// and the planted violation stay unmarked.
 #[test]
 fn no_stored_catch_is_a_panic_in_a_test_source() {
     assert!(
