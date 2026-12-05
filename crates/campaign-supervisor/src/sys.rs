@@ -885,8 +885,10 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a `cpu_seconds` of `u64::MAX`, before `command`
-/// changes: the hard limit is `cpu_seconds + 1`.
+/// `spawn_gate` returns `InvalidInput` before modifying `command` for a
+/// `cpu_seconds` of [`CPU_HARD_MAX`] or more, since the hard limit is
+/// `cpu_seconds + 1`, and for a `file_bytes` above [`LIMIT_MAX`]. It returns
+/// the spawn error if spawning fails.
 pub(crate) fn spawn_gate(
     command: Command,
     directory: &std::path::Path,
@@ -911,6 +913,7 @@ fn spawn_gate_armed_by(
 ) -> io::Result<Child> {
     let cpu_hard = cpu_seconds
         .checked_add(1)
+        .filter(|hard| *hard <= CPU_HARD_MAX && file_bytes <= LIMIT_MAX)
         .ok_or(io::ErrorKind::InvalidInput)?;
     command.current_dir(directory);
     // SAFETY: the hook runs in the forked child before exec, where only
@@ -1318,13 +1321,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cpu_limit_of_u64_max_is_refused_before_the_spawn() {
+    fn limits_past_their_bounds_are_refused_before_the_launch() {
         let _processes = processes();
-        let root = Path::new("/");
-        let refused = super::spawn_gate(missing(), root, 1 << 20, u64::MAX).unwrap_err();
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
-        let spawned = super::spawn_gate(exits_7(), root, 1 << 20, u64::MAX - 1);
-        assert_eq!(code(spawned), Some(7));
+        let absent = Path::new("/nonexistent/directory");
+        let kind = |file_bytes, cpu_seconds| {
+            super::spawn_gate(exits_7(), absent, file_bytes, cpu_seconds)
+                .unwrap_err()
+                .kind()
+        };
+        let (refused, launched) = (io::ErrorKind::InvalidInput, io::ErrorKind::NotFound);
+        assert_eq!(kind(1 << 20, u64::MAX), refused);
+        assert_eq!(kind(1 << 20, super::CPU_HARD_MAX), refused);
+        assert_eq!(kind(1 << 20, super::CPU_HARD_MAX - 1), launched);
+        assert_eq!(kind(super::LIMIT_MAX + 1, 5), refused);
+        assert_eq!(kind(super::LIMIT_MAX, 5), launched);
     }
 
     use std::fs::File;
