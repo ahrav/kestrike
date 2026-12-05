@@ -7015,9 +7015,35 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
         concurrency: broad().concurrency + 8,
         ..broad()
     };
-    let arenas = [&broad(), &wide].map(|shape| shape.arena(TestPlatform::heap(4096)));
-    let charges = arenas.each_ref().map(cut_below);
-    assert!(charges[0] < charges[1], "{charges:?}");
+    let read = broad().values().read_buffers().unwrap();
+    let pools = |read: u32| {
+        pools_with(
+            TestPlatform::heap(4096),
+            (read, BUFFER_BYTES),
+            (2 * read, BUFFER_BYTES),
+            BUFFER_BYTES,
+            2,
+        )
+    };
+    let (same, one_more) = (pools(read), pools(read + 1));
+    let of_shape = broad().arena(TestPlatform::heap(4096));
+    let kinds = [PoolKind::ReadResponse, PoolKind::ReceiveWrite];
+    for kind in kinds.into_iter().chain([PoolKind::Maintenance]) {
+        let (made, shaped) = (same.report(kind), of_shape.report(kind));
+        assert_eq!(
+            (made.count, made.buffer_len),
+            (shaped.count, shaped.buffer_len)
+        );
+    }
+    let count = |arena: &BufferArena<TestPlatform>| arena.report(PoolKind::ReadResponse).count;
+    assert_eq!(count(&one_more), count(&of_shape) + 1);
+    let wider = wide.arena(TestPlatform::heap(4096));
+    let charges = [&of_shape, &same, &one_more, &wider].map(cut_below);
+    assert_eq!(charges[0], charges[1], "the same pools, the same charge");
+    assert!(
+        charges[1] < charges[2] && charges[2] < charges[3],
+        "one more read-response buffer of the same length moves the charge: {charges:?}"
+    );
 }
 
 fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
@@ -7180,6 +7206,30 @@ fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_sessio
     ended.session = (top - 1) << 32 | last;
     assert_eq!(planned(&rig, &shape(), &ended), Ok(Some(charge)));
     rig.stop_driver(disk).unwrap();
+
+    let final_scratch = Scratch::new();
+    let mut final_rig = Sim::new(&arena, shape().bytes);
+    final_rig.generation = top;
+    final_rig.attempts = crate::failover::records::ATTEMPTS_MAX - 2;
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut final_rig, final_scratch.path(), &storages);
+    assert_eq!(
+        record.session,
+        Some(top << 32 | last),
+        "the tenure of the final attempt"
+    );
+    drive(
+        &mut final_rig,
+        final_scratch.path(),
+        &mut tenure,
+        &all(Op::Fill),
+    );
+    let standing = kept(&final_rig, final_scratch.path());
+    let cut = clean_stop(&mut final_rig, tenure).unwrap_err();
+    assert_eq!(cut, Cut::new("warm-envelope Session"));
+    assert!(kept(&final_rig, final_scratch.path()) == standing);
+    assert_eq!((&standing.0, &standing.1), (&None, &None));
+    assert!(!final_rig.attached());
 
     let limits = super::device::limits().unwrap();
     let reserving = super::shape::Dry::new(shape().bytes, &shape().values(), limits).unwrap();
