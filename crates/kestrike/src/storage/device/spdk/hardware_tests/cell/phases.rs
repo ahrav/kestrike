@@ -4,6 +4,8 @@ use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::time::Duration;
 
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
@@ -13,7 +15,7 @@ use super::owner::{
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
 use super::timed::{Bounds, Ends, Mode, Row, forward, run};
-use super::tools::readable;
+use super::tools::{POLL, readable, threaded};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -125,13 +127,64 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter releases the unit by writing the same line to `go`. When `go` uses packet mode, its `PIPE_BUF`-byte buffer can hold the largest packet in one read.
+/// The unit announces each phase by writing a [`WORDS`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker owns both pipe ends and handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes. In packet mode, the `PIPE_BUF`-byte read buffer fits the largest `go` packet.
 pub(crate) struct Step {
-    go: BufReader<PipeReader>,
-    ready: PipeWriter,
+    asks: SyncSender<Ask>,
+    looks: Receiver<Option<usize>>,
+    owed: bool,
 }
 
+enum Ask {
+    Say(Vec<u8>),
+    Look(usize),
+    End,
+}
+
+/// The turn that requests a look waits up to `WATCH` for the worker's reply. After a timeout, the worker keeps the look pending and later turns wait up to `POLL` each for the same reply.
+const WATCH: Duration = Duration::from_secs(1);
+
 pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
+
+/// For each wait, `say` writes the wait's line to `ready` and keeps it, and `look` matches it across reads from `go`.
+pub(crate) trait Peer: Send + 'static {
+    fn say(&mut self, line: Vec<u8>);
+
+    /// `look` compares buffered bytes from `go` with the saved line starting at `heard`. `Some(n)` reports matching bytes consumed. If the buffer is empty and the pipe is not ready, or if a read returns `Interrupted` or `WouldBlock`, `look` returns `Some(0)`. A mismatch, EOF, failed `say` write, offset past the line, readiness error, or other read error yields `None`.
+    fn look(&mut self, heard: usize) -> Option<usize>;
+}
+
+struct Pipes {
+    go: BufReader<PipeReader>,
+    ready: PipeWriter,
+    line: Vec<u8>,
+    said: bool,
+}
+
+impl Peer for Pipes {
+    fn say(&mut self, line: Vec<u8>) {
+        self.said = self.ready.write_all(&line).is_ok();
+        self.line = line;
+    }
+
+    fn look(&mut self, heard: usize) -> Option<usize> {
+        let left = self.line.get(heard..).filter(|_| self.said)?;
+        if self.go.buffer().is_empty() && !readable(self.go.get_ref()).ok()? {
+            return Some(0);
+        }
+        let got = match self.go.fill_buf() {
+            Ok([]) => return None,
+            Ok(held) => {
+                let got = held.len().min(left.len());
+                (held[..got] == left[..got]).then_some(got)?
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => 0,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(_) => return None,
+        };
+        self.go.consume(got);
+        Some(got)
+    }
+}
 
 fn placed(end: &impl AsRawFd) -> io::Result<(libc::dev_t, libc::ino_t)> {
     let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -164,44 +217,86 @@ impl Step {
             }
         }
         let go = BufReader::with_capacity(libc::PIPE_BUF, go);
-        Ok(Self { go, ready })
+        Self::apart(Pipes {
+            go,
+            ready,
+            line: Vec::new(),
+            said: false,
+        })
+    }
+
+    pub(crate) fn apart(mut peer: impl Peer) -> io::Result<Self> {
+        let (asks, asked) = mpsc::sync_channel(2);
+        let (answers, looks) = mpsc::sync_channel(1);
+        threaded(Box::new(move || {
+            for ask in asked {
+                match ask {
+                    Ask::Say(line) => peer.say(line),
+                    Ask::Look(heard) => {
+                        if answers.send(peer.look(heard)).is_err() {
+                            break;
+                        }
+                    }
+                    Ask::End => break,
+                }
+            }
+            drop(peer);
+            drop(answers);
+        }))?;
+        let owed = false;
+        Ok(Self { asks, looks, owed })
+    }
+
+    fn ask(&mut self, ask: Ask) -> Result<(), Cut> {
+        self.asks.try_send(ask).map_err(|_| Cut::new("step"))
+    }
+
+    fn looked(&mut self, heard: usize, most: Duration) -> Result<Option<usize>, Cut> {
+        if !self.owed {
+            self.ask(Ask::Look(heard))?;
+            self.owed = true;
+        }
+        match self.looks.recv_timeout(most) {
+            Ok(look) => {
+                self.owed = false;
+                look.map(Some).ok_or_else(|| Cut::new("step"))
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Cut::new("step")),
+        }
     }
 }
 
-/// `released` writes `word` and a line feed to `ready` and returns `Ok(())` when `go` supplies the exact `word\n` line, keeping later bytes in the buffer of `step` for the next phase. Each turn takes a clock reading and consumes buffered bytes before it polls the pipe, and `turn` runs between turns. A failed clock reading yields `clock`; a reading at or above `limit_us` yields `limit`. Write errors, including a full `ready` pipe, `readable` errors, EOF and mismatched bytes yield `step`. A read that returns `Interrupted` or `WouldBlock` reaches `turn`; other read errors yield `step`.
+impl Drop for Step {
+    fn drop(&mut self) {
+        if self.asks.try_send(Ask::End).is_ok() {
+            while self.looks.recv_timeout(WATCH).is_ok() {}
+        }
+    }
+}
+
+/// `released` asks the worker to write `word` followed by a line feed to `ready`. An exact `word\n` line from `go` yields `Ok(())`; the worker retains subsequent bytes for the next phase. Before each look, the wait reads the clock. A failed reading yields `clock`; a reading at or above `limit_us` yields `limit`. Each look consumes buffered bytes before polling the pipe. The wait calls `turn` between attempts, including after an `Interrupted` or `WouldBlock` read or when a look remains pending past [`WATCH`]. Write errors (including a full `ready` pipe), `readable` errors, other read errors, EOF, and mismatched bytes yield `step`. Starting a wait while an earlier wait's look is pending also yields `step`.
 pub(crate) fn released(
     step: &mut Step,
     word: &str,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     turn: &mut dyn FnMut(),
 ) -> Result<(), Cut> {
-    let cut = |_| Cut::new("step");
-    let line = format!("{word}\n");
-    let line = line.as_bytes();
-    step.ready.write_all(line).map_err(cut)?;
-    let mut heard = 0;
+    let line = format!("{word}\n").into_bytes();
+    let whole = line.len();
+    if step.owed {
+        return Err(Cut::new("step"));
+    }
+    step.ask(Ask::Say(line))?;
+    let (mut heard, mut most) = (0, WATCH);
     loop {
         reading(clock, limit_us)?;
-        if !step.go.buffer().is_empty() || readable(step.go.get_ref()).map_err(cut)? {
-            let left = &line[heard..];
-            let matched = match step.go.fill_buf() {
-                Ok([]) => return Err(Cut::new("step")),
-                Ok(held) => {
-                    let got = held.len().min(left.len());
-                    (held[..got] == left[..got]).then_some(got)
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => Some(0),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Some(0),
-                Err(error) => return Err(cut(error)),
-            };
-            let Some(got) = matched else {
-                return Err(Cut::new("step"));
-            };
-            step.go.consume(got);
-            heard += got;
-            if heard == line.len() {
-                return Ok(());
-            }
+        match step.looked(heard, most)? {
+            Some(got) => (heard, most) = (heard + got, WATCH),
+            None => most = POLL,
+        }
+        if heard == whole {
+            return Ok(());
         }
         turn();
     }

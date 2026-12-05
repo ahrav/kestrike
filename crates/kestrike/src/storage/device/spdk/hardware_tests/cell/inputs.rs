@@ -113,13 +113,18 @@ distinct descriptor numbers of 3 or above that the starter left open, go the rea
 write end of another pipe. Another form, a descriptor that is not open or not such a pipe end (one opened with
 O_PATH among them), or the two ends of one pipe is refused at the input check, ahead of the state directory's
 creation. The command marks both close-on-exec and works through close-on-exec copies of them, which it sets
-non-blocking; the two numbers stay open until the process ends. At each of five
+non-blocking; the two numbers stay open until the process ends. A thread of the command's own makes every
+write to ready and every read of go, so a peer that stalls inside the kernel's copy of a pipe write or read
+holds that thread and not the owner's. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
 behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
-wait reads the run's clock and looks at go: on an empty pipe whose writer stands open the look waits up to
-5 ms, and it returns at once where the pipe holds a byte or its writer has closed. The command reads go 4096
+wait reads the run's clock and asks one look at go: on an empty pipe whose writer stands open the look waits
+up to 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A turn waits up to
+1 s for its look's answer; behind a look unanswered that long the wait turns on, each turn waiting up to 5 ms
+for the same answer, to its limit, and a later wait of the command is cut with step while that look stands
+unanswered. The command reads go 4096
 bytes at a time and keeps the bytes behind a word for the next wait, which compares them ahead of its look,
 so a packet of a packet-mode pipe is taken whole. A wait ends with the cut
 step at other bytes, at the end of go, or at a refused write or read, a ready with no room for the word among
@@ -132,17 +137,22 @@ Unset, the run makes no wait and writes to no descriptor.
 Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepages, a whole number of 1 or more.
 At the input check, ahead of the CPU read, the command takes the arena's pages from the pools' validated
 configuration and reads the kernel's count of free 2 MiB pages once
-(/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages). It refuses, with a reason that starts with
-hugepages, an arena above the share, fewer free pages than the share, or a count it cannot read. RECORD states
-share, arena and free under hugepages, and null where the variable is unset. The share bounds the arena alone:
+(/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages), and then the count of each node that the
+configuration binds the arena to, which is node 0
+(/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages). It refuses, with a reason that
+starts with hugepages, an arena above the share, fewer free pages than the share, fewer free pages on the
+arena's nodes than the arena takes, or a count it cannot read. RECORD states share, arena and free, the
+host-wide count, under hugepages, and null where the variable is unset. The share bounds the arena alone:
 the driver's own allocations draw on the same pool.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
-made first, in pieces of the shape's buffer_bytes, between two readings of the clock. RECORD states under
+made first, in pieces of the shape's buffer_bytes, between two readings of the clock. It makes those bytes only
+where a reading ahead of them leaves 2 s or more of the command's limit. RECORD states under
 generator pattern_bytes, pattern_us, hit_bytes (the bytes of the saturation's gets that hit, each hit's body),
 compared_bytes (the bytes the read path compares for those hits, each hit's metadata and body), span_us (the
 saturation's end_us less its begin_us) and share_ppm, the floor of
 compared_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is null where the saturation did
-not close, its span is 0, the pattern's bytes were not made, a reading failed, the second reading is not above
+not close, its span is 0, the reading ahead of the pattern's bytes failed or left less than 2 s of the limit,
+the pattern's bytes were not made, a reading failed, the second reading is not above
 the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
 count, or the compared bytes or the share pass it. The merge case refuses a unit whose share is at or above its
 bound.

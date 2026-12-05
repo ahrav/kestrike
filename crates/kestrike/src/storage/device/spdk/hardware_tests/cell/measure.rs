@@ -23,8 +23,8 @@ use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
-    MEASURES, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors, sha256_of,
-    sha256_through, taped,
+    Clock, MEASURES, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors, sha256_of,
+    sha256_through, taped, until,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1555,24 +1555,25 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
         }
     }
     Step::new(PipeReader::from(held_go), PipeWriter::from(held_ready))
-        .map_err(|error| format!("KESTRIKE_CELL_STEP: non-blocking: {:?}", error.kind()))
+        .map_err(|error| format!("KESTRIKE_CELL_STEP: the gate's start: {:?}", error.kind()))
 }
 
 pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
+const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
 const HUGEPAGE_BYTES: usize = 2 << 20;
 
-fn free_pages() -> Option<u64> {
-    let count = shown_attribute(Path::new("/sys"), Path::new(FREE_PAGES))?;
+fn free_pages(count: &Path) -> Option<u64> {
+    let count = shown_attribute(Path::new("/sys"), count)?;
     let canonical = count == "0" || !count.starts_with('0');
     let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// `share` counts 2 MiB pages. `hugepaged` rounds the arena size up to whole pages and rejects the arena if its page count exceeds `share`.
+/// All counts use 2 MiB pages. The arena's rounded-up page count must fit both `share` and the total free pages on the configured pool nodes. The host must have at least `share` free pages. The returned `free` field reports the host-wide count.
 pub(crate) fn hugepaged(
     share: Option<u64>,
     shape: &Shape,
-    free: impl FnOnce() -> Option<u64>,
+    free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
         return Ok(None);
@@ -1584,17 +1585,35 @@ pub(crate) fn hugepaged(
             "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
         ));
     }
-    let free = free().ok_or("hugepages: the count of free pages of 2 MiB is unread")?;
-    if free < share {
+    let unread = "hugepages: the count of free pages of 2 MiB is unread";
+    let free_host = free(Path::new(FREE_PAGES)).ok_or(unread)?;
+    if free_host < share {
         return Err(format!(
-            "hugepages: {free} free pages of 2 MiB, fewer than the share of {share}"
+            "hugepages: {free_host} free pages of 2 MiB, fewer than the share of {share}"
         ));
     }
-    let figures = serde_json::json!({"share": share, "arena": arena, "free": free});
+    let (mut bound, mut named) = (0u64, Vec::new());
+    for node in pools.nodes().nodes() {
+        let count = format!("/sys/devices/system/node/node{node}/{NODE_PAGES}");
+        let free = free(Path::new(&count)).ok_or_else(|| {
+            format!("hugepages: the count of free pages of 2 MiB on node {node} is unread")
+        })?;
+        bound = bound.saturating_add(free);
+        named.push(node.to_string());
+    }
+    if bound < arena {
+        return Err(format!(
+            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {arena} the arena takes",
+            named.join(",")
+        ));
+    }
+    let figures = serde_json::json!({"share": share, "arena": arena, "free": free_host});
     Ok(Some(figures))
 }
 
 pub(crate) const PATTERN_BYTES: usize = 1 << 26;
+
+pub(crate) const GENERATOR_RESERVE: Duration = Duration::from_secs(2);
 
 /// `share_ppm` returns the floor of `compared_bytes * pattern_us * 1000000 / (PATTERN_BYTES * span_us)`. It returns `None` when `span_us` is 0 or the quotient exceeds `u64::MAX`.
 pub(crate) fn share_ppm(compared_bytes: u64, pattern_us: u64, span_us: u64) -> Option<u64> {
@@ -1609,7 +1628,7 @@ pub(crate) fn generator(
     samples: &Samples,
     buffer_bytes: u32,
     seed: u64,
-    clock: &mut dyn FnMut() -> Option<u64>,
+    (clock, limit_us): Clock<'_>,
 ) -> serde_json::Value {
     let null = serde_json::Value::Null;
     let Some(saturation) = samples.spanned("saturation") else {
@@ -1621,6 +1640,9 @@ pub(crate) fn generator(
         return null;
     };
     if span_us == 0 || hit_bytes == u64::MAX {
+        return null;
+    }
+    if until(clock(), limit_us) < GENERATOR_RESERVE {
         return null;
     }
     let piece = usize::try_from(buffer_bytes).unwrap_or(usize::MAX).max(1);
@@ -1774,7 +1796,8 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
                 let run = |bench: &mut Bound<'_, '_>| {
                     let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
-                    *generated = generator(&ran.samples, buffer, seed, &mut clock_us);
+                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
+                    *generated = generator(&ran.samples, buffer, seed, clock);
                     ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
