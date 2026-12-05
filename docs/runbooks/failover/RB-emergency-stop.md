@@ -148,7 +148,7 @@ abandoned action is accounted for.
   others.
 - **Rollback or roll-forward:** none for the abandoned actions. An abandoned canary stays its release's canary, so
   the release admits no further action in the zone; a `Start` or `Rollback` of another release id, with a new
-  authorization, goes forward after step 4 ([RB-rollback](RB-rollback.md)).
+  authorization, goes forward after step 4 ([RB-rollback](RB-rollback.md)), sent as step 4's action states.
 - **Evidence:** the documents, the abandoned ids, and the page's alarm id or the approver.
 
 ### Step 3: Close the zone and color to writable traffic
@@ -198,6 +198,10 @@ abandoned action is accounted for.
   abandoned in the zone, by step 2 or by the controller, its canary included, after a `Resume` if the gate is
   halted ([RB-wave](RB-wave.md) step 6): the wave
   proposes an abandoned shard again only once its record moves to a new tenure.
+  Whichever is chosen, send each `Start` through [RB-wave](RB-wave.md) step 2 and each `Rollback` through
+  [RB-rollback](RB-rollback.md) step 2: each of those actions reads, ahead of the send, the list of the builds
+  that ran against `{store_table}` and the list of the builds that attached a device of the zone, and withholds
+  the send at a stop. A `Resume` of an installed wave goes behind RB-wave step 6's read of the same two lists.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
   sent in the zone while an abandoned action's request can still withdraw its owner. The gate itself would accept
   a command after the abandons: the controller's stop is the hold.

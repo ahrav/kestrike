@@ -464,11 +464,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   release admits no further action in the zone (`Command::Abandon` in `failover/rollout/gate.rs`).
 - **Timeout:** two ticks.
 - **Deviation:** the canary was abandoned: go forward only by a `Start` or `Rollback` of another release id
-  ([RB-rollback](RB-rollback.md)).
+  ([RB-rollback](RB-rollback.md)). Send that `Start` through step 2 and that `Rollback` through RB-rollback
+  step 2: each action reads the two lists ahead of the send. Where the send goes in a batch behind a `Resume`,
+  the `Resume` goes behind step 6's read for the installed release's target.
 - **Retry or reconcile:** a lost reply: read the target proof again and, while it holds, send the `Abandon` of
   the same id again; it is idempotent by action id (`Command::Abandon`). The next document shows `gate.state` and
   `gate.reason` only and does not show an action's release (that readback: `TBD - BLOCKS EXECUTION`).
-- **Rollback or roll-forward:** none; a `Start` or `Rollback` of another release id is the way forward.
+- **Rollback or roll-forward:** none; a `Start` or `Rollback` of another release id is the way forward, sent as
+  the Deviation states.
 - **Evidence:** both persons, the action id, and the proof as read, with the time of each read. For proof 1: the
   instance state, and for a stopped instance the hibernation answer. For proof 2: the report entry
   (`entries.exit.operation` and `entries.exit.status`) and the shard record. For proof 3: the shard record. For
