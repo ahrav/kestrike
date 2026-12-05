@@ -81,8 +81,8 @@ module mint {
   }
   /// One delivery of the reply to the bump of `slot`, to the slot `target`. The sender accepts the reply's first
   /// delivery alone, where that delivery reaches the sender while its bump is in flight: a commit acknowledges the
-  /// bump and a refusal ends the run. Every other delivery changes the delivery count alone. `acks` records the slot
-  /// that a first delivery reached, read apart from `accepted`.
+  /// bump and a refusal ends the run. Every other delivery changes the delivery count alone. An accepted commit adds
+  /// to `acks` the slot that the delivery reached, where it is the reply's first delivery.
   action deliver(slot: int, target: int): bool = {
     val i = st.incs.get(slot)
     val counted = {...i, sent: i.sent + 1}

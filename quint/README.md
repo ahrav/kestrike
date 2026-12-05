@@ -8219,8 +8219,8 @@ ready precedes the bump. Each action is one step:
   its value.
 
 The model has no clock: order is the interleaving of steps. Five ghost
-sets record the store's commits, the slot that each acknowledging first
-delivery reached, the mints, the crossings and the slots whose run ended ahead of
+sets record the store's commits, the slot that each accepted commit's
+first delivery reached, the mints, the crossings and the slots whose run ended ahead of
 its mint. No guard reads them. The two properties read the first four
 alone. Three further invariants stand beside them in `safety`:
 `EndedMintsNothing` says that a slot whose run ended ahead of its mint,
@@ -8271,7 +8271,7 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
   properties by name. The registry pins the count of distinct states of
   each completed search.
 - `mint-bound` decides the label, as above.
-- Eight witnesses are checked as the inverted invariant `not(witness)`:
+- Nine witnesses are checked as the inverted invariant `not(witness)`:
   from `E = 0` a fresh crossing under epoch 2 beside a restart's under
   epoch 4 (`witnessFreshThenRestart`), from `E = 1` two restarts'
   crossings under epochs 4 and 6 (`witnessTwoRestarts`), three crossings
