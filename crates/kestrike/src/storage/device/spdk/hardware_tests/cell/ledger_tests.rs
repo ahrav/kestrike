@@ -40,7 +40,8 @@ pub(crate) fn thread_reads() -> u64 {
     let io = std::fs::read_to_string("/proc/thread-self/io")
         .expect("the kernel's per-thread I/O accounting, which the read-volume cases observe");
     let rchar = io.lines().find_map(|line| line.strip_prefix("rchar: "));
-    rchar.unwrap().parse().unwrap()
+    let rchar = rchar.expect("an rchar line in /proc/thread-self/io");
+    rchar.parse().expect("a decimal rchar count")
 }
 
 #[test]
@@ -704,7 +705,7 @@ fn an_open_refuses_a_torn_ledger_with_a_second_name_and_leaves_both_names_bytes(
     torn.extend_from_slice(b"{\"seq\":1,");
     let alias = linked_beside(&scratch);
     std::fs::hard_link(&path, &alias).unwrap();
-    for standing in [whole, torn] {
+    for standing in [torn, whole] {
         std::fs::write(&path, &standing).unwrap();
         let planted = planted(&path);
         REPAIR_SYNCS.set(0);
@@ -1054,7 +1055,15 @@ fn an_open_refuses_a_last_row_that_changes_between_its_read_and_its_rewrite() {
         format!("{}\n", serde_json::to_string(&line).unwrap())
     };
     let torn = format!("{head}{}{{\"seq\":1", row(3));
-    let cases = [(head.clone(), 0, other), (torn, head.len(), row(4))];
+    let spaced = |row: &str| format!("{{ {}", &row[1..]);
+    let moved = |row: &str| format!("{{{} \n", &row[1..row.len() - 1]);
+    let spaced_torn = format!("{head}{}{{\"seq\":1", spaced(&row(3)));
+    let cases = [
+        (head.clone(), 0, other),
+        (torn, head.len(), row(4)),
+        (spaced(&head), 0, moved(&head)),
+        (spaced_torn, head.len(), moved(&row(3))),
+    ];
     for (standing, at, swapped) in cases {
         std::fs::write(&path, &standing).unwrap();
         let mut changed = standing.clone().into_bytes();
@@ -1063,12 +1072,17 @@ fn an_open_refuses_a_last_row_that_changes_between_its_read_and_its_rewrite() {
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             let file = OpenOptions::new().write(true).open(&target).unwrap();
             file.write_all_at(swapped.as_bytes(), at as u64).unwrap();
+            drop(file);
+            planted(&target);
         });
         SCANNED.set(Some(hook));
         REPAIR_SYNCS.set(0);
         let refused = Book::open(dir, &header()).map(drop).unwrap_err();
         assert!(SCANNED.take().is_none(), "the open ran the change");
         assert_eq!(refused, CHANGED);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        assert_eq!(modified, planted, "no write behind the change");
         assert_eq!(
             std::fs::read(&path).unwrap(),
             changed,
@@ -1119,6 +1133,10 @@ fn an_open_reads_a_bad_row_behind_a_valid_header_within_two_rows_and_one_read_bl
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     let most = (ahead + 8 * 1024 + 1024) as u64;
     assert!(read <= most, "{read} bytes read of {}", bytes.len());
+    assert!(
+        read >= ahead as u64,
+        "{read} bytes read, the meter missed the rows"
+    );
 }
 
 #[test]

@@ -4294,6 +4294,10 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     assert!(refused.contains("the ledger's line 0"), "{refused}");
     let most = (ahead + 8 * 1024 + 64 * 1024) as u64;
     assert!(taken <= most, "{taken} bytes read of {}", bad.len());
+    assert!(
+        taken >= ahead as u64,
+        "{taken} bytes read, the meter missed the rows"
+    );
 
     let read = std::rc::Rc::new(std::cell::Cell::new(0));
     let counted = |bytes: Vec<u8>| {
