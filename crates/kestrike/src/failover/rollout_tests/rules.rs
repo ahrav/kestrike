@@ -1979,14 +1979,15 @@ fn a_wave_restart_of_a_host_that_holds_its_shard_by_an_earlier_takeover_waits_fo
 /// Above the tenure a transfer wrote, the kind of its target's last recovery is the gate's one reading of a
 /// takeover. Each case reads one tick on a record that names the target at the admitted generation, with a standby
 /// enrolled again, the window passed and the owner's exit held; the cases differ in the attempt count and the kind
-/// alone. A takeover recovery halts at any count. The lineage arm's restart and a plain restart are the kinds of a
-/// planned target's own bump and are released. So are the two entries the kind cannot tell from the transfer: one
-/// that reports no kind, and one whose target restarted after its takeover and reports that restart.
+/// alone. A takeover recovery halts at any count. No other entry halts: the lineage arm's restart at the target's
+/// own bump is released, and the three entries the kind cannot tell from a takeover wait with the slot kept, a
+/// plain restart at the own bump or above it and an entry that reports no kind.
 #[test]
 fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halts() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart, Takeover};
     let halted = (State::Halted, Some(Reason::Takeover), 1);
     let released = (State::Idle, Some(Reason::NoWave), 0);
+    let waiting = (State::Verifying, None, 1);
     let cases = [
         ("a takeover three attempts up", 3, Some(Takeover), halted),
         (
@@ -1995,9 +1996,9 @@ fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halt
             Some(Lineage),
             released,
         ),
-        ("a restart two up", 2, Some(Restart), released),
-        ("a restart three up", 3, Some(Restart), released),
-        ("no kind two up", 2, None, released),
+        ("a restart two up", 2, Some(Restart), waiting),
+        ("a restart three up", 3, Some(Restart), waiting),
+        ("no kind two up", 2, None, waiting),
     ];
     let read = cases.map(|(name, above, kind, _)| {
         let (mut world, mut gate, action) = withdrawn_for_its_handoff();
@@ -2012,6 +2013,214 @@ fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halt
         (name, (read.state, read.reason, gate.unreleased().count()))
     });
     assert_eq!(read, cases.map(|(name, .., expected)| (name, expected)));
+}
+
+/// The record of shard 1 names host 3 owner `above` attempts over `admitted` with host 2 its enrolled standby, and
+/// host 3's entry serves at that tenure after a completed recovery of `kind`.
+fn served_by_target(
+    world: &mut World,
+    admitted: u32,
+    above: u32,
+    kind: Option<crate::failover::report::RecoveryKind>,
+) {
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts = admitted + above;
+    let record = *record;
+    let mut entry = serving_entry(&record);
+    entry.recovery.kind = kind;
+    world.entries.insert(shard(1), entry);
+    world.renew(host(3));
+    enrolled_again(world);
+}
+
+/// A transfer is released only once a tick read its target at the tenure of the target's own bump, two attempts
+/// above the admitted count, with the entry there reporting a completed recovery of kind `lineage`. Each case reads
+/// two ticks on a record that names the target at the admitted generation, with the owner's exit held, the target
+/// serving at the record's tenure and a standby enrolled again: the first inside the observation window, which
+/// releases nothing, the second past it. A restart at the target's own bump, an entry that reports no kind, and a
+/// lineage recovery on a record first read one attempt above the bump each keep the slot, which an `Abandon` then
+/// frees. A lineage recovery read once at the bump is kept: the transfer is released on a record the target has
+/// bumped again since, where its entry reports that restart.
+#[test]
+fn a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_recovery_at_its_own_bump()
+ {
+    use crate::failover::report::RecoveryKind::{Lineage, Restart};
+    let waiting = (State::Verifying, None, 1);
+    let kept = [waiting, waiting, (State::Idle, Some(Reason::NoWave), 0)];
+    let released = [waiting, (State::Idle, Some(Reason::NoWave), 0)];
+    let cases = [
+        (
+            "a restart at the own bump",
+            [(2, Some(Restart)), (2, Some(Restart))],
+            &kept[..],
+        ),
+        ("no kind at the own bump", [(2, None), (2, None)], &kept[..]),
+        (
+            "a lineage recovery first read one above the own bump",
+            [(3, Some(Lineage)), (3, Some(Lineage))],
+            &kept[..],
+        ),
+        (
+            "a lineage recovery read once at the own bump, then a restart one above",
+            [(2, Some(Lineage)), (3, Some(Restart))],
+            &released[..],
+        ),
+    ];
+    let read = cases.map(|(name, ticks, expected)| {
+        let (mut world, mut gate, action) = withdrawn_for_its_handoff();
+        let (_, _, admitted) = action.shard;
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        let mut read = Vec::new();
+        for (by_us, (above, kind)) in [1, 20].into_iter().zip(ticks) {
+            world.later(by_us);
+            served_by_target(&mut world, admitted, above, kind);
+            let outcome = tick(&mut gate, &mut world, Vec::new());
+            read.push((outcome.state, outcome.reason, gate.unreleased().count()));
+        }
+        if expected.len() > read.len() {
+            world.later(1);
+            let abandon = Command::Abandon { id: action.id };
+            let abandoned = tick(&mut gate, &mut world, vec![abandon]);
+            assert_eq!(abandoned.decisions, [Decision::Accepted], "{name}");
+            let unreleased = gate.unreleased().count();
+            read.push((abandoned.state, abandoned.reason, unreleased));
+        }
+        (name, read)
+    });
+    let expected = cases.map(|(name, _, expected)| (name, expected.to_vec()));
+    assert_eq!(read, expected);
+}
+
+/// The gate keeps the lineage reading where it comes ahead of the owner's exit. Host 1's report is not fresh on the
+/// tick that reads its target at the count of the target's own bump after a completed lineage recovery, so that
+/// tick holds the lineage fact alone and releases nothing. The target then restarts one attempt higher, and a
+/// fresh report of host 1 shows the action's exit `exited` for the first time: the transfer is released on that
+/// tick, on a record and an entry that show no lineage recovery.
+#[test]
+fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_reported_exit() {
+    use crate::failover::report::RecoveryKind::{Lineage, Restart};
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    world.entries.remove(&shard(5));
+    world.states.remove(&shard(5));
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
+    let (_, _, admitted) = action.shard;
+    let mut left = world.entries[&shard(1)];
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    world.later(1);
+    served_by_target(&mut world, admitted, 2, Some(Lineage));
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (first.state, first.reason, gate.unreleased().count()),
+        (State::Verifying, None, 1)
+    );
+    world.later(20);
+    left.role = None;
+    left.serving = None;
+    left.exit = exit(action.id, ExitStatus::Exited);
+    world.departed.push((host(1), left));
+    world.hosts.get_mut(&host(1)).unwrap().fresh = true;
+    served_by_target(&mut world, admitted, 3, Some(Restart));
+    let second = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (second.state, second.reason, gate.unreleased().count()),
+        (State::Idle, Some(Reason::NoWave), 0)
+    );
+}
+
+/// The reading that releases a transfer is of the record's owner at the admitted generation, from that owner's fresh
+/// entry at the record's tenure, and of a recovery that completed. Each case reads a first tick inside the
+/// observation window on which one of those fails beside a lineage recovery at the count of the target's own bump,
+/// and a second tick past the window on a record that names the target one attempt higher, served after a restart
+/// with a standby enrolled again. Each keeps the slot. The owner change onto the target halts `Takeover` where the
+/// transfer does not explain it: from the tenure the owner restarted to, and at the next generation, which the case
+/// reads ahead of the admitted one to show that the reading holds for the admitted generation alone.
+#[test]
+fn the_lineage_recovery_that_releases_a_transfer_is_read_complete_from_the_record_s_owner_at_its_tenure()
+ {
+    use crate::failover::report::RecoveryKind::{Lineage, Restart};
+    type Arrange = fn(&mut World, &ShardRecord);
+    let waiting = (State::Verifying, None, 1);
+    let halted = (State::Halted, Some(Reason::Takeover), 1);
+    let cases: [(&str, Arrange, _); 5] = [
+        (
+            "a recovery that still runs",
+            |world, _| {
+                world.entry(1).serving = Some(Serving::Recovering);
+                world.entry(1).recovery.outcome = Some(RecoveryOutcome::Running);
+            },
+            [waiting, waiting],
+        ),
+        (
+            "a stale report",
+            |world, _| world.hosts.get_mut(&host(3)).unwrap().fresh = false,
+            [waiting, waiting],
+        ),
+        (
+            "an entry one attempt below the record",
+            |world, bump| {
+                let below = ShardRecord {
+                    attempts: bump.attempts - 1,
+                    ..*bump
+                };
+                let mut entry = serving_entry(&below);
+                entry.recovery.kind = Some(Lineage);
+                world.entries.insert(shard(1), entry);
+            },
+            [waiting, waiting],
+        ),
+        (
+            "a claim on a record that names the owner",
+            |world, bump| {
+                let claim = world.entries[&shard(1)];
+                world.departed.push((host(3), claim));
+                let restarted = ShardRecord {
+                    owner: host(1),
+                    ..*bump
+                };
+                world.entries.insert(shard(1), serving_entry(&restarted));
+                world.records.insert(shard(1), restarted);
+            },
+            [waiting, halted],
+        ),
+        (
+            "the count of the own bump at the next generation",
+            |world, bump| {
+                let flipped = ShardRecord {
+                    generation: ShardGeneration::new(bump.generation.get() + 1).unwrap(),
+                    ..*bump
+                };
+                let mut entry = serving_entry(&flipped);
+                entry.recovery.kind = Some(Lineage);
+                world.entries.insert(shard(1), entry);
+                world.records.insert(shard(1), flipped);
+            },
+            [halted, halted],
+        ),
+    ];
+    let read = cases.map(|(name, arrange, _)| {
+        let (mut world, mut gate, action) = withdrawn_for_its_handoff();
+        let (_, _, admitted) = action.shard;
+        world.later(1);
+        served_by_target(&mut world, admitted, 2, Some(Lineage));
+        let bump = world.records[&shard(1)];
+        arrange(&mut world, &bump);
+        let first = tick(&mut gate, &mut world, Vec::new());
+        let first = (first.state, first.reason, gate.unreleased().count());
+        world.later(20);
+        world.departed.clear();
+        world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+        world.records.insert(shard(1), bump);
+        served_by_target(&mut world, admitted, 3, Some(Restart));
+        let second = tick(&mut gate, &mut world, Vec::new());
+        let second = (second.state, second.reason, gate.unreleased().count());
+        (name, [first, second])
+    });
+    assert_eq!(read, cases.map(|(name, _, expected)| (name, expected)));
 }
 
 /// The takeover reading is of the record's owner, from its entry at the record's tenure. A takeover recovery on an
@@ -2142,6 +2351,9 @@ fn a_flip_onto_a_pending_transfer_s_target_halts_as_a_takeover_and_keeps_the_slo
     assert_eq!(gate.unreleased().count(), 1);
 }
 
+/// The target took the shard over at the tenure the transfer would have written, on a tick the gate did not read,
+/// and then ran the lineage restart of its own bump: the one history whose record and target's entry read as a
+/// completed transfer's. The owner never reported the action's exit, and that alone keeps the slot.
 #[test]
 fn a_transfer_whose_owner_never_took_the_request_stays_unverified_after_its_target_s_restart() {
     let mut world = World::new();
@@ -2163,7 +2375,9 @@ fn a_transfer_whose_owner_never_took_the_request_stays_unverified_after_its_targ
         ..NamedCheckpoint::default()
     });
     let record = *record;
-    world.entries.insert(shard(1), serving_entry(&record));
+    let mut entry = serving_entry(&record);
+    entry.recovery.kind = Some(crate::failover::report::RecoveryKind::Lineage);
+    world.entries.insert(shard(1), entry);
     world.renew(host(3));
     tick(&mut gate, &mut world, Vec::new());
     let ids: Vec<_> = gate.unreleased().map(|action| action.id).collect();
@@ -2694,6 +2908,72 @@ fn a_canary_whose_shard_moved_before_full_evidence_holds_the_wave_as_moved() {
     assert_eq!(
         (held.state, held.reason, held.admitted),
         (State::Held, Some(Reason::Moved), vec![])
+    );
+}
+
+/// [`Gate::watchable`] names the shard of each unreleased action and of each restart that holds basic evidence
+/// without full evidence. A restart that read full evidence names none, and neither does a verified transfer,
+/// with full evidence or without: its row stays for the gate's life as its command's receipt. The iterator's upper
+/// size bound counts that row too: it is the number of rows the gate holds.
+#[test]
+fn the_watchable_shards_are_those_of_unreleased_actions_and_of_restarts_short_of_full_evidence() {
+    let watchable = |gate: &Gate| -> Vec<u32> { gate.watchable().map(|at| at.get()).collect() };
+    let mut world = solo();
+    let mut gate = gate();
+    assert!(watchable(&gate).is_empty(), "a gate that holds no action");
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    assert_eq!(watchable(&gate), [1], "an unreleased restart");
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(
+        watchable(&gate),
+        [1],
+        "a restart that holds basic evidence without full evidence"
+    );
+    world.later(20);
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    assert_eq!(
+        watchable(&gate),
+        [1, 1],
+        "that restart and an unreleased transfer of its shard"
+    );
+    world.later(20);
+    world.complete(&moved.admitted[0]);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    (record.standby, record.checkpoint) = (Some(host(2)), None);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(
+        watchable(&gate),
+        [1],
+        "a transfer verified without full evidence names no shard"
+    );
+    assert_eq!(
+        gate.watchable().size_hint().1,
+        Some(2),
+        "the set's upper bound is the gate's two rows, which the deploy phase reads (PASS-SHARE)"
+    );
+
+    let mut world = solo();
+    let mut gate = super::gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    let full = tick(&mut gate, &mut world, Vec::new());
+    let next: Vec<u32> = (full.admitted.iter())
+        .map(|action| action.shard.0.get())
+        .collect();
+    assert!(!next.contains(&1), "{full:?}");
+    assert_eq!(
+        watchable(&gate),
+        next,
+        "a restart that read full evidence names no shard"
     );
 }
 
