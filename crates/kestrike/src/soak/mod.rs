@@ -101,6 +101,8 @@ thread_local! {
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    pub(crate) static IN_BUDGET: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -717,6 +719,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         };
         filling.paused = true;
+        #[cfg(test)]
+        if self.closing {
+            let inside = filling.begun.elapsed() <= self.config.patience;
+            IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
+        }
         let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
         let waits =
             outstanding && (self.closing || filling.begun.elapsed() <= self.config.patience);
@@ -838,6 +845,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         #[cfg(test)]
         if let Some(mut hook) = AT_ADVANCE.take() {
             hook();
+        }
+        #[cfg(test)]
+        if let Some(age) = AGE_FILL.take() {
+            filling.begun = Instant::now().checked_sub(age).unwrap_or(filling.begun);
         }
         let progress = filling.fill.progress(&self.volume);
         if filling.paused

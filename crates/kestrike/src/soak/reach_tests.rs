@@ -4218,8 +4218,6 @@ fn a_report_basis_close_ends_an_aged_fill_whose_queued_successes_it_collects_wit
     a_report_basis_close_whose_first_poll_collects_an_open_fill_s_successes(true);
 }
 
-const MARGIN: std::time::Duration = std::time::Duration::from_millis(50);
-
 fn at_the_next_two_advances(
     mut first: impl FnMut() + 'static,
     mut second: impl FnMut() + 'static,
@@ -4243,13 +4241,11 @@ fn budget_ending_between_two_close_polls(
     token: crate::storage::device::CommandToken,
 ) -> Rc<Cell<u32>> {
     let control = soak.device.clone().unwrap();
-    let spent = soak.config.patience - MARGIN;
-    let fill = soak.filling.as_mut().expect("premise: an open fill");
-    let begun = std::time::Instant::now().checked_sub(spent);
-    fill.begun = begun.expect("premise: the monotonic clock reads past the patience");
+    let age = 2 * soak.config.patience;
+    super::IN_BUDGET.take();
     at_the_next_two_advances(
         move || control.release(token),
-        || std::thread::sleep(2 * MARGIN),
+        move || super::AGE_FILL.set(Some(age)),
     )
 }
 
@@ -4293,6 +4289,11 @@ fn a_fill_whose_budget_ends_between_two_close_polls_is_judged_by_the_terminal_th
             aborted(key, failing, 0, AbortSite::Poll),
             "failing={failing}: the close ended the fill by its terminal"
         );
+        assert_eq!(
+            super::IN_BUDGET.take(),
+            [true, true, true, false, false],
+            "the fill stands inside its budget at the entry and at the first poll's pause steps, and past it at the second poll's"
+        );
         assert!(unpublished(&run, key), "the close published: {run:?}");
         assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
         assert!(run.line.contains("\"commands_pending\": 0, "), "{run:?}");
@@ -4329,6 +4330,11 @@ fn a_report_basis_close_judges_a_fill_whose_budget_ends_between_two_polls_by_the
             super::ABORTED.get(),
             aborted(key, failing, 0, AbortSite::Poll),
             "failing={failing}: the close ended the fill by its terminal"
+        );
+        assert_eq!(
+            super::IN_BUDGET.take(),
+            [true, true, true, false, false],
+            "the fill stands inside its budget at the entry and at the first poll's pause steps, and past it at the second poll's"
         );
         assert_eq!(closed.lookup(key), Err(LookupError::Missing), "{line}");
         assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
