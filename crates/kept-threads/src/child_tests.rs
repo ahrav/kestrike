@@ -563,6 +563,15 @@ fn created(path: &Path, text: &str) {
 }
 
 #[test]
+#[should_panic(expected = "is new: File exists")]
+fn a_scratch_file_that_already_stands_fails_its_creation() {
+    let scratch = Scratch::new("taken", &["file"]);
+    let file = scratch.dir.join("file");
+    created(&file, "first");
+    created(&file, "second");
+}
+
+#[test]
 fn a_directory_keeps_its_entries_only_from_users_who_cannot_replace_them() {
     let (caller, other) = (1000, 1001);
     assert!(keeps_entries(0, caller, 0o1777));
