@@ -226,7 +226,7 @@ pub(super) fn configure_binding<'l>(
 }
 
 #[test]
-fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach() {
+fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_stop() {
     let bdf = "scripted:identify";
     script(bdf, SERIAL, 9);
     SCRIPT.with_borrow_mut(|script| {
