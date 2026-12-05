@@ -3,8 +3,9 @@
 use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
+use super::ops::Drained;
 use super::owner::{Cpus, FORM};
-use super::phases::Ran;
+use super::phases::{PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -103,10 +104,10 @@ pub(crate) fn ended(
 ) -> Ended {
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.clone()),
+        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit())).map(|cut| cut.what),
     };
     let ran = ran.ok();
-    let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
+    let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());
     let verdict = match (whole, &released) {
         (Some(_), Ok(_))
             if !provenance.limit_reached
@@ -125,6 +126,13 @@ pub(crate) fn ended(
     let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
         ran.opens.iter().map(|open| open.json()).collect()
     });
+    let drained: serde_json::Map<String, Value> = (PHASES.iter())
+        .map(|&phase| {
+            let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));
+            let counts = json!({"hit": counts.hit, "other": counts.other});
+            (phase.to_owned(), counts)
+        })
+        .collect();
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
@@ -151,6 +159,7 @@ pub(crate) fn ended(
             "recovery": provenance.cpus.recovery().len(),
         },
         "opens": opens,
+        "gets_reported_from_draining": drained,
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
