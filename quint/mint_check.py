@@ -45,7 +45,7 @@ MUTANTS = {
         "mutation": ('pure def canMint(i: Inc): bool = i.phase == "acknowledged" and i.ready',
                      'pure def canMint(i: Inc): bool = (i.phase == "acknowledged" or i.phase == "read") and i.ready')},
     "mint-mutant-lost-reply-adopts-the-record": {
-        "invariant": "NoEpochReuse", "recipe": ADOPTION,
+        "invariant": "NoEpochReuse", "recipe": ADOPTION, "settings": {"STARTS": "Set(1)"},
         "mutation": ('held(st, slot, stopped(i))',
                      'held(st, slot, if (i.phase == "issued" and st.rec.e > i.e) {...i, phase: "acknowledged"} '
                      'else stopped(i))')},
@@ -110,10 +110,12 @@ def cases(Case):
                    settings=settings, trace=len(recipe) + 1,
                    extra=f"  val runWitness = not(turn == {len(recipe)} and ({outcome}))\n")
     for name, mutant in MUTANTS.items():
+        if ("after" in mutant) == ("recipe" in mutant):
+            raise ValueError(f"{name}: the row declares both or neither of after and recipe")
         recipe = mutant.get("recipe", [])
         yield Case(name, invariant=mutant["invariant"], expected="violation", family="mint",
                    mutations=[mutant["mutation"]], after=mutant.get("after"), recipe=recipe,
-                   settings={"STARTS": "Set(1)", "BOUND": str(len(recipe))} if recipe else {})
+                   settings={**mutant["settings"], "BOUND": str(len(recipe))} if recipe else {})
 
 
 def inputs(case, source):
