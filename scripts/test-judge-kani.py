@@ -111,14 +111,17 @@ def git_local_env():
     return frozenset(names)
 
 
-def fixture_git_env():
+def fixture_git_env(home):
     """The environment of a fixture's Git: the caller's without the names of `git_local_env` and those `GIT_PLACE`
     fits, a namespace, a ceiling, `GIT_CONFIG` and the numbered configuration pairs, so Git finds the repository at
-    the directory it is given and `git config` writes that repository's file; and with no user or system
-    configuration and no template, so no ambient signing key, hook or template applies."""
+    the directory it is given and `git config` writes that repository's file; with no user or system configuration
+    and no template, so no ambient signing key, hook or template applies; and with `home` as the user's home,
+    `home/.config` as the configuration directory and the system's attributes off, so the fixture reads no ignore
+    file and no attributes file but its repository's own."""
     local = git_local_env()
     return {**{name: value for name, value in os.environ.items() if name not in local and not GIT_PLACE.match(name)},
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": ""}
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": "", "GIT_ATTR_NOSYSTEM": "1",
+            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
 
 
 def first_item(masked, match):
@@ -1332,6 +1335,8 @@ class JudgeKani(unittest.TestCase):
         for name in ("gone.rs", os.fsdecode(b"here \xff.rs")):
             (root / name).write_text("#[kani::proof]\n")
         git("add", ".")
+        self.assertEqual(git("ls-files", "-s", SUBJECTS).split()[1], git("hash-object", "--no-filters", SUBJECTS).strip(),
+                         "the index holds other bytes than the list's")
         (root / "gone.rs").unlink()
         (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\n')
         self.assertEqual(self.subject_inputs(root), ('{\r\n "harnesses": {}\r\n}\n', {"here \udcff.rs"},
@@ -1362,11 +1367,16 @@ class JudgeKani(unittest.TestCase):
 
     def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
         """With `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG` naming a second repository and its files, as under a Git
-        hook, each of three cases that make a scratch repository passes, the judge's own Git among its calls, and the
-        second repository keeps its configuration, its index, its `HEAD` and its branch."""
-        other = Path(self.temp.name) / "other"
+        hook, and with the user's configuration directory holding an ignore file of `*` and an attributes file that
+        makes every file text, each of three cases that make a scratch repository passes, the judge's own Git among
+        its calls, and the second repository keeps its configuration, its index, its `HEAD` and its branch."""
+        other, ignoring = Path(self.temp.name) / "other", Path(self.temp.name) / "ignoring"
         other.mkdir()
-        apart = fixture_git_env()
+        for directory in (ignoring / "git", ignoring / ".config/git"):
+            directory.mkdir(parents=True)
+            (directory / "ignore").write_text("*\n")
+            (directory / "attributes").write_text("* text\n")
+        apart = fixture_git_env(Path(self.temp.name) / "git-home")
 
         def git(*args):
             return subprocess.run(["git", "-C", str(other), *args], capture_output=True, check=True, env=apart).stdout
@@ -1382,7 +1392,8 @@ class JudgeKani(unittest.TestCase):
                      self.test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one,
                      self.test_the_tree_state_names_every_tracked_change_and_flag):
             planted = mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index"),
-                                                   "GIT_CONFIG": str(other / ".git" / "config")})
+                                                   "GIT_CONFIG": str(other / ".git" / "config"), "XDG_CONFIG_HOME": str(ignoring),
+                                                   "HOME": str(ignoring)})
             planted.start()
             self.addCleanup(planted.stop)
             case()
@@ -2201,8 +2212,11 @@ class JudgeKani(unittest.TestCase):
 
     def fixture_git(self):
         """Put the rest of the case under `fixture_git_env`, so the fixture's Git and the judge's own, which the case
-        gives a scratch root, both run apart from a repository the caller's environment names."""
-        patch = mock.patch.dict(os.environ, fixture_git_env(), clear=True)
+        gives a scratch root, both run apart from a repository the caller's environment names. The home it gives is
+        a directory of the case's own, which holds no file."""
+        home = Path(self.temp.name) / "git-home"
+        home.mkdir(exist_ok=True)
+        patch = mock.patch.dict(os.environ, fixture_git_env(home), clear=True)
         patch.start()
         self.addCleanup(patch.stop)
 
