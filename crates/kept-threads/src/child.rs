@@ -728,16 +728,22 @@ fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
     if signal == libc::SIGKILL {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
     }
+    type Word = libc::c_long;
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. `descriptor` stays open across the call.
+    // absent. The kernel validates the descriptor and answers `EBADF` for
+    // a number that names no open file. The arguments are long words for
+    // the C library's `syscall`; the kernel's `pidfd_send_signal` reads
+    // four of the six.
     let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
-            descriptor,
-            signal,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
+            Word::from(descriptor),
+            Word::from(signal),
+            0 as Word,
+            0 as Word,
+            0 as Word,
+            0 as Word,
         )
     };
     if sent < 0 {

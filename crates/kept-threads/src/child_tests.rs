@@ -27,6 +27,8 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// Bounds a stalled control child's lifetime if its parent is killed.
 const STRAY: Duration = Duration::from_secs(600);
 
+type Word = libc::c_long;
+
 /// An ordinary run passes `a_control_child` at once; its scenarios run only
 /// under the supervisor.
 #[test]
@@ -221,8 +223,20 @@ fn install(filter: &mut [libc::sock_filter]) {
     );
     // SAFETY: `program.filter` points to the statements in `filter`'s
     // buffer. Both `program` and the buffer live through the `seccomp`
-    // call, during which the kernel copies the statements.
-    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+    // call, during which the kernel copies the statements. The arguments
+    // are long words for the C library's `syscall`; the kernel's `seccomp`
+    // reads three of the six.
+    let installed = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            mode,
+            flags,
+            (&raw const program) as usize as Word,
+            0 as Word,
+            0 as Word,
+            0 as Word,
+        )
+    };
     assert_eq!(
         installed,
         0,
@@ -388,9 +402,24 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
         let stalled_id = stalled.id();
 
         let own = libc::pid_t::try_from(std::process::id()).unwrap();
-        // SAFETY: `pidfd_open` takes both arguments by value.
-        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
-        let opened = libc::c_int::try_from(opened).unwrap();
+        let opens = || {
+            let none: Word = 0;
+            // SAFETY: `pidfd_open` takes a process ID and flags by value.
+            // The arguments are long words for the C library's `syscall`;
+            // the kernel's `pidfd_open` reads two of the six.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_open,
+                    Word::from(own),
+                    none,
+                    none,
+                    none,
+                    none,
+                    none,
+                )
+            }
+        };
+        let opened = libc::c_int::try_from(opens()).unwrap();
         assert!(
             opened > 0,
             "premise: this process opens a process descriptor for itself: {}",
@@ -398,8 +427,7 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
         );
 
         answered(&[libc::SYS_pidfd_open], libc::SECCOMP_RET_ERRNO);
-        // SAFETY: `pidfd_open` takes both arguments by value.
-        let answer = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
+        let answer = opens();
         assert_eq!(answer, 0, "premise: the filter answers `pidfd_open` with 0");
         answered(
             &[
