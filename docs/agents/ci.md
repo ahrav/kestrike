@@ -3162,8 +3162,9 @@ scans the line's tip alone, by the id the line gives, which can name an
 annotated tag or an object that is no commit; a tip a bound reaches sends
 nothing. `refs/remotes/origin/main` bounds the list as this clone's record of
 the main branch, for every destination. The list is Git's range output: the
-reads name each bound's id with no `--` behind it, so an entry at the work
-tree's top named for a bound's full id fails the read, and Git can list a
+reads name the tip's id and each bound's id with no `--` behind them, so an
+entry at the work tree's top named for one of those full ids fails the read,
+and Git can list a
 commit that a bound reaches only through commits of older committer dates,
 which the scan then reads. Each id is scanned once, in first-seen order over
 the push's lines, behind the line

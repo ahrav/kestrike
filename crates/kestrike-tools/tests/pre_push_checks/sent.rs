@@ -288,6 +288,11 @@ fn a_ref_at_a_commit_main_or_the_destination_holds_is_pushed_unscanned() {
             run.stderr
         );
     }
+    fx.git(&["update-ref", "refs/remotes/origin/main", &fx.base]);
+    fx.git(&["update-ref", "refs/remotes/origin/release", &fx.base]);
+    let control = fx.push(&[(&old, ZERO)]);
+    assert_eq!(control.code, Some(1), "{}", control.stderr);
+    assert!(control.stderr.contains(&failed(&old)), "{}", control.stderr);
 }
 
 #[test]
@@ -391,8 +396,8 @@ fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
 }
 
 /// The two announcements fill `errors` to the soft file size limit, so the scan's write of its refusal
-/// of `perf.data` fails and the scan returns 120. The `git` wrapper empties `errors` at `git diff-tree`,
-/// which the guard runs after the scans.
+/// of `perf.data` fails and the scan returns 120. The `git` wrapper copies `errors` to `errors.kept`, then
+/// empties `errors`, at `git diff-tree`, which the guard runs after the scans.
 #[test]
 fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_run() {
     let mut fx = Fixture::new();
@@ -406,7 +411,7 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
     let errors = fx.temp.join("errors");
     fx.set("STUB_ERRORS", &errors);
     fx.wrap_git_around(
-        r#"for word; do if [ "$word" = diff-tree ]; then : > "$STUB_ERRORS"; fi; done"#,
+        r#"for word; do if [ "$word" = diff-tree ]; then cp "$STUB_ERRORS" "$STUB_ERRORS.kept"; : > "$STUB_ERRORS"; fi; done"#,
     );
     let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
     let checks: Vec<String> = rows
@@ -434,6 +439,8 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
     let mut command = fx.tool();
     started(&mut command, libc::SIG_DFL, Some(ROOM));
     let run = appending(command, &Fixture::input(&[(&head, &base)]), &errors);
+    let kept = fx.temp.join("errors.kept");
+    assert_eq!(behind(&kept, room - opened.len()), opened);
     assert_eq!(
         behind(&errors, 0),
         format!("{announcements}pre-push: {}\n", failed(&head))
@@ -517,6 +524,56 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
             run.stderr
         );
         assert!(fx.ran().is_empty(), "{to}: {:?}", fx.ran());
+    }
+    fx.git(&["update-ref", "refs/remotes/origin/main", &fx.base]);
+    let control = pushed_to(&fx, "fork", &[(&head, &fx.base)]);
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    assert_eq!(
+        swept(&control),
+        [head[..12].to_owned()],
+        "{}",
+        control.stderr
+    );
+}
+
+/// With `errors` full behind the weakened-test scan's line, the research-artifact scan's announcement
+/// is the first write that fails. The control arm leaves room for that announcement and differs in the
+/// padding alone.
+#[test]
+fn a_failed_announcement_of_the_scan_ends_the_push_with_120_before_the_scan_starts() {
+    let fx = Fixture::new();
+    let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
+    let weakened = format!(
+        "pre-push: {}: tool.sh scan-weakened-tests --base {}\n",
+        &head[..12],
+        &fx.base[..12]
+    );
+    let announcement = format!("{}\n", announced(&head));
+    let room = usize::try_from(ROOM).expect("the limit fits usize");
+    let errors = fx.temp.join("errors");
+    for (pad, code, scanned) in [
+        (room - weakened.len(), 120, false),
+        (room - weakened.len() - announcement.len(), 0, true),
+    ] {
+        fx.clear();
+        fs::write(&errors, "x".repeat(pad)).expect("the file is written");
+        let mut command = fx.tool();
+        started(&mut command, libc::SIG_DFL, Some(ROOM));
+        let run = appending(command, &Fixture::input(&[(&head, &fx.base)]), &errors);
+        assert_eq!(run.code, Some(code), "{pad}");
+        let written = if scanned {
+            format!("{weakened}{announcement}")
+        } else {
+            weakened.clone()
+        };
+        assert_eq!(behind(&errors, pad), written, "{pad}");
+        let started_scan = fx
+            .lines(".git")
+            .iter()
+            .any(|command| command.starts_with("--no-replace-objects "));
+        assert_eq!(started_scan, scanned, "{pad}: {:?}", fx.lines(".git"));
+        assert!(fx.ran().is_empty(), "{pad}: {:?}", fx.ran());
     }
 }
 
