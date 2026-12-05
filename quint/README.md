@@ -8317,9 +8317,9 @@ another revision.
 | Target | L | D | U |
 |---|---|---|---|
 | H1 | not reached, 231,949 states | not reached, 346,425 states | not reached, 215,403 states |
-| H2 | excluded by the premise | not reached, 473,194 states | not reached, 376,348 states |
-| H3 | excluded by the premise | reached, a reach under a dropped premise (`overlap-D-H3`, 8 states) | reached (`overlap-U-H3`, 6 states) |
-| H4 | excluded by the premise | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) | reached (`overlap-U-H4`, 7 states) |
+| H2 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | not reached, 473,194 states | not reached, 376,348 states |
+| H3 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | reached, a reach under a dropped premise (`overlap-D-H3`, 8 states) | reached (`overlap-U-H3`, 6 states) |
+| H4 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) | reached (`overlap-U-H4`, 7 states) |
 
 Each "not reached" is a completed search, exhaustive within the instance, with
 its distinct states; each "reached" names its case and the length of its
@@ -8327,8 +8327,8 @@ shortest trace, the floor its case holds. The
 trace found in configuration D, by the maintainers' ruling of 5 December: it is
 a reach of the model under a dropped premise and names no defect of the code;
 each reached cell of `D` is kept with its witness, the reach case itself. `L`'s
-cells for H2 to H4 read excluded by the premise within the model's bounds,
-with these assumptions: the first premise holds for an attached former owner
+cells for H2 to H4 read incomplete: with the premise held the three targets are
+excluded within the model's bounds, under these assumptions: the first premise holds for an attached former owner
 that could have served, with cooperating users of one lock entry for one
 device address, a stable lock entry and ordinary descriptor custody until the
 process ends; the second premise was read, not checked, at the revision named,
