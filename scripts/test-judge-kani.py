@@ -224,7 +224,8 @@ def subject_faults(text, harness_files, tracked):
     each harness file to its row, the files that the rule below names from that file's text; a member `by_hand`
     behind it, where the list holds a hand row, keeps in the same form the rows a maintainer writes for what the rule
     leaves out: the file that defines a type a module re-exports by `pub use`, the file of an item a macro
-    generates, and the file of each path and import that a refusal a hand row answers names, as stated below. Each
+    generates, and the file of each path and import that a refusal a hand row answers names, as stated below, each
+    left out where it is the row's own harness file. Each
     key and each path is one string, the file's whole path from the repository's root, a file at
     the root as `./name`. Keys stand in the order of their paths with a leading `./` dropped, and each row is
     sorted as Python sorts its written strings, each path once. A harness file whose text names no file keeps
