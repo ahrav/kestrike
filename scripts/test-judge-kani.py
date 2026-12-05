@@ -1326,7 +1326,7 @@ class JudgeKani(unittest.TestCase):
         # The unsorted-row plant reverses the row, which changes a row of two paths or more.
         key = next(name for name, row in rows.items() if len(row) >= 2)
         second = next(name for name in rows if name != key)
-        other = min(name for name in tracked - harnesses if name.endswith(".rs"))
+        other, another = sorted(name for name in tracked - harnesses if name.endswith(".rs"))[:2]
         shape, form = "the subject list is no object of `harnesses`", "the subject list is not its own value written in the form"
 
         def written(table, **members):
@@ -1346,18 +1346,24 @@ class JudgeKani(unittest.TestCase):
             "a key kept by hand alone": (written({name: row for name, row in rows.items() if name != key}, by_hand={key: rows[key]}),
                                          f"the harness file {key} is no key of the list"),
             "a key of no harness file": (written({**rows, other: []}), f"the harnesses key {other} is no harness file"),
+            "two keys of no harness file": (written({other: [], **rows, another: []}),
+                                            tuple(f"the harnesses key {name} is no harness file" for name in (other, another))),
             "a hand key of no harness file": (written(rows, by_hand={other: []}), f"the by_hand key {other} is no harness file"),
             "a key spelt from the root": (written({**rows, "./" + key: rows[key]}), f"the harnesses key ./{key} is no harness file"),
             "an untracked path": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs"])}),
                                   f"the harnesses row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
             "two untracked paths": (written({**rows, key: sorted(rows[key] + ["crates/kestrike/src/absent.rs", "crates/kestrike/src/absent_too.rs"])}),
                                     tuple(f"the harnesses row of {key} names crates/kestrike/src/{name}, no tracked file" for name in ("absent.rs", "absent_too.rs"))),
+            "untracked paths of two rows": (written({**rows, **{name: sorted(rows[name] + ["crates/kestrike/src/absent.rs"]) for name in (key, second)}}),
+                                            tuple(f"the harnesses row of {name} names crates/kestrike/src/absent.rs" for name in (key, second))),
             "a path with its line": (written({**rows, key: [rows[key][0] + ":1"]}), f"the harnesses row of {key} names {rows[key][0]}:1"),
             "a root file without its dot": (written({**rows, key: sorted(rows[key] + ["Cargo.toml"])}),
                                             f"the harnesses row of {key} names Cargo.toml, no tracked file"),
             "an untracked hand path": (written(rows, by_hand={key: ["crates/kestrike/src/absent.rs"]}),
                                        f"the by_hand row of {key} names crates/kestrike/src/absent.rs, no tracked file"),
             "a row holding its key": (written({**rows, key: sorted(rows[key] + [key])}), f"the harnesses row of {key} holds its own key"),
+            "two rows holding their keys": (written({**rows, **{name: sorted(rows[name] + [name]) for name in (key, second)}}),
+                                            tuple(f"the harnesses row of {name} holds its own key" for name in (key, second))),
             "a hand row holding its key": (written(rows, by_hand={key: [key]}), f"the by_hand row of {key} holds its own key"),
             "a repeated key": (text.replace('"harnesses": {\n', '"harnesses": {\n  ' + json.dumps(key) + ": [],\n", 1), form),
             "reversed keys": (written(dict(reversed(list(rows.items())))), form),
@@ -1373,14 +1379,16 @@ class JudgeKani(unittest.TestCase):
                 found = subject_faults(planted, harnesses, tracked)
                 for fault in (expected,) if isinstance(expected, str) else expected:
                     self.assertTrue(any(entry.startswith(fault) for entry in found), found)
-        # The key order compares `./z.rs` as `z.rs`, which sorts after the keys in `rows`.
-        last = {**rows, "./z.rs": []}
-        admitted = {"a root harness last": (written(last), []), "a root harness first": (written({"./z.rs": [], **rows}), [form]),
-                    "a hand row": (written(last, by_hand={key: [other], "./z.rs": []}), []),
-                    "a root file in a row": (written({**last, key: sorted(rows[key] + ["./Cargo.toml"])}), [])}
-        for name, (planted, expected) in admitted.items():
-            with self.subTest(admitted=name):
-                self.assertEqual(subject_faults(planted, harnesses | {"z.rs"}, tracked | {"z.rs"}), expected)
+        roots = {"./a.rs": [], **rows, "./z.rs": []}
+        exact = {"root harnesses in their places": (written(roots), []), "root harnesses first": (written({"./a.rs": [], "./z.rs": [], **rows}), [form]),
+                 "root harnesses last": (written({**rows, "./a.rs": [], "./z.rs": []}), [form]),
+                 "a hand row": (written(roots, by_hand={key: [other], "./z.rs": []}), []),
+                 "a root file in a row": (written({**roots, key: sorted(rows[key] + ["./rustfmt.toml"])}), []),
+                 "a root file last in a row": (written({**roots, key: rows[key] + ["./rustfmt.toml"]}), [form])}
+        for name, (planted, expected) in exact.items():
+            with self.subTest(exact=name):
+                self.assertNotEqual(planted, text, "the plant left the list unchanged")
+                self.assertEqual(subject_faults(planted, harnesses | {"a.rs", "z.rs"}, tracked | {"a.rs", "z.rs"}), expected)
         self.assertEqual(subject_faults(subject_text({"harnesses": {}}), set(), tracked), [])
         read, path = judge_kani.verus.utf8_text, Path(self.temp.name) / "subjects.json"
         for name, (data, expected) in {"CRLF": (text.replace("\n", "\r\n"), form), "lone CR": (text.replace("\n", "\r"), form),
