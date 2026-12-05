@@ -902,11 +902,14 @@ after a reboot.
 
 The manifest's `qualification` object is the predeclared hit-latency and
 recovery protocol of the `hit-gate` profile, so each lane receipt's manifest
-digest binds it. `scripts/hit-gate.py judge` reads a campaign file, the lane
-receipts and the sample files it names, and writes a gate receipt whose
-verdict is `pass`, `fail`, `inconclusive` or `handoff`; its header states the
+digest binds it. `bash scripts/tool.sh hit-gate judge --campaign CAMPAIGN` reads
+the campaign file, the lane receipts it names and each run's samples file (the
+run's `samples`, or else the client receipt's `KESTRIKE_HIT_SAMPLES`), and
+writes a gate receipt, to `--output OUTPUT` where given and otherwise to
+standard output, whose verdict is `pass`, `fail`, `inconclusive` or `handoff`; the module
+documentation of `crates/kestrike-tools/src/hit_gate/mod.rs` states the
 campaign file's fields and the schedule, statistics, pacing, recovery and
-campaign safety rules. `python3 scripts/hit-gate.py check` lists what keeps
+campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation.
 
