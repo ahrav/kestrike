@@ -421,6 +421,19 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         Err(format!("{REFUSED}: Envelope"))
     );
     assert!(include_str!("shape.rs").contains("    held(shape, ENGINE_BUDGET)\n"));
+    let (whole, _) = shaped(&scratch);
+    let unfiled = |population: u64| {
+        let from = "\"volume_gib\":1,\"population_objects\":8,";
+        let sizes = format!("\"volume_gib\":1024,\"population_objects\":{population},");
+        let workload = super::measure_tests::WORKLOAD;
+        assert_eq!(workload.matches(from).count(), 1);
+        let file = scratch.path().join("populous.json");
+        std::fs::write(&file, workload.replacen(from, &sizes, 1)).unwrap();
+        let file = ("WORKLOAD", file.to_str().unwrap());
+        refusal(&whole, &[file, ("BYTES", "1099511627776")])
+    };
+    assert_eq!(unfiled(8), None);
+    assert_eq!(unfiled(600_000), named("Envelope"));
     let large = member(&record(6000), "buffer_bytes", "2097152");
     let [backing, records] = with(&built, &large).pools().unwrap().charges();
     assert!(records < 1 << 28 && backing > DRY_BACKING);

@@ -215,6 +215,28 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
+    let order = [
+        ("RUN", ""),
+        ("CYCLE", "+1"),
+        ("DEVICE", "nvme1n1"),
+        ("BYTES", "0"),
+        ("STATE", "relative"),
+        ("LIMIT_S", "0"),
+        ("WC_MANIFEST", "wc.json"),
+        ("WORKLOAD", "workload.json"),
+        ("SEED", "six"),
+        ("COMMIT", "0123"),
+        ("TOOLS", "kestrike-tools"),
+        ("TOP", "."),
+        ("CLASS", "pilot"),
+        ("TARGETS", "t.json"),
+        ("SHAPE", "shape.json"),
+    ];
+    for (at, (first, _)) in order.iter().enumerate() {
+        let malformed = given(&whole, &order[at..]);
+        let named = format!("KESTRIKE_CELL_{first}");
+        assert_eq!(read(&malformed), Err(named));
+    }
 }
 
 pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
@@ -1049,6 +1071,42 @@ fn a_refused_input_is_named_before_any_effect() {
     );
     let refused = checked(&|name| candidate.get(name).cloned().map(Into::into)).err();
     assert_eq!(refused, named("TARGETS"));
+    std::fs::create_dir(scratch.path().join("up")).unwrap();
+    let upward = scratch.path().join("up/../state");
+    let (kept, absent) = (state.join("cell-tape"), scratch.path().join("absent"));
+    let (upward, kept) = (upward.to_str().unwrap(), kept.to_str().unwrap());
+    let absent = absent.to_str().unwrap();
+    let pairs = [
+        (("STATE", upward), ("TOP", kept)),
+        (("TOP", kept), ("WORKLOAD", absent)),
+        (("SEED", "9"), ("BYTES", "2147483648")),
+        (("SHAPE", absent), ("TOOLS", absent)),
+    ];
+    let first_of = |changes: &[(&str, &str)]| {
+        let bad = given(&whole, changes);
+        checked(&|name| bad.get(name).cloned().map(Into::into)).err()
+    };
+    for (first, later) in pairs {
+        assert_eq!(first_of(&[later]), named(later.0), "{later:?}");
+        assert_eq!(first_of(&[first, later]), named(first.0), "{first:?}");
+    }
+    let walked = [
+        "WC_MANIFEST",
+        "WORKLOAD",
+        "TOOLS",
+        "TOP",
+        "TARGETS",
+        "SHAPE",
+    ];
+    for (at, first) in walked.iter().enumerate() {
+        let class = match walked[at..].contains(&"TARGETS") {
+            true => "candidate",
+            false => "baseline",
+        };
+        let mut inside = vec![("CLASS", class)];
+        inside.extend(walked[at..].iter().map(|name| (*name, kept)));
+        assert_eq!(first_of(&inside), named(first));
+    }
     let crowded = WORKLOAD
         .replace(
             r#""population_objects":8"#,
@@ -1061,6 +1119,8 @@ fn a_refused_input_is_named_before_any_effect() {
         .err()
         .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
+    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(refusal("SHAPE", absent), Some(unplaced));
     std::fs::write(&workload, "{").unwrap();
     let malformed = checked(&|name| whole.get(name).cloned().map(Into::into))
         .err()
@@ -1563,6 +1623,14 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let driven = &measure[from..];
     let driven = &driven[..driven.find("    drop(bench);\n").unwrap()];
     at(driven, "\n    *io = bench.io.take();\n");
+    let carried = [
+        "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
+        "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "provenance.io",
+    ];
+    for line in carried {
+        at(measure, line);
+    }
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
