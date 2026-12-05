@@ -487,9 +487,8 @@ fn the_client_drives_the_open_loop_hit_gate() {
 
 /// Draws follow the weights: a zero-weight record is never read, and over 4,000 draws each
 /// record of positive weight takes strictly between three quarters and five quarters of its
-/// expected share. The draws pinned here are the ones `crates/kestrike-tools/src/hit_gate/`
-/// pins for the judge's `draw`, a seed whose `seed + i` wraps past 2^64 included, and the
-/// intended times are the ones it pins for the judge's `bound_samples`.
+/// expected share. The hit gate's judge pins the same draws and intended times for these seeds
+/// and this rate, including when `seed + i` wraps past 2^64.
 #[test]
 fn the_schedule_draws_records_by_the_workload_weights() {
     for workload in &WORKLOADS {
