@@ -2051,6 +2051,12 @@ fn absent_evidence_leaves_a_held_record_unverified_with_its_reason() {
 
 #[test]
 fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
+    // `oversized` extends `origin.jsonl` to this length.
+    let past: u64 = (64 << 20) + 1;
+    crate::hit_gate::test_support::fitting(
+        Path::new("origin.jsonl"),
+        usize::try_from(past).expect("the length fits usize"),
+    );
     let admission = Admission::new();
     let stray = |directory: &Path| {
         fs::write(directory.join("notes.txt"), "an operator's note\n").expect("a stray file");
@@ -2077,7 +2083,7 @@ fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
             .write(true)
             .open(directory.join("origin.jsonl"))
             .expect("the origin log opens");
-        crate::hit_gate::test_support::sparse(&origin, (64 << 20) + 1);
+        crate::hit_gate::test_support::sparse(&origin, past);
     };
     let big = admission.evidence(Some(&oversized));
     let (items, shown, _) = admission.admitted(Some(&big), &kept, None, true, None);
