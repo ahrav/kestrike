@@ -530,6 +530,24 @@ fn a_permission_change_that_keeps_every_identity_is_refused() {
     }
 }
 
+#[test]
+fn a_traced_verification_inside_a_stamp_leaves_the_stamp_in_place() {
+    let _processes = processes();
+    let case = Case::new();
+    let (loader, output) = library_archive(&case, ":");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let measured = open_host(&loader).expect("it opens").identity();
+    stamped(STAMP, || {
+        let stamp = open_host(&loader).expect("it opens").identity();
+        assert_ne!(stamp, measured, "the stamp replaces the measured time");
+        let (verified, reached) = traced(|| archive.verify().map(drop));
+        verified.expect("it verifies");
+        assert!(reads(&reached) > 0, "the inner trace holds its own steps");
+        let after = open_host(&loader).expect("it opens").identity();
+        assert_eq!(after, stamp, "the stamp holds behind the inner run");
+    });
+}
+
 /// `touch` advances `path`'s modification time by one second, changing
 /// the file's identity while preserving its contents.
 fn touch(path: &Path) {
