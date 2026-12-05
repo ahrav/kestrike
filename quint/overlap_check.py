@@ -3,7 +3,8 @@
 Each target case checks one target's negation as an invariant: a completed check reads "not reached" and a
 violation "reached". Each control case must reach its witness. Each mutant case weakens one rule of the renewal and
 must reach the target it names, or break `endBounded` where its `end` case says so, or, where a premise of the
-configuration excludes the target, leave it unreached.
+configuration excludes the target, leave it unreached. `lateEnd` ends a renewed window one tick late, so its reach of
+H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names.
 The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break; its
 `end` case checks that a serving F's window that ends past the clock ends at or below its last naming send plus
 `DELTA`; and its `bound`
@@ -32,13 +33,15 @@ RENEWAL = 'val stepped = if (r.result == "naming") refresh(m, r.sentAt)'
 MUTANTS = {
     "anyRecord": (RENEWAL, 'val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)'),
     "answerTime": (RENEWAL, 'val stepped = if (r.result == "naming") refresh(m, st.clock)'),
+    "lateEnd": ("at + DELTA else later(m.end, at + DELTA)}", "at + DELTA + 1 else later(m.end, at + DELTA + 1)}"),
 }
 MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end", "violation"),
                 ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"), ("L", "answerTime", "H4", "ok"),
                 ("L", "anyRecord", "H2", "ok"), ("L", "anyRecord", "H3", "ok"), ("L", "anyRecord", "H4", "ok"),
                 ("D", "answerTime", "H1", "violation"), ("D", "anyRecord", "H2", "violation"),
                 ("D", "anyRecord", "end", "violation"),
-                ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"))
+                ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"),
+                ("L", "lateEnd", "H1", "violation"), ("D", "lateEnd", "H2", "violation"))
 LOCK_OUTCOME = {"L": "ok", "D": "ok", "U": "violation"}
 
 

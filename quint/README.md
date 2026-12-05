@@ -8262,7 +8262,7 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[overlap_check.py](overlap_check.py) declares 61 cases. Each target and
+[overlap_check.py](overlap_check.py) declares 63 cases. Each target and
 control case sets `WATCH` to the one target or control it searches; each
 `end` case, the mutant ones included, sets it to `H1`, whose oracle records
 the genuine naming sends `endBounded` reads; each `lock` case to `none`. A
@@ -8289,12 +8289,15 @@ send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
 send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
 guard of `answer`), and the two facts hold H1 and H2 unreached.
 
-Two mutants weaken the renewal: `anyRecord` renews from a reply naming any
-record, `answerTime` from the reply's tick. `answerTime` reaches H1 in each
+Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
+record, `answerTime` from the reply's tick, and `lateEnd` ends a renewed
+window one tick late. `answerTime` reaches H1 in each
 configuration and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
-and `U` and breaks `endBounded` in `D`. In `L` both leave H2 to H4 unreached:
+and `U` and breaks `endBounded` in `D`. In `L` those two leave H2 to H4 unreached:
 a reply naming another record follows N's commit, which follows F's detach or
-end, so the mutated branch steps no machine that admits. A reached control is
+end, so the mutated branch steps no machine that admits. `lateEnd` reaches H1
+in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
+cases hold the boundary of both oracles. A reached control is
 no defect.
 
 Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
