@@ -875,6 +875,20 @@ fn counted_among_counts_this_process_s_opens_in_every_order_of_the_two_lists() {
             Some(&["a", "a"]),
             &[("a", 2)],
         ),
+        (
+            "the group holds two events of this process for its two opens of a",
+            &["a", "a", "a"],
+            &[("a", false), ("a", true), ("a", true)],
+            Some(&["a", "a"]),
+            &[("a", 2)],
+        ),
+        (
+            "two other processes each open a once beside this process's two opens of it",
+            &["a", "a", "a", "a"],
+            &[("a", true), ("a", false), ("a", false)],
+            Some(&["a", "a"]),
+            &[("a", 2)],
+        ),
         ("no open", &[], &[], Some(&[]), &[]),
     ];
     for (history, names, events, kept, opened) in rows {
@@ -996,6 +1010,48 @@ fn counted_among_is_one_below_this_process_s_opens_or_one_where_an_event_has_no_
         counts(&[("a", 1)]),
         "a name with an event of this process and no entry counts one"
     );
+}
+
+/// The inotify queue holds a run of identical `IN_OPEN` events as one entry, so `names` holds
+/// fewer entries of `a` than the opens of `a`. Each row gives this process's open count of `a`
+/// ahead of the count returned.
+#[test]
+fn counted_among_counts_a_run_of_opens_that_the_queue_holds_as_one_entry_once() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], usize, usize);
+    let rows: &[Row<'_>] = &[
+        (
+            "this process opens a three times in a row",
+            &["a"],
+            &[("a", true)],
+            3,
+            1,
+        ),
+        (
+            "this process opens a twice in a row and once more behind a read of it",
+            &["a", "a"],
+            &[("a", true)],
+            3,
+            2,
+        ),
+        (
+            "another process opens a between this process's two opens of it, all in a row",
+            &["a"],
+            &[("a", true), ("a", false)],
+            2,
+            1,
+        ),
+    ];
+    for (history, names, events, opened, counted) in rows {
+        let (names, events) = lists(names, events);
+        let others = events.iter().filter(|(_, own)| !own).count();
+        assert!(names.len() < opened + others, "{history}");
+        assert!(counted < opened, "{history}");
+        assert_eq!(
+            counted_among(&names, &events),
+            counts(&[("a", *counted)]),
+            "{history}"
+        );
+    }
 }
 
 #[test]

@@ -232,7 +232,9 @@ impl Opens {
     /// fixed places that [`own_among`] reads around its event, where it stays and the count is one
     /// above this process's opens. It can also lie between them beside an entry of this process,
     /// where the count holds and the order can differ from this process's. [`Opens::counted`]
-    /// returns the same counts for both orders.
+    /// subtracts the other process's event from the name's entries wherever that entry lies, so
+    /// both placements yield the same count for that name; [`counted_among`] states the limits of
+    /// that count.
     ///
     /// # Panics
     ///
@@ -248,7 +250,7 @@ impl Opens {
 
     /// `present` returns, sorted and each once, the names of the files that this process opened at
     /// least once since the last read of the watch. It reads both queues as [`Opens::opened`] does,
-    /// so a later read of either kind starts behind the same opens. `present` returns
+    /// so a later read of any kind starts behind the same opens. `present` returns
     /// [`present_among`] of the group's events. Each event identifies whether this process opened
     /// the file. The group's events determine membership even when [`Opens::opened`] panics over
     /// an undecided order. Opens by other processes leave the result unchanged. Use
@@ -274,7 +276,9 @@ impl Opens {
     /// the name's entries, with a minimum count of one. The result is the same for every order
     /// of each queue, also where [`Opens::opened`] panics over an undecided order or keeps an
     /// entry of another process. [`counted_among`] states where a count equals this process's
-    /// opens and where it is above or below them. Use [`Opens::opened`] to assert an order.
+    /// opens and where it is above or below them. A key is a file's name as [`opened_in`] and
+    /// [`owners_in`] decode it, so two names that decode to one string share one count. Use
+    /// [`Opens::opened`] to assert an order.
     ///
     /// # Panics
     ///
@@ -592,14 +596,19 @@ fn present_among(events: &[(String, bool)]) -> Vec<String> {
 ///   `names` holds another process's entry while another call's `events` holds the event
 ///   counts one above.
 ///
-/// In two histories the subtraction gives one below this process's opens, and `counted_among`
+/// In two histories the subtraction gives less than this process's opens, and `counted_among`
 /// then applies the minimum of one:
 ///
 /// - An event stands without its entry. The call whose `events` holds another process's `false`
-///   event while another call's `names` holds the entry subtracts an open that `names` lacks.
-/// - One entry stands for two opens. The inotify queue merges the entry of an open by one
-///   process into the identical entry that it queued just before for an open by the other, as
-///   [`Opens::own`] and [`Opens::opened`] describe.
+///   event while another call's `names` holds the entry subtracts an open that `names` lacks,
+///   which gives one below.
+/// - One entry stands for several opens. The inotify queue merges an `IN_OPEN` event into the
+///   identical event that it queued just before, whichever process made each open. A file made
+///   after [`Opens::own`] returned has the directory's watch alone, so each open of it that
+///   directly follows another open of it in the queue shares the preceding entry, even when
+///   this process made both. A file with a watch of its own has one entry for two opens of it
+///   that start at the same instant, as [`Opens::own`] describes. The subtraction gives one
+///   below for each open that shares an entry.
 ///
 /// A `true` event shows one open by this process or more, so the count of its name is at least
 /// one where the subtraction gives less.

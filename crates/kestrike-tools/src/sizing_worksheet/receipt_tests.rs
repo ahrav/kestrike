@@ -489,10 +489,10 @@ fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usiz
 /// directory and returns the outcome of `receipt_problem` on them under the two digests. It asserts
 /// that each loaded record's digest equals the script's `records_sha256` entry where the row edits
 /// that record and the base receipt's pin otherwise, and that the SHA-256 of the receipt's bytes
-/// equals the script's `bytes_sha256`. For each call, it checks that [`watched`] counts at most
-/// one entry for the receipt, and exactly one when `receipt_problem` returns a receipt; and, where
-/// the kernel counts them, that the bytes this thread reads equal the receipt's length times that
-/// count. If the byte
+/// equals the script's `bytes_sha256`. For each call, it checks that [`watched`] returns a count
+/// of at most one for the receipt, and exactly one when `receipt_problem` returns a receipt; and,
+/// where the kernel counts them, that the bytes this thread reads equal the receipt's length times
+/// that count. If the byte
 /// count exceeds the expected count by one, `run_receipt_problem` repeats the measurement at most once
 /// per process and checks the new count against the expected count.
 fn run_receipt_problem(
