@@ -183,7 +183,7 @@ pub(crate) struct Streamed {
 
 /// `streamed` parses a ledger one row at a time and holds at most `Bounds::row` bytes of a row in `row`.
 ///
-/// `header_of` and `line_of` parse the text that precedes a row's LF or CRLF terminator. The terminator's bytes count toward `Bounds::row` and `Bounds::cap`. `Vec::try_reserve` can reserve capacity beyond the decoded row count.
+/// `header_of` and `line_of` parse the text that precedes a row's line feed, and `serde_json` reads a carriage return that ends that text as whitespace. Both bytes count toward `Bounds::row` and `Bounds::cap`. `Vec::try_reserve` can reserve capacity beyond the decoded row count.
 ///
 /// # Errors
 ///
@@ -244,7 +244,6 @@ pub(crate) fn streamed(
             )));
         }
         let text = &row[..row.len() - 1];
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
         let text = std::str::from_utf8(text).map_err(|_| Unread::Text)?;
         if let Some(header) = &header {
             let line = line_of(lines.len(), text, header, lines.last()).map_err(Unread::Row)?;
@@ -538,7 +537,7 @@ pub(crate) enum Fault {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
-    /// `Book::open` takes and runs a callback stored in `SCANNED` after `streamed` returns and before `single` reads the link count.
+    /// `Book::open` takes and runs a callback stored in `SCANNED` once `streamed` has returned `Ok`, before `single` reads the link count.
     pub(crate) static SCANNED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// `REPAIR_SYNCS` counts repair sync attempts, including calls that `Fault::Settle` interrupts before `sync_all`.
     pub(crate) static REPAIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
