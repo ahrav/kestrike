@@ -1,8 +1,9 @@
 """Texts of the committed runbooks and of the code they describe, each pinned beside the other.
 
 The cases cover the attach-slot runbook, a create in flight and the orphan listing, the drains, the
-reads of a zone return, the store hold, the outcomes a runbook's steps allow and the release of a moved
-shard on its target's lineage."""
+reads of a zone return, the store hold, the outcomes a runbook's steps allow, the release of a moved
+shard on its target's lineage, the read that clears an impaired volume and the owner's entry beside
+another host's device hold."""
 
 from readiness_tests.support import *
 
@@ -1534,3 +1535,229 @@ class Runbooks(RunbookCase):
         raised = self.step("RB-census.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
         for mark in ("names `CensusFull` before it tries a candidate", "the raise is irreversible"):
             self.assertIn(mark, raised)
+
+    def test_a_committed_impaired_volume_clears_only_on_a_status_ok_in_a_state_the_loop_reads_available(self):
+        # The loop reads a volume available only for status `ok` in state `in-use` or `available`. Status `ok` in
+        # any other state, `error` short of the loss run included, reads impaired and keeps the row
+        # `VolumeImpaired`. Step V1's last Deviation rereads and ends at the owner's escalation, so it matches a
+        # volume that reads `ok` in those two states alone, and every other one goes on to the provider case of
+        # step V3.
+        check = self.step("RB-hold-device.md", "V1")
+        short = check.partition("- **Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("`describe-volume-status` reads `ok` and `describe-volumes` the state `in-use`",
+                     "The row no longer reads `VolumeImpaired`, or the volume reads `ok` in state `in-use` or "
+                     "`available`, another of these conditions stays short and no branch above matches: read again "
+                     "on later ticks for at most `{recovery_wait}`, then escalate to `{escalation_owner}` with the "
+                     "row, the EC2 replies and the owner entry, and stop.",
+                     "A volume that reads `ok` in state `creating`, `deleting` or `deleted`, or in state `error` on "
+                     "fewer than `loss_ticks` complete observations in a row, has not cleared",
+                     "the loop reads a volume available only for status `ok` in state `in-use` or `available`, and "
+                     "impaired for status `ok` in each of those other states (`volume_health` in "
+                     "`failover/zone_loop/evidence.rs`)",
+                     "Neither this branch nor the two above it, which read a volume that cleared, match such a "
+                     "volume, and steps V2 and V3 run for it where no earlier branch matches."):
+            with self.subTest("step V1's deviation", mark=mark):
+                self.assertIn(mark, short)
+        with self.subTest("no branch matches on the status alone"):
+            self.assertNotIn("or the volume reads `ok`, another", short)
+        # The two branches above the last read a cleared volume, by the state `in-use` the first of them names, and
+        # a branch that reads the row's state or the record can still match a volume that reads impaired.
+        with self.subTest("the two branches above the last read a volume that cleared"):
+            order = [short.find(mark) for mark in ("`RetirementRequested`: the owner's entry holds a retirement "
+                                                   "request",
+                                                   "The impairment cleared, at this step or on a later pass",
+                                                   "Every one of these but the last holds",
+                                                   "The row no longer reads `VolumeImpaired`, or the volume")]
+            self.assertEqual(order, sorted(order))
+            self.assertNotIn(-1, order)
+            self.assertNotIn("matches no branch of this Deviation", short)
+        # The steps such a volume goes on to: step V2 follows step V1, and step V3 opens the provider's case.
+        for number, mark in (("V2", "- **Precondition:** step V1. "),
+                             ("V3", "- **Precondition:** step V1 shows the impairment. "),
+                             ("V3", "- **Action:** open a case with `{escalation_provider}` naming the volume id")):
+            with self.subTest("the steps an impaired volume goes on to", step=number, mark=mark):
+                self.assertIn(mark, self.step("RB-hold-device.md", number))
+        crates = ROOT / "crates"
+        evidence = (crates / "kestrike/src/failover/zone_loop/evidence.rs").read_text(encoding="utf-8")
+        health = evidence.partition("pub fn volume_health(")[2].partition("\n}\n")[0]
+        for code in ("let ok = status_ok(condition.status)?;",
+                     "ListedVolumeState::Error if errors >= loss_run(loss_ticks) => Health::Lost,",
+                     "ListedVolumeState::Available | ListedVolumeState::InUse if ok => Health::Available,",
+                     "| ListedVolumeState::Error\n",
+                     "| ListedVolumeState::Creating\n",
+                     "| ListedVolumeState::Deleting\n",
+                     "| ListedVolumeState::Deleted => Health::Impaired,"):
+            with self.subTest("the reading the deviation is written from", code=code):
+                self.assertEqual(health.count(code), 1)
+        with self.subTest("one arm alone reads a volume available"):
+            self.assertEqual(health.count("Health::Available"), 1)
+        with self.subTest("status ok is the one status that reads true"):
+            self.assertEqual(evidence.partition("fn status_ok(")[2].partition("\n}\n")[0].count("Some(true)"), 1)
+            self.assertEqual(evidence.count("VolumeStatus::Ok => Some(true),"), 1)
+        # The names the EC2 replies print for the arm's states and for the status, as the listing parses them.
+        listing = (crates / "kestrike-aws/src/ec2/volumes.rs").read_text(encoding="utf-8")
+        for code in ('"available" => ListedVolumeState::Available,', '"in-use" => ListedVolumeState::InUse,',
+                     '"creating" => ListedVolumeState::Creating,', '"deleting" => ListedVolumeState::Deleting,',
+                     '"deleted" => ListedVolumeState::Deleted,', '"error" => ListedVolumeState::Error,',
+                     '"ok" => VolumeStatus::Ok,'):
+            with self.subTest("the names of the EC2 replies", code=code):
+                self.assertEqual(listing.count(code), 1)
+        # An impaired reading prints the row the step's precondition reads.
+        plan = (crates / "kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        with self.subTest("an impaired volume's row"):
+            self.assertEqual(plan.count("Some(Health::Impaired) => {\n                return done(ShardState::"
+                                        "VolumeImpaired, Some(Blocker::VolumeImpaired));"), 1)
+
+    def test_a_committed_device_hold_on_another_host_routes_an_owner_entry_that_reads_withdrawn_or_parked(self):
+        # The row prints another host's `DeviceFailureHold` ahead of the owner's side. An owner whose tenure withdrew
+        # on a recorded holder, on nobody holding or on an unverified registrant stays withdrawn and polling, and a
+        # restart refused `unheld` or on a coverage page parks: neither entry reads phase held, the first raises
+        # `RecordedHolderHold` behind the row's blocker and the others raise none. Step D1 sends each to the rows of
+        # RB-blocker step 3 and ends at the other host's escalation only for an owner with no such entry.
+        read = self.step("RB-hold-device.md", "D1")
+        action = read.partition("- **Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("That Deviation's reads and its stop are that host's alone. Where the owner's entry also reads "
+                     "`entries.phase` held, go on with the owner's entry by the routes below.",
+                     "Where it reads `entries.phase` withdrawn or parked, the owner stays out of service on a cause "
+                     "of its own that the row does not print, and the routes below, a held entry's, do not apply to "
+                     "it",
+                     "a withdrawal on a recorded holder raises `RecordedHolderHold` whatever the phase reads "
+                     "(`recorded_holder` in `failover/zone_loop/plan.rs`), which the other host's blocker prints "
+                     "ahead of, and an `unheld` or `unverified` withdrawal and a parked restart's entry raise none",
+                     "The reads above are the holding host's and give none of that entry's fields. Read the owner's "
+                     "entry as [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) does, then "
+                     "route it by [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), whose "
+                     "rows match on each of step 2's fields and take the first that matches:",
+                     "a withdrawal label alone names no row, since the rows of an `unheld`, `conflict` or "
+                     "`preempt-aborted` withdrawal match only beside `entries.flip` false, and a check alone names "
+                     "none either, since its rows match `entries.recovery.next`, `.store` or `.kind` beside it.",
+                     "An entry that reads `entries.flip` true requests the volume's retirement, which the planner "
+                     "reads ahead of every hold (`requests_retirement`, the first return of `assess` in "
+                     "`failover/zone_loop/plan.rs`): a row the planner assesses with that entry reads state "
+                     "`RetirementRequested` and not this blocker, and the Deviation of "
+                     "[RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) routes that state.",
+                     "Step D2 does not run for that entry."):
+            with self.subTest("step D1's action", mark=mark):
+                self.assertIn(mark, action)
+        with self.subTest("the route reads the owner's fields ahead of the rows that match on them"):
+            self.assertNotIn("Route that entry by [RB-blocker step 3]", action)
+            self.assertNotIn("whose rows match its `entries.withdrawal` label or its `entries.recovery.check`", action)
+        with self.subTest("the action goes on for more than a held entry"):
+            self.assertNotIn("that host's alone: where the owner's entry also reads `entries.phase` held, go on",
+                             action)
+        short = read.partition("- **Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("an owner's entry that holds, at a device step or on another cause such as a recorded holder, "
+                     "keeps the Action's route for it, whether it reads `entries.phase` held, withdrawn or parked.",
+                     "That stop ends the procedure where the owner has no entry that reads `entries.phase` held, "
+                     "withdrawn or parked; an owner's entry that reads one of them goes on by the Action's route "
+                     "for it, beside these reads and past this escalation."):
+            with self.subTest("step D1's deviation", mark=mark):
+                self.assertIn(mark, short)
+        with self.subTest("the stop ends the procedure for no owner that reads withdrawn or parked"):
+            self.assertNotIn("the owner has no entry that reads `entries.phase` held;", short)
+        # The rows the route opens, and the steps behind them that name these entries.
+        blocker = (ROOT / rd.RUNBOOKS / "RB-blocker.md").read_text(encoding="utf-8")
+        for anchor in ("step-1-find-the-blocked-shard", "step-2-read-the-owners-recovery-fields",
+                       "step-3-open-the-section-of-the-check"):
+            with self.subTest("the steps of RB-blocker the route opens", anchor=anchor):
+                self.assertIn(anchor, rd.anchors(blocker))
+        # Step 2 reads the fields step 3's rows match on, and step 1 routes the state a flip request gives the row.
+        for number, mark in ((1, "state `RetirementRequested`: read the owner entry as step 2 does."),
+                             (2, "**Target proof:** the owner host and active volume the shard record names"),
+                             (2, "`entries.flip`, `entries.metadata` and `entries.load_refusal` ([reading a host "
+                              "report](README.md#reading-a-host-report)); step 3's rows match on each of them."),
+                             (3, "**Precondition:** step 2's fields."),
+                             (3, "Read the rows in order and take the first that matches:")):
+            with self.subTest("the reads ahead of the rows", step=number, mark=mark):
+                self.assertIn(mark, self.step("RB-blocker.md", number))
+        table = self.step("RB-blocker.md", 3)
+        for mark in ("| none, with `entries.withdrawal` `unheld` and `entries.flip` false | | "
+                     "[Nobody holds](#a-restart-that-finds-nobody-holding) |",
+                     "| none, with `entries.withdrawal` `conflict` or `preempt-aborted` and `entries.flip` false | | "
+                     "[Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold)",
+                     "| any, with `entries.recovery.store` set and not `unknown` | `hold` | "
+                     "[Store error](#a-restart-held-on-a-store-error) |",
+                     "| `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |",
+                     "| any | `flip` | [RB-retirement](RB-retirement.md) |",
+                     "| none, with `entries.withdrawal` `recorded-holder` | | "
+                     "[Recorded holder](#a-recorded-holder-hold) |",
+                     "| none, with `entries.withdrawal` `unverified` | | "
+                     "[Unverified registrant](#a-tenure-withdrawn-on-an-unverified-registrant) |",
+                     "| `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |",
+                     "| `coverage` | `hold` | [Coverage fencing](#a-coverage-fencing-refusal) |",
+                     "- **Deviation:** a check not in the table: escalate to `{escalation_owner}` with the report "
+                     "entry."):
+            with self.subTest("RB-blocker step 3", mark=mark):
+                self.assertIn(mark, table)
+        for number, mark in (("R1", "the owner entry reads `entries.withdrawal` `recorded-holder` with "
+                              "`entries.flip` false and no recovery check (a tenure that withdrew while serving)"),
+                             ("U1", "**Precondition:** `entries.recovery.check` reads `unheld` (a parked restart), "
+                              "or the owner entry reads `entries.withdrawal` `unheld` with `entries.flip` false"),
+                             ("L1", "**Precondition:** the owner's entry reads `entries.withdrawal` `unverified` "
+                              "with `entries.flip` false."),
+                             ("H1", "**Precondition:** the owner entry reads `entries.phase` held or "
+                              "`entries.ended` `held`.")):
+            with self.subTest("the step a row opens, and the held owner's step", step=number):
+                self.assertIn(mark, self.step("RB-blocker.md", number))
+        host = ROOT / "crates/kestrike/src"
+        plan = (host / "failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        holder = plan.partition("fn recorded_holder(")[2].partition("\n}\n")[0]
+        with self.subTest("a recorded holder's withdrawal is read ahead of the phase"):
+            self.assertEqual(holder.count("withdrawn(entry.withdrawal) == Withdrawn::RecordedHolder\n"
+                                          "        || (entry.phase == Some(OwnerPhase::Held)"), 1)
+            self.assertEqual(holder.count("entry.phase"), 1)
+        # A flip request on the owner's entry is the planner's first return, ahead of every hold it reads.
+        request = plan.partition("fn requests_retirement(")[2].partition("\n}\n")[0]
+        with self.subTest("a flip request on the owner's entry requests the retirement"):
+            self.assertEqual(request.count("entry.flip || (stands && entry.metadata == "
+                                           "Some(Metadata::ForeignFormat))"), 1)
+        assess = plan.partition("    fn assess(")[2].partition("\n    }\n")[0]
+        first, found, _ = assess.partition("if owner.is_some_and(requests_retirement) {\n"
+                                           "            return done(\n"
+                                           "                ShardState::RetirementRequested,\n"
+                                           "                Some(Blocker::RetirementRequested),\n"
+                                           "            );")
+        with self.subTest("the request is the first return of the planner's assessment"):
+            self.assertTrue(found)
+            self.assertEqual(first.count("return"), 0)
+            self.assertEqual(first.count("let owner = Self::owner_entry(records);"), 1)
+            self.assertEqual(assess.count("let host_side = self.host_side(records, owner);"), 1)
+            self.assertEqual(assess.count("requests_retirement"), 1)
+        device = plan.partition("fn device_hold(")[2].partition("\n}\n")[0]
+        for code in ("let unheld = withdrawn(entry.withdrawal) == Withdrawn::Records\n"
+                     "        || entry.recovery.check == Some(RecoveryCheck::Unheld);",
+                     "entry.phase == Some(OwnerPhase::Held)\n        && !recorded_holder(entry)\n        && !unheld"):
+            with self.subTest("a device hold reads phase held", code=code):
+                self.assertEqual(device.count(code), 1)
+        for code in ("Some(W::RecordedHolder) => Withdrawn::RecordedHolder,",
+                     "Some(W::Unheld | W::Unverified) => Withdrawn::Records,",
+                     "if recorded_holder(entry) {\n        Some(Blocker::RecordedHolderHold)",
+                     "blocker: blocker.or(host_side),"):
+            with self.subTest("the owner's side, behind another host's blocker", code=code):
+                self.assertEqual(plan.count(code), 1)
+        # The two phases, as the host code gives them: a withdrawn tenure that stays polling and a parked restart.
+        serve = (host / "host/serve.rs").read_text(encoding="utf-8")
+        stays = serve.partition("\nfn withdrawn<")[2].partition("\n}\n")[0]
+        exits = (host / "host/recover.rs").read_text(encoding="utf-8").partition("fn restart_exit(")[2]
+        exits = exits.partition("\n}\n")[0]
+        for name, text, code in (
+                ("host/duties_status.rs", None, "State::Withdrawn => Phase::Withdrawn,"),
+                ("host/serve.rs", stays, "Some(Cause::Unheld | Cause::RecordedHolder) if open => None,"),
+                ("host/serve.rs", stays, "Some(Cause::Unverified) if open && !owner.lapse_verified() => None,"),
+                ("host/recover.rs", exits, "let parked = |check: &Check| Exit::Refused(Refusal::Restart("
+                 "check.clone()));"),
+                ("host/recover.rs", exits, "check @ Check::Unheld => parked(check),"),
+                ("host/recover.rs", exits, "Coverage::Parks => parked(check),"),
+                ("host/exit.rs", None, "Self::Retire(_) | Self::Refused(_) | Self::Retired => true,"),
+                ("host/link.rs", None, "..Self::idle(self.shard, self.volume, self.run(), Phase::Parked)")):
+            with self.subTest("the phases the route reads", source=name, code=code):
+                text = (host / name).read_text(encoding="utf-8") if text is None else text
+                self.assertEqual(text.count(code), 1)
+        # Neither phase turns the host's health bit false, so no takeover of step D2 ends such an owner's wait.
+        agent = (host / "host/agent.rs").read_text(encoding="utf-8")
+        bit = agent.partition("pub fn healthy(")[2].partition("\n    }\n")[0]
+        for code in ("let held = status.phase == Phase::Held\n"
+                     "                || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);",
+                     "&& !matches!(status.phase, Phase::Parked | Phase::Closing);"):
+            with self.subTest("the health bit reads a held process and a silent one", code=code):
+                self.assertEqual(bit.count(code), 1)
