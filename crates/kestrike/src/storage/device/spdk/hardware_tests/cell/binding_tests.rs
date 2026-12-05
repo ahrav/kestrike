@@ -1911,7 +1911,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
     }
     let _quiet = spawn_quiet();
     let elsewhere = "release: override failed: the write names another address than the record's";
-    let valued = "release: override failed: the override is another value than the record's";
+    let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
     let rows = [
         (
             "the directory removed",
@@ -1935,13 +1935,22 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another override",
             Swap::Fields(&[("nvme.original_override", "pci-stub")]),
-            valued,
+            unfit,
             "nvme",
         ),
         (
             "another original driver, which holds the function",
             Swap::Fields(&[("nvme.original_driver", "uio_pci_generic")]),
-            valued,
+            unfit,
+            "uio_pci_generic",
+        ),
+        (
+            "another original driver, which holds the function, with the kernel driver's name as its override",
+            Swap::Fields(&[
+                ("nvme.original_driver", "uio_pci_generic"),
+                ("nvme.original_override", "nvme"),
+            ]),
+            unfit,
             "uio_pci_generic",
         ),
     ];
@@ -2190,10 +2199,10 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
         let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
-        let valued = "release: override failed: the override is another value than the record's";
+        let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
         let (reached, restored) = match driver {
             Some(_) => ("release: VfioGroup(", UNRESTORED),
-            None => (valued, "nvme"),
+            None => (unfit, "nvme"),
         };
         assert!(refused.starts_with(reached), "{driver:?}: {refused}");
         let after = stood();
@@ -2214,17 +2223,20 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let found = Restoring::of(&bound.host, &bound.recorded);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    let address = "the write names another address than the record's";
+    let file = "the write names another control file than the release's two";
     let elsewhere = [
-        (&bound.untouched, RESTORED),
-        (&bound.untouched, bdf),
-        (&bind, OTHER_BDF),
-        (&unbind, OTHER_BDF),
-        (&drivers.join("nvme/unbind"), bdf),
-        (&drivers.join("vfio-pci/bind"), bdf),
+        (&bound.untouched, RESTORED, address),
+        (&bound.untouched, bdf, address),
+        (&bind, OTHER_BDF, address),
+        (&unbind, OTHER_BDF, address),
+        (&drivers.join("nvme/unbind"), bdf, file),
+        (&drivers.join("vfio-pci/bind"), bdf, file),
     ];
-    for (path, value) in elsewhere {
+    for (path, value, why) in elsewhere {
         let refused = found.written(path, value).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{path:?}");
+        assert_eq!(refused.to_string(), why, "{path:?}");
         assert!(!path.exists() || path == &bound.untouched, "{path:?}");
     }
     assert!(found.written(&bound.restored, RESTORED).is_err());
@@ -2242,24 +2254,52 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     found.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Link {
+        Absent,
+        On(&'static str),
+        Unreadable,
+    }
+    let unfit = "the override does not fit the driver link of the recorded address";
     let driver = bound.restored.with_file_name("driver");
-    for standing in [None, Some("vfio-pci")] {
+    let states = [
+        Link::Absent,
+        Link::On("vfio-pci"),
+        Link::On("uio_pci_generic"),
+        Link::Unreadable,
+    ];
+    for standing in states {
         std::fs::write(&bound.restored, UNRESTORED).unwrap();
         std::fs::remove_file(&driver).unwrap();
-        if let Some(name) = standing {
-            std::fs::create_dir_all(bound.host.sys().join("bus/pci/drivers").join(name)).unwrap();
-            symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
+        match standing {
+            Link::Absent => {}
+            Link::On(name) => {
+                std::fs::create_dir_all(drivers.join(name)).unwrap();
+                symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
+            }
+            Link::Unreadable => std::fs::write(&driver, "").unwrap(),
         }
         let fresh = Restoring::of(&bound.host, &bound.recorded);
-        for value in [RESTORED, "pci-stub"] {
+        let refused = |value: &str| {
             let refused = fresh.written(&bound.restored, value).unwrap_err();
             assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{standing:?}");
+            assert_eq!(refused.to_string(), unfit, "{standing:?} {value:?}");
+        };
+        [RESTORED, "pci-stub"].into_iter().for_each(refused);
+        if standing != Link::Absent {
+            refused("nvme");
         }
-        assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
-        fresh.written(&bound.restored, "nvme").unwrap();
-        let read = std::fs::read_to_string(&bound.restored).unwrap();
-        assert_eq!(read, "nvme", "{standing:?}");
-        if standing.is_none() {
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{standing:?}"
+        );
+        if standing == Link::Absent {
+            fresh.written(&bound.restored, "nvme").unwrap();
+            assert_eq!(bound.overrides(), overrides("nvme", UNRESTORED));
+            fresh.written(&bind, bdf).unwrap();
+            ["nvme", RESTORED].into_iter().for_each(refused);
+            assert_eq!(bound.overrides(), overrides("nvme", UNRESTORED));
             symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
         }
     }

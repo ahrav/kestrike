@@ -1937,10 +1937,19 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "self.host.0.unbind_file(bind::VFIO),self.host.0.bind_file(KERNEL_DRIVER),",
                 "host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),",
             ),
-            ("leton_kernel=self.host.on_kernel(bdf);", ""),
             (
-                "letexpected=matchon_kernel{true=>saved,false=>KERNEL_DRIVER,};\
-                 ifoverrides&&value!=expected\
+                "letcontrol=controls.iter().any(|file|path==file);\
+                 if!(overrides||control||path.ends_with(\"\"))\
+                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidInput,why));}\
+                 if!(overrides||(control&&value==bdf)){",
+                "if!(overrides||(value==bdf&&controls.iter().any(|file|path==file))){",
+            ),
+            (
+                "letlink=self.host.0.driver_link(bdf);\
+                 let(fits,on_kernel)=matchlink.as_ref().map(Option::as_deref){\
+                 Some(None)=>(!self.bound.get()&&value==KERNEL_DRIVER,false),\
+                 Some(Some(KERNEL_DRIVER))=>(value==saved,true),_=>(false,false),};\
+                 ifoverrides&&!fits\
                  {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidData,why));}\
                  letstanding=overrides&&!self.bound.get()&&on_kernel;\
                  ifstanding&&!self.host.holds(self.record){",

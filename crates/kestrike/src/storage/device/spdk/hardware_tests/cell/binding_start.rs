@@ -514,7 +514,7 @@ impl<'r> Restoring<'r> {
         }
     }
 
-    /// `written` limits writes to the recorded controller's `driver_override` and to writes of the recorded address to the `vfio-pci` unbind file or the kernel driver's bind file. Off the kernel driver, `driver_override` requires `KERNEL_DRIVER`. On the kernel driver, `driver_override` requires the saved override (`"\n"` if absent) and either a prior successful kernel-driver bind of the controller through `self` or a `true` result from `self.host.holds(self.record)`.
+    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` only when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) if `self` previously bound the controller or `self.host.holds(self.record)` returns `true`. All other override requests return an error.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
         let overrides = path == self.host.0.pci(bdf).join("driver_override");
@@ -522,23 +522,29 @@ impl<'r> Restoring<'r> {
             self.host.0.unbind_file(bind::VFIO),
             self.host.0.bind_file(KERNEL_DRIVER),
         ];
-        if !(overrides || (value == bdf && controls.iter().any(|file| path == file))) {
+        let control = controls.iter().any(|file| path == file);
+        if !(overrides || control || path.ends_with("driver_override")) {
+            let why = "the write names another control file than the release's two";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        if !(overrides || (control && value == bdf)) {
             let why = "the write names another address than the record's";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
-        let on_kernel = self.host.on_kernel(bdf);
         let saved = self
             .record
             .nvme
             .original_override
             .as_deref()
             .unwrap_or("\n");
-        let expected = match on_kernel {
-            true => saved,
-            false => KERNEL_DRIVER,
+        let link = self.host.0.driver_link(bdf);
+        let (fits, on_kernel) = match link.as_ref().map(Option::as_deref) {
+            Some(None) => (!self.bound.get() && value == KERNEL_DRIVER, false),
+            Some(Some(KERNEL_DRIVER)) => (value == saved, true),
+            _ => (false, false),
         };
-        if overrides && value != expected {
-            let why = "the override is another value than the record's";
+        if overrides && !fits {
+            let why = "the override does not fit the driver link of the recorded address";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         let standing = overrides && !self.bound.get() && on_kernel;
