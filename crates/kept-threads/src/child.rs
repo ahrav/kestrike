@@ -16,12 +16,20 @@
 //! cleanup, and the child can outlive the parent.
 //!
 //! `start` opens a process descriptor for the child with `pidfd_open` and
-//! then calls `try_wait` once. `signal` sends each `SIGKILL` through that
-//! descriptor with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel
-//! has released fails with `ESRCH`. If the open or that `try_wait` fails,
-//! `start` returns the error and drops the child's handle, and a child that
-//! is still running continues unsupervised.
+//! owns the value that call returns once `/proc` shows it as a process
+//! descriptor of the child, so a start needs `/proc` mounted. It then calls
+//! `try_wait` once. `signal` sends each `SIGKILL` through that descriptor
+//! with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has
+//! released fails with `ESRCH`. If the open, that check or that `try_wait`
+//! fails, `start` returns the error and drops the child's handle, and a
+//! child that is still running continues unsupervised. A value that fails
+//! the check stays as it is: the supervisor neither owns nor closes it and
+//! sends no signal.
 //! A child can remain running after a wait error.
+//!
+//! The check shows what the returned value names. That the supervisor alone
+//! owns it rests on one premise: until a child's `start` returns, no other
+//! code of the process opens a process descriptor for that child.
 //!
 //! A child's command starts through a [`Start`]: `Command::spawn` itself,
 //! or a caller's function that holds what its crate needs held across the
@@ -39,6 +47,7 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::ExitStatusExt;
@@ -50,7 +59,8 @@ use std::time::{Duration, Instant};
 use crate::{Kept, forget_payload};
 
 /// Starts a child's command once it is fully built. A crate's own function
-/// holds what that crate needs held across the spawn.
+/// holds what that crate needs held across the spawn. The function returns
+/// the child it spawned and opens no process descriptor for that child.
 pub type Start = fn(&mut Command) -> io::Result<Child>;
 
 /// The environment variable that names the one test ID whose body a child
@@ -249,9 +259,11 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
-    /// - If opening the child's process descriptor or the first wait for the
-    ///   child fails. `start` then drops the child's handle and returns the
-    ///   error, and a child still running continues unsupervised.
+    /// - If opening the child's process descriptor fails, if `/proc` does not
+    ///   show the opened value as a process descriptor of the child, or if
+    ///   the first wait for the child fails. `start` then drops the child's
+    ///   handle and returns the error, and a child still running continues
+    ///   unsupervised.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
         Self::spawn_through(Command::spawn, id, env)
     }
@@ -478,12 +490,17 @@ fn setup_error(step: &str, pid: u32, error: &io::Error) -> io::Error {
 }
 
 /// Opens a process descriptor for the process that holds `child`'s process
-/// ID at the call. `pidfd_open` needs Linux 5.3 or later.
+/// ID at the call, and owns the value `pidfd_open` returns once
+/// [`names_process`] has read it as a process descriptor of that process.
+/// `pidfd_open` needs Linux 5.3 or later.
 ///
 /// # Errors
 ///
-/// `open_descriptor` returns the `pidfd_open` error, including `ESRCH` when
-/// no process holds `child`'s process ID.
+/// - The `pidfd_open` error, including `ESRCH` when no process holds
+///   `child`'s process ID.
+/// - The [`names_process`] error for a returned value that the check does
+///   not verify. `open_descriptor` neither owns nor closes that value, so a
+///   descriptor the kernel opened for it stays open in the process.
 fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
@@ -493,9 +510,55 @@ fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-    // SAFETY: `fd` is the open descriptor `pidfd_open` just returned, which
-    // nothing else owns.
+    names_process(fd, pid)?;
+    // SAFETY: `names_process` just read `fd`, in this thread's descriptor
+    // table, as an open process descriptor of the process that holds `pid`.
+    // Where the kernel answered the `pidfd_open` above, `fd` is the new
+    // descriptor of that call, which this value alone owns. Where a seccomp
+    // filter or a tracer answered in the kernel's place, `fd` passed the
+    // check because the process already held, at that number, a process
+    // descriptor of that same process, opened since `child` was created.
+    // `start` holds `child` from its creation to this call and opens no
+    // other descriptor for it, and its `Start` function opens none, so that
+    // case needs other code of the process to open a process descriptor for
+    // a child whose `start` has not returned. The check does not detect
+    // that case; the ownership of `fd` rests on no code doing so.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `names_process` checks that `fd` in the calling thread's descriptor
+/// table is a process descriptor for `pid`:
+/// `/proc/thread-self/fdinfo/<fd>` holds one `Pid:` line, which reads `pid`.
+/// The check rests on the kernel's answer to that read and on `/proc`
+/// showing the caller's PID namespace.
+///
+/// # Errors
+///
+/// - The error of a read that fails, which includes `NotFound` for a closed
+///   `fd` and for a missing `/proc`.
+/// - The check returns `InvalidData` for zero `Pid:` lines, multiple `Pid:`
+///   lines, or a single line that differs from `Pid:\t{pid}`.
+fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
+    let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}")).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("`pidfd_open` returned {fd}, whose fdinfo is unread: {error}"),
+        )
+    })?;
+    let named: Vec<&str> = info
+        .lines()
+        .filter(|line| line.starts_with("Pid:"))
+        .collect();
+    if named != [format!("Pid:\t{pid}")] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "`pidfd_open` returned {fd}, which is no process descriptor of \
+                 process {pid}: its fdinfo holds the `Pid:` lines {named:?}"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Sends `SIGKILL` to the process `descriptor` names. `pidfd_send_signal`

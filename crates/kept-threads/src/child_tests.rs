@@ -2,10 +2,12 @@
 //! every child it starts. The cases run `a_control_child` of this
 //! executable in a child, with the scenario its environment names.
 
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{ExactChild, Outcome, credited, entered, enters, is_child, report, run};
+use super::{ExactChild, Outcome, credited, entered, enters, is_child, report, run, signals_sent};
 use crate::detaches::detaches;
 
 const CONTROL: &str = "child::tests::a_control_child";
@@ -161,5 +163,180 @@ fn a_finished_childs_readers_are_joined_at_its_end() {
         let outcome = control("pass").finish(Instant::now() + DEADLINE);
         assert!(credited(CONTROL, &outcome), "{outcome:?}");
         assert_eq!(super::READERS.held(), 0);
+    });
+}
+
+/// `answered` installs a seccomp filter on the calling thread. The filter
+/// returns `verdict` for each system call in `calls` and allows every other
+/// system call. If `prctl` or `seccomp` fails, `answered` panics with the
+/// failing call's OS error.
+fn answered(calls: &[libc::c_long], verdict: u32) {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // `seccomp_data` holds the system call's number at offset 0. Each
+    // comparison jumps to the last statement, which returns `verdict`, when
+    // the number equals the comparison's `k` field.
+    let mut filter = vec![statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0)];
+    for (to_verdict, call) in (1..=calls.len()).rev().zip(calls) {
+        filter.push(libc::sock_filter {
+            jt: u8::try_from(to_verdict).unwrap(),
+            k: u32::try_from(*call).unwrap(),
+            ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0)
+        });
+    }
+    filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
+    filter.push(statement(libc::BPF_RET, verdict));
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).unwrap(),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: `program.filter` points to the statements in `filter`'s
+    // buffer. Both `program` and the buffer live through the `seccomp`
+    // call, during which the kernel copies the statements.
+    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs a seccomp filter: {}",
+        io::Error::last_os_error()
+    );
+}
+
+fn descriptor_zero() -> (PathBuf, String) {
+    (
+        fs::read_link("/proc/thread-self/fd/0").expect("descriptor 0 is open"),
+        fs::read_to_string("/proc/thread-self/fdinfo/0").expect("descriptor 0 is open"),
+    )
+}
+
+/// `refused_start` starts a control child and returns the text of the
+/// start's error. It asserts that the start returns an `InvalidData` error
+/// of the open step, that descriptor 0 names the same file after the start
+/// as before it, and that the signal-attempt count stays unchanged. The
+/// caller first installs a filter that answers `pidfd_open` with 0.
+fn refused_start() -> String {
+    let before = (descriptor_zero(), signals_sent());
+    let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+    let after = (descriptor_zero(), signals_sent());
+    let Err(error) = started else {
+        panic!("a start owns descriptor 0, the value a filter answered for `pidfd_open`");
+    };
+    assert_eq!(
+        after, before,
+        "a refused start changes descriptor 0 or attempts a signal"
+    );
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+    let text = error.to_string();
+    assert!(
+        text.starts_with("open a process descriptor for child ")
+            && text
+                .contains(": `pidfd_open` returned 0, which is no process descriptor of process "),
+        "{text}"
+    );
+    text
+}
+
+/// A supervisor owns the value `pidfd_open` returns only once `/proc` shows
+/// it as a process descriptor of its own child. Behind a filter that
+/// answers `pidfd_open` with 0, a start fails while descriptor 0 is a file
+/// of another kind, and fails again while descriptor 0 duplicates a
+/// process descriptor of the case's own process. Each failed start leaves
+/// descriptor 0 open on the same file and the signal-attempt count
+/// unchanged. A second filter kills the process at any signal call that
+/// takes a process or thread ID, so the case's one signal, the `SIGKILL`
+/// that ends the child started before filter installation, goes through
+/// that child's process descriptor. The case runs alone in a child
+/// process, so its filters end with that process.
+#[test]
+fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
+    let id = "child::tests::a_start_owns_only_a_process_descriptor_of_its_own_child";
+    run(id, DEADLINE, || {
+        let mut stalled = control("stall");
+        let stalled_id = stalled.id();
+        let until = Instant::now() + DEADLINE;
+        while stalled
+            .next_report(until)
+            .is_some_and(|line| line != "stalling")
+        {}
+
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        // SAFETY: `pidfd_open` takes both arguments by value.
+        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
+        let opened = libc::c_int::try_from(opened).unwrap();
+        assert!(
+            opened > 0,
+            "premise: this process opens a process descriptor for itself: {}",
+            io::Error::last_os_error()
+        );
+
+        answered(&[libc::SYS_pidfd_open], libc::SECCOMP_RET_ERRNO);
+        // SAFETY: `pidfd_open` takes both arguments by value.
+        let answer = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
+        assert_eq!(answer, 0, "premise: the filter answers `pidfd_open` with 0");
+        answered(
+            &[
+                libc::SYS_kill,
+                libc::SYS_tkill,
+                libc::SYS_tgkill,
+                libc::SYS_rt_sigqueueinfo,
+                libc::SYS_rt_tgsigqueueinfo,
+            ],
+            libc::SECCOMP_RET_KILL_PROCESS,
+        );
+
+        let other_kind = refused_start();
+        assert!(
+            other_kind.ends_with(": its fdinfo holds the `Pid:` lines []"),
+            "{other_kind}"
+        );
+
+        // SAFETY: `dup2` takes both descriptors by value. It makes
+        // descriptor 0 a duplicate of `opened`, this process's own process
+        // descriptor, which stays open across the call.
+        let duplicated = unsafe { libc::dup2(opened, 0) };
+        assert_eq!(
+            duplicated,
+            0,
+            "premise: descriptor 0 duplicates a process descriptor: {}",
+            io::Error::last_os_error()
+        );
+        let other_process = refused_start();
+        assert!(
+            other_process.ends_with(&format!(
+                ": its fdinfo holds the `Pid:` lines {:?}",
+                [format!("Pid:\t{own}")]
+            )),
+            "{other_process}"
+        );
+
+        let sent = signals_sent();
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        assert!(!Path::new(&format!("/proc/{stalled_id}")).exists());
     });
 }
