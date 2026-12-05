@@ -752,6 +752,38 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
             "{X.y!r}",
             "an attribute",
         ),
+        (
+            "format: an attribute ahead of an index",
+            "{X.a[0]}",
+            "an attribute",
+        ),
+        (
+            "format: an index ahead of an attribute",
+            "{X[0].a}",
+            "an index",
+        ),
+        ("format: an index of two code points", "{X[ab]}", "an index"),
+        ("format: a closing brace in an index", "{X[}]}", "an index"),
+        (
+            "format: a closing brace in the conversion's place",
+            "{X!}}",
+            "a conversion",
+        ),
+        (
+            "format: a colon in the conversion's place",
+            "{X!:}",
+            "a conversion",
+        ),
+        (
+            "format: a brace in the conversion's place",
+            "{X!{}}",
+            "a conversion",
+        ),
+        (
+            "format: a conversion in a nested field",
+            "{X:{W!r}}",
+            "a format specification",
+        ),
     ];
     for (id, field, part) in named {
         let fault = format!("the conjunction entry a:go {field} formats a field with {part}");
@@ -774,6 +806,10 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
 #[test]
 fn each_part_of_an_acknowledgement_gives_its_reason() {
     let passing = [
+        "ack: the profile's name another, with every event under it",
+        "ack: an absent case beside an absent id",
+        "ack: two readiness ordinals, the earlier alone acknowledged",
+        "ack: one readiness ordinal acknowledged by two cases",
         "ack: acknowledges 1 at readiness 1",
         "ack: ack ordinal 1, in order",
         "ack: dep start ordinal 1, in order",
@@ -813,7 +849,7 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
         .filter(|id| !several.iter().any(|(at, _)| at == id))
         .filter(|id| !passed_over.iter().any(|at| id.starts_with(at)))
         .collect::<Vec<_>>();
-    assert_eq!(unmatched.len(), 62);
+    assert_eq!(unmatched.len(), 64);
     for id in &unmatched {
         assert_eq!(reasons(id, A), [ACKNOWLEDGES], "{id}");
     }
