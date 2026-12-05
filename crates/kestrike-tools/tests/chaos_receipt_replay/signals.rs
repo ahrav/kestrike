@@ -189,7 +189,10 @@ fn a_stand_in_that_reaches_its_gate_after_the_gate_s_drop_fails_its_open_and_exi
         let gate = Gate::at(&tree.marked(".gate"));
         let mut command = std::process::Command::new("/bin/sh");
         command
-            .args(["-c", "read -r held; read -r line < \"$1\" && [ \"$line\" = go ] || exit 9"])
+            .args([
+                "-c",
+                "read -r held; read -r line < \"$1\" && [ \"$line\" = go ] || exit 9",
+            ])
             .arg("sh")
             .arg(tree.marked(".gate"))
             .stdin(std::process::Stdio::piped())

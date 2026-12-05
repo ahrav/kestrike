@@ -1100,7 +1100,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
                     let ends = streams.each_ref().map(|pipe| read_ends(Some(pipe)));
                     (entries("/proc/self/task"), entries("/proc/self/fd"), ends)
                 };
-                let set = |ends: &Vec<i32>| matches!(ends[..], [end] if end & libc::O_NONBLOCK != 0);
+                let set = |ends: &Vec<_>| matches!(ends[..], [end] if end & libc::O_NONBLOCK != 0);
                 let due = |(tasks, descriptors, ends): (usize, usize, [Vec<i32>; 2])| {
                     (tasks, descriptors) == (before.0 + 3, before.1 + 5) && ends.iter().all(set)
                 };
