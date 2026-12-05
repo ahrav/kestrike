@@ -201,9 +201,11 @@ What the read does not see:
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0, and
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`.
 - **Timeout:** `{bind_wait}`.
-- **Deviation:** `Identity(InUse(...))`: the tool found a use and left the controller on `nvme`; run step 2
+- **Deviation:** the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a
+  use and left the controller on `nvme`; run step 2
   again, and where it prints no line behind its headings the use is a kernel-side one or one the read does not
-  see: escalate to `{escalation_owner}` with the output. `Identity(Unverifiable("processes"))`: the check could
+  see: escalate to `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
+  the check could
   not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
   on `nvme`; run step 2 and this step again once the starts have stopped. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
