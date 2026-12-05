@@ -70,13 +70,17 @@ the output holds another count of result lines than one.
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
-block is one parenthesized command, which runs in a subshell: paste or run it whole. It sets `set -e -o
-pipefail` inside the parentheses, so it ends at the first command that fails, a command that feeds a
-pipeline included, and nothing of the block runs behind a refusal, whatever shell reads it: a `cargo tree`
+block is one parenthesized command, which runs in a subshell: paste or run it whole, as a command of its
+own. It sets `set -e -o pipefail` inside the parentheses, so it ends at the first command that fails, a
+command that feeds a pipeline included, and nothing of the block runs behind a refusal: a `cargo tree`
 that fails ends its block ahead of the listing's hash and comparison, and the one inside `depends` ends it
-ahead of the filters. Each block sets every name it uses, `kind` included, so the later block needs nothing
-of the first block's shell. A
-block that ends while a staged file of its own stands in `$kind` removes that file as it ends.
+ahead of the filters. That holds for a block run as a command of its own. As the condition of an `if`,
+or ahead of `||` or `&&`, bash ignores the `set -e` inside the parentheses and the block runs past a
+refusal, and bash's manual names a command behind `!` beside them: a block is run in none of those
+places. Each block sets every name it uses, `kind`
+included, so the later block needs nothing of the first block's shell. A
+block that ends at a failed command while a staged file of its own stands in `$kind` removes that file as
+it ends.
 
 ```bash
 (
@@ -289,7 +293,7 @@ plain "$copy" "$kept" "$pair"
 summed="$(mktemp "$kind/pair.XXXXXX")"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
 chmod 0644 "$summed"
-trap '' HUP INT TERM
+trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
@@ -380,8 +384,7 @@ depends() {
   test -n "$listed" || return 1
   case $'\n'"$listed" in *$'\n'"$1 v"*) ;; *) return 0 ;; esac
   found="$(cargo tree --locked -p "$1" -e normal,build,dev --target all --all-features --depth 1 \
-    --prefix none -f '{p}' | sed -e 1d -e 's/ (\*)$//' | LC_ALL=C sort -u | awk '{ print $1 }' \
-    | paste -s -d ' ')" || return 1
+    --prefix none -f '{p}' | sed -e 1d -e 's/ (\*)$//' | LC_ALL=C sort -u | paste -s -d ',')" || return 1
   test "$found" = "$2" || {
     printf 'depends: Cargo resolves %s with the dependencies: %s\n' "$1" "$found" >&2
     return 1; }
@@ -411,7 +414,7 @@ listed="$(cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '
 whole="$(sha256sum <<<"$listed")"
 printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
 depends unit-test-attribute ''
-depends kept-threads 'libc loom'
+depends kept-threads 'libc v0.2.191,loom v0.7.2'
 regular "$kind/closure.txt"
 grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
   | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
@@ -458,7 +461,7 @@ plain "$copy" "$kept" "$pair"
 summed="$(mktemp "$kind/pair.XXXXXX")"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
 chmod 0644 "$summed"
-trap '' HUP INT TERM
+trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
@@ -469,6 +472,43 @@ printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
 ```
+
+## Reading a pair
+
+Whoever uses a pair (a measured run, the device-tests check of the cell stack) runs these commands first, as
+a command of its own, with `kind` set to the kind's directory, `trees` to the pair's two commits as
+`<T>-<H>`, and `into` to a directory of its own that holds neither copy's name:
+
+```bash
+(
+set -e -o pipefail
+test -n "$kind"; test -n "$trees"; test -n "$into"
+test ! -L "$kind"; test -d "$kind"; test ! -L "$into"; test -d "$into"
+measure="measure-$trees" binder="bind-$trees" pair="pair-$trees.sha256"
+for name in "$measure" "$binder"; do test ! -e "$into/$name"; test ! -L "$into/$name"; done
+test -f "$kind/.publish.lock"; test ! -L "$kind/.publish.lock"
+exec 9< "$kind/.publish.lock"
+flock -n -s 9 || { echo "a run holds $kind" >&2; false; }
+rows="$(cat "$kind/$pair")"
+test "$(sed -e 's/^[0-9a-f]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
+cp "$kind/$measure" "$kind/$binder" "$into/" && (cd "$into" && sha256sum --strict -c <<<"$rows") || {
+  rm -f -- "$into/$measure" "$into/$binder"; false; }
+)
+```
+
+The block takes the lock a writer holds on the kind's directory, `flock` on `$kind/.publish.lock`, shared
+and without waiting, ahead of its read of the pair file, and holds it to its end, behind the check of the
+copies: it ends, with a message, while a block of this recipe holds that lock, and a block ends while a
+reader holds it. It reads the pair file once. It ends where the lock file or the pair file is missing, and
+where the pair file holds anything but two rows, the measure copy's final name and then the binder's, each
+behind a SHA-256 value and two spaces. It copies both files into `$into` and takes the SHA-256 of each
+copy there: it ends, with both copies removed, where a copy fails or either digest is not the value the
+pair file names. Behind a pass the reader uses the two files in `$into`.
+
+A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
+pair file, for as long as those files stand unchanged. It does not say which build a copy came from. It
+gives no durability: nothing here is synced, so behind a loss of power the check is run again. It says
+nothing of a run's staged files, which a later run or a caller may remove.
 
 ## What each step holds
 
@@ -605,12 +645,17 @@ printf '%s\n' "$sums"
   it stood. Ahead of the filters the function `depends` reads each crate's dependencies as Cargo resolves
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
-  It drops the crate's own row and the mark of a repeated row, takes each remaining row once and then the
-  rows' names, so a package that Cargo lists twice reads once and two packages of one name read twice.
-  The allowed sets are none for `unit-test-attribute` and `libc` and `loom` for `kept-threads`: the block ends
-  where either crate resolves with another set, and it prints the crate and the set it read. A crate that the
+  It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
+  is a package as `cargo tree` prints it: its name and version and, for a package from a path or a Git
+  revision, its source in parentheses; a package from crates.io prints none. The block compares those rows
+  with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
+  `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
+  resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
+  block ends where either crate resolves with another row, a package of an allowed name at another version
+  or from another source included, and it prints the crate and the rows it read. A crate that the
   listing does not name is skipped. A change that ends the block here asks a ruling of its own: another
-  version, path or feature of either crate, a third crate's line, or another dependency set of either crate.
+  version, path or feature of either crate, a third crate's line, or another dependency of either crate,
+  by name, version or source.
   A kind's first build writes its whole listing as the kind's, and a further
   tree of the start form compares its whole listing with that file.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
@@ -640,18 +685,25 @@ printf '%s\n' "$sums"
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the
   block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to its
-  end the block ignores `HUP`, `INT` and `TERM`. Where the block ends between the two
+  end the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`, `XCPU`,
+  `XFSZ` and `PIPE`, and the commands it starts there inherit that. Where the block ends between the two
   renames by a failed rename, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block
   writes the pair's two digests into `$kind/pair-<T>-<H>.sha256`, in the form of `sha256sum` with the two
-  final names relative to `$kind`, staged under a fresh name and renamed last. The two final names hold the
-  copies of one build wherever that file verifies. Behind a kill that no trap sees, or a loss of power,
-  between the renames it does not verify, the staged files of that run stay under their fresh names, and
-  the final names can hold copies of two builds: a reader of a pair runs `sha256sum -c` on that file in
-  `$kind` before it uses either copy. Where the two final names and that file stand at a block's tail, the
-  block runs the same check, prints what it finds and goes on, since its renames replace the pair.
+  final names relative to `$kind`, staged under a fresh name and renamed last. Where the two final names
+  and that file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
+  on, since its renames replace the pair.
+- A signal outside that list that ends the shell between the first rename and the pair file's rename can
+  leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
+  file of an earlier pair. For `ILL`, `TRAP`, `ABRT`, `BUS`, `FPE`, `SEGV` and `SYS` bash runs the `EXIT`
+  trap while a rename's child still runs, so that rename can land behind the trap's put-back. `KILL`, and a
+  signal whose default action ends the shell with no trap, such as `STKFLT`, `IO`, `PWR` and the real-time
+  signals, put nothing back and remove nothing, and a rename's child that runs then still finishes. A loss
+  of power can do the same and can lose a rename that had returned: the block syncs neither the files nor
+  `$kind`. The block's commands promise no state of `$kind` behind such an end; a reader relies on the
+  check of the section "Reading a pair" alone.
 - The copy is the executable a measured run starts, by its ignored case
   `storage::device::spdk::hardware_tests::cell::measure::measure`, and a run counts where its record's
   `executable_sha256` equals the printed digest and its `warm.install_run` reads 1048576. The same copy is the
