@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -225,7 +225,7 @@ release and its escalation.
   key under which a registrant holds and needs its own pair the sole holder (`EndedPreempt`), a takeover refuses
   a holder whose key lies outside the recorded pairs (SUPERSEDED-TENURE-PREEMPT), and the restart's lineage arm
   preempts a recorded holder alone (`admit` in `failover/restart.rs`). While that holder stands, no tenure serves
-  on the device. A foreign registrant (`foreign-registrant`) is one the volume record neither records nor classes
+  on the device. A foreign registrant is one the volume record neither records nor classes
   `Registration::Ended`, and the serving owner's removal refuses its key while the record classes it so
   (`EndedRefusal::Unknown`), whoever serves. For these two the escalation decides. A request whose
   cause step 2 read as `entries.registrants` `reservation-type`, `duplicate-own-record`, `not-holder` or `excess`
@@ -233,10 +233,20 @@ release and its escalation.
   not say which registrant stands behind it, so it names none of the three cases, and the read of the device's
   registrants that would is `TBD - BLOCKS EXECUTION` (step 2). No operator act changes a device's reservation or
   its registrants (step 4's Action), so the cause cannot be removed; such a request waits on nothing this
-  procedure can name, and the escalation decides. A `foreign-holder` request is held to the same rule where step
-  2's reads do not show its holder to be one the volume record does not list: the label reads a recorded holder
-  and an unrecorded one alike (`NotSole` in `failover/evidence.rs`), and a serving authority whose last recorded
-  set lacks a newly enrolled pair asks for the flip on a holder that a later read of the volume record lists.
+  procedure can name, and the escalation decides. A `foreign-holder` or `foreign-registrant` request is held to
+  the same rule where step 2's reads do not show its holder to be one the volume record does not list, or its
+  registrant to be one the record classes unknown: neither label reads the record's class. The holder label reads
+  a recorded holder and an unrecorded one alike (`NotSole` in `failover/evidence.rs`), and a serving authority
+  whose last recorded set lacks a newly enrolled pair asks for the flip on a holder that a later read of the
+  volume record lists. The registrant label reads a registrant outside the set the authority recorded at its
+  activation or at the last owner's poll that read a volume record, and it reads a Report the parser refuses for
+  one key under two host IDs or for an identity outside the codec (`Volume::authority_terminal` in
+  `storage/volume/authority.rs`). While its deferrals hold fewer than `owner.registrant_max` pairs, the authority
+  asks for no flip on such a registrant: the flip then comes from an owner's poll, over a volume record that
+  classes the registrant unknown. The authority asks for the flip itself, and reads no volume record for it, on
+  every Report the parser refuses in that way and, once its deferrals hold that many pairs, on the Report that
+  lists one more registrant outside the set. So a `foreign-registrant` request can stand over a registrant that
+  a later read of the volume record lists or classes `Registration::Ended`.
   This rule reads the cause and not the field: an entry whose cause is another one, such as an
   `entries.withdrawal` `attachment`, takes its exit by that cause whatever its `entries.registrants` reads.
   Choose exit B when the evidence shows the volume
