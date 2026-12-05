@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::super::super::limits::NamespaceFacts;
+use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
 use super::device::{limits, requested};
 use super::json::{self, Field};
@@ -154,6 +154,26 @@ pub(crate) struct Dry {
 /// `IO_QUEUE` counts SPDK qpair entries, including completion headroom.
 pub(crate) const IO_QUEUE: u32 = 256;
 
+/// `granted` rounds `capacity` down to a multiple of `SECTOR` bytes when computing namespace limits.
+///
+/// # Errors
+///
+/// `granted` returns the debug form of the `LimitsError` from `NamespaceFacts::limits`.
+pub(crate) fn granted(capacity: u64, values: &Values) -> Result<Limits, String> {
+    let namespace = NamespaceFacts {
+        active: true,
+        sector_size: SECTOR,
+        sectors: capacity / u64::from(SECTOR),
+        metadata_size: 0,
+        protection_type: 0,
+        max_transfer: values.buffer_bytes,
+        boundary: 0,
+        max_queue_size: IO_QUEUE,
+    };
+    let granted = namespace.limits(requested(values.table_depth).queue_depth);
+    granted.map_err(|error| format!("{error:?}"))
+}
+
 impl Dry {
     /// # Errors
     ///
@@ -163,18 +183,7 @@ impl Dry {
         values: &Values,
         limits: ReservationLimits,
     ) -> Result<Self, String> {
-        let namespace = NamespaceFacts {
-            active: true,
-            sector_size: SECTOR,
-            sectors: capacity / u64::from(SECTOR),
-            metadata_size: 0,
-            protection_type: 0,
-            max_transfer: values.buffer_bytes,
-            boundary: 0,
-            max_queue_size: IO_QUEUE,
-        };
-        let granted = namespace.limits(requested(values.table_depth).queue_depth);
-        let granted = granted.map_err(|error| format!("{error:?}"))?;
+        let granted = granted(capacity, values)?;
         Ok(Self {
             geometry: DeviceGeometry {
                 capacity,

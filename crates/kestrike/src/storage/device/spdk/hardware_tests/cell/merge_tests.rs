@@ -830,7 +830,7 @@ fn four_cpus() -> Vec<usize> {
     assert_eq!(
         low.len(),
         4,
-        "two units of two CPUs each need four permitted CPUs below the driver's lcore bound {bound}, and this thread is permitted {}: {low:?}",
+        "two units of two CPUs each need four permitted CPUs below the driver's lcore bound {bound}, and this thread's mask holds {} below it: {low:?}",
         low.len()
     );
     low
@@ -977,7 +977,7 @@ fn under_a_mask_of_two_cpus_each_simulated_two_unit_case_fails_at_its_first_step
     let permitted = four_cpus();
     let bound = spdk_sys::RTE_MAX_LCORE;
     let named = format!(
-        "four permitted CPUs below the driver's lcore bound {bound}, and this thread is permitted 2: {:?}",
+        "four permitted CPUs below the driver's lcore bound {bound}, and this thread's mask holds 2 below it: {:?}",
         &permitted[..2]
     );
     let cases: [(&str, fn()); 3] = [
@@ -2405,7 +2405,7 @@ fn a_shape_with_a_zero_in_a_member_the_measure_command_admits_above_zero_alone_i
     for (member, value) in [
         ("read_ops", 1),
         ("read_commands", 1),
-        ("buffer_bytes", IO_UNIT as u64),
+        ("buffer_bytes", 2 * IO_UNIT as u64),
         ("table_depth", u64::from(burst)),
         ("metadata_commands", 1),
     ] {
@@ -2432,25 +2432,34 @@ fn a_shape_outside_the_attach_s_static_bounds_is_refused_and_one_at_each_bound_m
         }
         shape
     };
-    let outside: [&[(&str, u64)]; 7] = [
+    let outside: [&[(&str, u64)]; 13] = [
         &[("table_depth", burst - 1), ("read_commands", 1)],
+        &[("table_depth", 193)],
         &[("buffer_bytes", 1)],
         &[("buffer_bytes", unit / 2)],
+        &[("buffer_bytes", unit)],
         &[("buffer_bytes", 3 * unit)],
-        &[("read_commands", burst)],
-        &[("table_depth", 16), ("read_commands", 16)],
+        &[("buffer_bytes", 1 << 22)],
+        &[("read_commands", 5)],
+        &[("read_commands", burst - 1)],
+        &[("metadata_commands", 2)],
+        &[("table_depth", 16), ("read_commands", 13)],
         &[("read_ahead", ahead + 1)],
+        &[("read_ops", (1 << 31) - 4)],
     ];
     for changes in outside {
         let refusal = form_refused("shape", changed(changes));
         assert!(refusal.ends_with(other), "{changes:?}: {refusal}");
     }
-    let inside: [&[(&str, u64)]; 5] = [
-        &[("table_depth", burst), ("read_commands", burst - 1)],
-        &[("table_depth", 16), ("read_commands", 15)],
-        &[("buffer_bytes", unit)],
-        &[("buffer_bytes", 1 << 31)],
+    let inside: [&[(&str, u64)]; 8] = [
+        &[("table_depth", burst), ("read_commands", 4)],
+        &[("table_depth", 16), ("read_commands", 12)],
+        &[("table_depth", 192)],
+        &[("read_commands", 3), ("metadata_commands", 2)],
+        &[("buffer_bytes", 2 * unit)],
+        &[("buffer_bytes", 1 << 21)],
         &[("read_ahead", ahead)],
+        &[("read_ops", (1 << 31) - 5)],
     ];
     for changes in inside {
         let shape = changed(changes);
@@ -2574,10 +2583,24 @@ fn a_samples_file_whose_removal_fails_behind_a_record_written_again_is_named_in_
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
 }
 
-fn with_row(text: &str, phase: &str, row: &str) -> String {
+fn with_change(text: &str, phase: &str, from: &str, to: &str) -> String {
     let head = format!("{{\"phase\":\"{phase}\",\"begin_us\":");
-    let opening = text.lines().find(|line| line.starts_with(&head)).unwrap();
-    text.replacen(&format!("{opening}\n"), &format!("{opening}\n{row}\n"), 1)
+    let (mut inside, mut changed) = (false, false);
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if line.starts_with('{') {
+            inside = line.starts_with(&head);
+        }
+        match inside && !changed && line.contains(from) {
+            true => {
+                changed = true;
+                lines.push(format!("{}\n", line.replacen(from, to, 1)));
+            }
+            false => lines.push(format!("{line}\n")),
+        }
+    }
+    assert!(changed, "{phase}: {from}");
+    lines.concat()
 }
 
 fn unit_named(pair: &Pair, at: usize, why: &str) -> String {
@@ -2586,20 +2609,24 @@ fn unit_named(pair: &Pair, at: usize, why: &str) -> String {
 
 #[test]
 fn a_fill_under_load_that_is_not_acknowledged_is_refused_and_the_same_row_under_refill_merges() {
+    let acked = "\"fill\",2,1048576,\"acked\"]";
+    let mib = 1u64 << 20;
     for outcome in ["refused", "error"] {
-        let row = format!("[5000000,5000000,5000001,\"fill\",9,4096,\"{outcome}\"]");
+        let other = format!("\"fill\",2,1048576,\"{outcome}\"]");
         let mut pair = Pair::golden();
         let (dir, record) = pair.unit(1);
-        resampled(dir, record, &with_row(SAMPLES, "load", &row));
+        resampled(dir, record, &with_change(SAMPLES, "load", acked, &other));
         let refusal = refused(&pair, None);
         let why = "the samples file holds a fill under load that is not acknowledged";
         assert_eq!(refusal, unit_named(&pair, 1, why), "{outcome}");
         let (dir, record) = pair.unit(1);
-        resampled(dir, record, &with_row(SAMPLES, "refill", &row));
+        resampled(dir, record, &with_change(SAMPLES, "refill", acked, &other));
         let (exit, record) = pair.merged(None);
         assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
-        let rows = [0, 1].map(|unit| record["phases"][4]["units"][unit]["rows"].as_u64());
-        assert_eq!(rows, [Some(9), Some(10)], "{outcome}");
+        let refill = &record["phases"][4]["units"];
+        let read = [0, 1].map(|unit| ["rows", "fill_bytes"].map(|key| refill[unit][key].as_u64()));
+        let held = [[9, 7 * mib], [9, 6 * mib]].map(|unit| unit.map(Some));
+        assert_eq!(read, held, "{outcome}");
     }
 }
 
@@ -2607,10 +2634,14 @@ fn a_fill_under_load_that_is_not_acknowledged_is_refused_and_the_same_row_under_
 fn a_row_above_the_largest_object_s_bytes_is_refused_and_a_row_of_that_size_merges() {
     let largest = super::inputs::MAX_RECORD;
     assert_eq!(largest, 1 << 30);
-    let row = |bytes: u64| format!("[6000000,6000000,6000001,\"get\",9,{bytes},\"refused\"]");
+    let acked = "\"fill\",8,1048576,\"acked\"]";
+    let sized = |bytes: u64| {
+        let other = format!("\"fill\",8,{bytes},\"acked\"]");
+        with_change(SAMPLES, "steady", acked, &other)
+    };
     let mut pair = Pair::golden();
     let (dir, record) = pair.unit(1);
-    resampled(dir, record, &with_row(SAMPLES, "steady", &row(largest + 1)));
+    resampled(dir, record, &sized(largest + 1));
     let refusal = refused(&pair, None);
     let why = format!(
         "the samples file holds a row of {} bytes, above the largest object's {largest}",
@@ -2618,10 +2649,12 @@ fn a_row_above_the_largest_object_s_bytes_is_refused_and_a_row_of_that_size_merg
     );
     assert_eq!(refusal, unit_named(&pair, 1, &why));
     let (dir, record) = pair.unit(1);
-    resampled(dir, record, &with_row(SAMPLES, "steady", &row(largest)));
+    resampled(dir, record, &sized(largest));
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
-    assert_eq!(record["phases"][1]["units"][1]["rows"], 9);
+    let steady = &record["phases"][1];
+    let filled = [&steady["units"][1]["fill_bytes"], &steady["fill_bytes"]];
+    assert_eq!(filled, [&json!(largest), &json!(largest + (1 << 20))]);
 }
 
 #[test]
@@ -2646,7 +2679,7 @@ fn a_seed_at_the_workload_s_limit_is_refused_and_the_seed_below_it_merges() {
 fn an_arena_above_the_backing_limit_s_pages_is_refused_and_an_arena_of_that_count_merges() {
     let most = super::merge::ARENA_PAGES_MAX;
     assert_eq!(most, 16_384);
-    let pages = |arena: u64| json!({"share": 2 * most, "arena": arena, "free": 4 * most});
+    let pages = |pages: u64| json!({"share": pages, "arena": pages, "free": 2 * pages});
     let refusal = form_refused("hugepages", pages(most + 1));
     let other = "cell-record holds hugepages of another form";
     assert!(refusal.ends_with(other), "{refusal}");
@@ -2875,21 +2908,86 @@ fn a_record_whose_print_fails_and_that_can_be_neither_written_again_nor_removed_
 }
 
 #[test]
+fn units_whose_loads_differ_in_rows_or_in_filled_bytes_are_refused_and_equal_loads_merge() {
+    let mib = 1u64 << 20;
+    let shorter = without(SAMPLES, "load", "fill", "acked");
+    let mut pair = Pair::golden();
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, &shorter);
+    let why = format!(
+        "its load holds 7 fills of {} bytes, and unit 1's 8 fills of {} bytes",
+        7 * mib,
+        8 * mib
+    );
+    assert_eq!(refused(&pair, None), unit_named(&pair, 1, &why));
+    let lighter = with_change(SAMPLES, "load", "\"fill\",2,1048576,", "\"fill\",2,524288,");
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, &lighter);
+    let why = format!(
+        "its load holds 8 fills of {} bytes, and unit 1's 8 fills of {} bytes",
+        8 * mib - mib / 2,
+        8 * mib
+    );
+    assert_eq!(refused(&pair, None), unit_named(&pair, 1, &why));
+    let (dir, record) = pair.unit(0);
+    resampled(dir, record, &lighter);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let load = &record["phases"][0];
+    let read = [&load["rows"], &load["fill_bytes"]];
+    assert_eq!(read, [&json!(16), &json!(16 * mib - mib)]);
+}
+
+#[test]
+fn a_unit_whose_load_holds_no_fill_is_refused_and_one_unit_alone_merges_as_its_own_file() {
+    let mut in_load = false;
+    let kept = SAMPLES.lines().filter(|line| {
+        if line.starts_with('{') {
+            in_load = line.starts_with("{\"phase\":\"load\",\"begin_us\":");
+        }
+        !(in_load && line.starts_with('['))
+    });
+    let empty: String = kept.map(|line| format!("{line}\n")).collect();
+    assert_eq!(empty.lines().count(), SAMPLES.lines().count() - 8);
+    let mut pair = Pair::golden();
+    for at in 0..2 {
+        let (dir, record) = pair.unit(at);
+        resampled(dir, record, &empty);
+    }
+    let why = "the samples file's load holds no fill";
+    assert_eq!(refused(&pair, None), unit_named(&pair, 0, why));
+    drop(pair);
+
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    let (exit, record) = merging(run, &[pair.units[0].path()], None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(SAMPLES));
+    stated(&record, &[SAMPLES]);
+    assert_eq!(record["units"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
 fn units_that_differ_in_one_member_of_their_shape_are_refused_for_each_of_its_six_members() {
     let members = [
         ("read_ops", 3),
         ("read_commands", 5),
         ("read_ahead", 1),
         ("buffer_bytes", 32_768),
-        ("table_depth", 9),
+        ("table_depth", 17),
         ("metadata_commands", 2),
     ];
+    let roomy = || {
+        let mut shape = shape("a", 0);
+        shape["table_depth"] = 16.into();
+        shape
+    };
     for (member, value) in members {
         let mut pair = Pair::golden();
-        let mut other = shape("a", 0);
+        let mut other = roomy();
         assert_ne!(other[member], value, "{member}");
         other[member] = value.into();
-        set(&mut pair, 0, "shape", shape("a", 0));
+        set(&mut pair, 0, "shape", roomy());
         set(&mut pair, 1, "shape", other.clone());
         let refusal = refused(&pair, None);
         let why = "differs from unit 1 in shape";

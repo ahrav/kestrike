@@ -17,13 +17,14 @@ use serde_json::{Map, Value, json};
 
 use super::super::TICK;
 use super::binding::{OwnerLock, serial_admitted, serial_normal};
+use super::device::limits;
 use super::inputs::{CLASSES, MAX_RECORD, Reader, SEED_LIMIT, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
 use super::owner::FORM;
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
-use super::shape::DRY_BACKING;
+use super::shape::{DRY_BACKING, Values, granted};
 use super::state;
 use super::tape::Header;
 use super::tools::sha256_of;
@@ -67,12 +68,14 @@ key the measure command writes, of the JSON type it writes, and no other key; a 
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
 hit counted under gets_reported_from_draining; an executable_sha256, tools_sha256 or samples_sha256 that is not
 64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a seed of 16777216 or
-more; a shape with a read_ops or a metadata_commands of 0, a table_depth below 8, read_commands of 0 or of
-table_depth or more, a read_ahead above the build's limit, or a buffer_bytes that is no power of two of 4096 or
-more; a samples file longer than 8 GiB; a
+more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits, a
+table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
+read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
+table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
+2097152; a samples file longer than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
-acknowledged or a row of more than 1073741824 bytes; a generator of null, one whose
+acknowledged, a load with no fill or a row of more than 1073741824 bytes; a generator of null, one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
@@ -83,7 +86,8 @@ digits alone. The serial's rule in a build of the commit that holds this file: 1
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
 commit, whose measure command has the EBS kind alone: a volume ID. It also refuses:
 units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape; two
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape;
+units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
 device (a serial or a namespace in common, a volume ID read alike with and without its -) or of one owner CPU
 (cpus.owner); hugepages set in one unit and not
@@ -130,6 +134,7 @@ const COMPARED: [&str; 11] = [
     "shape",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
+const LOAD: usize = 0;
 const SATURATION: usize = 2;
 pub(crate) const ARENA_PAGES_MAX: u64 = (DRY_BACKING / HugepageSize::TwoMiB.bytes()) as u64;
 
@@ -550,6 +555,47 @@ struct Identity {
     namespace: String,
 }
 
+impl Shaped {
+    fn attachable(&self) -> bool {
+        let values = Values {
+            read_ops: self.read_ops,
+            read_commands: self.read_commands,
+            read_ahead: self.read_ahead,
+            buffer_bytes: self.buffer_bytes,
+            table_depth: self.table_depth,
+            metadata_commands: self.metadata_commands,
+        };
+        let depth = u32::from(self.table_depth);
+        let buffer = self.buffer_bytes as usize;
+        let pooled = (values.read_buffers()).is_some_and(|slots| slots.checked_mul(2).is_some());
+        let chunk = crate::storage::test_volume_with(IO_UNIT, 1, 1)
+            .record
+            .chunk_len as usize;
+        let sized = buffer.is_power_of_two()
+            && buffer >= IO_UNIT
+            && buffer.is_multiple_of(chunk)
+            && HugepageSize::TwoMiB.bytes().is_multiple_of(buffer);
+        let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
+        let shares = limits().is_ok_and(|limits| {
+            let taken = [
+                self.read_commands,
+                self.metadata_commands,
+                limits.commands(),
+            ];
+            taken.into_iter().map(u64::from).sum::<u64>() < u64::from(depth)
+        });
+        self.read_ops > 0
+            && self.read_commands > 0
+            && self.metadata_commands > 0
+            && pooled
+            && sized
+            && depth >= TICK.submit_burst.max(TICK.terminal_burst)
+            && table
+            && shares
+            && self.read_ahead <= MAX_READ_AHEAD
+    }
+}
+
 impl Record {
     fn failed(&self) -> bool {
         let marks = [
@@ -577,18 +623,7 @@ impl Record {
     fn header(&self) -> Option<String> {
         let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
         let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
-        let shaped = |Keyed(shape): &Keyed<Shaped>| {
-            let depth = u32::from(shape.table_depth);
-            let buffer = shape.buffer_bytes as usize;
-            hex(&shape.sha256, 64)
-                && shape.read_ops > 0
-                && shape.metadata_commands > 0
-                && depth >= TICK.submit_burst.max(TICK.terminal_burst)
-                && (1..depth).contains(&shape.read_commands)
-                && shape.read_ahead <= MAX_READ_AHEAD
-                && buffer.is_power_of_two()
-                && buffer >= IO_UNIT
-        };
+        let shaped = |Keyed(shape): &Keyed<Shaped>| hex(&shape.sha256, 64) && shape.attachable();
         let header = Header {
             kind: self.kind.clone(),
             seed: self.seed,
@@ -719,6 +754,9 @@ fn unit(dir: &Path, head: Head) -> Result<Unit, String> {
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("{SAMPLES} is no UTF-8"))?;
     let parts = parts(&text, &figures.header)?;
+    if parts[LOAD].rows == 0 {
+        return Err("the samples file's load holds no fill".to_owned());
+    }
     let saturation = &parts[SATURATION];
     let read = (
         saturation.end_us - saturation.begin_us,
@@ -822,6 +860,13 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
     for (k, unit) in units.iter().enumerate().skip(1) {
         if let Some(key) = COMPARED.iter().find(|&&key| differs(unit, key)) {
             return Err(named(k, &unit.dir)(format!("differs from unit 1 in {key}")));
+        }
+        let load = |unit: &Unit| (unit.parts[LOAD].rows, unit.parts[LOAD].fill_bytes);
+        let ((rows, bytes), (first_rows, first_bytes)) = (load(unit), load(first));
+        if (rows, bytes) != (first_rows, first_bytes) {
+            return Err(named(k, &unit.dir)(format!(
+                "its load holds {rows} fills of {bytes} bytes, and unit 1's {first_rows} fills of {first_bytes} bytes"
+            )));
         }
     }
     let normal: Vec<String> = (units.iter())
