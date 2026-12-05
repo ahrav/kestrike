@@ -2,15 +2,14 @@
 //!
 //! No line of that read stands for no holder, so a holder's line the read fails to print is a miss, and
 //! so is the error of a scan that could not read a process. Each case takes the read's commands from the
-//! committed runbook and runs them with `/bin/sh` over files of its own under the scratch root, with a
-//! bound on the wait for the shell.
+//! committed runbook and runs them with `/bin/sh` over files of its own under the scratch root, through
+//! the crate's bounded start of a child.
 
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -84,45 +83,23 @@ fn block() -> String {
         .to_owned()
 }
 
-/// Runs `script` with `/bin/sh -c`, `arguments` behind it and `variables` added to the environment, and
-/// returns what it wrote to standard output and to standard error. Both streams are files under
-/// `scratch`, so the shell never waits for a reader. The shell leads a process group of its own; where
-/// it has not ended in [`LIMIT`], the case kills the group, reaps the shell and fails.
-fn shell(
-    scratch: &Path,
-    script: &str,
-    arguments: &[&str],
-    variables: &[(&str, &str)],
-) -> (String, String) {
-    let (out, err) = (scratch.join("out"), scratch.join("err"));
-    let mut child = Command::new("/bin/sh")
+/// Runs `script` with `/bin/sh -c` and `arguments` behind it, in an environment that holds the test
+/// process's `PATH` and `variables` alone, and returns what it wrote to standard output and to standard
+/// error. The shell starts through [`bounded`](crate::restart::bounded), which makes it the leader of a
+/// process group of its own, reads both of its streams, and at [`LIMIT`] kills the group, reaps the shell
+/// and fails the case. The calling thread is the shell's one waiter.
+fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> (String, String) {
+    let mut command = Command::new("/bin/sh");
+    command
         .arg("-c")
         .arg(script)
         .args(arguments)
-        .envs(variables.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(File::create(&out).expect("the output file is made"))
-        .stderr(File::create(&err).expect("the error file is made"))
-        .process_group(0)
-        .spawn()
-        .expect("the shell starts");
-    let deadline = Instant::now() + LIMIT;
-    loop {
-        if child.try_wait().expect("the shell is waited on").is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let group = libc::pid_t::try_from(child.id()).expect("a process id");
-            // SAFETY: `kill` takes two integers. The shell is unreaped, so its id names it and the
-            // group it leads.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
-            child.wait().expect("the shell is reaped");
-            panic!("the shell did not end in {LIMIT:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let text = |path: &Path| fs::read_to_string(path).expect("the stream's file is read");
-    (text(&out), text(&err))
+        .env_clear()
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .envs(variables.iter().copied());
+    let run = crate::restart::bounded(command, LIMIT);
+    let text = |stream: Vec<u8>| String::from_utf8(stream).expect("the shell writes UTF-8");
+    (text(run.stdout), text(run.stderr))
 }
 
 /// The ring scan prints each registered file whose name is one of the looked-for names, with or without
@@ -162,7 +139,7 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
     fs::write(&listing, held).expect("the listing is written");
     let script = format!(r#"names="nvme7n1|nvme7n1p2|nvme7|ng7n1"; {scan} "$1""#);
     let listing = listing.to_str().expect("the scratch path is UTF-8");
-    let (out, err) = shell(&scratch.0, &script, &["sh", listing], &[("LC_ALL", "C")]);
+    let (out, err) = shell(&script, &["sh", listing], &[("LC_ALL", "C")]);
     assert_eq!(err, "");
     let printed: Vec<&str> = out
         .lines()
@@ -177,6 +154,9 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
 /// it. Task 300 holds a ring with an unlinked file registered. Each `net` directory refuses its listing,
 /// as the kernel does for a process that ended and is not reaped, and no scan may open one. The read
 /// prints the three holders and then the error of task 100, and nothing for the descriptor that is gone.
+/// The mode of a `net` directory refuses a user that directory modes bind: under root, which passes
+/// them, a scan that opened a `net` directory would list it without an error, so there the case passes
+/// with the block's prune of `net` taken out.
 #[test]
 fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_read() {
     let block = block();
@@ -223,7 +203,6 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
     .expect("the ring's listing is written");
     let want = format!("regular file 0:0 {proc}");
     let (out, err) = shell(
-        &scratch.0,
         &scans.replace("/proc", &proc),
         &[],
         &[("want", &want), ("names", "nvme7n1|nvme7")],

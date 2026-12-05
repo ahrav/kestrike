@@ -865,5 +865,21 @@
    "document": "crates/kestrike/src/bind/identity.rs",
    "region": [{"flat": true}],
    "count": {"Self::InUse(device) => write!(f, \"in-use device={device}\"),": 1,
-             "Self::Unverifiable(what) => write!(f, \"unverifiable what={what}\"),": 1}}
+             "Self::Unverifiable(what) => write!(f, \"unverifiable what={what}\"),": 1}},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"row": "Applies to / excludes"}],
+   "in": ["A bind of a volume of kind `ebs` by `kestrike-bind --volume`",
+          "The command of step 3 carries neither `--kind` nor `--serial`",
+          "the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`)",
+          "Excludes a bind of kind `nvme` or `hdd`, which takes those options"]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "3"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
+   "out": ["--kind",
+           "--serial"]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "crates/kestrike/src/bind/kind.rs",
+   "region": [{"flat": true}],
+   "count": {"kind: kind.unwrap_or(DeviceKind::Ebs),": 1}}
 ]}

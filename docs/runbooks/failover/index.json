@@ -389,6 +389,11 @@
      "path": "crates/kestrike/src/bind/rings.rs",
      "symbol": "pub(crate) fn registered_through",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/kind.rs",
+     "symbol": "pub fn stated",
+     "sha256": null
     }
    ],
    "alarms": [],
