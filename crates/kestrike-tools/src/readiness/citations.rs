@@ -12,7 +12,8 @@ use regex::Regex;
 
 use super::decode::{decoded, unescape, unquote, unseen};
 use super::marks::{
-    DESTINATION, bare, inset, spans, tagged, unled, unlinked, unspanned, unspanned_beside,
+    DEFINITION, DESTINATION, bare, inset, kept_lines, spans, tagged, unled, unlinked, unspanned,
+    unspanned_beside,
 };
 use super::scan::{line_ends, lines, visible};
 use crate::classes::{self, NONSPACE};
@@ -24,12 +25,6 @@ use crate::text::{Text, strip_str};
 macro_rules! unit {
     () => {
         r"(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^A-Za-z0-9\s\x1c-\x1f<.])"
-    };
-}
-
-macro_rules! defined {
-    () => {
-        r"\A[ \t>*+-]*(?:[0-9]{1,9}[.)][ \t]+)?\[[^\]]+\]:[ \t]*"
     };
 }
 
@@ -88,12 +83,9 @@ static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SPELLED: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"(\\[!-/:-@\[-`{-~])|&#?[0-9A-Za-z]+;"));
-static DEFINED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(defined!()));
+static DEFINED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(DEFINITION));
 static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(&format!(
-        r"\]\(({DESTINATION})\)|{}({NONSPACE}+)",
-        defined!()
-    ))
+    classes::compiled(&format!(r"\]\(({DESTINATION})\)|{DEFINITION}({NONSPACE}+)"))
 });
 static OPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\](?:\(|:)[ \t]*\n?\z"));
 /// `UNOPENED` matches at the start of a text that holds `]:` with no unescaped `[` ahead of it. A
@@ -1004,7 +996,9 @@ fn built(
 /// adds to `unread` the one-based opening line number of a comment or a tag that holds a line end,
 /// where its own text names a source file, or where the prefix on the opening line and the suffix
 /// through the logical line's end are both nonblank and together name one. A `<` inside a code span
-/// of a line whose spans [`unspanned_beside`] can tell opens no comment and no tag.
+/// of a line whose spans [`unspanned_beside`] can tell is not tried as an opening offset, except on a
+/// line of [`kept_lines`], where a span may be no code on the page; the suffix scan of another
+/// opener still reads it.
 /// `source_citations` checks the remainder of a plain line as written, after decoding, and
 /// after stripping plain links and emphasis marks. Of the files a citation names, `source_citations`
 /// keeps those [`production`] accepts where there are several. One file left counts as production
@@ -1043,12 +1037,17 @@ pub fn source_citations(
     let listing = source_files(sources)?;
     let mut unread = BTreeSet::new();
     if outside.is_none() && content.contains('<') {
-        // The offset of each `<` inside a code span of a line whose spans `rest` can tell.
+        // The offset of each `<` inside a code span of a line whose spans `rest` can tell and on which
+        // a span is code on the page.
         let ends = line_ends(content);
         let starts = std::iter::once(0).chain(ends.iter().map(|end| end.end));
+        let kept = kept_lines(lines.iter().copied().enumerate());
         let mut coded = Vec::new();
         for (at, (line, start)) in lines.iter().zip(starts).enumerate() {
-            if line.contains('<') && rest.get(&at).is_some_and(Option::is_some) {
+            if line.contains('<')
+                && rest.get(&at).is_some_and(Option::is_some)
+                && !kept.contains(&at)
+            {
                 for span in spans(line) {
                     let marks = line[span.clone()].match_indices('<');
                     coded.extend(marks.map(|(inner, _)| start + span.start + inner));

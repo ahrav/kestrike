@@ -436,8 +436,9 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
 /// The SHA-256 of each recorded document's `unspanned` entries, joined by line feeds with an empty
 /// text for an unread line. An entry carries the letter `x` in place of each code span, where the
 /// recorded digest covers the entries with the span's two sides joined. These digests come from a run
-/// of the script's later text over the recorded documents; each document keeps its recorded unread
-/// lines.
+/// of the script's later text over the recorded documents, with the older join on the lines of
+/// `kept_lines`: five lines of three documents, each for a pipe inside a span. Each document keeps
+/// its recorded unread lines.
 const SPANNED: [(&str, &str); 29] = [
     (
         "docs/runbooks/failover/RB-activation.md",
@@ -449,7 +450,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-blocker.md",
-        "44f8a0cbc8dca1c6449e2f3bcaed3ef264d196de26972ead6e4a7bddd59c64c6",
+        "61db3ae3615b474b74cbba5c1626b14ad85953170e17c406697c1e9e26c7a367",
     ),
     (
         "docs/runbooks/failover/RB-census.md",
@@ -541,7 +542,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-wave.md",
-        "ae4c15e881603d2ea6594fb2bd4f2e4bd800e0280ee88b811b824743477f9681",
+        "75d2ad87aba24dedb01ed5ec64be09cebfa7f79d13b3f2120c18d52e9f5dc1be",
     ),
     (
         "docs/runbooks/failover/RB-zone-hold.md",
@@ -553,7 +554,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/README.md",
-        "1753c707cb3920fff8c3f9cdce96902d7d04d381e25cae051141b44f3787e1dc",
+        "6a0af2eb7bd71c89d655fc932d54ed94f0df2b61aac7bfc8e54d096c20312fa2",
     ),
 ];
 
