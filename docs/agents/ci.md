@@ -437,8 +437,9 @@ when the step's test selection or the nightly pin changes.
   directory whose files a row holds, and changing a path or an include that
   a harness's read text holds can each alter one. A change that moves what a
   `by_hand` row names, such as the definition of a re-exported type, or that
-  changes, in a file the row names, the text the row answers while no path
-  moves, brings that row to the maintainers in the same change. The script's cases hold
+  changes, in a file that the harness's row or its hand row names, what the
+  hand row answers while no path moves, brings that row to the maintainers in
+  the same change. The script's cases hold
   the list's keys, paths and form and recompute no row. A run that loses one proof is refused whole
   and credits no record of the profile. The Kani command ends with `-Z unstable-options
   --cbmc-args` and the `cbmc` list of `verification/kani/expected.json`,
