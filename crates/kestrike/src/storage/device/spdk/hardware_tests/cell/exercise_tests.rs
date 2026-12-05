@@ -875,17 +875,23 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     let pattern = pattern();
     let (warm, refused) = cycle.tenure(&mut rig, End::Clean, |call| {
         let call = call.unwrap();
+        let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+        let mut counted = Counted(0);
         let again = fill(
-            call,
+            &mut counted,
             cycle.dir(),
             (&header(&cycle.base), cycle.session()),
             &pattern,
         );
-        assert!(again.unwrap_err().contains("written once"));
+        let once = "the ledger holds acts: a cycle's pattern is written once";
+        assert_eq!((again, counted.0), (Err(once.to_owned()), 0));
+        assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), held);
         let mut other = cycle.base.clone();
         other.run = "made-run-2".to_owned();
-        assert!(Book::open(cycle.dir(), &header(&other)).is_err());
-        let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+        let another = Book::open(cycle.dir(), &header(&other)).map(drop);
+        let form = "the ledger is of another form, run, cycle, seed or key count";
+        assert_eq!(another, Err(form.to_owned()));
+        assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), held);
         std::fs::remove_file(cycle.dir().join(LEDGER)).unwrap();
         let refused = fill(
             call,
