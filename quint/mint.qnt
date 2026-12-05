@@ -156,9 +156,6 @@ module mint {
   /// From `E = 0` the fresh run crossed under epoch 2 and a restart under epoch 4.
   val witnessFreshThenRestart =
     st.start == 0 and st.crossings.exists(a => a._2 == 2) and st.crossings.exists(b => b._2 == 4)
-  /// From `E = 1` two restarts crossed, under epochs 4 and 6.
-  val witnessTwoRestarts =
-    st.start == 1 and st.crossings.exists(a => a._2 == 4) and st.crossings.exists(b => b._2 == 6)
   /// From `E = 0` all three incarnations crossed: the crossings hold the record's three sessions, in any order.
   val witnessThreeCrossingsFresh = st.start == 0 and st.crossings.map(c => c._2) == Set(2, 4, 6)
   /// From `E = 1` all three incarnations crossed: the crossings hold the record's three sessions, in any order.
