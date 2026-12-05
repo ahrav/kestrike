@@ -16,7 +16,9 @@ use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
 use crate::storage::owner_fixture::{read_tokens, write_tokens};
 use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
-use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, Readiness, Volume};
+use crate::storage::{
+    EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
+};
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -66,6 +68,9 @@ struct Run {
     /// The soak's keys that a lookup through a fresh registration finds after the close, or `None` where the
     /// storage refuses the registration.
     resident: Option<Vec<u8>>,
+    /// `missing` is `None` if reader registration fails. Otherwise, it lists the soak key indices for which the same
+    /// reader used for `resident` returned `Err(LookupError::Missing)`.
+    missing: Option<Vec<u8>>,
 }
 
 struct Scene<'r, 'c, 's, 'a> {
@@ -210,14 +215,23 @@ fn run_with(
         }
     };
     let record = shard_now(lock);
-    let resident = storage.register().ok().map(|mut reader| {
+    let lookups = storage.register().ok().map(|mut reader| {
         (0..CONFIG.keys.get())
-            .filter(|&n| {
+            .map(|n| {
                 let found = reader.lookup(&super::key(n), super::TRIES, &mut super::budget());
-                found.is_ok()
+                (n, found.map(drop))
             })
-            .collect()
+            .collect::<Vec<_>>()
     });
+    let answered = |answer: fn(&Result<(), LookupError>) -> bool| {
+        let keys = |lookups: &Vec<(u8, Result<(), LookupError>)>| {
+            let answered = lookups.iter().filter(|(_, found)| answer(found));
+            answered.map(|&(n, _)| n).collect()
+        };
+        lookups.as_ref().map(keys)
+    };
+    let resident = answered(Result::is_ok);
+    let missing = answered(|found| *found == Err(LookupError::Missing));
     let cuts = String::from_utf8_lossy(&ended.receipt)
         .lines()
         .filter(|line| line.contains("\"cut\""))
@@ -235,6 +249,7 @@ fn run_with(
         label: record.label,
         attempts: (record.attempts, taken),
         resident,
+        missing,
     })
 }
 
@@ -257,6 +272,12 @@ fn scratch(name: &str) -> (std::path::PathBuf, OwnerLock) {
 
 fn code(line: &str, reason: &str) -> bool {
     line.contains(&format!("\"reason_code\": \"{reason}\""))
+}
+
+fn unpublished(run: &Run, key: u8) -> bool {
+    let missing = run.missing.as_ref();
+    let missing = missing.expect("premise: the storage admits a reader behind the close");
+    missing.contains(&key)
 }
 
 fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
@@ -3663,7 +3684,7 @@ fn a_marked_fill_whose_writes_complete_in_the_close_s_polls_is_aborted_and_never
     let resident = run.resident.as_ref();
     let resident = resident.expect("premise: the storage admits a reader behind the close");
     assert!(
-        !resident.contains(&marked),
+        unpublished(&run, marked),
         "the close published the paused fill: {run:?}"
     );
     assert_eq!(run.failure, None, "{run:?}");
