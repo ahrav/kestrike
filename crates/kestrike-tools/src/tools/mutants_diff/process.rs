@@ -43,10 +43,27 @@ const STOP: GroupStop<'static> = GroupStop::new(
 .with_second_grace();
 
 /// The child of the command receives the last value of each name `env` holds more than once, and
-/// [`crate::git::command`] finds `program` along the `PATH` that child receives.
+/// its start behind [`crate::git::ready`] searches for `program` along the `PATH` that child
+/// receives.
 pub(super) fn program_in(program: &OsStr, env: &[(OsString, OsString)]) -> Command {
     let last_first: Environ = env.iter().rev().cloned().collect();
     crate::git::command(&last_first, program)
+}
+
+/// `capture_ready` is [`capture`] of a command of [`program_in`] behind [`crate::git::ready`], whose
+/// error reads as the start's.
+///
+/// # Errors
+///
+/// The outer error is a recorded signal; the inner one a start, a read or a wait that fails.
+pub(super) fn capture_ready(
+    command: &mut Command,
+    interrupt: &Interrupt,
+) -> Result<io::Result<std::process::Output>, Interrupted> {
+    match crate::git::ready(command) {
+        Ok(command) => capture(command, interrupt),
+        Err(error) => Ok(Err(error)),
+    }
 }
 
 /// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`](crate::process::SIGNALS)

@@ -45,10 +45,10 @@ const MAKERS: [Row; 4] = [
 const READIES: [Row; 3] = [
     // `captured` runs a prepared Git command for `git` and `git_text`.
     ("src/git.rs", "captured", "src/git.rs"),
-    // `captured` captures a command from `program_in` under the tool's interrupt record.
+    // `capture_ready` captures a command from `program_in` under the tool's interrupt record.
     (
         "src/tools/mutants_diff/process.rs",
-        "captured",
+        "capture_ready",
         "src/tools/mutants_diff/",
     ),
     // `output` runs the Git worktree removal command with the caller's standard input.
