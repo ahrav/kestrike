@@ -15,6 +15,9 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
+//! Before the spawn, `start` checks that `/proc` numbers processes in the
+//! caller's PID namespace; where the check fails, `start` returns the error
+//! before spawning a child.
 //! `start` opens a process descriptor for the child with `pidfd_open` and
 //! owns the value that call returns once `/proc` shows it as a process
 //! descriptor of the child, so a start needs `/proc` mounted. It then calls
@@ -258,6 +261,8 @@ impl ExactChild {
     /// # Errors
     ///
     /// - If the current executable's path cannot be resolved.
+    /// - If `/proc` numbers processes in a PID namespace other than the
+    ///   caller's. `start` then returns before spawning a child.
     /// - If the child process fails to spawn.
     /// - If opening the child's process descriptor fails, if `/proc` does not
     ///   show the opened value as a process descriptor of the child, or if
@@ -321,6 +326,7 @@ impl ExactChild {
         for (key, value) in env {
             command.env(key, value);
         }
+        proc_numbers_caller()?;
         let mut child = start(&mut command)?;
         let pid = child.id();
         let descriptor = open_descriptor(&child)
@@ -527,17 +533,19 @@ fn open_descriptor(child: &Child) -> io::Result<OwnedFd> {
 }
 
 /// `names_process` checks that `fd` in the calling thread's descriptor
-/// table is a process descriptor for `pid`:
-/// `/proc/thread-self/fdinfo/<fd>` holds one `Pid:` line, which reads `pid`.
-/// The check rests on the kernel's answer to that read and on `/proc`
-/// showing the caller's PID namespace.
+/// table is a process descriptor for `pid`: in
+/// `/proc/thread-self/fdinfo/<fd>` the first line after the generic fields
+/// reads `Pid:\t{pid}`.
+/// If the `Pid:` line retains the ID of a released process, a process
+/// descriptor of an earlier holder of `pid` also passes.
 ///
 /// # Errors
 ///
 /// - The error of a read that fails, which includes `NotFound` for a closed
 ///   `fd` and for a missing `/proc`.
 /// - The check returns `InvalidData` for zero `Pid:` lines, multiple `Pid:`
-///   lines, or a single line that differs from `Pid:\t{pid}`.
+///   lines, a single line that differs from `Pid:\t{pid}`, or a `Pid:` line
+///   that follows another file-type-specific line.
 fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
     let info = fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}")).map_err(|error| {
         io::Error::new(
@@ -549,7 +557,7 @@ fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
         .lines()
         .filter(|line| line.starts_with("Pid:"))
         .collect();
-    if named != [format!("Pid:\t{pid}")] {
+    if !names_pid(&info, pid) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -559,6 +567,54 @@ fn names_process(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Linux places generic `fdinfo` fields before file-type-specific fields;
+/// `lock:` lines appear when the file has reportable locks.
+const GENERIC: [&str; 5] = ["pos:\t", "flags:\t", "mnt_id:\t", "ino:\t", "lock:\t"];
+
+fn names_pid(info: &str, pid: libc::pid_t) -> bool {
+    let wanted = format!("Pid:\t{pid}");
+    let first = info
+        .lines()
+        .find(|line| !GENERIC.iter().any(|key| line.starts_with(key)));
+    first == Some(wanted.as_str())
+        && info.lines().filter(|line| line.starts_with("Pid:")).count() == 1
+}
+
+/// `proc_numbers_caller` checks that `/proc` uses the caller's PID
+/// namespace before the child starts.
+fn proc_numbers_caller() -> io::Result<()> {
+    let status = fs::read_to_string("/proc/thread-self/status").map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("read the caller's status in `/proc`: {error}"),
+        )
+    })?;
+    let own = std::process::id();
+    if in_own_namespace(&status, own) {
+        return Ok(());
+    }
+    let lines: Vec<&str> = status
+        .lines()
+        .filter(|line| line.starts_with("Tgid:") || line.starts_with("NStgid:"))
+        .collect();
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "`/proc` numbers processes in another PID namespace than that of \
+             process {own}: its status holds {lines:?}"
+        ),
+    ))
+}
+
+fn in_own_namespace(status: &str, own: u32) -> bool {
+    let lines: Vec<&str> = status
+        .lines()
+        .filter(|line| line.starts_with("Tgid:") || line.starts_with("NStgid:"))
+        .collect();
+    let tgid = format!("Tgid:\t{own}");
+    lines == [tgid.clone(), format!("NStgid:\t{own}")] || lines == [tgid]
 }
 
 /// Sends `SIGKILL` to the process `descriptor` names. `pidfd_send_signal`

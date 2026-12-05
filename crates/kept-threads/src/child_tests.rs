@@ -5,9 +5,14 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{ExactChild, Outcome, credited, entered, enters, is_child, report, run, signals_sent};
+use super::{
+    ExactChild, Outcome, credited, entered, enters, in_own_namespace, is_child, names_pid,
+    names_process, report, run, signals_sent,
+};
 use crate::detaches::detaches;
 
 const CONTROL: &str = "child::tests::a_control_child";
@@ -86,9 +91,7 @@ fn a_child_still_running_at_its_deadline_is_killed_and_reaped() {
         panic!("{outcome:?}");
     };
     assert_eq!(*reports, [entered(CONTROL), "stalling".to_owned()]);
-    if Path::new("/proc/self").exists() {
-        assert!(!Path::new(&format!("/proc/{id}")).exists());
-    }
+    assert!(!Path::new(&format!("/proc/{id}")).exists());
 }
 
 /// A child that outlives its bound is killed and reaped at the bound: the
@@ -113,9 +116,7 @@ fn a_child_that_outlives_its_bound_is_killed_at_the_bound() {
         format!("{outcome:?}").starts_with("stalled\n"),
         "{outcome:?}"
     );
-    if Path::new("/proc/self").exists() {
-        assert!(!Path::new(&format!("/proc/{process}")).exists());
-    }
+    assert!(!Path::new(&format!("/proc/{process}")).exists());
 }
 
 /// The threads that read a child's pipes are kept: the calling thread
@@ -266,13 +267,8 @@ fn refused_start() -> String {
 fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
     let id = "child::tests::a_start_owns_only_a_process_descriptor_of_its_own_child";
     run(id, DEADLINE, || {
-        let mut stalled = control("stall");
+        let stalled = control("stall");
         let stalled_id = stalled.id();
-        let until = Instant::now() + DEADLINE;
-        while stalled
-            .next_report(until)
-            .is_some_and(|line| line != "stalling")
-        {}
 
         let own = libc::pid_t::try_from(std::process::id()).unwrap();
         // SAFETY: `pidfd_open` takes both arguments by value.
@@ -339,4 +335,101 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
         assert_eq!(signals_sent() - sent, 1);
         assert!(!Path::new(&format!("/proc/{stalled_id}")).exists());
     });
+}
+
+#[test]
+fn only_a_leading_pid_line_of_the_wanted_process_passes() {
+    let head = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\n";
+    for genuine in [
+        format!("{head}ino:\t51234\nPid:\t123\nNSpid:\t123\n"),
+        format!("{head}Pid:\t123\n"),
+        format!("{head}ino:\t7\nlock:\t1: FLOCK  ADVISORY  WRITE 9 00:0e:7 0 EOF\nPid:\t123\n"),
+    ] {
+        assert!(names_pid(&genuine, 123), "{genuine:?}");
+    }
+    let dma_buf_named_with_the_line =
+        format!("{head}ino:\t9\nsize:\t4096\ncount:\t1\nexp_name:\tudmabuf\nname:\tx\nPid:\t123\n");
+    for refused in [
+        dma_buf_named_with_the_line,
+        format!("{head}ino:\t9\nPid:\t1234\nNSpid:\t1234\n"),
+        format!("{head}ino:\t9\nPid:\t-1\nNSpid:\t-1\n"),
+        format!("{head}ino:\t9\nPid:\t123\nPid:\t123\n"),
+        format!("{head}ino:\t9\nNSpid:\t123\n"),
+        format!("{head}ino:\t9\nPid: 123\n"),
+        format!("{head}ino:\t9\n"),
+    ] {
+        assert!(!names_pid(&refused, 123), "{refused:?}");
+    }
+}
+
+/// `Tgid:` must match the caller's TGID. When present, `NStgid:` must
+/// contain that ID alone.
+#[test]
+fn only_a_status_of_the_callers_own_namespace_passes() {
+    let status = |lines: &str| format!("Name:\tcase\nUmask:\t0022\n{lines}Threads:\t1\n");
+    assert!(in_own_namespace(
+        &status("Tgid:\t7\nPid:\t7\nNStgid:\t7\nNSpid:\t7\n"),
+        7
+    ));
+    assert!(in_own_namespace(&status("Tgid:\t7\nPid:\t7\n"), 7));
+    for refused in [
+        "Tgid:\t900\nPid:\t900\nNStgid:\t900\t7\nNSpid:\t900\t7\n",
+        "Tgid:\t7\nPid:\t7\nNStgid:\t7\t7\nNSpid:\t7\t7\n",
+        "Tgid:\t8\nPid:\t8\nNStgid:\t8\nNSpid:\t8\n",
+        "Pid:\t7\nNStgid:\t7\n",
+        "",
+    ] {
+        assert!(!in_own_namespace(&status(refused), 7), "{refused:?}");
+    }
+}
+
+#[test]
+fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
+    let error = names_process(i32::MAX, 1).expect_err("no descriptor stands at that number");
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    assert!(
+        error.to_string().starts_with(&format!(
+            "`pidfd_open` returned {}, whose fdinfo is unread: ",
+            i32::MAX
+        )),
+        "{error}"
+    );
+}
+
+static SPAWNS: AtomicUsize = AtomicUsize::new(0);
+
+fn counted(command: &mut Command) -> io::Result<Child> {
+    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    command.spawn()
+}
+
+/// The case's child runs under `unshare` in a new PID namespace with its
+/// parent's `/proc` still mounted, so its status there holds two IDs.
+#[test]
+fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
+    let id = "child::tests::a_start_fails_before_its_spawn_where_proc_numbers_another_namespace";
+    if is_child(id) {
+        report(&entered(id));
+        let started = ExactChild::spawn_through(counted, CONTROL, &[(SCENARIO, "pass")]);
+        let Err(error) = started else {
+            panic!("a start succeeds under a `/proc` of another PID namespace");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("`/proc` numbers processes in another PID namespace"),
+            "{error}"
+        );
+        assert_eq!(SPAWNS.load(Ordering::Relaxed), 0);
+        return;
+    }
+    let unshared = ["--user", "--map-root-user", "--pid", "--fork"];
+    let outcome = ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
+        .expect("premise: `unshare` starts")
+        .finish(Instant::now() + DEADLINE);
+    assert!(
+        credited(id, &outcome),
+        "premise: `unshare` makes a user and a PID namespace: {outcome:?}"
+    );
 }
