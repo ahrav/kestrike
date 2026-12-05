@@ -32,7 +32,9 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
+use super::host::{
+    Host, MOUNT_TABLE_BYTES, STATUS_BYTES, device_number, is_cache_volume, serial_of,
+};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::{Directory, Node, RECORDS};
 use crate::failover::records::Reach;
@@ -41,6 +43,8 @@ use crate::failover::records::Reach;
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
+#[cfg(test)]
+pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -381,7 +385,7 @@ impl Host {
         let class = self.sys.join("class/nvme");
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
-        let mounts = Mounts::of(&text).map_err(unreadable)?;
+        let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let absent = || match self.whole(&mounts, &self.sys, "sysfs") {
             true => IdentityError::NotFound,
             false => IdentityError::Unverifiable("controllers"),
@@ -674,7 +678,7 @@ impl Host {
         let block = self.sys.join("block").join(namespace);
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
-        let mounts = Mounts::of(&text).map_err(unreadable)?;
+        let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let number = shown(&self.sys.join("class/block").join(namespace).join("dev"))
             .as_deref()
@@ -1820,6 +1824,28 @@ impl Host {
         Ok(Self::escaped(table).trim().to_owned())
     }
 
+    pub(super) fn root_mount(&self) -> Option<u64> {
+        let held = (OpenOptions::new().read(true))
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(&self.root)
+            .ok()?;
+        let entry = format!("thread-self/fdinfo/{}", held.as_raw_fd());
+        #[cfg(test)]
+        let entry = match self.file_nodes {
+            true => PLANTED_ROOT.to_owned(),
+            false => entry,
+        };
+        let text = Self::bytes_of(&self.proc.join(entry), STATUS_BYTES)?;
+        let mut ids =
+            (text.split(|&byte| byte == b'\n')).filter_map(|line| line.strip_prefix(b"mnt_id:\t"));
+        match (ids.next(), ids.next()) {
+            (Some(id), None) if !id.is_empty() && id.iter().all(u8::is_ascii_digit) => {
+                std::str::from_utf8(id).ok()?.parse().ok()
+            }
+            _ => None,
+        }
+    }
+
     /// `entry`, a file or directory under [`proc`](Self::proc) or
     /// [`sys`](Self::sys), when it is the kernel's own: no mount of
     /// `mounts` covers it. Every read of kernel state the binder takes as
@@ -1867,7 +1893,7 @@ impl Host {
     /// Returns the errors listed for [`shown`](Self::shown). Reading the
     /// mount table can also fail, and [`Mounts::of`] can reject its contents.
     pub(super) fn kernel<'a>(&self, entry: &'a Path) -> io::Result<&'a Path> {
-        self.shown(&Mounts::of(&self.mount_table()?)?, entry)
+        self.shown(&Mounts::of(&self.mount_table()?, self)?, entry)
     }
 
     /// The trimmed text of `entry` when it is the kernel's own by the mount
@@ -2759,7 +2785,9 @@ pub(super) struct Mounts<'a> {
     /// directory below that mount's root. Each mount attached to the
     /// omitted mount lists the omitted mount's ID as its parent ID. For a
     /// record at a mount point other than `/`, an omitted parent ID
-    /// identifies a mount that holds the thread's root directory.
+    /// identifies a mount that holds the thread's root directory. Where
+    /// records at `/` alone name the omitted parent, `root_holders` holds
+    /// the omitted parent's ID when the thread's root mount ID equals it.
     root_holders: Vec<u64>,
     /// The host's resolved root, then its `sys` and `proc` bases relative to
     /// that root, each resolved at its first use. `None` caches a failed
@@ -2777,8 +2805,11 @@ impl<'a> Mounts<'a> {
     /// An error of a kind other than `NotFound` if a record fails to parse,
     /// two records share an ID, a parent cycle spans multiple records, a
     /// mount point lies outside the mount point of its listed parent, or the
-    /// records name more than one distinct parent ID that the table omits.
-    pub(super) fn of(mounts: &'a str) -> io::Result<Self> {
+    /// records name more than one distinct parent ID that the table omits,
+    /// or records at `/` alone name the omitted parent and `host`'s
+    /// [`root_mount`](Host::root_mount) is neither the omitted parent's ID
+    /// nor the ID of the one such record.
+    pub(super) fn of(mounts: &'a str, host: &Host) -> io::Result<Self> {
         let malformed = || io::Error::other("the mount table is malformed");
         let table: Vec<Mount<'a>> =
             (records(mounts).collect::<Option<_>>()).ok_or_else(malformed)?;
@@ -2809,6 +2840,7 @@ impl<'a> Mounts<'a> {
             path.drain(..).for_each(|index| done[index] = true);
         }
         let (mut root_holders, mut omitted_parents) = (Vec::new(), Vec::new());
+        let mut on_root = Vec::new();
         let mut decoded_above: Vec<Option<Option<usize>>> = vec![None; count];
         for index in 0..count {
             let mount = mounts.table[index];
@@ -2841,6 +2873,8 @@ impl<'a> Mounts<'a> {
                 omitted_parents.push(omitted);
                 if mount.point() != Path::new("/") {
                     root_holders.push(omitted);
+                } else {
+                    on_root.push(mount.id);
                 }
             }
         }
@@ -2848,6 +2882,16 @@ impl<'a> Mounts<'a> {
         omitted_parents.dedup();
         if omitted_parents.len() > 1 {
             return Err(malformed());
+        }
+        // A namespace's root mount and a mount on the root directory of an
+        // omitted mount give the same records, so the thread's root mount ID
+        // tells them apart.
+        if root_holders.is_empty() && !on_root.is_empty() {
+            match host.root_mount() {
+                Some(id) if omitted_parents == [id] => root_holders.push(id),
+                Some(id) if on_root == [id] => {}
+                _ => return Err(io::Error::other("the thread's root mount is unverifiable")),
+            }
         }
         root_holders.sort_unstable();
         root_holders.dedup();

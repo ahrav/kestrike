@@ -544,7 +544,7 @@ impl Host {
     fn listed_netdevs_with_mac(&self, mac: [u8; 6]) -> io::Result<(Vec<String>, Listing)> {
         let (mut found, mut listed) = (Vec::new(), Vec::new());
         let text = self.mount_table()?;
-        let mounts = Mounts::of(&text)?;
+        let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
         for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
             let entry = entry?;
@@ -593,7 +593,7 @@ impl Host {
         // entries read through it, only where no mount covers them.
         let named = self.sys.join("class/net").join(netdev);
         let text = self.mount_table().ok()?;
-        let mounts = Mounts::of(&text).ok()?;
+        let mounts = Mounts::of(&text, self).ok()?;
         for entry in [attribute, "device"] {
             self.shown(&mounts, &named.join(entry)).ok()?;
         }
@@ -674,7 +674,7 @@ impl Host {
     /// mount [covers](Self::kernel) it, or it names a driver outside UTF-8.
     pub(crate) fn driver_link(&self, bdf: &str) -> Option<Option<String>> {
         let text = self.mount_table().ok()?;
-        self.driver_link_in(&Mounts::of(&text).ok()?, bdf)
+        self.driver_link_in(&Mounts::of(&text, self).ok()?, bdf)
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount

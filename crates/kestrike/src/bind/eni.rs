@@ -812,7 +812,7 @@ impl Host {
     fn shown_table(&self, table: &str) -> io::Result<String> {
         let net = self.task_net();
         let text = self.mount_table()?;
-        let mounts = Mounts::of(&text)?;
+        let mounts = Mounts::of(&text, self)?;
         for entry in [table, "rt6_stats"] {
             self.shown(&mounts, &net.join(entry))?;
         }

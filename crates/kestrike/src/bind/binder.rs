@@ -472,7 +472,7 @@ impl<K: Kernel> Binder<K> {
         // the kernel's mode.
         let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
         let text = self.host.mount_table().map_err(|_| BindError::Posture)?;
-        let mounts = Mounts::of(&text).map_err(|_| BindError::Posture)?;
+        let mounts = Mounts::of(&text, &self.host).map_err(|_| BindError::Posture)?;
         let shown = |entry| self.host.shown(&mounts, entry);
         let no_iommu = match shown(&parameter).and_then(fs::read_to_string) {
             Ok(value) => value.trim() == "Y",

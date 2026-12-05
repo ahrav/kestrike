@@ -238,6 +238,7 @@ impl Fixture {
         // procfs links `net` to the leader's `self/net`.
         symlink("self/net", fixture.host.proc.join("net")).unwrap();
         fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        fixture.root_mount(Some(20));
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
@@ -377,6 +378,15 @@ impl Fixture {
             records.push_str(&numbered(table, root, 20 + records.lines().count()));
         }
         self.table(&records);
+    }
+
+    pub(super) fn root_mount(&self, id: Option<u64>) {
+        let path = self.host.proc.join(super::identity::PLANTED_ROOT);
+        match id {
+            Some(id) => fs::write(path, format!("pos:\t0\nflags:\t012100000\nmnt_id:\t{id}\n")),
+            None => fs::remove_file(path),
+        }
+        .unwrap();
     }
 
     pub(super) fn table(&self, records: &str) {

@@ -6901,7 +6901,7 @@ fn host(class: Option<&str>, device: Option<&str>, mounted: &str) -> Fixture {
 fn refused(fixture: &Fixture, listing: &str) -> bool {
     let entry = fixture.host.sys.join(listing);
     let text = fixture.host.mount_table().unwrap();
-    let mounts = super::identity::Mounts::of(&text).unwrap();
+    let mounts = super::identity::Mounts::of(&text, &fixture.host).unwrap();
     matches!(fixture.host.shown(&mounts, &entry), Err(error) if error.kind() != io::ErrorKind::NotFound)
 }
 
@@ -7288,7 +7288,7 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
     ];
     let kernel_s_own = |entry: &Path| {
         let text = host.mount_table().unwrap();
-        let mounts = super::identity::Mounts::of(&text).unwrap();
+        let mounts = super::identity::Mounts::of(&text, &fixture.host).unwrap();
         match host.shown(&mounts, entry) {
             Ok(_) => true,
             Err(error) => {
@@ -7730,7 +7730,7 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
         let table = format!(
             "{root} 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n{sysfs} 0:25 / /sys rw - sysfs sysfs rw\n"
         );
-        let checked = super::identity::Mounts::of(&table).is_ok();
+        let checked = super::identity::Mounts::of(&table, &fixture.host).is_ok();
         assert_eq!(checked, linked, "the links of {links:?}");
         fixture.file("proc/thread-self/mountinfo", &table);
         let unused = fixture.host.check_unused("nvme1n1").err();
@@ -8191,6 +8191,44 @@ fn a_mount_on_the_root_directory_of_an_omitted_mount_is_hidden_with_the_mounts_b
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::NotFound),
         "a subtree of sysfs at /sys on the mount over the root directory, beside a whole sysfs"
+    );
+}
+
+/// A record at `/` that alone names its omitted parent reads the same for the namespace's root mount and for a mount
+/// on the root directory of the omitted mount, so the thread's root mount ID decides: the record's own ID reaches
+/// the whole sysfs at `/sys`, the omitted parent's ID hides that sysfs, and an unrelated or missing ID leaves the
+/// mount table unverifiable.
+#[test]
+fn a_lone_record_at_the_root_on_an_omitted_parent_is_judged_by_the_thread_s_root_mount() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    fixture.file(
+        "proc/thread-self/mountinfo",
+        "22 5 0:40 / / rw - tmpfs tmpfs rw\n23 22 0:25 / /sys rw - sysfs sysfs rw\n",
+    );
+    let resolve = |root: Option<u64>| {
+        fixture.root_mount(root);
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    assert_eq!(
+        resolve(Some(22)),
+        Err(IdentityError::NotFound),
+        "the root mount"
+    );
+    assert_eq!(
+        resolve(Some(5)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a mount over the root directory of the omitted mount"
+    );
+    assert_eq!(
+        resolve(Some(7)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "an unrelated root mount"
+    );
+    assert_eq!(
+        resolve(None),
+        Err(IdentityError::Unverifiable("mounts")),
+        "no root mount ID"
     );
 }
 

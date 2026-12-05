@@ -7,6 +7,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use super::fixture::Fixture;
 use super::host::Host;
-use super::identity::IdentityError;
+use super::identity::{IdentityError, PLANTED_ROOT};
 use super::kind::DeviceRequest;
 use crate::exact_child;
 
@@ -66,9 +67,19 @@ fn thread_lookups(view: &Path) -> i32 {
     if unsafe { libc::chroot(root.as_ptr()) } != 0 {
         return NO_CHROOT;
     }
+    // The leader's table lists `/` with an omitted parent, so the lookup
+    // by that table needs the thread's root mount ID, which the real
+    // `/proc`, the working directory, gives.
+    let planted = fs::File::open("/")
+        .and_then(|held| fs::read(format!("thread-self/fdinfo/{}", held.as_raw_fd())))
+        .and_then(|entry| fs::write(Path::new("/leader").join(PLANTED_ROOT), entry));
+    if planted.is_err() {
+        return NO_LEADER_TABLE;
+    }
     let lookup = |proc: &str| {
         let host = Host {
             proc: PathBuf::from(proc),
+            file_nodes: proc == "/leader",
             ..Host::system()
         };
         host.resolve(&DeviceRequest::ebs(ABSENT)).map(drop)

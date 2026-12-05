@@ -610,7 +610,7 @@ impl Host {
     pub fn check_wc_loaded(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let module = |name: &str| self.sys.join("module").join(name);
         let text = self.mount_table().ok();
-        let mounts = (text.as_deref()).and_then(|text| Mounts::of(text).ok());
+        let mounts = (text.as_deref()).and_then(|text| Mounts::of(text, self).ok());
         // `initstate` exists for every loaded module, including one with no `srcversion` attribute, so it judges the unapproved VFIO modules.
         // Only its observed absence shows a module unloaded: a stat that fails any other way leaves the module unobserved, and it counts as loaded.
         // A covering mount shows its own directory, not the kernel's, so a missing entry under one observes nothing.
@@ -680,7 +680,7 @@ impl Host {
         // shows its own entries, so each counts only where the mount table,
         // read once for the check, shows none.
         let text = self.mount_table().map_err(|_| WcError::Unverifiable)?;
-        let mounts = Mounts::of(&text).map_err(|_| WcError::Unverifiable)?;
+        let mounts = Mounts::of(&text, self).map_err(|_| WcError::Unverifiable)?;
         if self.driver_link_in(&mounts, bdf).flatten().as_deref() != Some("vfio-pci") {
             return Err(WcError::Unverifiable);
         }
