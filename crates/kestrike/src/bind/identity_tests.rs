@@ -7665,6 +7665,7 @@ fn a_listing_moved_away_during_its_scan_is_unverifiable() {
         let serial = listing.join("nvme1/serial");
         make_fifo(&serial);
         let away = fixture.host.sys.join("class/nvme-away");
+        let unblock = serial.clone();
         let writer = thread::spawn(move || {
             for _ in 0..500 {
                 let mut open = OpenOptions::new();
@@ -7679,9 +7680,10 @@ fn a_listing_moved_away_during_its_scan_is_unverifiable() {
             }
             false
         });
-        let found = fixture
-            .host
-            .resolve(&DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb"));
+        let host = fixture.host.clone();
+        let found = within_five_seconds(&unblock, move || {
+            host.resolve(&DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb"))
+        });
         assert!(writer.join().unwrap(), "the scan opened the serial");
         let expected = match moved {
             true => IdentityError::Unverifiable("controllers"),
