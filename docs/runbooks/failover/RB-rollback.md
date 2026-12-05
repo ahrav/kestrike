@@ -247,11 +247,12 @@ generations only rise across it.
 - **Timeout:** two ticks.
 - **Deviation:** `Accepted` for the artifact that step 1 showed incompatible, which only
   [the rehearsal](#rehearsal-game-day-gd-13) submits: the gate decided without reading the incompatible set for
-  that host and installed the release. Do not go on to step 3: stop the installed wave by
-  [RB-emergency-stop](RB-emergency-stop.md);
-  the drill ends there by the abort of its restoration, which accounts for each command the drill sent and each
-  restart delivered before anything is sent again (the rehearsal). For the drill's first artifact the same end
-  holds for every other decision than `Refused` with `incompatible` and for a decision that cannot be read.
+  that host and installed the release. Do not go on to step 3: the drill ends there by the abort of its
+  restoration, in the order the rehearsal states: the zone's dispatch and the reconciler's actuation stop first,
+  each command the drill sent and each restart delivered is accounted for, and only then are the installed wave's
+  unreleased actions abandoned and accounted for by [RB-emergency-stop](RB-emergency-stop.md). For the drill's
+  first artifact the same end holds for every other decision than `Refused` with `incompatible` and for a
+  decision that cannot be read.
   `Accepted` with `Held` or `Halted`: the gate
   admits no restart while the hold or the halt
   stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A `Held` with
@@ -374,11 +375,16 @@ drill there, with the first artifact not sent again and the second not submitted
 another reason, which is no refusal of the formats (`authorization` and `rebuilding` are decided ahead of the
 format check, `digest` at it for a set the release lacks, and `busy`, `store` and `order` behind it, so one of
 those three shows that every fresh report passed the check); and a decision that cannot be read. The drill then
-ends by the abort of the restoration that
-the game-day catalog's entry GD-13 states: the controller's dispatch for the zone and the reconciler's actuation
-are stopped, each command sent counts as queued until its decision is read, and each delivered request's outcome
-is read before anything is sent again; an installed wave is stopped and its abandoned actions accounted for by
-[RB-emergency-stop](RB-emergency-stop.md) (step 2's deviation). Do not go on to step 3.
+ends by the abort of the restoration that the game-day catalog's entry GD-13 states, in that restoration's order.
+First the deploy dispatch for the zone is stopped at the controller ([RB-emergency-stop](RB-emergency-stop.md)
+step 1), and then the reconciler's actuation, so that the gate admits and delivers nothing more and decides no
+command. Then each command the controller sent is listed with its decision, a command with no decision read
+counting as queued, and each delivered request's outcome is read. Actuation starts again only after those reads,
+with no sent command left queued and the drill's authorization lapsed with dispatch still stopped. Only then are
+the unreleased actions of an installed wave abandoned (RB-emergency-stop step 2) and each accounted for (its
+step 4). RB-emergency-stop's step 2 by itself waits for the authorization's end with actuation running, where a
+restart can still be delivered: in the drill it runs only inside this order (step 2's deviation). Do not go on to
+step 3.
 The second, compatible artifact runs steps 1 to 3 as
 written. Outside this drill an operator never
 submits an artifact that step 1 shows incompatible.
