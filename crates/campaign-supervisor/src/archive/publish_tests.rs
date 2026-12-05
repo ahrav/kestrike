@@ -95,12 +95,11 @@ fn writable(path: &Path) {
 }
 
 /// Flips the last byte of `path` in place and restores its modification
-/// time, so only its status-change time tells the new version apart.
+/// time and its mode. The rewrite keeps the file's device, inode and
+/// size, so its status-change time tells the new version apart.
 pub(super) fn flip_keeping_mtime(path: &Path) {
-    let modified = fs::metadata(path)
-        .expect("it exists")
-        .modified()
-        .expect("it has an mtime");
+    let status = fs::metadata(path).expect("it exists");
+    let modified = status.modified().expect("it has an mtime");
     writable(path);
     let mut bytes = fs::read(path).expect("it reads");
     *bytes.last_mut().expect("it holds bytes") ^= 1;
@@ -108,6 +107,8 @@ pub(super) fn flip_keeping_mtime(path: &Path) {
     let file = File::options().write(true).open(path).expect("it opens");
     file.set_times(FileTimes::new().set_modified(modified))
         .expect("the mtime is restored");
+    file.set_permissions(status.permissions())
+        .expect("the mode is restored");
 }
 
 /// Replaces the archive's build record with `change` applied to it,
