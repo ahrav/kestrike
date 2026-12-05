@@ -43,6 +43,7 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 /// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
 /// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
 /// `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
 pub(crate) fn held_beneath(root: &Path) -> usize {
     fs::read_dir("/proc/self/fd")
         .expect("the descriptors list")

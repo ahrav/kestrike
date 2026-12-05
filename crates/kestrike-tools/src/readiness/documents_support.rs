@@ -1,8 +1,7 @@
-//! Test support for the cases that replay recorded rows over the recorded documents. It admits a
-//! values file only where the file's head names the documents file, its SHA-256, its commit and its
-//! script blob, so every row replays over the documents it was recorded from. [`pairs_hold`] holds
-//! each paired row to an input one character from its pair's and to a result that differs from the
-//! pair's by more than the echoed input.
+//! Test support for the cases that replay recorded rows over the recorded documents. [`admitted`]
+//! compares the `documents`, `documents_sha256`, `commit` and `script` members of a values file's
+//! `recorded` object with the documents file. [`pairs_hold`] holds each paired row's input to the
+//! rule of [`one_apart`] and its shown result to one that differs from the pair's.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -321,15 +320,21 @@ mod tests {
         object(&format!(r#"{{"rows": [{rows}]}}"#)).unwrap_or_else(|why| panic!("{why}"))
     }
 
-    fn held(rows: &str) -> Result<usize, String> {
-        let values = table(rows);
-        catch_unwind(AssertUnwindSafe(|| pairs_hold(&super::rows(&values)))).map_err(|payload| {
+    /// `caught` returns `Err` with the panic text for `String` and `&str` payloads, and an empty
+    /// string for other panic payloads.
+    fn caught<T>(call: impl FnOnce() -> T) -> Result<T, String> {
+        catch_unwind(AssertUnwindSafe(call)).map_err(|payload| {
             payload
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| payload.downcast_ref::<&str>().map(|why| (*why).to_owned()))
                 .unwrap_or_default()
         })
+    }
+
+    fn held(rows: &str) -> Result<usize, String> {
+        let values = table(rows);
+        caught(|| pairs_hold(&super::rows(&values)))
     }
 
     fn refusal(rows: &str) -> String {
@@ -444,12 +449,7 @@ mod tests {
         let short = r#"{"name": "short", "use": "unlinked", "input": "ab", "result": "ab"}"#;
         let long = r#"{"name": "long", "use": "unlinked", "input": "axb", "result": "axb"}"#;
         for (row, other, pair) in [(short, long, "long"), (long, short, "short")] {
-            let paired = row.replacen(
-                ", \"result\"",
-                &format!(", \"pair\": \"{pair}\", \"result\""),
-                1,
-            );
-            let why = refusal(&format!("{paired}, {other}"));
+            let why = refusal(&format!("{}, {other}", paired(row, pair)));
             assert!(why.contains("differ in the echoed input alone"), "{why}");
         }
     }
@@ -473,7 +473,11 @@ mod tests {
 
     /// Each result echoes its input twice, so converting one result to the other takes two
     /// applications of the inputs' edit, and the refusal comes from the comparison of a result with
-    /// its echo. The control changes the second place of one result alone and passes.
+    /// the other result's echo. The control passes because the second occurrence differs from the
+    /// expected echo. The substitution's results stand in a nested array and hold a `b` of their
+    /// own: replacing `a` with `b` turns the first result into the second, and replacing `b` with
+    /// `a` in the second gives another text than the first, so each order of the pair is refused
+    /// by one comparison.
     #[test]
     fn an_input_echoed_at_two_places_of_a_result_is_refused_in_either_direction() {
         for (short, long, other) in [
@@ -483,9 +487,9 @@ mod tests {
                 r#"{"name": "long", "use": "unlinked", "input": "axb", "result": "axb cd"}"#,
             ),
             (
-                r#"{"name": "short", "use": "unlinked", "input": "a", "result": "a-a"}"#,
-                r#"{"name": "long", "use": "unlinked", "input": "b", "result": "b-b"}"#,
-                r#"{"name": "long", "use": "unlinked", "input": "b", "result": "b-c"}"#,
+                r#"{"name": "short", "use": "marks", "input": "a", "result": [[0, "xa-b-xa", 0]]}"#,
+                r#"{"name": "long", "use": "marks", "input": "b", "result": [[0, "xb-b-xb", 0]]}"#,
+                r#"{"name": "long", "use": "marks", "input": "b", "result": [[0, "xb-b-xc", 0]]}"#,
             ),
         ] {
             for rows in [
@@ -501,6 +505,29 @@ mod tests {
             ] {
                 assert_eq!(held(&rows), Ok(1), "{rows}");
             }
+        }
+    }
+
+    /// The two results differ by the inputs' edit at their middle place alone, and each holds the
+    /// other input's character elsewhere, so a replacement of every `a` or every `b` gives a third
+    /// text: the refusal comes from the test for a copied result.
+    #[test]
+    fn a_result_that_copies_the_inputs_edit_at_one_place_is_refused_in_either_direction() {
+        let one = r#"{"name": "one", "use": "unlinked", "input": "a", "result": "a-a-b"}"#;
+        let other = r#"{"name": "other", "use": "unlinked", "input": "b", "result": "a-b-b"}"#;
+        let apart = r#"{"name": "other", "use": "unlinked", "input": "b", "result": "a-b-c"}"#;
+        for rows in [
+            format!("{}, {other}", paired(one, "other")),
+            format!("{}, {one}", paired(other, "one")),
+        ] {
+            let why = refusal(&rows);
+            assert!(why.contains("differ in the echoed input alone"), "{why}");
+        }
+        for rows in [
+            format!("{}, {apart}", paired(one, "other")),
+            format!("{}, {one}", paired(apart, "one")),
+        ] {
+            assert_eq!(held(&rows), Ok(1), "{rows}");
         }
     }
 
@@ -531,20 +558,13 @@ mod tests {
             let found = object(text).expect_err("the file is refused");
             assert!(found.contains(why), "{text}: {found}");
         }
-        assert!(object(r#"{"rows": []}"#).is_ok());
         for (values, why) in [
             (r#"{}"#, "the values file holds an array rows"),
             (r#"{"rows": {}}"#, "the values file holds an array rows"),
             (r#"{"rows": [[]]}"#, "a row is an object"),
         ] {
             let values = object(values).unwrap_or_else(|why| panic!("{why}"));
-            let found = catch_unwind(AssertUnwindSafe(|| rows(&values).len()))
-                .expect_err("the rows are refused");
-            let found = found
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| found.downcast_ref::<&str>().map(|why| (*why).to_owned()))
-                .unwrap_or_default();
+            let found = caught(|| rows(&values).len()).expect_err("the rows are refused");
             assert!(found.contains(why), "{found}");
         }
         let empty = object(r#"{"rows": []}"#).unwrap_or_else(|why| panic!("{why}"));

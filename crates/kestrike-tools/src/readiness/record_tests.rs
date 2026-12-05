@@ -392,12 +392,11 @@ fn need_builds_its_message_only_on_a_failure() {
 fn listed_writes_slices_and_texts_as_the_interpreter_writes_a_list_of_texts() {
     let words = ["a", "b'c", "d\"e", ""];
     let owned: Vec<Text> = words.iter().copied().map(Text::from).collect();
-    let borrowed: Vec<&Text> = owned.iter().collect();
     let written = "['a', \"b'c\", 'd\"e', '']";
     assert_eq!(listed(words), written);
     assert_eq!(listed(words.iter().copied().map(String::from)), written);
     assert_eq!(listed(&owned), written);
-    assert_eq!(listed(borrowed), written);
+    assert_eq!(listed(owned), written);
     assert_eq!(python::repr(&texts(&words)), written);
     assert_eq!(python::str_of(&texts(&words)), Text::from(written));
     assert_eq!(listed(["b", "a", "b"]), "['b', 'a', 'b']");
