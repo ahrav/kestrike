@@ -1240,7 +1240,7 @@ fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, 
 
 /// The base episode's words with `--aws` naming the absent `no-such-aws`, so the episode ends
 /// `INCONCLUSIVE` at the target check with a receipt.
-fn undescribed(fixture: &Fixture) -> Vec<OsString> {
+pub(super) fn undescribed(fixture: &Fixture) -> Vec<OsString> {
     let absent = fixture.at("no-such-aws");
     let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
     let mut args = table_args(fixture, &Inputs::base());
@@ -1412,7 +1412,7 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
 
 /// The full device, opened for writing without following a link or blocking, and checked on the
 /// opened descriptor to be the character device 1:7.
-fn full_device() -> fs::File {
+pub(super) fn full_device() -> fs::File {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     let full = fs::OpenOptions::new()
         .write(true)

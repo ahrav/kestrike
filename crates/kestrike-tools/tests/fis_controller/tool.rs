@@ -287,21 +287,38 @@ fn the_built_tool_holds_an_episode_rejects_input_and_records_a_sigterm() {
     assert_eq!(ran.text("status"), "CONTROLLER_LOST", "{}", ran.out());
 }
 
-/// Puts a descriptor opened for reading alone at descriptor 2 of this process and returns a
-/// copy of the descriptor that stood there.
-fn read_only_standard_error() -> std::os::fd::OwnedFd {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    let null = std::fs::File::open("/dev/null").expect("the null device opens for reading");
+/// Puts `file` at `descriptor` of this process and returns a copy of the descriptor that stood
+/// there.
+fn placed(file: &impl std::os::fd::AsRawFd, descriptor: i32) -> std::os::fd::OwnedFd {
+    use std::os::fd::FromRawFd;
     // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` and `dup2` take descriptors by value. The copy is a
-    // new descriptor that the returned value alone owns, and `null` outlives the `dup2`.
+    // new descriptor that the returned value alone owns, and `file` outlives the `dup2`.
     unsafe {
-        let saved = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
+        let saved = libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3);
         assert!(saved >= 0, "fcntl: {}", std::io::Error::last_os_error());
         let saved = std::os::fd::OwnedFd::from_raw_fd(saved);
-        let placed = libc::dup2(null.as_raw_fd(), 2);
-        assert_eq!(placed, 2, "dup2: {}", std::io::Error::last_os_error());
+        let placed = libc::dup2(file.as_raw_fd(), descriptor);
+        assert_eq!(
+            placed,
+            descriptor,
+            "dup2: {}",
+            std::io::Error::last_os_error()
+        );
         saved
     }
+}
+
+/// Puts `saved` back at `descriptor` of this process.
+fn restored(saved: &std::os::fd::OwnedFd, descriptor: i32) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `dup2` takes two descriptors by value, and `saved` outlives the call.
+    let placed = unsafe { libc::dup2(saved.as_raw_fd(), descriptor) };
+    assert_eq!(
+        placed,
+        descriptor,
+        "dup2: {}",
+        std::io::Error::last_os_error()
+    );
 }
 
 /// Each window is a child of the case that makes a fixture of its own and runs the tool's root
@@ -311,7 +328,6 @@ fn read_only_standard_error() -> std::os::fd::OwnedFd {
 /// `EBADF`; the window `writable` is the control, which runs both profiles.
 #[test]
 fn the_tool_s_root_exits_120_where_descriptor_2_takes_no_write() {
-    use std::os::fd::AsRawFd;
     let name = "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_2_takes_no_write";
     let first = "fis-read-latency: INVALID: KESTRIKE_MAPPINGS names no mappings file\n";
     let second = "fis-write-latency: INVALID: KESTRIKE_MAPPINGS names no mappings file\n";
@@ -342,13 +358,12 @@ fn the_tool_s_root_exits_120_where_descriptor_2_takes_no_write() {
         .map(kestrike_tools::json::Text::from)
         .to_vec();
     let words = table_args(&fixture, &inputs);
-    let saved = (role == "read-only").then(read_only_standard_error);
+    let null = std::fs::File::open("/dev/null").expect("the null device opens for reading");
+    let saved = (role == "read-only").then(|| placed(&null, 2));
     let code = run(&tree(), &words);
     drop(std::panic::take_hook());
     if let Some(saved) = saved {
-        // SAFETY: `dup2` takes two descriptors by value, and `saved` outlives the call.
-        let placed = unsafe { libc::dup2(saved.as_raw_fd(), 2) };
-        assert_eq!(placed, 2, "dup2: {}", std::io::Error::last_os_error());
+        restored(&saved, 2);
     }
     println!("the root returned {code}");
     let receipt = |profile: &str| {
@@ -361,4 +376,303 @@ fn the_tool_s_root_exits_120_where_descriptor_2_takes_no_write() {
         role == "writable",
         "the second profile runs under a working standard error alone"
     );
+}
+
+/// What one run of the root left: its code, the bytes that reached descriptor 1 and
+/// descriptor 2, the records a datagram socket at descriptor 1 took, each file of the artifacts
+/// directory and the custody directory's list.
+#[derive(Debug, PartialEq, Eq)]
+struct Rooted {
+    code: u8,
+    out: String,
+    err: String,
+    records: Vec<String>,
+    receipts: Vec<(String, String)>,
+    custody: Vec<String>,
+}
+
+/// The states of descriptor 1, each with the error its write returns. `records` is a datagram
+/// socket, which takes every write and keeps each as one record.
+const STATES: [(&str, Option<&str>); 5] = [
+    ("writable", None),
+    ("records", None),
+    ("read-only", Some("Bad file descriptor (os error 9)")),
+    ("full", Some("No space left on device (os error 28)")),
+    ("gone", Some("Broken pipe (os error 32)")),
+];
+
+/// Runs the tool's root on `words` with descriptor 1 in `state` and descriptor 2 on a file of
+/// `fixture`, then puts both descriptors back. `out` is what the file `standard-output` holds,
+/// which `writable` opens for writing and `read-only` for reading.
+fn rooted(fixture: &Fixture, state: &str, words: &[OsString]) -> Rooted {
+    use std::os::fd::OwnedFd;
+    let sink = fixture.scratch.file("standard-output", b"");
+    let errors = fixture.scratch.file("standard-error", b"");
+    let append = |path: &std::path::Path| {
+        let opened = std::fs::OpenOptions::new().append(true).open(path);
+        OwnedFd::from(opened.expect("the file opens for writing"))
+    };
+    let mut taker = None;
+    let target = match state {
+        "writable" => append(&sink),
+        "read-only" => OwnedFd::from(std::fs::File::open(&sink).expect("the file opens")),
+        "full" => OwnedFd::from(super::entry::full_device()),
+        "gone" => {
+            let (reader, writer) = std::io::pipe().expect("the pipe is made");
+            drop(reader);
+            OwnedFd::from(writer)
+        }
+        "records" => {
+            let (giver, other) =
+                std::os::unix::net::UnixDatagram::pair().expect("the socket pair is made");
+            taker = Some(other);
+            OwnedFd::from(giver)
+        }
+        other => panic!("no state {other}"),
+    };
+    let saved = (placed(&target, 1), placed(&append(&errors), 2));
+    let code = run(&tree(), words);
+    restored(&saved.0, 1);
+    restored(&saved.1, 2);
+    drop(std::panic::take_hook());
+    drop(target);
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let mut records = Vec::new();
+    if let Some(taker) = taker {
+        taker.set_nonblocking(true).expect("the socket is set");
+        let mut record = vec![0; 1 << 16];
+        loop {
+            match taker.recv(&mut record) {
+                Ok(length) => records.push(String::from_utf8_lossy(&record[..length]).into_owned()),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the socket reads: {error}"),
+            }
+        }
+    }
+    let (artifacts, custody) = (fixture.at("artifacts"), fixture.at("custody"));
+    let listed = |directory: &std::path::Path| {
+        if directory.is_dir() {
+            listing(directory)
+        } else {
+            Vec::new()
+        }
+    };
+    Rooted {
+        code,
+        out: read(&sink),
+        err: read(&errors),
+        records,
+        receipts: listed(&artifacts)
+            .into_iter()
+            .map(|name| (name.clone(), read(&artifacts.join(&name))))
+            .collect(),
+        custody: listed(&custody),
+    }
+}
+
+/// The words of `row` on `fixture`, with what the row plants first, and the holder of the host's
+/// lock where the row takes it.
+fn row_words(fixture: &Fixture, row: &str) -> (Vec<OsString>, Option<std::fs::File>) {
+    let custody = fixture.at("custody");
+    let mut holder = None;
+    let words = match row {
+        "help" => vec![OsString::from("--help")],
+        "refused" => vec![OsString::from("sweep")],
+        "uncaught" => {
+            let mut args = table_args(fixture, &Inputs::base());
+            let nested = fixture
+                .scratch
+                .file("nested.json", "[".repeat(992).as_bytes());
+            crate::fis_support::entered::spelled(&mut args, "--manifest", nested.into());
+            args
+        }
+        "rejected" => table_args(fixture, &Inputs::changed(&[UNDECLARED])),
+        "held-marker" => {
+            std::fs::create_dir(&custody).expect("the custody directory is made");
+            std::fs::write(custody.join("fis-old.json"), "junk").expect("the marker is planted");
+            table_args(fixture, &Inputs::base())
+        }
+        "held-lock" => {
+            std::fs::create_dir(&custody).expect("the custody directory is made");
+            let lock = std::fs::File::create(custody.join("fis.lock")).expect("the lock opens");
+            lock.lock().expect("the lock is taken");
+            holder = Some(lock);
+            table_args(fixture, &Inputs::base())
+        }
+        "verdict" | "signalled" => super::entry::undescribed(fixture),
+        "campaign" => {
+            let mut args = super::entry::undescribed(fixture);
+            let aws = args
+                .iter()
+                .position(|word| word == "--aws")
+                .map(|at| args[at + 1].clone())
+                .expect("the words name --aws");
+            let mut inputs = Inputs::base();
+            inputs.names = ["fis-read-latency", "fis-write-latency"]
+                .map(kestrike_tools::json::Text::from)
+                .to_vec();
+            args = table_args(fixture, &inputs);
+            crate::fis_support::entered::spelled(&mut args, "--aws", aws);
+            args
+        }
+        other => panic!("no row {other}"),
+    };
+    (words, holder)
+}
+
+/// The rows, each with the root's code and the start of its standard output where descriptor 1
+/// takes every write. The rows `refused` and `uncaught` write nothing to standard output.
+const ROWS: [(&str, u8, &str); 9] = [
+    (
+        "help",
+        0,
+        "usage: fis-controller [-h] {episode,campaign} ...\n",
+    ),
+    ("refused", 2, ""),
+    ("uncaught", 1, ""),
+    (
+        "rejected",
+        2,
+        "rejected input: Rejected: no FIS profile 'undeclared'\n",
+    ),
+    ("held-marker", 4, "custody held on this host: ["),
+    (
+        "held-lock",
+        4,
+        "another sweep or FIS controller holds this host through ",
+    ),
+    (
+        "verdict",
+        1,
+        "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n",
+    ),
+    (
+        "campaign",
+        1,
+        "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n\
+         fis-write-latency: INCONCLUSIVE: the volumes could not be described\n\
+         - fis-pause: unrun; this host is not provisioned for it\n",
+    ),
+    (
+        "signalled",
+        5,
+        "fis-read-latency: INCONCLUSIVE: the controller was interrupted by signal 15\n",
+    ),
+];
+
+/// One window, a child the case starts and holds, runs the tool's root on each row of [`ROWS`]
+/// under each state of [`STATES`], on one fixture a row, which each run leaves as it found it.
+/// `writable` is the control: the file at descriptor 1 holds the row's lines. Under `records` the
+/// run is the control's, and each line reaches descriptor 1 as one write, the help as one. Under
+/// a state whose write fails, a row that writes a line exits 120 with the write's error as its one
+/// line on standard error; its receipt and its custody directory are the control's, and a campaign
+/// runs no profile behind the failed line. A row that writes nothing to standard output is the
+/// control's run under every state.
+#[test]
+fn the_tool_s_root_exits_120_where_descriptor_1_takes_no_write() {
+    use kestrike_tools::host_stop::{DELIVERED, Signal};
+    let name = "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_1_takes_no_write";
+    if role().is_none() {
+        let lent = Fixture::new("tool-out-lent");
+        let mappings = lent.at("mappings");
+        let env = [
+            (
+                "KESTRIKE_HARDWARE_PLATFORM",
+                crate::fis_support::process::PLATFORM,
+            ),
+            (
+                "KESTRIKE_MAPPINGS",
+                mappings.to_str().expect("the scratch path is UTF-8"),
+            ),
+        ];
+        passed("streams", &window(name, "streams", &[], &env));
+        return;
+    }
+    assert!(
+        ignores(libc::SIGPIPE),
+        "the window ignores SIGPIPE, so a write to a pipe with no reader returns its error"
+    );
+    for (row, code, start) in ROWS {
+        let fixture = Fixture::new(&format!("tool-out-{row}"));
+        let kept = listing(fixture.scratch.path());
+        let mut control: Option<Rooted> = None;
+        for (state, error) in STATES {
+            if row == "signalled" {
+                DELIVERED.deliver(Signal::Terminate);
+            }
+            let (words, holder) = row_words(&fixture, row);
+            let ran = rooted(&fixture, state, &words);
+            drop(holder);
+            for made in listing(fixture.scratch.path()) {
+                if kept.contains(&made) {
+                    continue;
+                }
+                let path = fixture.at(made.trim_end_matches('/'));
+                let removed = if made.ends_with('/') {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                removed.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            }
+            let shown = format!("{row} under {state}");
+            let Some(control) = &control else {
+                assert_eq!(ran.code, code, "{shown}: {ran:?}");
+                assert!(ran.out.starts_with(start), "{shown}: {ran:?}");
+                assert_eq!(ran.out.is_empty(), start.is_empty(), "{shown}: {ran:?}");
+                assert!(
+                    ran.out.is_empty() || ran.out.ends_with('\n'),
+                    "{shown}: {ran:?}"
+                );
+                assert_eq!(ran.records, Vec::<String>::new(), "{shown}");
+                control = Some(ran);
+                continue;
+            };
+            let wrote = !control.out.is_empty();
+            let lines: Vec<String> = match row {
+                "help" => vec![control.out.clone()],
+                _ => control
+                    .out
+                    .split_inclusive('\n')
+                    .map(str::to_owned)
+                    .collect(),
+            };
+            let expected = match error {
+                None => Rooted {
+                    code: control.code,
+                    out: String::new(),
+                    err: control.err.clone(),
+                    records: lines,
+                    receipts: control.receipts.clone(),
+                    custody: control.custody.clone(),
+                },
+                Some(error) if wrote => Rooted {
+                    code: 120,
+                    out: String::new(),
+                    err: format!("fis-controller: standard output: {error}\n"),
+                    records: Vec::new(),
+                    receipts: control.receipts.iter().take(1).cloned().collect(),
+                    custody: control.custody.clone(),
+                },
+                Some(_) => Rooted {
+                    code: control.code,
+                    out: String::new(),
+                    err: control.err.clone(),
+                    records: Vec::new(),
+                    receipts: control.receipts.clone(),
+                    custody: control.custody.clone(),
+                },
+            };
+            assert_eq!(ran, expected, "{shown}");
+        }
+        let control = control.expect("the control ran");
+        let receipts = match row {
+            "verdict" | "signalled" => 1,
+            "campaign" => 2,
+            _ => 0,
+        };
+        assert_eq!(control.receipts.len(), receipts, "{row}: {control:?}");
+    }
 }

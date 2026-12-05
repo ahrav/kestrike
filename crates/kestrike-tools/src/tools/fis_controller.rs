@@ -22,8 +22,10 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return 2;
     }
     let environ: Environ = std::env::vars_os().collect();
-    // A write through the descriptor returns `EBADF` for a descriptor 2 opened for reading alone.
-    let (mut out, stderr) = (io::stdout(), io::stderr());
+    // A write through the descriptor returns `EBADF` for a descriptor 1 or 2 opened for reading
+    // alone. `out` passes each text that ends in a line feed to descriptor 1 as it is written.
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    let mut out = io::LineWriter::new(crate::stream::Unbuffered(stdout.as_fd()));
     let mut err = crate::stream::Unbuffered(stderr.as_fd());
     std::panic::set_hook(Box::new(|_| {}));
     reported(
