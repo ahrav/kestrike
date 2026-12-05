@@ -8260,7 +8260,7 @@ cutoff and the label is "exhaustive within the instance and `BOUND` 22".
 
 ### The cases
 
-[mint_check.py](mint_check.py) declares thirty-five cases. `mint-typecheck`
+[mint_check.py](mint_check.py) declares thirty-six cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -8269,22 +8269,6 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
   the same search on each of the five by name. The registry pins the
   count of distinct states of each completed search.
 - `mint-bound` decides the label, as above.
-- Eight witnesses are checked as the inverted invariant `not(witness)`:
-  from `E = 0` a fresh crossing under epoch 2 beside a restart's under
-  epoch 4 (`witnessFreshThenRestart`, the ticket's two genuine
-  crossings), three crossings whose sessions are the record's three, in
-  any order, from `E = 0` (`witnessThreeCrossingsFresh`, which implies
-  the first) and from `E = 1` (`witnessThreeCrossingsRestarts`), a bump
-  that the outside write alone refuses (`witnessWriteRefuses`), both
-  deliveries of a committed reply spent with its sender's bump still in
-  flight (`witnessDeliveriesSpent`), a slot stopped ahead of its issue
-  beside one stopped behind its accepted reply and that reply's second
-  delivery (`witnessStopOutsideIssue`), the losing race, a stale-version
-  bump refused with no mint (`witnessStaleRefused`), and a lost bump, its
-  reply undelivered, that commits behind a restart's read and mints
-  nothing (`witnessLostCommit`). That witness places the restart's read
-  ahead of the commit and leaves the place of the sender's stop open;
-  the two three-run cases below fix it.
 - `mint-run-three-runs` steps the three-run history from `E = 1` as a
   directed run of 17 actions and requires its last state: the record at
   `E = 3`, version 2, bound to slot 3, slot 1 ended unknown, slot 2
@@ -8301,6 +8285,20 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
   senders in flight, slot 3 as it started, and no acknowledgment, end or
   mint. Each `-reached` case requires a trace that holds the whole
   recipe.
+
+Nine witnesses are each checked as the inverted invariant `not(witness)`:
+
+| Witness | History it reaches |
+|---|---|
+| `witnessFreshThenRestart` | from `E = 0` a fresh crossing under epoch 2 beside a restart's under epoch 4, the ticket's two genuine crossings |
+| `witnessThreeCrossingsFresh` | from `E = 0` three crossings whose sessions are the record's three, in any order; it implies the first |
+| `witnessThreeCrossingsRestarts` | the same from `E = 1` |
+| `witnessWriteRefuses` | from `E = 0` a fresh run's bump that the outside write alone refuses |
+| `witnessWriteRefusesRestart` | the same for a restart's bump from `E = 1` |
+| `witnessDeliveriesSpent` | both deliveries of a committed reply spent with its sender's bump still in flight |
+| `witnessStopOutsideIssue` | a slot stopped ahead of its issue beside one stopped behind its accepted reply and that reply's second delivery |
+| `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
+| `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
 Thirteen mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
