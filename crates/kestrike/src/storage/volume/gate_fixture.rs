@@ -616,7 +616,9 @@ unsafe impl Disk for Reserving {
     }
 
     fn lost(&self) -> bool {
-        if std::mem::take(&mut self.registry.borrow_mut().lost_unwinds) {
+        let unwinds = (self.registry.try_borrow_mut())
+            .is_ok_and(|mut registry| std::mem::take(&mut registry.lost_unwinds));
+        if unwinds {
             std::panic::panic_any("the loss query unwinds");
         }
         self.inner.lost()
