@@ -261,15 +261,11 @@ release and its escalation.
   reads impaired: take neither exit and read the list again. With another impaired or
   lost volume in the list, or a held receipt: take neither exit yet, since a zone event can return the volumes
   and exit B flips the record to the spare for good (step 6's Rollback row).
-  For a request that ended by itself, with no exit taken, read in each pass of the list taken while it stood
-  whether another volume of the zone read impaired or lost, and treat the shard's flip behind such a span as a
-  flip made with no release, since nothing carries the impairment forward: the plan gives the row no replace
-  step while the request stands, the latch of a correlated hold included, and behind the request's end it reads
-  each tick's own count of the other impaired and lost volumes (`assess`, `replacements` and `hold_due` in
-  `failover/zone_loop/plan.rs`), so once none reads impaired or lost the loop's own step goes on to the flip
-  with no hold, no release and no diagnosis of the zone; record the span and the flip, record the span as
-  unread where no pass of the list was taken, and escalate to `{escalation_owner}` with the lists and the shard
-  record.
+  If the request ended by itself with no exit taken, read the lists from while it stood and the receipt's
+  history. With a shared-reach `Created` receipt one generation ahead that took no hold or release, the loop can
+  flip without either or a zone diagnosis once the other impairment clears, if the loss and replacement still
+  pass its checks. Record the span and any flip, mark the span unread if no list was taken, and escalate to
+  `{escalation_owner}` with the lists, receipt and shard record.
   Where RB-correlated-hold reaches
   its step 3 through its step 2, behind a held receipt whose request's generation is one above the shard
   record's, the zone's diagnosis is

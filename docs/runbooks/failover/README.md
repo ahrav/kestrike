@@ -262,7 +262,18 @@ only on the form it can read in full, and every other form is held:
   opens on, unless its `<` stands in a code span of that line and `check`
   can tell that line's code spans: the line keeps no backtick outside
   them, opens each behind plain text, and follows no line that does
-  otherwise, as stated above. `check` reads a tag from a `<` to the next
+  otherwise, as stated above. In three places `check` does not take a pair
+  of backticks for a code span, since the page may read none there: in the
+  paragraph of a link definition, from its first line to the next blank
+  line; on a line where a pipe with no backslash ahead of it stands between
+  the two backticks, which ends a table cell; and inside a block of raw
+  HTML that a blank line does not end, which is a `pre`, `script`, `style`
+  or `textarea` element, a comment, a processing instruction, a
+  declaration or a CDATA section, from the line that holds its opener
+  through the line that holds its end. The opener counts wherever it
+  stands on its line, inside a pair of backticks too. There `check` joins
+  the text on the two sides of the pair and reads every `<`.
+  `check` reads a tag from a `<` to the next
   `>`, whatever stands between. Cite a
   source by path only where the procedure rests on it.
 - A change that cites a `.rs` or `.py` file outside test code in this README

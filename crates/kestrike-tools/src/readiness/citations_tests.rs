@@ -1961,3 +1961,140 @@ fn a_tag_is_read_by_its_own_text_and_a_code_span_opens_none() {
         assert_eq!(read.unread, lines, "{text:?}");
     }
 }
+
+/// Seven texts on which what the scan takes for a code span is no code on the page, each with the
+/// line it leaves unread and a control that is read with `scripts/hit-gate.py` cited. A control
+/// differs from its text in what the kept context names: the definition's opening, the pipe inside
+/// the span, or the opener of the raw HTML block. The last text holds two openers, `<pre` and
+/// `<!--`, and its control holds neither.
+///
+/// In a definition's line the backticks and the brackets are characters of the destination or of
+/// the title. In a table row the page ends a cell at the pipe, so each cell holds one backtick and
+/// the link between them is a link. In a `<pre>` block that a blank line does not end, the page
+/// pairs no backticks, so a tag or a comment whose `<` stands between two of them is a tag or a
+/// comment.
+#[test]
+fn a_span_that_may_be_no_code_on_the_page_keeps_the_older_reading() {
+    let scratch = Scratch::new("citations-kept");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    let gate = Text::from("scripts/hit-gate.py");
+    for (text, line, control) in [
+        (
+            "See [r].\n\n[r]: ./x]`scripts/hit-gate.py`[z\n",
+            3,
+            "See [r].\n\nr: ./x]`scripts/hit-gate.py`[z\n",
+        ),
+        (
+            "[r]: guide \"Step [2]`x`[scripts/hit-gate.py]\"\n",
+            1,
+            "r: guide \"Step [2]`x`[scripts/hit-gate.py]\"\n",
+        ),
+        (
+            "| One | Two |\n| --- | --- |\n| [a]` [z](../../../scripts/hit-gate.py) | `[b] |\n",
+            3,
+            "| One | Two |\n| --- | --- |\n| [a]` [z](../../../scripts/hit-gate.py) `[b] |\n",
+        ),
+        (
+            "| A | B |\n|---|---|\n| ]` | [go](scripts/hit-gate.py) `[ |\n",
+            3,
+            "| A | B |\n|---|---|\n| ]` [go](scripts/hit-gate.py) `[ |\n",
+        ),
+        (
+            "<pre>\n\n[a]`<a href=\"../../../scripts/hit-gate.py\">z</a>`[b]\n</pre>\n",
+            3,
+            "<div>\n\n[a]`<a href=\"../../../scripts/hit-gate.py\">z</a>`[b]\n</div>\n",
+        ),
+        (
+            "<pre>\n\nSee `x.p<a href=\"../../../scripts/hit-gate.py\" title=\"`\"\n>y</a>\n</pre>\n",
+            3,
+            "<div>\n\nSee `x.p<a href=\"../../../scripts/hit-gate.py\" title=\"`\"\n>y</a>\n</div>\n",
+        ),
+        (
+            "<pre>\n\nSee scripts/peak-rss.py and `<!-- scripts/hit-gate.py`\n--> done\n</pre>\n",
+            3,
+            "<div>\n\nSee scripts/peak-rss.py and `<b scripts/hit-gate.py`\n> done\n</div>\n",
+        ),
+    ] {
+        let read = source_citations(text, &[], FOLDER, &mut sources).expect("the text is read");
+        assert_eq!(read.unread, [line], "{text:?}");
+        assert!(read.found.is_empty(), "{text:?}");
+        let read = source_citations(control, &[], FOLDER, &mut sources).expect("the text is read");
+        assert_eq!(read.unread, Vec::<usize>::new(), "{control:?}");
+        assert!(
+            read.found.values().any(|(path, _)| *path == gate),
+            "{control:?}"
+        );
+    }
+}
+
+/// Four texts in a `<pre>` block behind a blank line, where the page pairs no backticks: a tag that
+/// splits a path the page shows whole, a link in a tag's `href`, a `<` and a `>` on the next line
+/// that the page reads as a tag, and a comment that holds a path. Each holds line 3 unread, since
+/// every `<` of the block is tried as an opening offset. The same lines in a `<div>` block, which
+/// the blank line ends, are read; the fourth text's control holds a tag in the comment's place,
+/// since a comment opener keeps the older reading by itself.
+#[test]
+fn a_mark_between_backticks_in_a_raw_block_is_tried_as_an_opening_offset() {
+    let scratch = Scratch::new("citations-block");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    for (lines, control) in [
+        ("` scripts/hit-<b `\n>gate.py\n", None),
+        (
+            "See scripts/hit-gate.py and `<a href=\"scripts/gone.py\"`\n>the script</a>\n",
+            None,
+        ),
+        ("See scripts/hit-gate.py and `a <b`\n> c\n", None),
+        (
+            "Run `<!--`\nscripts/hit-gate.py\n-->\n",
+            Some("Run `<b`\nscripts/hit-gate.py\n>\n"),
+        ),
+    ] {
+        let text = format!("<pre>\n\n{lines}</pre>\n");
+        let read = source_citations(&text, &[], FOLDER, &mut sources).expect("the text is read");
+        assert_eq!(read.unread, [3], "{text:?}");
+        let text = format!("<div>\n\n{}</div>\n", control.unwrap_or(lines));
+        let read = source_citations(&text, &[], FOLDER, &mut sources).expect("the text is read");
+        assert_eq!(read.unread, Vec::<usize>::new(), "{text:?}");
+    }
+}
+
+/// A `<` inside a code span is passed over as an opening offset alone: the suffix scan of another
+/// opener still reads it as a tag. In each text the tag that opens on line 1 holds a line end, and
+/// its suffix runs through a `<` inside a code span of a later line to that tag's `>`, so the suffix
+/// keeps a backtick and the `y`, which complete the name of a source file behind the prefix. Line 1
+/// is unread, as it was with every `<` tried as an opening offset.
+#[test]
+fn the_suffix_of_a_tag_reads_a_mark_inside_a_code_span_as_a_tag() {
+    let scratch = Scratch::new("citations-suffix");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    for text in [
+        "See ./x.p<b\n\n>`<i`>y",
+        "scripts/hit-gate.p<a\n\n>`<b`\n>y\n",
+    ] {
+        let read = source_citations(text, &[], FOLDER, &mut sources).expect("the text is read");
+        assert_eq!(read.unread, [1], "{text:?}");
+        let mut every = BTreeSet::new();
+        hidden(text, &[], &mut every).expect("no decoding faults");
+        assert_eq!(every, BTreeSet::from([1]), "{text:?}");
+    }
+}
+
+/// A label beside a code span that a definition elsewhere in the text defines is a reference link
+/// on the page. The line stands in no kept context and is read: the scan reads no definition for
+/// a label of another line.
+#[test]
+fn a_label_beside_a_code_span_is_read_though_a_later_line_defines_it() {
+    let scratch = Scratch::new("citations-label");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
+    let text = "Step [2]`x`: run scripts/hit-gate.py.\n\n[2]: #note\n";
+    let read = source_citations(text, &[], FOLDER, &mut sources).expect("the text is read");
+    assert_eq!(read.unread, Vec::<usize>::new());
+}
