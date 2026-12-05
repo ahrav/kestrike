@@ -3,6 +3,7 @@
 //! executable in a child, with the scenario its environment names.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
@@ -254,10 +255,22 @@ fn refuses_signal_zero() {
     install(&mut filter);
 }
 
-fn open_descriptors() -> usize {
-    fs::read_dir("/proc/thread-self/fd")
+fn open_descriptors() -> BTreeSet<RawFd> {
+    let table = Path::new("/proc/thread-self/fd");
+    let listing = fs::canonicalize(table).expect("premise: `/proc` shows the thread's table");
+    fs::read_dir(table)
         .expect("premise: `/proc` lists the thread's descriptors")
-        .count()
+        .map(|entry| entry.expect("premise: the listing reads each entry"))
+        .filter(|entry| {
+            let names = fs::read_link(entry.path()).expect("premise: an entry names its file");
+            names != listing
+        })
+        .map(|entry| {
+            let name = entry.file_name();
+            let number = name.to_str().and_then(|number| number.parse().ok());
+            number.unwrap_or_else(|| panic!("premise: {name:?} is a descriptor's number"))
+        })
+        .collect()
 }
 
 const REAP: Duration = Duration::from_secs(20);
@@ -456,18 +469,19 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
 
         let before = (open_descriptors(), signals_sent());
         let started = ExactChild::spawn_through(noted, CONTROL, &[(SCENARIO, "pass")]);
-        let Some(spawned) = SPAWNED.take() else {
-            panic!("the start spawned no child: {:?}", started.err());
+        let spawned = SPAWNED.take();
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start owns a descriptor that takes no signal 0");
+        };
+        let Some(spawned) = spawned else {
+            panic!("the start spawned no child: {error}");
         };
         let pid = libc::pid_t::try_from(spawned).unwrap();
         let mut unreaped = Unreaped {
             case: id,
             pid,
             status: None,
-        };
-        let after = (open_descriptors(), signals_sent());
-        let Err(error) = started else {
-            panic!("a start owns a descriptor that takes no signal 0");
         };
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
         let text = error.to_string();
@@ -478,7 +492,10 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             .and_then(|rest| rest.split_once(", which takes no signal for process "))
             .and_then(|(number, _)| number.parse().ok())
             .unwrap_or_else(|| panic!("{text}"));
-        assert_eq!(after, (before.0 + 1, before.1));
+        let mut held = before.0.clone();
+        held.insert(returned);
+        assert!(!before.0.contains(&returned), "{text}");
+        assert_eq!(after, (held, before.1));
         names_process(returned, pid, proc_numbers_caller().unwrap())
             .unwrap_or_else(|error| panic!("behind the failed start: {error}"));
         let status = unreaped
@@ -487,6 +504,16 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
         assert!(
             !(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL),
             "a `SIGKILL` ended the child of the refused start: wait status {status:#x}"
+        );
+        let mut again = 0;
+        // SAFETY: `again` provides writable storage for one `c_int`
+        // throughout the `waitpid` call.
+        let waited = unsafe { libc::waitpid(pid, &raw mut again, libc::WNOHANG) };
+        let absent = io::Error::last_os_error().raw_os_error();
+        assert_eq!(
+            (waited, absent),
+            (-1, Some(libc::ECHILD)),
+            "a second wait for child {pid} finds a child"
         );
         drop(unreaped);
 
