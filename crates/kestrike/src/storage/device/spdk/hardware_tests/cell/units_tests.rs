@@ -1013,6 +1013,7 @@ fn stop_exit_answers_from_the_open_records_it_read() {
     for (records, exit) in [
         (vec![("end", &pending)], 1),
         (vec![("end", &clean)], 0),
+        (vec![("ready", &ready), ("end", &pending)], 1),
         (vec![("ready", &ready)], 1),
         (vec![("ready", &ready), ("end", &clean)], 0),
     ] {

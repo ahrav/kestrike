@@ -1320,7 +1320,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1 behind an unreadable end record, an ended owner or a clean end record beside a refused open",
         "A ledger that the reader would refuse is not reached there",
         "A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start",
-        "Where stop ended no unit now and the last start's end record claims no clean stop, stop reads every listed open record and refuses one that its read finds gone",
+        "Where stop ended no unit now and the last start's end record claims no clean stop, stop makes a final scan. In its final scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.",
         "a check with no event, of a cut or of a replace finds its open under a session below the ledger's last line's",
         "a check of a cut or of a replace finds a pattern line under its open's session",
         "below 160 on a bound volume",
