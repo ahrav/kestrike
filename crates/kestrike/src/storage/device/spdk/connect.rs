@@ -341,7 +341,12 @@ pub fn stop<N: Native>(
     let (watchdog, undone) = unregistered(registration)?;
     match disk.detach(&undone) {
         Ok(()) => Ok(watchdog),
-        Err(_refused) => Err("the controller stayed attached".to_owned()),
+        Err(refused) => {
+            let error = "the controller stayed attached".to_owned();
+            drop(watchdog);
+            drop(refused);
+            Err(error)
+        }
     }
 }
 
