@@ -228,10 +228,10 @@ impl Opens {
     /// a call is split between two calls: the call that holds its group event alone can count one
     /// below this process's opens, and the call that holds its inotify event alone one above. An
     /// open by another process that overlaps an open of another file by this process can stand in
-    /// the two queues in opposite orders. [`own_among`] states which entries of such an open the
-    /// order of this process's first opens gives to the other process. For every other such entry
-    /// the count can be one above this process's opens, or the count holds and the order differs
-    /// from this process's.
+    /// the two queues in opposite orders. The other process's entry then can lie outside the
+    /// fixed places that [`own_among`] reads around its event, where it stays and the count is one
+    /// above this process's opens. It can also lie between them beside an entry of this process,
+    /// where the count holds and the order can differ from this process's.
     ///
     /// # Panics
     ///
@@ -453,39 +453,11 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 ///
 /// `own_among` keeps only names with a `true` event, and every entry of a kept name without a
 /// `false` event. The first event of a name fixes the place of the name's first entry among the
-/// entries. `own_among` skips a `false` event of a kept name if fewer than two entries of the
-/// name remain. Otherwise it first applies the order of this process's first opens. Where that
-/// order gives no entry to another process, `own_among` takes as candidates the remaining
-/// entries of the name between the fixed places around the event. Behind the name's `true` event
-/// it reserves the name's first remaining entry. It skips the event if the candidate set is
-/// empty, and otherwise leaves out the first candidate or panics.
-///
-/// The inotify queue and the group take one open at two instants, so two opens by two processes
-/// that overlap can stand in the two queues in opposite orders. The other process's entry then
-/// can lie outside the fixed places around its event, or between them beside an entry of this
-/// process.
-///
-/// For a name `n` with one `false` event, `own_among` reads two orders: the order of the `true`
-/// events, which is the order of this process's first opens of each name, and the order of
-/// `names`. Both hold this process's opens in the order it made them while two conditions hold
-/// for this process's opens of the directory's files. Each open returns before the next begins,
-/// as the opens of one thread do. Each open returns before a read of the watch begins, so one
-/// read takes the open's records from both queues. Let `w` be another name whose first event is
-/// `true` and stands ahead of the first `true` event of `n`. This process first opened `w` at
-/// the first entry of `w` or behind it, and first opened `n` behind that. So an entry of `n`
-/// stands behind the first entry of `w`, and another process opened each entry of `n` ahead of
-/// the first entry of `w`. Where the first remaining entry of `n` stands ahead of the first
-/// entry of such a `w` and an entry of `n` stands behind that first entry, `own_among` leaves out
-/// the first remaining entry of `n` for the event.
-///
-/// A second entry of `n` ahead of the first entry of `w` stays, though another process opened it:
-/// one event then stands for two opens. An entry of `n` behind the first entry of each such `w`
-/// is undecided, and so is each entry of a name with two `false` events or more, where an earlier
-/// read can have taken the entry of one of the events. For an undecided entry of another process
-/// outside the fixed places, the lists also fit a further open of `n` by this process, the entry
-/// stays, and the count of `n` is one above this process's opens. For one between the fixed
-/// places, `own_among` can leave out an entry of this process in its place: the count holds and
-/// the order differs from this process's.
+/// entries. For each `false` event of a kept name,
+/// `own_among` takes as candidates the remaining entries of that name between the fixed places
+/// around the event. Behind the name's `true` event it reserves the name's first remaining entry.
+/// `own_among` skips the event if fewer than two entries of the name remain or the candidate set
+/// is empty. Otherwise, it leaves out the first candidate or panics as described below.
 ///
 /// # Panics
 ///
@@ -527,24 +499,6 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
                 .filter(|&entry| names[entry] == *name && !left_out[entry])
                 .collect();
             if standing.len() < 2 {
-                continue;
-            }
-            let opened = events
-                .iter()
-                .position(|(other, mine)| *mine && other == name)
-                .expect("a kept name has a `true` event");
-            let witness = events[..opened]
-                .iter()
-                .zip(&places)
-                .filter_map(|((_, mine), place)| place.filter(|_| *mine))
-                .max();
-            let others = events
-                .iter()
-                .filter(|(other, mine)| !*mine && other == name)
-                .count();
-            let (first, last) = (standing[0], standing[standing.len() - 1]);
-            if others == 1 && witness.is_some_and(|witness| first < witness && witness < last) {
-                left_out[first] = true;
                 continue;
             }
             let after = places[..at].iter().flatten().max();
