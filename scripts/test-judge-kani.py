@@ -99,6 +99,11 @@ CARGO_CONFIG = re.compile(r"(^|/)\.cargo(/config(\.toml)?)?\Z")
 HARNESS_LINE = re.compile(r"#\[(cfg_attr\(kani, *)?kani::proof")
 SUBJECTS = "verification/kani/subjects.json"
 GIT_PLACE = re.compile(r"GIT_(NAMESPACE|CEILING_DIRECTORIES|CONFIG|CONFIG_(KEY|VALUE)_\d+)\Z")
+# `git ls-files -s` prints the placeholder that `git add -N` leaves like a staged file. The entry's flags, which the
+# `--debug` listing adds behind each name, tell the two apart: a placeholder carries `INTENT_TO_ADD`.
+INDEX_ENTRY = re.compile(rb"(\d+) [0-9a-f]+ (\d)\t([^\0]+)\0  ctime: \d+:\d+\n  mtime: \d+:\d+\n  dev: \d+\tino: \d+\n"
+                         rb"  uid: \d+\tgid: \d+\n  size: \d+\tflags: ([0-9a-f]+)\n")
+INTENT_TO_ADD = 1 << 29
 
 
 @functools.lru_cache(maxsize=None)
@@ -1342,16 +1347,17 @@ class JudgeKani(unittest.TestCase):
 
     def subject_inputs(self, root=ROOT):
         """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
-        where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict, with
-        an object other than the empty blob: `git add -N` records its placeholder as such an entry with the empty
-        blob, and no list is empty. The repository's root is read under the caller's environment, and a fixture's root
-        under the environment its fixture set for the case."""
-        git = ["git", "-C", str(root)]
-        listing = subprocess.run([*git, "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
-        empty = subprocess.run([*git, "hash-object", "-t", "blob", "--stdin"], input=b"", capture_output=True, check=True).stdout.strip()
-        entries = [(*fields.split(b" "), name) for fields, name in (entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry)]
-        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" and blob != empty
-                            for mode, blob, stage, name in entries), "the list is no regular file of the index")
+        where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict. An
+        entry that `git add -N` left as a placeholder, which `INDEX_ENTRY` reads by its flag, is no file of the index:
+        it is left out of the tracked files and of the census, and a list that stands as one is refused. A listing
+        that holds an entry of another form than `INDEX_ENTRY` is refused. The repository's root is read under the
+        caller's environment, and a fixture's root under the environment its fixture set for the case."""
+        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "--debug", "-z"], capture_output=True, check=True).stdout
+        found = list(INDEX_ENTRY.finditer(listing))
+        self.assertTrue(b"".join(entry.group() for entry in found) == listing, "the index listing holds an entry of another form")
+        entries = [(mode, stage, name) for mode, stage, name, flags in (entry.groups() for entry in found) if not int(flags, 16) & INTENT_TO_ADD]
+        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" for mode, stage, name in entries),
+                        "the list is no regular file of the index")
         names = [name for *_, name in entries]
         tracked = {name.decode("utf-8", "surrogateescape") for name in names}
         return subject_list(root), harness_census(root, names), tracked
@@ -1371,8 +1377,12 @@ class JudgeKani(unittest.TestCase):
                          "the index holds other bytes than the list's")
         (root / "gone.rs").unlink()
         (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\n')
+        (root / "promised.rs").write_text("#[kani::proof]\n")
+        git("add", "-N", "promised.rs")
         self.assertEqual(self.subject_inputs(root), ('{\r\n "harnesses": {}\r\n}\n', {"here \udcff.rs"},
                                                      {"a.txt", "e.txt", "d/x.txt", "gone.rs", "here \udcff.rs", SUBJECTS}))
+        git("rm", "-q", "--cached", "promised.rs")
+        (root / "promised.rs").unlink()
         passing = subject_text({"harnesses": {"./here \udcff.rs": []}})
         (root / SUBJECTS).write_text(passing)
         self.assertEqual(subject_faults(*self.subject_inputs(root)), [])
@@ -1408,6 +1418,9 @@ class JudgeKani(unittest.TestCase):
         (root / SUBJECTS).symlink_to("../../list.json")
         git("add", ".")
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        entry = b"100644 0a 0\t" + SUBJECTS.encode() + b"\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 0\tflags: 0\n"
+        with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=entry + b"stray\n" + entry)):
+            self.assertRaisesRegex(self.failureException, "an entry of another form", self.subject_inputs, root)
 
     def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
         """With `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG` naming a second repository and its files, as under a Git
