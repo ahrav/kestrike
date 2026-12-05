@@ -103,8 +103,8 @@ nothing. stop exits 1 otherwise. At a stop the owner drains its operations in fl
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
-stop ended no unit now and the last start's end record claims no clean stop, stop reads every listed open record
-and refuses one that its read finds gone.
+stop ended no unit now and the last start's end record claims no clean stop, stop makes a final scan. In its final
+scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm

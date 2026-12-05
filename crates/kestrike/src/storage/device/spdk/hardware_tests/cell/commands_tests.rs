@@ -4176,7 +4176,7 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
 /// An end record makes check and fill exit 1 before socket access.
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
-    for ledger in ["absent", "torn", "of one act"] {
+    for ledger in ["of one refused row", "absent", "torn", "of one act"] {
         let cell = Cell::new(Opened::Warm);
         let base = &cell.exercise.base;
         let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
@@ -4187,6 +4187,14 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
         if ledger == "of one act" {
             let mut book = Book::create(cell.dir(), &cell.exercise.header()).unwrap();
             book.append(Op::Fill, 0, 1, OWN).unwrap();
+        }
+        if ledger == "of one refused row" {
+            drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+            let path = cell.dir().join(LEDGER);
+            let mut rows = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            std::io::Write::write_all(&mut rows, b"{\"seq\":0}\n").unwrap();
+            let read = Book::open(cell.dir(), &cell.exercise.header()).map(drop);
+            assert!(read.unwrap_err().starts_with("the ledger's line 0: "));
         }
         let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
             panic!("a command connected behind an ended owner")
@@ -4215,7 +4223,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
             assert_eq!(filled(&cell.exercise, refused), 1, "{what}");
             assert_eq!(tree(cell.dir()), before, "{what}: fill");
         }
-        if ledger == "of one act" {
+        if ledger.starts_with("of one") {
             std::fs::remove_file(cell.dir().join(record_name("end", 1))).unwrap();
             assert_eq!(filled(&cell.exercise, refused), 2, "no end record");
         }
