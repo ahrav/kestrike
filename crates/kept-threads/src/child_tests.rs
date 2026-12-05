@@ -734,13 +734,6 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
     let id = "child::tests::a_case_creates_nothing_under_a_scratch_root_others_can_write";
     if is_child(id) {
         report(&entered(id));
-        // On the first panic, the hook exits the child before stack
-        // unwinding can run `Scratch` cleanup.
-        let reported = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            reported(panic);
-            std::process::exit(101);
-        }));
         let _scratch = Scratch::new("refused", &[]);
         return;
     }
@@ -748,6 +741,12 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
     let open = scratch.dir.join("open");
     fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    // An entry created in `open` or removed from it moves the time pinned
+    // here.
+    let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
+    let held = fs::File::open(&open).unwrap();
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
     HANDED.set(("TMPDIR", open.clone()));
     let outcome = ExactChild::spawn_through(handed, id, &[])
         .unwrap()
@@ -763,6 +762,11 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
     assert!(
         stderr.iter().any(|line| line.starts_with(&premise)),
         "{outcome:?}"
+    );
+    assert_eq!(
+        held.metadata().unwrap().modified().unwrap(),
+        pinned,
+        "an entry was created in the refused root"
     );
     assert_eq!(fs::read_dir(&open).unwrap().count(), 0);
 }
