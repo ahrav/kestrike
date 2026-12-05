@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::{
     ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, bounded, credited, entered, enters,
     in_own_namespace, in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller,
-    record, regular, report, run, send, signals_sent, waits,
+    proc_root, record, regular, report, run, send, signals_sent, waits,
 };
 use crate::detaches::detaches;
 
@@ -267,6 +267,10 @@ fn refuses_signal_zero() {
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ];
     install(&mut filter);
+}
+
+fn proc() -> fs::File {
+    proc_root().expect("premise: `/proc` is the process file system")
 }
 
 fn opens(process: libc::pid_t) -> libc::c_long {
@@ -564,7 +568,8 @@ fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
         held.insert(returned);
         assert!(!before.0.contains(&returned), "{text}");
         assert_eq!(after, (held, before.1));
-        names_process(returned, pid, proc_numbers_caller().unwrap())
+        let root = proc();
+        names_process(&root, returned, pid, proc_numbers_caller(&root).unwrap())
             .unwrap_or_else(|error| panic!("behind the failed start: {error}"));
         let status = unreaped
             .reap()
@@ -649,7 +654,8 @@ fn only_a_status_of_the_callers_own_namespace_passes() {
 
 #[test]
 fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
-    let error = names_process(i32::MAX, 1, 0).expect_err("no descriptor stands at that number");
+    let error =
+        names_process(&proc(), i32::MAX, 1, 0).expect_err("no descriptor stands at that number");
     assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
     assert!(
         error.to_string().starts_with(&format!(
@@ -669,7 +675,11 @@ fn keeps_entries(owner: u32, caller: u32, overflow: u32, mode: u32) -> bool {
 const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
 
 fn overflow_user() -> Result<u32, String> {
-    let (text, _) = record(Path::new(OVERFLOW), 16)
+    let text = fs::File::open(OVERFLOW)
+        .and_then(|file| {
+            regular(&file)?;
+            bounded(file, 16)
+        })
         .map_err(|error| format!("premise: {OVERFLOW} is unread: {error}"))?;
     std::str::from_utf8(&text)
         .ok()
@@ -913,8 +923,9 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
     report(&entered(id));
     {
         let [fifo, long, full, link] = RECORD.map(Path::new);
+        let dir = fs::File::open(".").unwrap();
         let read = |path: &Path| {
-            opened(path).and_then(|file| {
+            opened(&dir, path).and_then(|file| {
                 regular(&file)?;
                 bounded(file, FDINFO_LIMIT)
             })
@@ -937,11 +948,19 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         assert!(names_pid(&padded(limit + 1), 123));
         assert_eq!(read(full).unwrap(), padded(limit).into_bytes());
 
-        let recorded = |path: &Path| record(path, FDINFO_LIMIT).map(|(read, _)| read);
-        assert_eq!(recorded(fifo).map_err(text), other_kind);
-        let followed = recorded(link).map_err(|error| error.raw_os_error());
+        let recorded =
+            |root: &fs::File, name: &Path| record(root, name, FDINFO_LIMIT).map(|(read, _)| read);
+        assert_eq!(recorded(&dir, fifo).map_err(text), other_kind);
+        let followed = recorded(&dir, link).map_err(|error| error.raw_os_error());
         assert_eq!(followed, Err(Some(libc::ELOOP)));
-        let table = recorded(Path::new("/proc/thread-self/fd"));
+        assert_eq!(
+            recorded(&dir, full).map_err(text),
+            Err((
+                io::ErrorKind::InvalidData,
+                "the entry stands outside the process file system".to_owned()
+            ))
+        );
+        let table = recorded(&proc(), Path::new("thread-self/fd"));
         assert_eq!(table.map_err(text), other_kind);
     }
 }
@@ -951,9 +970,10 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     let child = control("stall");
     let fd = child.descriptor.as_raw_fd();
     let pid = libc::pid_t::try_from(child.id()).unwrap();
-    let numbered = proc_numbers_caller().unwrap();
-    names_process(fd, pid, numbered).unwrap();
-    let elsewhere = names_process(fd, pid, numbered.wrapping_add(1)).unwrap_err();
+    let root = proc();
+    let numbered = proc_numbers_caller(&root).unwrap();
+    names_process(&root, fd, pid, numbered).unwrap();
+    let elsewhere = names_process(&root, fd, pid, numbered.wrapping_add(1)).unwrap_err();
     assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
     assert!(
         elsewhere
@@ -998,10 +1018,11 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
 fn a_wait_through_a_descriptor_leaves_the_exit_status() {
     let child = control("pass");
     let fd = child.descriptor.as_raw_fd();
-    let stat = format!("/proc/{}/stat", child.id());
+    let (root, stat) = (proc(), format!("{}/stat", child.id()));
     let until = Instant::now() + DEADLINE;
     loop {
-        let (read, _) = record(Path::new(&stat), 4096).expect("premise: `/proc` shows the child");
+        let (read, _) =
+            record(&root, Path::new(&stat), 4096).expect("premise: `/proc` shows the child");
         let read = String::from_utf8_lossy(&read);
         if read
             .rsplit_once(") ")
@@ -1031,10 +1052,10 @@ fn a_record_outside_the_process_file_system_is_refused() {
         names_pid(&matching, pid),
         "premise: the fixture names the child"
     );
-    let elsewhere = scratch.dir.join("fdinfo");
-    created(&elsewhere, &matching);
-    let refused =
-        record(&elsewhere, FDINFO_LIMIT).map_err(|error| (error.kind(), error.to_string()));
+    created(&scratch.dir.join("fdinfo"), &matching);
+    let elsewhere = fs::File::open(&scratch.dir).unwrap();
+    let refused = record(&elsewhere, Path::new("fdinfo"), FDINFO_LIMIT)
+        .map_err(|error| (error.kind(), error.to_string()));
     assert_eq!(
         refused,
         Err((
@@ -1042,8 +1063,8 @@ fn a_record_outside_the_process_file_system_is_refused() {
             "the entry stands outside the process file system".to_owned()
         ))
     );
-    let genuine = format!("/proc/thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
-    let (read, _) = record(Path::new(&genuine), FDINFO_LIMIT).unwrap();
+    let genuine = format!("thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
+    let (read, _) = record(&proc(), Path::new(&genuine), FDINFO_LIMIT).unwrap();
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
 }
 
@@ -1061,6 +1082,7 @@ fn stained() {
 fn a_statfs_answer_that_writes_nothing_is_refused() {
     let id = "child::tests::a_statfs_answer_that_writes_nothing_is_refused";
     run(id, DEADLINE, || {
+        let root = proc();
         let outside = fs::File::open(std::env::current_exe().unwrap()).unwrap();
         let inside = fs::File::open("/proc/thread-self/comm").unwrap();
         let check: fn(&fs::File) -> io::Result<()> = std::hint::black_box(in_proc);
@@ -1096,7 +1118,7 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 
         assert_eq!(refused(&outside), elsewhere);
         assert_eq!(refused(&inside), elsewhere);
-        let table = record(Path::new("/proc/thread-self/fd"), FDINFO_LIMIT)
+        let table = record(&root, Path::new("thread-self/fd"), FDINFO_LIMIT)
             .map(|_| ())
             .map_err(|error| (error.kind(), error.to_string()));
         let other_kind = Err((
@@ -1109,13 +1131,15 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 
 #[test]
 fn record_refuses_an_entry_one_byte_past_its_bound() {
-    let comm = Path::new("/proc/thread-self/comm");
-    let (name, _) = record(comm, 16).expect("premise: `/proc` shows the calling thread's name");
+    let (root, comm) = (proc(), Path::new("thread-self/comm"));
+    let (name, _) =
+        record(&root, comm, 16).expect("premise: `/proc` shows the calling thread's name");
     let length = u64::try_from(name.len()).unwrap();
     assert!(length > 0, "premise: the name's entry holds a byte");
-    let (read, _) = record(comm, length).unwrap();
+    let (read, _) = record(&root, comm, length).unwrap();
     assert_eq!(read, name);
-    let refused = record(comm, length - 1).map_err(|error| (error.kind(), error.to_string()));
+    let refused =
+        record(&root, comm, length - 1).map_err(|error| (error.kind(), error.to_string()));
     assert_eq!(
         refused,
         Err((
@@ -1127,10 +1151,10 @@ fn record_refuses_an_entry_one_byte_past_its_bound() {
 
 #[test]
 fn record_refuses_a_link_of_the_process_file_system() {
-    let exe = Path::new("/proc/thread-self/exe");
-    let link = fs::symlink_metadata(exe).expect("premise: `/proc` shows the thread's executable");
+    let link = fs::symlink_metadata("/proc/self").expect("premise: `/proc` shows the process");
     assert!(link.is_symlink(), "premise: the entry is a link");
-    let refused = record(exe, FDINFO_LIMIT).map_err(|error| error.raw_os_error());
+    let refused =
+        record(&proc(), Path::new("self"), FDINFO_LIMIT).map_err(|error| error.raw_os_error());
     assert_eq!(refused, Err(Some(libc::ELOOP)));
 }
 
@@ -1150,20 +1174,48 @@ fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
                 "premise: a thread renames itself: {}",
                 io::Error::last_os_error()
             );
-            let (status, _) = record(Path::new("/proc/thread-self/status"), STATUS_LIMIT)
+            let root = proc();
+            let (status, _) = record(&root, Path::new("thread-self/status"), STATUS_LIMIT)
                 .expect("premise: `/proc` shows the thread's status");
             assert!(
                 String::from_utf8(status).is_err(),
                 "premise: the thread's status holds its name's byte"
             );
-            proc_numbers_caller().map(|_| ())
+            proc_numbers_caller(&root).map(|_| ())
         });
         renamed.join().unwrap().unwrap();
     });
 }
 
 fn unspawned(_: &mut Command) -> io::Result<Child> {
-    panic!("a start spawns under a `/proc` of another PID namespace");
+    panic!("a start spawns behind a refused read of the caller's status");
+}
+
+fn unshares(unshared: &[&str]) -> bool {
+    let probe = Command::new("timeout")
+        .args(["15s", "unshare"])
+        .args(unshared)
+        .arg("true")
+        .stdin(Stdio::null())
+        .output()
+        .expect("premise: `timeout` starts");
+    let refusal = String::from_utf8_lossy(&probe.stderr);
+    match probe.status.code() {
+        Some(0) => true,
+        Some(1 | 127) => {
+            eprintln!(
+                "not run: `unshare {}` makes no namespace on this host: {}",
+                unshared.join(" "),
+                refusal.trim()
+            );
+            false
+        }
+        _ => panic!(
+            "premise: the probe of `unshare` exits with 0, 1 or 127: {}: {}",
+            probe.status,
+            refusal.trim()
+        ),
+    }
 }
 
 /// The case's child runs under `unshare` in a new PID namespace with its
@@ -1187,31 +1239,103 @@ fn a_start_fails_before_its_spawn_where_proc_numbers_another_namespace() {
         return;
     }
     let unshared = ["--user", "--map-root-user", "--pid", "--kill-child"];
-    let probe = Command::new("timeout")
-        .args(["15s", "unshare"])
-        .args(unshared)
-        .arg("true")
-        .stdin(Stdio::null())
-        .output()
-        .expect("premise: `timeout` starts");
-    let refusal = String::from_utf8_lossy(&probe.stderr);
-    match probe.status.code() {
-        Some(0) => {}
-        Some(1 | 127) => {
-            eprintln!(
-                "not run: `unshare` makes no user and PID namespace on this host: {}",
-                refusal.trim()
-            );
-            return;
-        }
-        _ => panic!(
-            "premise: the probe of `unshare` exits with 0, 1 or 127: {}: {}",
-            probe.status,
-            refusal.trim()
-        ),
+    if !unshares(&unshared) {
+        return;
     }
     let outcome = ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
         .expect("premise: `unshare` starts")
         .finish(Instant::now() + DEADLINE);
     assert!(credited(id, &outcome), "{outcome:?}");
+}
+
+fn mounted(source: &str, target: &str) {
+    let [from, onto] = [source, target].map(|path| CString::new(path).unwrap());
+    let none = std::ptr::null();
+    // SAFETY: `mount` reads the two NUL-terminated paths, which live
+    // through the call, and takes null for the type and the data of a bind
+    // mount.
+    let bound = unsafe {
+        libc::mount(
+            from.as_ptr(),
+            onto.as_ptr(),
+            none,
+            libc::MS_BIND,
+            none.cast(),
+        )
+    };
+    assert_eq!(
+        bound,
+        0,
+        "premise: the case mounts {source} over {target}: {}",
+        io::Error::last_os_error()
+    );
+}
+
+#[test]
+fn a_record_on_another_mount_is_refused() {
+    let id = "child::tests::a_record_on_another_mount_is_refused";
+    if !is_child(id) {
+        let unshared = ["--user", "--map-root-user", "--mount"];
+        if !unshares(&unshared) {
+            return;
+        }
+        let outcome =
+            ExactChild::spawn_under_through(Command::spawn, "unshare", &unshared, id, &[])
+                .expect("premise: `unshare` starts")
+                .finish(Instant::now() + DEADLINE);
+        assert!(credited(id, &outcome), "{outcome:?}");
+        return;
+    }
+    report(&entered(id));
+    let root = proc();
+    let child = control("stall");
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    let numbered = proc_numbers_caller(&root).unwrap();
+    let held = child.descriptor.as_raw_fd();
+    let entry = format!("thread-self/fdinfo/{held}");
+    names_process(&root, held, pid, numbered).unwrap();
+
+    let leader = format!("/proc/self/task/{}/fdinfo", std::process::id());
+    mounted(&leader, "/proc/thread-self/fdinfo");
+    let by_path = fs::File::open(format!("/proc/{entry}")).unwrap();
+    assert_eq!(
+        regular(&by_path).ok(),
+        Some(numbered),
+        "premise: the mounted record stands on the device of the caller's status"
+    );
+    in_proc(&by_path).expect("premise: the mounted record is of the process file system");
+    let text = String::from_utf8(bounded(by_path, FDINFO_LIMIT).unwrap()).unwrap();
+    assert!(
+        names_pid(&text, pid),
+        "premise: the mounted record names the child: {text}"
+    );
+
+    let crossed = record(&root, Path::new(&entry), FDINFO_LIMIT).map(|(read, _)| read);
+    assert_eq!(
+        crossed.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EXDEV))
+    );
+    let refused = names_process(&root, held, pid, numbered).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::CrossesDevices, "{refused}");
+
+    mounted("/proc/self/status", "/proc/thread-self/status");
+    let unread = proc_numbers_caller(&root).unwrap_err();
+    assert_eq!(unread.kind(), io::ErrorKind::CrossesDevices, "{unread}");
+    let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
+    let Err(error) = started else {
+        panic!("a start succeeds where a mount stands over the caller's status");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::CrossesDevices, "{error}");
+
+    let outcome = child.kill();
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
 }
