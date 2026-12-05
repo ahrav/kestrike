@@ -9,7 +9,7 @@
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
 | Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
-| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 12's signature, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 12, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
@@ -406,7 +406,10 @@ and approvals.
   `failover/report.rs`; [reading a host report](README.md#reading-a-host-report)); the change's code that builds
   the identity a report-sealing process passes to its report writer; and for each digest the
   format list names, a host reports or a host can start, the executable whose SHA-256 is that digest, as
-  `BuildIdentity::running` computes it from `/proc/self/exe`.
+  `BuildIdentity::running` computes it from `/proc/self/exe`. For each listed host, the deployment's launch
+  record: the processes that read or write a format family with the build each runs, and the builds its
+  supervisor would start there. The read of a launch record: `TBD - BLOCKS EXECUTION` (no production surface
+  prints a host's processes with their builds or the builds its supervisor would start).
 - **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
   over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
   them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
@@ -425,7 +428,9 @@ and approvals.
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
   family at each such acceptance, and, from it on, until the gate accepts a `Start` or a `Rollback` of another
-  release, runs the build it ran then or the release's target. An
+  release, runs the release's target, or the build it ran then where the gate compared that build's set with
+  the target's at that acceptance or this step's record shows the two compatible in both directions
+  (`rollout::compatible`). An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
   release's listed sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a
@@ -441,12 +446,16 @@ and approvals.
   record holds for the release id, its target digest and the whole format list, the directory versions, each
   host's reported digest, the deployment revision and the change's code that this step read. The record lists
   how each listed host's processes are bound to their builds: the build each process that reads or writes a
-  format family runs and each build its supervisor would start there. A change of any of
-  them before step 12 is signed
+  format family runs and each build its supervisor would start there. A change of the release id, its target
+  digest, the format list, a directory version, a reported digest, the deployment revision, the change's code or
+  a process binding before step 12 is signed
   takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
-  its comparison. At the signature of step 12, `{approver}` confirms from current launch evidence that each
-  recorded binding still holds: a binding that changed takes this step again, also where every version and
-  revision this step read is unchanged, and a binding that cannot be shown blocks the signature. The record
+  its comparison. At the signature of step 12, `{approver}` confirms from current launch evidence, the read of
+  each listed host's launch record made again then, that each
+  recorded binding still holds and that no process that reads or writes a format family runs on a listed host
+  beyond those the record lists: a changed binding or a process beyond the record's takes this step again, also
+  where every version and revision this step read is unchanged, and a binding that cannot be shown blocks the
+  signature. The record
   covers the first send and each resend of the release it names, by a `Start`
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
@@ -484,11 +493,13 @@ and approvals.
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** steps 1 to 11 hold with evidence.
 - **Target proof:** the change's commit.
-- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` signs the record.
+- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes step 11's recheck of the
+  recorded bindings from current launch evidence and signs the record only where it holds.
 - **Expected invariant:** the record names both persons and the commit.
 - **Timeout:** none.
 - **Deviation:** none.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
-- **Evidence:** the signed record.
+- **Evidence:** the signed record, with the current launch evidence of every host step 11 lists and
+  `{approver}`'s recheck of each recorded binding against it.
