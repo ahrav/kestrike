@@ -641,17 +641,27 @@ is `{"rows": [...]}`, and a row has one of three forms:
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
-A region is cut from the text a reader of the rendered document sees: for a `document` whose path
-ends in `.md`, the reader leaves out, ahead of every cut and key, each line of an HTML comment
-block as `blocked` of `crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens
-the block, the lines inside it and the line that closes it) and each comment inside one other line
-outside a fenced block as `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs`
-removes it. The lines of a fenced block stay as written and a document of another kind is cut from
-its raw text; a line outside a fenced block that still holds a comment's opener behind the two
-rules (a comment that opens behind other text and closes on a later line, or an opener written as
-text with no closer on its line, a backquoted one included) refuses the document, so that every row
-of it fails with the line's number, and a document that needs the literal opener writes it inside a
-fenced block.
+For a `document` whose path ends in `.md`, a row is held to text a reader of the rendered
+document sees, by a reading of lines and not by a Markdown parser. Ahead of every cut and key the
+reader leaves out each line of an HTML comment block as `blocked` of
+`crates/kestrike-tools/src/readiness/scan.rs` gives it (the line that opens the block, the lines
+inside it and the line that closes it) and each comment inside one other line outside a fenced
+block as `uncommented` of `crates/kestrike-tools/src/readiness/citations.rs` removes it, so an
+`in` mark that stands only in such a comment is absent and an `out` mark that stands only there
+passes. A fenced block is one `blocked` reads, its run of backquotes or tildes at a line's start
+behind at most three spaces: its lines stay as written, comment markers among them, and where
+`blocked` holds a fence open behind the page's own end of it, as behind the end of a list item,
+those lines stay as written too. A document of another kind is cut from its raw text, and a case
+that hands a document to a function of the judge reads it through `source`, with its comments.
+
+The reader refuses a Markdown document, and every row of it fails with the line's number and the
+form, where a line outside a fenced block holds one of these: a comment's opener inside a code
+span or directly behind a backslash; an opener that no comment on its line closes, as a comment
+that opens behind other text and closes on a later line leaves one; text behind a comment that
+starts its line, on that line or behind the closer of a comment block; a fence run that the line
+shows only once its comment is removed; or a fence run that opens no fence for `blocked`, as one
+behind a block-quote marker or an indentation of four or more spaces. A document that needs the
+literal opener writes it inside a fenced block.
 
 The cuts, each a JSON object:
 

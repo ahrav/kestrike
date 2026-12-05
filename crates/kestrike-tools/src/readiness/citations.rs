@@ -241,9 +241,11 @@ pub fn untagged(text: &str) -> String {
 }
 
 /// `uncommented` preserves every line feed and removes each comment among the `TAG` matches that
-/// `matched` finds within each line. A comment is a match whose text [`COMMENT_AT`] matches: it runs
+/// `matched` finds within each line. A comment is a match whose text `COMMENT_AT` matches: it runs
 /// from a `<!--` through the first `-->` that starts at least four bytes after the opener's start.
-/// `uncommented` preserves each tag, including any `<!--` inside a quoted value of the tag.
+/// `uncommented` preserves each tag that stands within one line, including any `<!--` inside a
+/// quoted value of the tag. It reads each line alone, so a `<!--` inside a code span, after a
+/// backslash or on a later line of a tag that spans lines opens a comment like any other.
 pub fn uncommented(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     for (at, part) in text.split('\n').enumerate() {

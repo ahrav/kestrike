@@ -84,8 +84,12 @@ fn os(code: i32) -> String {
     io::Error::from_raw_os_error(code).to_string()
 }
 
+pub(super) fn row_on(document: &str, region: &str, keys: &str) -> String {
+    format!(r#"{{"case": "c", "document": "{document}", "region": {region}{keys}}}"#)
+}
+
 pub(super) fn words(region: &str, keys: &str) -> String {
-    format!(r#"{{"case": "c", "document": "doc.md", "region": {region}{keys}}}"#)
+    row_on("doc.md", region, keys)
 }
 
 fn text(region: Result<Region, String>) -> String {
@@ -685,9 +689,13 @@ fn every_row_of_the_committed_table_holds_through_held() {
 const LINE: &str = "tables/t.json row 0 case c: document doc.md: ";
 
 pub(super) fn failed(lines: Vec<String>, reasons: &[&str]) {
+    failed_on("doc.md", lines, reasons);
+}
+
+pub(super) fn failed_on(document: &str, lines: Vec<String>, reasons: &[&str]) {
     let asked: Vec<String> = reasons
         .iter()
-        .map(|reason| format!("{LINE}{reason}"))
+        .map(|reason| format!("tables/t.json row 0 case c: document {document}: {reason}"))
         .collect();
     assert_eq!(lines, asked);
 }

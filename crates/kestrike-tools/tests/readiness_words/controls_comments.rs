@@ -3,10 +3,10 @@
 
 use kestrike_tools::json;
 
-use super::controls::{Tree, failed, words};
-use super::held::without_comments;
+use super::controls::{Tree, failed, failed_on, row_on, words};
+use super::read::read_text;
 use super::walking::Kind;
-use super::{Region, cut, table_lines};
+use super::{Region, cut, document, held, source, table_lines, without_comments};
 
 const NONE: [String; 0] = [];
 
@@ -114,8 +114,8 @@ fn a_mark_in_a_comment_block_alone_is_absent_from_each_cut_and_present_without_t
         ),
         (
             r#"[{"flat": true}]"#,
-            "Capacity holds. hidden section ### Step 7",
-            absent("Capacity holds. hidden section ### Step 7"),
+            "hidden section",
+            absent("hidden section"),
         ),
         (
             "[]",
@@ -153,7 +153,7 @@ between marker lines
 
 /// A rendered Markdown document shows a fenced block's lines as written, so a row finds a mark
 /// there, comment markers included. Without the fences' marker lines the reader strips those
-/// comments, so the first three marks are absent, and the `after` cut finds no `~~~`.
+/// comments, and each mark is absent from the same region.
 #[test]
 fn a_mark_in_a_fenced_block_is_found_with_the_comment_markers_the_fence_holds() {
     let rows = [
@@ -162,11 +162,8 @@ fn a_mark_in_a_fenced_block_is_found_with_the_comment_markers_the_fence_holds() 
             "aws ec2 detach-volume --volume-id <volume-id> # <!-- kept -->",
         ),
         (r#"[{"step": "3"}]"#, "<!-- between marker lines -->"),
-        (r#"[]"#, "<!--\nbetween marker lines\n-->\n"),
-        (
-            r#"[{"after": "~~~"}, {"before": "~~~"}]"#,
-            "<!-- inside a tilde fence -->",
-        ),
+        ("[]", "<!--\nbetween marker lines\n-->\n"),
+        ("[]", "<!-- inside a tilde fence -->"),
     ];
     let unfenced: String = FENCED
         .split_inclusive('\n')
@@ -179,12 +176,7 @@ fn a_mark_in_a_fenced_block_is_found_with_the_comment_markers_the_fence_holds() 
     for (region, mark) in rows {
         let row = words(region, &format!(r#", "in": [{}]"#, quoted(mark)));
         assert_eq!(fenced.row(&row), NONE, "{mark}");
-        let reason = if region.contains("~~~") {
-            "cut after \"~~~\": the mark is absent".to_owned()
-        } else {
-            absent(mark)
-        };
-        failed(plain.row(&row), &[&reason]);
+        failed(plain.row(&row), &[&absent(mark)]);
     }
 }
 
@@ -194,24 +186,15 @@ const INLINE: &str = "## Notes
    <!-- indented and alone -->
 The gate holds. <!-- a note --> It stays.
 Run `detach <volume-id>` <!-- a note --> and wait for <state>.
-A span `<!--` opens what the next `-->` closes, here.
+
+| `shown` | page | late <!-- hidden cell --> | report | none |
 ";
-
-fn row_of(document: &str, region: &str, keys: &str) -> String {
-    format!(r#"{{"case": "c", "document": "{document}", "region": {region}, {keys}}}"#)
-}
-
-fn reported(document: &str, reason: &str) -> Vec<String> {
-    vec![format!(
-        "tables/t.json row 0 case c: document {document}: {reason}"
-    )]
-}
 
 /// For an `in` mark found only inside a comment on one line, the reader reports the mark absent
 /// with the table, row index, case and document. The reader preserves the text beside a comment,
-/// including `<volume-id>` and `<state>`. A `<!--` inside a code span opens a comment where a `-->`
-/// follows on its line, as `readiness::untagged` reads it. The same bytes under a name that ends in
-/// `.txt` retain their comments, and in `shown.md` the first two marks match as ordinary text.
+/// including `<volume-id>` and `<state>`, and a decision row's cell loses the comment it holds. The
+/// same bytes under a name that ends in `.txt` retain their comments, and in `shown.md` the marks
+/// `alone on its line` and `indented and alone` match after their comment delimiters are removed.
 #[test]
 fn a_comment_inside_a_line_is_left_out_and_the_rest_of_the_line_is_read() {
     let tree = Tree::new();
@@ -221,32 +204,40 @@ fn a_comment_inside_a_line_is_left_out_and_the_rest_of_the_line_is_read() {
         .replace("<!-- alone on its line -->", "alone on its line")
         .replace("<!-- indented and alone -->", "indented and alone");
     tree.write("shown.md", shown.as_bytes());
+    let within = |mark: &str| format!(r#", "in": [{}]"#, quoted(mark));
     for mark in ["alone on its line", "indented and alone"] {
-        let keys = format!(r#""in": ["{mark}"]"#);
-        assert_eq!(
-            tree.row(&row_of("doc.md", "[]", &keys)),
-            reported("doc.md", &absent(mark))
-        );
-        assert_eq!(tree.row(&row_of("doc.txt", "[]", &keys)), NONE);
-        assert_eq!(tree.row(&row_of("shown.md", "[]", &keys)), NONE);
+        failed(tree.row(&words("[]", &within(mark))), &[&absent(mark)]);
+        for twin in ["doc.txt", "shown.md"] {
+            assert_eq!(tree.row(&row_on(twin, "[]", &within(mark))), NONE, "{twin}");
+        }
     }
-    let note = r#""out": ["a note"]"#;
-    assert_eq!(tree.row(&row_of("doc.md", "[]", note)), NONE);
-    assert_eq!(
-        tree.row(&row_of("doc.txt", "[]", note)),
-        reported("doc.txt", "key out \"a note\": present in the region")
+    let note = r#", "out": ["a note"]"#;
+    assert_eq!(tree.row(&words("[]", note)), NONE);
+    failed_on(
+        "doc.txt",
+        tree.row(&row_on("doc.txt", "[]", note)),
+        &["key out \"a note\": present in the region"],
     );
     for (lead, whole) in [
         ("The gate", "The gate holds.  It stays."),
         ("Run", "Run `detach <volume-id>`  and wait for <state>."),
-        ("A span `` closes", "A span `` closes, here."),
     ] {
         let region = format!(r#"[{{"line": {}}}]"#, quoted(lead));
-        let keys = format!(r#""equals": {}"#, quoted(whole));
-        assert_eq!(tree.row(&row_of("doc.md", &region, &keys)), NONE, "{lead}");
+        let keys = format!(r#", "equals": {}"#, quoted(whole));
+        assert_eq!(tree.row(&words(&region, &keys)), NONE, "{lead}");
     }
-    let marks = r#""in": ["<volume-id>", "<state>", "The gate holds.", "It stays."]"#;
-    assert_eq!(tree.row(&row_of("doc.md", "[]", marks)), NONE);
+    let marks = r#", "in": ["<volume-id>", "<state>", "The gate holds.", "It stays."]"#;
+    assert_eq!(tree.row(&words("[]", marks)), NONE);
+    let cell = r#"[{"cells": "shown", "cell": 2}]"#;
+    assert_eq!(tree.row(&words(cell, r#", "equals": "late""#)), NONE);
+    failed(
+        tree.row(&words(cell, &within("hidden cell"))),
+        &[&absent("hidden cell")],
+    );
+    assert_eq!(
+        tree.row(&row_on("doc.txt", cell, &within("hidden cell"))),
+        NONE
+    );
 }
 
 const HEADINGS: &str = "### Step 7: Shown
@@ -263,10 +254,10 @@ the step's last line
 shown words
 ";
 
-/// A cut that names a heading inside the block fails with `no line opens with it`, the same reason
-/// as an absent heading. Step 7 continues through the block, and the `### Step 7: ` inside the
-/// block leaves that heading single. Without the block's marker lines, cuts can select step 9 and
-/// `## Hidden section`, and two headings match step 7.
+/// A cut whose matching headings all lie inside the block fails with `no line opens with it`, the
+/// same reason as an absent heading. Step 7 continues through the block, and the `### Step 7: `
+/// inside the block leaves that heading single. Without the block's marker lines, cuts can select
+/// step 9 and `## Hidden section`, and two headings match step 7.
 #[test]
 fn a_heading_in_a_comment_block_opens_no_step_and_no_section() {
     let (commented, plain) = (Tree::new(), Tree::new());
@@ -324,21 +315,21 @@ fn a_heading_in_a_comment_block_opens_no_step_and_no_section() {
 #[test]
 fn a_document_whose_name_does_not_end_in_md_is_cut_from_its_raw_text() {
     let tree = Tree::new();
-    let source = "// <!-- a note --> kept\n<!--\nhidden\n-->\nlast\n";
-    let marks = r#""in": ["<!-- a note --> kept", "<!--\nhidden\n-->\n"]"#;
-    for name in ["doc.rs", "doc.MD", "doc.md.txt", "md"] {
-        tree.write(name, source.as_bytes());
-        assert_eq!(tree.document(name).as_deref(), Ok(source), "{name}");
-        assert_eq!(tree.row(&row_of(name, "[]", marks)), NONE, "{name}");
+    let text = "// <!-- a note --> kept\n<!--\nhidden\n-->\nlast\n";
+    let marks = r#", "in": ["<!-- a note --> kept", "<!--\nhidden\n-->\n"]"#;
+    for name in ["doc.rs", "upper.MD", "doc.md.txt", "md"] {
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name).as_deref(), Ok(text), "{name}");
+        assert_eq!(tree.row(&row_on(name, "[]", marks)), NONE, "{name}");
     }
-    tree.write("doc.md", source.as_bytes());
+    tree.write("doc.md", text.as_bytes());
     assert_eq!(tree.document("doc.md").as_deref(), Ok("//  kept\nlast\n"));
     let record = br#"{"note": "a <!-- kept --> b"}"#;
     let note = r#"[{"member": ["note"]}]"#;
     for (name, whole) in [("record.json", "a <!-- kept --> b"), ("record.md", "a  b")] {
         tree.write(name, record);
-        let keys = format!(r#""equals": "{whole}""#);
-        assert_eq!(tree.row(&row_of(name, note, &keys)), NONE, "{name}");
+        let keys = format!(r#", "equals": "{whole}""#);
+        assert_eq!(tree.row(&row_on(name, note, &keys)), NONE, "{name}");
     }
 }
 
@@ -346,8 +337,10 @@ fn a_document_whose_name_does_not_end_in_md_is_cut_from_its_raw_text() {
 /// row. The same table over the document without the blocks' marker lines reports nothing.
 #[test]
 fn the_walk_fails_a_row_whose_mark_stands_in_a_comment_block_alone_with_the_row_s_line() {
-    let table = r#"{"rows": [{"case": "c", "document": "doc.md", "region": [{"step": "7"}],
-        "in": ["hidden step"]}]}"#;
+    let table = format!(
+        r#"{{"rows": [{}]}}"#,
+        words(r#"[{"step": "7"}]"#, r#", "in": ["hidden step"]"#)
+    );
     let (commented, plain) = (Tree::new(), Tree::new());
     for (tree, text) in [
         (&commented, BLOCKS.to_owned()),
@@ -356,12 +349,7 @@ fn the_walk_fails_a_row_whose_mark_stands_in_a_comment_block_alone_with_the_row_
         tree.write("tables/t.json", table.as_bytes());
         tree.write("documents/doc.md", text.as_bytes());
     }
-    assert_eq!(
-        commented.walk(Kind::Words),
-        [
-            "tables/t.json row 0 case c: document doc.md: key in \"hidden step\": absent from the region"
-        ]
-    );
+    failed(commented.walk(Kind::Words), &[&absent("hidden step")]);
     assert_eq!(plain.walk(Kind::Words), NONE);
 }
 
@@ -391,16 +379,63 @@ fn a_hand_case_s_read_gives_cut_and_table_lines_the_text_without_the_comment_blo
     assert_eq!(ids, ["shown"]);
 }
 
-/// For `doc.md`, `without_comments` drops a multiline block's entire closing line and treats a
-/// block with no closing line as running to the document's end. A `-->` on a line outside a block
-/// stays as text.
+const FIXTURE: &str = "crates/kestrike-tools/tests/readiness_words/fixtures/comments.md";
+
+/// The exported `document` and `held` read a committed document without its comments, and `source`
+/// returns the committed bytes. The fixture holds a comment block, a comment inside a line and a
+/// comment inside a fenced block, which stays.
+#[test]
+fn the_exported_readers_give_a_committed_document_s_text_without_its_comments_and_its_source() {
+    assert_eq!(
+        source(FIXTURE).as_deref(),
+        Ok(include_str!("fixtures/comments.md"))
+    );
+    assert_eq!(
+        document(FIXTURE).as_deref(),
+        Ok(
+            "# A document of the comment controls\n\nThe shown sentence.\n\
+             Shown ahead.  Shown after.\n\n```text\n<!-- shown in a fenced block -->\n```\n"
+        )
+    );
+    let row = |mark: &str| {
+        let keys = format!(r#", "in": [{}]"#, quoted(mark));
+        let text = format!(r#"{{"rows": [{}]}}"#, row_on(FIXTURE, "[]", &keys));
+        let table = read_text("tables/t.json", &text).expect("the table reads");
+        held(&table.rows()[0])
+    };
+    for mark in [
+        "The shown sentence.",
+        "Shown after.",
+        "<!-- shown in a fenced block -->",
+    ] {
+        assert_eq!(row(mark), Ok(()), "{mark}");
+    }
+    for mark in [
+        "The sentence of a comment block.",
+        "the sentence of a one-line comment",
+    ] {
+        let line = format!(
+            "tables/t.json row 0 case c: document {FIXTURE}: {}",
+            absent(mark)
+        );
+        assert_eq!(row(mark), Err(vec![line]), "{mark}");
+    }
+}
+
+/// `without_comments` drops a block's closing line that holds blanks or closed comments after its
+/// `-->`, treats a block with no closing line as running to the document's end, and keeps the line
+/// feed of each kept line, so a heading ahead of a block that ends the document still ends in a
+/// line feed and opens its section. A `-->` on a line outside a block stays as text.
 #[test]
 fn the_reader_drops_each_line_of_a_comment_block_and_keeps_the_lines_outside_one() {
     for (text, shown) in [
-        ("a\n<!--\nb\n--> c\nd\n", "a\nd\n"),
-        ("a\n<!-- b\nc\n", "a"),
+        ("a\n<!--\nb\n-->\nd\n", "a\nd\n"),
+        ("a\n<!--\nb\n-->  \nd\n", "a\nd\n"),
+        ("a\n<!--\nb\n--> <!-- c -->\nd\n", "a\nd\n"),
+        ("a\n<!-- b\nc\n", "a\n"),
+        ("## Last\n<!--\nb\n-->", "## Last\n"),
         ("<!--\na\n-->", ""),
-        ("<!-- a --> b\n", " b\n"),
+        ("a\nb", "a\nb"),
         ("a --> b\n", "a --> b\n"),
     ] {
         assert_eq!(
@@ -414,6 +449,35 @@ fn the_reader_drops_each_line_of_a_comment_block_and_keeps_the_lines_outside_one
             "{text:?}"
         );
     }
+    let tree = Tree::new();
+    tree.write("closed.md", b"intro\n## Last\n<!--\nb\n-->");
+    tree.write("open.md", b"intro\n## Last\n<!-- b\nc\n");
+    for name in ["closed.md", "open.md"] {
+        let row = row_on(
+            name,
+            r###"[{"section": "## Last"}]"###,
+            r###", "equals": "## Last""###,
+        );
+        assert_eq!(tree.row(&row), NONE, "{name}");
+    }
+}
+
+const OPENER: &str = "holds a comment's opener that no comment on that line closes; the reader takes a \
+                      comment block that starts its line and a comment inside one line, and a \
+                      literal opener stands inside a fenced block";
+const SPANNED: &str =
+    "holds a comment's opener inside a code span; a literal opener stands inside a fenced block";
+const ESCAPED: &str =
+    "holds a comment's opener behind a backslash; a literal opener stands inside a fenced block";
+const TRAILING: &str = "holds text after a comment that starts its line; the page shows that text as \
+                        raw HTML, so it stands on a line of its own";
+const FENCE: &str =
+    "reads as a fence marker once its comment is removed; the comment stands on a line of its own";
+const NESTED: &str = "starts with a fence run that opens no fence the reader takes; the reader \
+                      takes a fence whose run starts its line behind at most three spaces";
+
+fn refusal(line: usize, words: &str) -> String {
+    format!("line {line} {words}")
 }
 
 const SPANNING: &str = "## Notes
@@ -422,13 +486,6 @@ The gate holds. <!-- opens after text
 a hidden sentence
 closes here --> It stays.
 ";
-
-fn refusal(line: usize) -> String {
-    format!(
-        "line {line} opens a comment that does not close on that line; the reader takes a comment \
-         block that starts its line and a comment inside one line"
-    )
-}
 
 /// A comment that opens after other text and closes on a later line is hidden text that
 /// `readiness::blocked` and `readiness::uncommented` leave in place, so the reader refuses the
@@ -449,51 +506,123 @@ fn a_comment_that_opens_after_text_and_closes_on_a_later_line_refuses_its_docume
     tree.write("doc.md", SPANNING.as_bytes());
     tree.write("block.md", block.as_bytes());
     tree.write("fenced.md", format!("```text\n{SPANNING}```\n").as_bytes());
-    let within = |mark: &str| format!(r#""in": ["{mark}"]"#);
+    let within = |mark: &str| format!(r#", "in": ["{mark}"]"#);
     for mark in ["a hidden sentence", "The gate holds."] {
-        assert_eq!(
-            tree.row(&row_of("doc.md", "[]", &within(mark))),
-            reported("doc.md", &refusal(3)),
-            "{mark}"
+        failed(
+            tree.row(&words("[]", &within(mark))),
+            &[&refusal(3, OPENER)],
         );
     }
-    assert_eq!(tree.document("doc.md"), Err(refusal(3)));
+    assert_eq!(tree.document("doc.md"), Err(refusal(3, OPENER)));
     for mark in ["The gate holds.", "It stays."] {
-        assert_eq!(tree.row(&row_of("block.md", "[]", &within(mark))), NONE);
+        assert_eq!(tree.row(&row_on("block.md", "[]", &within(mark))), NONE);
     }
-    assert_eq!(
-        tree.row(&row_of("block.md", "[]", &within("a hidden sentence"))),
-        reported("block.md", &absent("a hidden sentence"))
+    failed_on(
+        "block.md",
+        tree.row(&row_on("block.md", "[]", &within("a hidden sentence"))),
+        &[&absent("a hidden sentence")],
     );
     for mark in [
         "a hidden sentence",
         "The gate holds. <!-- opens after text",
         "closes here --> It stays.",
     ] {
-        assert_eq!(tree.row(&row_of("fenced.md", "[]", &within(mark))), NONE);
+        assert_eq!(tree.row(&row_on("fenced.md", "[]", &within(mark))), NONE);
     }
 }
 
-/// The reader rejects the Markdown document when `<!--` remains outside a fenced block after
-/// comment stripping and reports the opener's 1-based line number, counting dropped lines: an
-/// opener in a code span with no `-->` on its line, marker lines indented by four spaces, an opener
-/// immediately followed by `>`, an opener inside a tag's quoted value, and an opener after a comment
-/// that closes. The same lines under `doc.rs`, and inside a fenced block of `doc.md`, read as
-/// written.
+/// Each row holds a text that the reader refuses, the refused line's 1-based number counting
+/// dropped lines, the words of its form, a control that differs in the refused form alone, and the
+/// text the reader returns for the control. The refused text reads as written under `doc.rs` and
+/// inside a fenced block of `doc.md`.
 #[test]
-fn an_opener_that_no_rule_takes_refuses_its_document_with_the_line_s_number() {
-    for (text, number) in [
-        ("a\nA span `<!--` with no closer on its line.\n", 2),
-        ("a\nb\n    <!--\n    c\n    -->\n", 3),
-        ("<!-->\n", 1),
-        ("<a title=\"<!--\">x</a>\n", 1),
-        ("<!-- a --> b <!-- c\n", 1),
-        ("a\n<!--\nb\n-->\nc <!-- d\n", 5),
+fn each_refused_form_names_its_line_and_its_words_and_its_control_reads() {
+    let same = |text: &'static str| (text, text);
+    for (text, line, form, (control, shown)) in [
+        (
+            "x\nA span `<!--` opens what the next `-->` closes.\n",
+            2,
+            SPANNED,
+            same("x\nA span `<x--` opens what the next `-->` closes.\n"),
+        ),
+        (
+            "A span `<!--` alone.\n",
+            1,
+            SPANNED,
+            same("A span `<x--` alone.\n"),
+        ),
+        (
+            "a \\<!-- b --> c\n",
+            1,
+            ESCAPED,
+            ("a <!-- b --> c\n", "a  c\n"),
+        ),
+        (
+            "a\nb\n    <!--\n    c\n    -->\n",
+            3,
+            OPENER,
+            ("a\nb\n<!--\n    c\n    -->\n", "a\nb\n"),
+        ),
+        ("<!-->\n", 1, OPENER, ("<!---->\n", "\n")),
+        (
+            "<a title=\"<!--\">x</a>\n",
+            1,
+            OPENER,
+            same("<a title=\"<x--\">x</a>\n"),
+        ),
+        (
+            "a <!-- b --> c <!-- d\n",
+            1,
+            OPENER,
+            ("a <!-- b --> c <!-- d -->\n", "a  c \n"),
+        ),
+        (
+            "a\n<!--\nb\n-->\nc <!-- d\n",
+            5,
+            OPENER,
+            ("a\n<!--\nb\n-->\nc <!-- d -->\n", "a\nc \n"),
+        ),
+        (
+            "a\n<!--\nb\n--> c <!-- d\ne\n",
+            4,
+            OPENER,
+            ("a\n<!--\nb\n--> <!-- d -->\ne\n", "a\ne\n"),
+        ),
+        (
+            "a\n<!--\nb\n--> DRAFT\n",
+            4,
+            TRAILING,
+            ("a\n<!--\nb\n-->\nDRAFT\n", "a\nDRAFT\n"),
+        ),
+        ("<!-- a --> b\n", 1, TRAILING, ("<!-- a -->\nb\n", "\nb\n")),
+        (
+            "~<!-- note -->~~\nrow\n",
+            1,
+            FENCE,
+            same("~~~\nrow <!-- note -->\n~~~\n"),
+        ),
+        (
+            "> ```\n> <!-- kept -->\n> ```\n",
+            1,
+            NESTED,
+            same("```\n> <!-- kept -->\n```\n"),
+        ),
+        (
+            "- item\n\n    ~~~\n    <!-- kept -->\n    ~~~\n",
+            3,
+            NESTED,
+            same("- item\n\n   ~~~\n   <!-- kept -->\n   ~~~\n"),
+        ),
     ] {
         assert_eq!(
             without_comments("doc.md", text.to_owned()),
-            Err(refusal(number)),
+            Err(refusal(line, form)),
             "{text:?}"
+        );
+        assert_eq!(
+            without_comments("doc.md", control.to_owned()).as_deref(),
+            Ok(shown),
+            "{control:?}"
         );
         assert_eq!(
             without_comments("doc.rs", text.to_owned()).as_deref(),
@@ -507,4 +636,101 @@ fn an_opener_that_no_rule_takes_refuses_its_document_with_the_line_s_number() {
             "{text:?}"
         );
     }
+}
+
+/// Document refusal takes precedence over the row's mark result. On each control the reader
+/// returns a text, and the row holds or fails by its own mark.
+#[test]
+fn a_row_of_a_refused_document_fails_with_the_refusal_and_its_control_is_read() {
+    let tree = Tree::new();
+    let row = "| `shown` | page | late | report | none |";
+    let cell = r#"[{"cells": "shown", "cell": 2}]"#;
+    let late = r#", "equals": "late""#;
+    for (name, text, region, keys, line, form) in [
+        (
+            "opener.md",
+            "a\n<!--\nb\n--> c <!-- d\ne\n".to_owned(),
+            "[]",
+            r#", "in": ["e"]"#,
+            4,
+            OPENER,
+        ),
+        (
+            "trailing.md",
+            "a\n<!--\nb\n--> DRAFT\n".to_owned(),
+            "[]",
+            r#", "out": ["DRAFT"]"#,
+            4,
+            TRAILING,
+        ),
+        (
+            "spanned.md",
+            "Use `<!--` and then `-->` here.\n".to_owned(),
+            "[]",
+            r#", "out": ["and then"]"#,
+            1,
+            SPANNED,
+        ),
+        (
+            "fence.md",
+            format!("~<!-- note -->~~\n{row}\n"),
+            cell,
+            late,
+            1,
+            FENCE,
+        ),
+        (
+            "nested.md",
+            "> ```\n> <!-- kept -->\n> ```\n\n<!-- hidden -->\nshown\n".to_owned(),
+            "[]",
+            r#", "in": ["hidden"]"#,
+            1,
+            NESTED,
+        ),
+    ] {
+        tree.write(name, text.as_bytes());
+        failed_on(
+            name,
+            tree.row(&row_on(name, region, keys)),
+            &[&refusal(line, form)],
+        );
+    }
+    tree.write("trailing-control.md", b"a\n<!--\nb\n-->\nDRAFT\n");
+    failed_on(
+        "trailing-control.md",
+        tree.row(&row_on(
+            "trailing-control.md",
+            "[]",
+            r#", "out": ["DRAFT"]"#,
+        )),
+        &["key out \"DRAFT\": present in the region"],
+    );
+    tree.write(
+        "spanned-control.md",
+        b"Use `code` <!-- and then --> here.\n",
+    );
+    let keys = r#", "out": ["and then"], "in": ["`code`", "here."]"#;
+    assert_eq!(tree.row(&row_on("spanned-control.md", "[]", keys)), NONE);
+    let fenced = format!(
+        "<!-- note -->\n{row}\n\n~~~\n{}\n~~~\n",
+        row.replace("shown", "fenced")
+    );
+    tree.write("fence-control.md", fenced.as_bytes());
+    assert_eq!(tree.row(&row_on("fence-control.md", cell, late)), NONE);
+    let text = tree
+        .document("fence-control.md")
+        .expect("the control reads");
+    let ids: Vec<String> = table_lines(&text).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["shown"]);
+    tree.write(
+        "nested-control.md",
+        b"```\n> <!-- kept -->\n```\n\n<!-- hidden -->\nshown\n",
+    );
+    let kept = r#", "in": ["<!-- kept -->", "shown"]"#;
+    assert_eq!(tree.row(&row_on("nested-control.md", "[]", kept)), NONE);
+    failed_on(
+        "nested-control.md",
+        tree.row(&row_on("nested-control.md", "[]", r#", "in": ["hidden"]"#)),
+        &[&absent("hidden")],
+    );
 }

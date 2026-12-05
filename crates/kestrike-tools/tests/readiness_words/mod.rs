@@ -10,8 +10,9 @@
 //!
 //! For a document whose path ends in `.md`, `document` strips the lines of HTML comment blocks and
 //! the comments inside the other lines outside fenced blocks, and the cuts and the keys evaluate the
-//! remaining text. Where a line outside a fenced block holds `<!--` after that, `held::document_in`
-//! returns an error that names the line, and `held` reports it for each row of the document.
+//! remaining text. When `held::without_comments` rejects a line, `held::document_in` returns an
+//! error that names the line, and `held` reports it for each row of the document. `source`
+//! preserves Markdown comments for the judge's functions.
 //!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.
@@ -34,7 +35,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
 pub(crate) use cuts::{Cut, Region, Step};
-pub(crate) use held::{document, held};
+pub(crate) use held::{document, held, source, without_comments};
 pub(crate) use read::{Row, Table, hand, hand_rows, table};
 pub(crate) use texts::{links, passages, sentences, table_lines};
 

@@ -2,7 +2,6 @@
 //! failure line names the table, the row's index, its case, the document, the cut or key and the word,
 //! identifying the row to edit after a document change.
 
-use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Component, Path};
@@ -16,18 +15,28 @@ use super::cuts::{Cut, Fault, Region, Step, cut_all, cut_element};
 use super::read::{Form, Keys, Row, read_file};
 use super::{shown, top};
 
-/// `document` reads `path` relative to the tree's top as UTF-8, normalizes `\r\n` and `\r` to
-/// `\n` and returns the result of [`without_comments`].
+/// `document` applies [`without_comments`] to the text from [`source`]. A row's cuts and keys read
+/// the result.
 ///
 /// # Errors
 ///
-/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
-/// UTF-8, and a refusal of [`without_comments`].
+/// `document` returns the errors of [`source`] and of [`without_comments`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
 }
 
-pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
+/// `source` reads `path` relative to the tree's top as UTF-8 and normalizes `\r\n` and `\r` to
+/// `\n`. `source` preserves Markdown comments for the judge.
+///
+/// # Errors
+///
+/// `source` returns `Err` for an absolute path, a `..` component, a non-regular file and invalid
+/// UTF-8.
+pub(crate) fn source(path: &str) -> Result<String, String> {
+    source_in(&top(), path)
+}
+
+fn source_in(root: &Path, path: &str) -> Result<String, String> {
     let relative = Path::new(path);
     if relative.is_absolute() {
         return Err("the path is absolute".to_owned());
@@ -38,45 +47,138 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    read_file(&root.join(relative))
-        .map(text::newlines)
-        .and_then(|text| without_comments(path, text))
+    read_file(&root.join(relative)).map(text::newlines)
 }
 
-/// For a `path` that ends in `.md`, `without_comments` drops each line of `text` that
-/// [`readiness::blocked`] places in a comment block, applies [`readiness::uncommented`] to each
-/// remaining line outside a fenced block and joins the remaining lines with line feeds, so each line
-/// of a fenced block stays as written. For every other `path` it returns `text` unchanged. `text`
-/// ends its lines with line feeds.
-///
-/// # Errors
-///
-/// A line outside a fenced block that holds `<!--` after [`readiness::uncommented`] refuses the
-/// document: the opener marks a comment that extends beyond the line. The error names the line,
-/// counted from 1.
-pub(super) fn without_comments(path: &str, text: String) -> Result<String, String> {
-    if !path.ends_with(".md") {
-        return Ok(text);
-    }
-    let mut shown: Vec<Cow<'_, str>> = Vec::new();
-    for (number, line, block) in readiness::blocked(&text) {
-        match block {
-            Some(Block::Comment) => {}
-            Some(Block::Fence) => shown.push(Cow::Borrowed(line)),
-            None => {
-                let kept = readiness::uncommented(line);
-                if kept.contains("<!--") {
-                    return Err(format!(
-                        "line {} opens a comment that does not close on that line; the reader \
-                         takes a comment block that starts its line and a comment inside one line",
-                        number + 1
-                    ));
-                }
-                shown.push(Cow::Owned(kept));
+pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
+    source_in(root, path).and_then(|text| without_comments(path, text))
+}
+
+/// A form of a line outside a fenced block that refuses its Markdown document.
+#[derive(Clone, Copy)]
+enum Refused {
+    Nested,
+    Spanned,
+    Escaped,
+    Opener,
+    Trailing,
+    Fence,
+}
+
+impl Refused {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Nested => {
+                "starts with a fence run that opens no fence the reader takes; the reader takes a \
+                 fence whose run starts its line behind at most three spaces"
+            }
+            Self::Spanned => {
+                "holds a comment's opener inside a code span; a literal opener stands inside a \
+                 fenced block"
+            }
+            Self::Escaped => {
+                "holds a comment's opener behind a backslash; a literal opener stands inside a \
+                 fenced block"
+            }
+            Self::Opener => {
+                "holds a comment's opener that no comment on that line closes; the reader takes \
+                 a comment block that starts its line and a comment inside one line, and a \
+                 literal opener stands inside a fenced block"
+            }
+            Self::Trailing => {
+                "holds text after a comment that starts its line; the page shows that text as \
+                 raw HTML, so it stands on a line of its own"
+            }
+            Self::Fence => {
+                "reads as a fence marker once its comment is removed; the comment stands on a \
+                 line of its own"
             }
         }
     }
-    Ok(shown.join("\n"))
+}
+
+/// `kept_line` returns `line`, a line outside every block, as [`readiness::uncommented`] leaves it.
+///
+/// # Errors
+///
+/// `kept_line` returns the first form that `line` holds, tested in this order. `Nested`: the text
+/// after the line's leading spaces, tabs and `>` starts with three backticks or three tildes.
+/// `Spanned`: a code span of [`readiness::spans`] holds `<!--`. `Escaped`: a backslash stands
+/// directly ahead of a `<!--`. `Opener`: `<!--` remains after the removal. `Trailing`: the line
+/// starts with a removed comment after optional whitespace, and non-whitespace text remains.
+/// `Fence`: [`readiness::blocked`] reads the line as a fence line after a removal.
+fn kept_line(line: &str) -> Result<String, Refused> {
+    let lead = line.trim_start_matches([' ', '\t', '>']);
+    if lead.starts_with("```") || lead.starts_with("~~~") {
+        return Err(Refused::Nested);
+    }
+    if readiness::spans(line)
+        .into_iter()
+        .any(|span| line[span].contains("<!--"))
+    {
+        return Err(Refused::Spanned);
+    }
+    if line.contains("\\<!--") {
+        return Err(Refused::Escaped);
+    }
+    let kept = readiness::uncommented(line);
+    if kept.contains("<!--") {
+        return Err(Refused::Opener);
+    }
+    if kept.len() < line.len() {
+        if line.trim_start().starts_with("<!--") && !kept.trim().is_empty() {
+            return Err(Refused::Trailing);
+        }
+        let fenced = readiness::blocked(&kept)
+            .first()
+            .is_some_and(|(_, _, block)| *block == Some(Block::Fence));
+        if fenced {
+            return Err(Refused::Fence);
+        }
+    }
+    Ok(kept)
+}
+
+/// For a `path` that ends in `.md`, `without_comments` drops each line of `text` that
+/// [`readiness::blocked`] places in a comment block and applies [`kept_line`] to each remaining line
+/// outside a fenced block. Each line of a fenced block stays as written, and each kept line keeps
+/// its line feed. For every other `path` it returns `text` unchanged. `text` ends its lines with
+/// line feeds.
+///
+/// # Errors
+///
+/// The error names a line by its number in `text`, counted from 1, with the words of its
+/// [`Refused`] form:
+/// a form that [`kept_line`] returns for a line outside a block or for the text after the first
+/// `-->` of a comment block's closing line, and `Trailing` where that text holds more than blanks
+/// and removed comments.
+pub(crate) fn without_comments(path: &str, text: String) -> Result<String, String> {
+    if !path.ends_with(".md") {
+        return Ok(text);
+    }
+    let lines = readiness::blocked(&text);
+    let last = lines.len().saturating_sub(1);
+    let mut shown = String::with_capacity(text.len());
+    for (number, line, block) in lines {
+        let refused = |form: Refused| format!("line {} {}", number + 1, form.words());
+        match block {
+            Some(Block::Fence) => shown.push_str(line),
+            Some(Block::Comment) => {
+                if let Some((_, tail)) = line.split_once("-->") {
+                    let rest = kept_line(tail).map_err(refused)?;
+                    if !rest.trim().is_empty() {
+                        return Err(refused(Refused::Trailing));
+                    }
+                }
+                continue;
+            }
+            None => shown.push_str(&kept_line(line).map_err(refused)?),
+        }
+        if number < last {
+            shown.push('\n');
+        }
+    }
+    Ok(shown)
 }
 
 struct Read {

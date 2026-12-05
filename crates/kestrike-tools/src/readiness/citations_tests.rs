@@ -769,7 +769,8 @@ fn untagged_searches_each_line_for_its_last_comment_closer() {
 /// Each row holds a text, what `uncommented` leaves of it and what `untagged` leaves of it.
 /// `uncommented` removes a comment with the tag inside it and keeps every tag outside a comment, a
 /// `<!--` with no `-->` at least four bytes after its start on the same line, and a `<!--` inside a
-/// tag's quoted value. A `<!--` inside a code span opens a comment for both functions.
+/// tag's quoted value. A `<!--` inside a code span, after a backslash or on a later line of a tag
+/// that spans lines opens a comment for both functions.
 #[test]
 fn uncommented_removes_the_comments_of_each_line_and_keeps_its_tags() {
     let rows = [
@@ -791,6 +792,12 @@ fn uncommented_removes_the_comments_of_each_line_and_keeps_its_tags() {
         ("-->a<!--b", "-->a<!--b", "-->a<!--b"),
         ("<a title=\"<!--\">x-->", "<a title=\"<!--\">x-->", "x-->"),
         ("`<!--` and `-->` x", "`` x", "`` x"),
+        ("a \\<!-- b --> c", "a \\ c", "a \\ c"),
+        (
+            "<img\n alt=\"a <!-- b --> c\">",
+            "<img\n alt=\"a  c\">",
+            "<img\n alt=\"a  c\">",
+        ),
         ("a<!--\nb-->c", "a<!--\nb-->c", "a<!--\nb-->c"),
         ("x<!-- a -->\n<!-- b -->y\n", "x\ny\n", "x\ny\n"),
     ];
@@ -855,7 +862,9 @@ fn uncommented_removes_the_matches_of_untagged_that_are_comments() {
 /// `untagged` makes: two of each line with the comment alternative and one of each line, and of the
 /// empty text after the last line feed, for its last comment closer. Over a run of 100,000 copies of
 /// `<!--x>` it searches once for a closer and keeps the text where no `-->` follows the run, and it
-/// removes the run in one search with the comment alternative where a `-->` follows.
+/// removes the run in one search with the comment alternative where a `-->` follows. The counts
+/// cover the searches of `matched` and `last_closer`; the test of each match against `COMMENT_AT`
+/// reads that match's own bytes and stands outside the counts.
 #[test]
 fn uncommented_makes_the_searches_of_untagged() {
     let lines = 1_000;
