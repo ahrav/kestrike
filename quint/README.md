@@ -8271,9 +8271,9 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 - `mint-bound` decides the label, as above.
 - `mint-run-three-runs` steps the three-run history from `E = 1` as a
   directed run of 17 actions and requires its last state: the record at
-  `E = 3`, version 2, bound to slot 3, slot 1 ended unknown, slot 2
-  refused, both in `quit`, and one mint and one crossing, slot 3's under
-  epoch 6.
+  `E = 3`, version 2, bound to slot 3, slot 1 ended unknown with its
+  reply undelivered, slot 2 refused, both in `quit`, and one mint and one
+  crossing, slot 3's under epoch 6.
   `mint-run-three-runs-reached` shows that the run reaches that state.
   `mint-run-three-runs-fresh` and its `-reached` case step the same
   history from `E = 0` in 15 actions: the first two runs are fresh, and

@@ -16,14 +16,14 @@ RUNS = {
          "deliver(2, 2)", "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
         'st.rec == {e: 3, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 1), (3, 2)) and st.acks == Set((3, 2)) and st.mints == Set((3, 6)) and "
-        "st.crossings == Set((3, 6)) and st.quit == Set(1, 2)",
+        "st.crossings == Set((3, 6)) and st.quit == Set(1, 2) and st.incs.get(1).sent == 0",
         {"STARTS": "Set(1)"}),
     "mint-run-three-runs-fresh": (
         ["read(1)", "issue(1)", "stop(1)", "read(2)", "decide(1)", "issue(2)", "decide(2)", "deliver(2, 2)",
          "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
         'st.rec == {e: 2, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 0), (3, 1)) and st.acks == Set((3, 1)) and st.mints == Set((3, 4)) and "
-        "st.crossings == Set((3, 4)) and st.quit == Set(1, 2)",
+        "st.crossings == Set((3, 4)) and st.quit == Set(1, 2) and st.incs.get(1).sent == 0",
         {"STARTS": "Set(0)"}),
     "mint-run-stray-then-second-delivery": (
         ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)", "decide(2)",
