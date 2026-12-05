@@ -1771,8 +1771,8 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
         let serial = ["the disk's serial under nvme", "unset under hdd"];
         assert!(held(SERIAL, serial), "{case}: {told}");
     }
-    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
-    let unwritten = entry("measure").stderr(full.unwrap()).status().unwrap();
+    let full = super::super::super::commands_tests::full_device();
+    let unwritten = entry("measure").stderr(full).status().unwrap();
     assert_eq!(
         unwritten.code(),
         Some(2),
@@ -2162,10 +2162,16 @@ fn unrecorded_start(
 fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing() {
     use super::super::super::commands_tests::{replaced, replacement_stands};
     use super::super::super::exercise_tests::base;
-    use std::process::{Command, Stdio};
-    let _quiet = spawn_quiet();
+    use crate::exact_child::{ExactChild, credited, entered, report};
+    use std::time::{Duration, Instant};
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
+        "a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing",
+    );
+    let quiet = spawn_quiet();
     let row = std::env::var(UNRECORDED_ROW).ok();
     if let (Some(dir), Some(row)) = (std::env::var_os(UNRECORDED), row) {
+        report(&entered(case));
         let (kind, arm) = row.split_once(' ').unwrap();
         let ended = Path::new(&dir);
         if kind == "ebs" {
@@ -2212,24 +2218,20 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
         let stands = || assert_eq!(Some(stood()), written.take(), "the replacement stands");
         return unrecorded_start(&local, &base, (arm, &replace), &stands, ended);
     }
+    drop(quiet);
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
-        "a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing",
-    );
     let held = "cell: start holds no record of its bind: it handed nothing back, and the binding stands for stop";
     for (kind, at) in [("ebs", "0000:00:1d.0"), ("local", OTHER_BDF)] {
         for arm in ["refused", "empty", "misbound"] {
             let row = format!("{kind} {arm}");
             let scratch = Scratch::new();
-            let ran = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", case, "--nocapture", "--test-threads=1"])
-                .env(UNRECORDED, scratch.path())
-                .env(UNRECORDED_ROW, &row)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            let told = String::from_utf8_lossy(&ran.stderr);
+            let env = [
+                (UNRECORDED, scratch.path().to_str().unwrap()),
+                (UNRECORDED_ROW, row.as_str()),
+            ];
+            let child = ExactChild::spawn(case, &env).unwrap();
+            let (ended, told) = child.finish_observed(Instant::now() + Duration::from_secs(60));
+            let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
             let handed = |given: &str| format!("[\"handed {given}\", \"release {at}\"]");
             let (started, stopped) = match arm {
@@ -2239,8 +2241,8 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                     format!("{} false", handed("no record")),
                 ),
             };
-            assert_eq!(read("started"), Some(started), "{row}: {told}");
-            assert!(ran.status.success(), "{row}: {told}");
+            assert_eq!(read("started"), Some(started), "{row}: {ended:?}");
+            assert!(credited(case, &ended), "{row}: {ended:?}");
             assert_eq!(read("stopped"), Some(stopped), "{row}: {told}");
             let count = |line: &str| told.lines().filter(|told| told.starts_with(line)).count();
             let words = [

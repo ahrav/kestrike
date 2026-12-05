@@ -164,6 +164,12 @@ const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests:
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
 const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
 const FULL_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device";
+const FULL_OWNER: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device";
+const FULL_HOLD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop";
+const FULL_FILL: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device";
+const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit";
+const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
+const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
 
 /// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails, and the owner's cleanup signals the child's number, which another process can hold by then.
 fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
@@ -189,7 +195,22 @@ fn launcher_s_signals() -> io::Result<()> {
 fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
     use std::os::unix::process::CommandExt;
     assert_eq!(children_awaited(), Ok(()));
-    for id in [SIGNALLED, AWAITED, LIMITED, FULL_STREAM, FULL_LAUNCH] {
+    let both_forms = [
+        SIGNALLED,
+        AWAITED,
+        LIMITED,
+        FULL_STREAM,
+        FULL_LAUNCH,
+        FULL_OWNER,
+        FULL_HOLD,
+        FULL_FILL,
+        NO_IOMMU_LAUNCH,
+    ];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let other_kinds = [UNRECORDED_START, ENTRY_EXITS]
+        .into_iter()
+        .filter(|_| head_form);
+    for id in both_forms.into_iter().chain(other_kinds) {
         let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
         launched
             .args(["--exact", id, "--test-threads=1"])

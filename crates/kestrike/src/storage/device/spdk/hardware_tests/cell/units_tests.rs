@@ -325,6 +325,10 @@ fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_show
         matches!(&unmade, Err(Unlaunched::Unstarted(why)) if why == "the clock"),
         "a limit past the clock's range launches nothing: {unmade:?}"
     );
+    let wrapping = (1_u64 << 58) + 160;
+    assert_eq!(wrapping.wrapping_mul(1_000_000), 160_000_000);
+    let unread = super::units::Runner::deadline(&Systemd::new(wrapping));
+    assert_eq!(unread, Err("the clock".to_owned()), "a product that wraps");
 }
 
 #[test]
