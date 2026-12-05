@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -76,8 +76,9 @@ release and its escalation.
     where a row inside the bound carries the own host ID a second time or under another key. So a request
     under either label stands inside the bound, and the two part there. For a `foreign-registrant` request
     step 4's Action names the tenure that removes the registrant, once the volume record classes it as an ended
-    attach's, the Report shows a type-2 reservation with this owner's pair the one holder, and no key stands
-    under two host IDs. Where Report #1 refuses for type 1 or 3 to 6, one key under two host IDs, or an identity
+    attach's, the Report shows a type-2 reservation with this owner's pair the one holder, no key stands
+    under two host IDs, and no row carries an all-zero host ID or a key whose epoch or incarnation is 0 or
+    `0xFFFF_FFFF`. Where Report #1 refuses for type 1 or 3 to 6, one key under two host IDs, or an identity
     outside the codec, the restart stops ahead of its bump and the current request stands at step 3's escalation
     unless its loss rule applies. A `foreign-holder` request names a
     pair other than this
@@ -470,7 +471,8 @@ release and its escalation.
   serving owner's entry the label stands in for it: `excess` reads a count above `owner.registrant_max`, and
   `foreign-holder` and `foreign-registrant` one at or below it (step 2).
   - At or below `owner.registrant_max`, where the Report shows a type-2 reservation that this owner's pair
-    holds, no other row carries this owner's host ID, no key stands under two host IDs, and every other
+    holds, no other row carries this owner's host ID, no key stands under two host IDs, no row carries an
+    all-zero host ID or a key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, and every other
     registrant holds nothing and is a pair the volume record lists or one it classes
     `Registration::Ended`: the issuer is this owner's own next tenure. Its restart admits those registrants at
     its Report #1 (`admit` in `failover/restart.rs`),
@@ -511,7 +513,8 @@ release and its escalation.
   and the reads of step 4's first case hold: a Report of the device and a read of the volume record after it,
   both issued right before the restart, show a type-2 reservation, at most `owner.registrant_max` registrants,
   this owner's pair the one holder, this owner's host ID on the row of that pair and on no other, no key under
-  two host IDs, and every other registrant a pair
+  two host IDs, no row with an all-zero host ID, no key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, and
+  every other registrant a pair
   the volume record lists or one that test 4 of
   [RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key) classes
   `Registration::Ended`. A second row with this owner's host ID puts the table outside this case, also where its
@@ -524,7 +527,10 @@ release and its escalation.
   Where Report #1 refuses for type 1 or 3 to 6, an identity outside the codec, or one key under two host IDs,
   even if the record lists one pair and test 4 would class the other `Registration::Ended`, the restart stops
   before its bump and asks for retirement again as `not-holding`. Leave the current request at step 3's
-  escalation unless its loss rule applies: step 4 removes nothing for this cause.
+  escalation unless its loss rule applies: step 4 removes nothing for this cause. A row outside the identity
+  codec is one whose host ID is all zeros, also where it stands alone under an ended attach's key and test 4
+  classes it `Registration::Ended`, or one whose key holds 0 or `0xFFFF_FFFF` in its epoch, bits 63 to 32, or in
+  its incarnation, bits 31 to 0 (`Key::decode` in `failover/identity.rs`).
   That Report's read is `TBD - BLOCKS EXECUTION` (step F1): until it exists the second
   case does not start, and the request stands at step 3's escalation. `{approver}`, who approved step 4 or
   checked those two reads, agrees to the restart.

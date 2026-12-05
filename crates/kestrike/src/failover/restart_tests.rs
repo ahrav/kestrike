@@ -189,7 +189,13 @@ pub(crate) struct Card {
     pub(crate) after_register: Option<CardStep>,
     /// Runs once over the registrations after the lineage preempt completes.
     pub(crate) after_lineage: Option<CardStep>,
+    /// Runs over the bytes of each Report after its entries are encoded, so a row can carry a host ID or a key that
+    /// the identity codec refuses and no `Registrant` holds.
+    pub(crate) raw: Option<RawEdit>,
 }
+
+/// An edit of a Report's bytes.
+pub(crate) type RawEdit = fn(&mut [u8]);
 
 /// A step another actor takes inside a device command of the restart, over the card's registrations.
 pub(crate) type CardStep = Box<dyn FnOnce(&mut Vec<Registrant>)>;
@@ -211,6 +217,7 @@ impl Card {
             preempted: Vec::new(),
             after_register: None,
             after_lineage: None,
+            raw: None,
         }
     }
 
@@ -276,6 +283,9 @@ impl Device for Card {
             self.entries = shared.borrow().clone();
         }
         let mut bytes = encode_report(self.rtype, &self.entries);
+        if let Some(raw) = self.raw {
+            raw(&mut bytes);
+        }
         if matches!(self.fault, Some(Fault::ReportTruncated(nth)) if nth == reports) {
             bytes.pop();
         }
@@ -830,6 +840,27 @@ enum ReportStep {
     Second,
 }
 
+/// Each edit of a Report's bytes that leaves its second row outside the identity codec. The row follows the 64-byte
+/// header and the first row, so it starts at byte 128: its key is the little-endian `u64` at bytes 8 to 16 of the
+/// row, the incarnation in the low four bytes and the epoch in the high four, and its host ID is bytes 16 to 32.
+const OUTSIDE_THE_CODEC: [(&str, RawEdit); 5] = [
+    ("Report #1 all-zero host ID under an ended key", |bytes| {
+        bytes[144..160].fill(0)
+    }),
+    ("Report #1 key with epoch 0", |bytes| {
+        bytes[140..144].fill(0)
+    }),
+    ("Report #1 key with epoch 0xFFFF_FFFF", |bytes| {
+        bytes[140..144].fill(0xFF)
+    }),
+    ("Report #1 key with incarnation 0", |bytes| {
+        bytes[136..140].fill(0)
+    }),
+    ("Report #1 key with incarnation 0xFFFF_FFFF", |bytes| {
+        bytes[136..140].fill(0xFF)
+    }),
+];
+
 /// The row of `refusal` at the Report of `step`, with the step's command count, refusal and flip target: an observed
 /// refusal requests the flip, and an unreadable Report (DEVICE-FAILURE-HOLD) and a `None` refusal (`Check::Unheld`)
 /// hold with no flip and that target as the recovery hint.
@@ -906,6 +937,21 @@ fn first_report_rows() -> Vec<Case> {
     ] {
         let mut row = report_row(name, Some(NotSole::ReservationType), ReportStep::First);
         row.card.rtype = rtype;
+        rows.push(row);
+    }
+    // A row outside the identity codec registers a foreign pair: the parse refuses the Report before any row is
+    // judged, so the refusal keeps its flip with the own pair holding. Each row starts as the late Register under an
+    // ended entry's key that `both_restart_reports_admit_a_registrant_under_an_ended_key` passes, alone under that
+    // key. With its host ID all zeros the row still stands under the ended key, so the parse alone refuses it.
+    for (name, raw) in OUTSIDE_THE_CODEC {
+        let mut row = report_row(name, Some(NotSole::ForeignRegistrant), ReportStep::First);
+        let (ended, late) = with_ended_late();
+        row.volume = ended;
+        row.card.entries.push(Registrant {
+            holder: false,
+            ..holder(late, 2)
+        });
+        row.card.raw = Some(raw);
         rows.push(row);
     }
     for (name, _, refusal, volume, edit) in REGISTRANT_EDITS {
@@ -3310,6 +3356,43 @@ fn each_host_id_under_an_ended_key_alone_passes_the_restart() {
             .expect("one host ID under the ended key");
         assert_eq!(card.log, FULL, "{pair:?}");
         assert_eq!(shard_now(&store).attempts, 5, "{pair:?}");
+    }
+}
+
+/// Each row of `OUTSIDE_THE_CODEC` refuses for the identity value it names and for nothing else: the Report of the
+/// own pair holding beside the late Register under an ended key parses, and the same bytes behind each edit refuse
+/// the parse with that edit's identity error, an all-zero host ID, or the key's epoch or incarnation at 0 or at
+/// the reserved `0xFFFF_FFFF`.
+#[test]
+fn each_row_outside_the_codec_refuses_the_parse_with_its_identity_error() {
+    use crate::failover::identity::{Field, IdentityError};
+    use crate::storage::ReportError;
+    let (_, late) = with_ended_late();
+    let table = [
+        holder(own(), 1),
+        Registrant {
+            holder: false,
+            ..holder(late, 2)
+        },
+    ];
+    let errors = [
+        IdentityError::ExhidZero,
+        IdentityError::Zero(Field::Epoch),
+        IdentityError::Reserved(Field::Epoch),
+        IdentityError::Zero(Field::Incarnation),
+        IdentityError::Reserved(Field::Incarnation),
+    ];
+    for ((name, raw), error) in OUTSIDE_THE_CODEC.into_iter().zip(errors) {
+        let mut bytes = encode_report(2, &table);
+        let mut entries = table;
+        let parsed = parse_extended_report(&bytes, limits(), 0, &mut entries);
+        assert_eq!(parsed.map(|report| report.regctl), Ok(2), "{name}");
+        raw(&mut bytes);
+        assert_eq!(
+            parse_extended_report(&bytes, limits(), 0, &mut entries).err(),
+            Some(ReportError::Identity(error)),
+            "{name}"
+        );
     }
 }
 
