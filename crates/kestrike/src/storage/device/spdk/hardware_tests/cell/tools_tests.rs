@@ -336,7 +336,9 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     };
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
+        let quiet = super::binding::spawn_quiet();
         let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
         while state(child.id()) != last {
@@ -1698,4 +1700,524 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
             .ok(),
         Some(0)
     );
+}
+
+/// `token` must be a subslice of `text`.
+fn line_of(text: &str, token: &str) -> usize {
+    let at = token.as_ptr() as usize - text.as_ptr() as usize;
+    text[..at].matches('\n').count() + 1
+}
+
+const CALLS: [&str; 16] = [
+    "fork",
+    "vfork",
+    "forkpty",
+    "posix_spawn",
+    "posix_spawnp",
+    "unshare",
+    "close_range",
+    "popen",
+    "syscall",
+    "SYS_clone",
+    "SYS_clone3",
+    "SYS_fork",
+    "SYS_vfork",
+    "SYS_unshare",
+    "SYS_close_range",
+    "kept_threads",
+];
+
+fn start_at(tokens: &[&str], at: usize) -> Option<String> {
+    let word = tokens[at];
+    let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
+    let after = |ahead: usize| tokens.get(at + ahead).copied();
+    let ends = matches!(word, "spawn" | "output" | "status");
+    let called = after(1) == Some("(") && after(2) == Some(")");
+    let path = before(1) == Some("::");
+    if ends && before(1) == Some(".") && called {
+        Some(format!(".{word}()"))
+    } else if (ends && path && matches!(before(2), Some("Command" | ">"))) || CALLS.contains(&word)
+    {
+        Some(word.to_owned())
+    } else if matches!(word, "clone" | "system" | "daemon") && path && before(2) == Some("libc") {
+        Some(format!("libc::{word}"))
+    } else if word == "libc" && after(1) == Some("::") && matches!(after(2), Some("{" | "*")) {
+        Some(format!("libc::{}", tokens[at + 2]))
+    } else if word == "Command" && after(1) == Some("as") {
+        Some("Command as".to_owned())
+    } else if word == "Command" && tokens[statement(tokens, at)..at].contains(&"type") {
+        Some("type Command".to_owned())
+    } else {
+        None
+    }
+}
+
+fn statement(tokens: &[&str], at: usize) -> usize {
+    let ends = |token: &&str| matches!(*token, ";" | "{" | "}");
+    tokens[..at].iter().rposition(ends).map_or(0, |end| end + 1)
+}
+
+fn bound<'t>(tokens: &[&'t str], at: usize) -> Option<&'t str> {
+    if !tokens[at + 1..].starts_with(&["(", ")", ";"]) {
+        return None;
+    }
+    let (name, path) = match &tokens[statement(tokens, at)..at] {
+        ["let", "mut", name, "=", path @ ..] | ["let", name, "=", path @ ..] => (*name, path),
+        _ => return None,
+    };
+    let named = |token: &&str| *token == "::" || token.starts_with(char::is_alphanumeric);
+    (name != "_" && path.iter().all(named)).then_some(name)
+}
+
+const UNENDED: [&str; 10] = [
+    "move", "mut", "return", "in", "else", "match", "if", "while", "break", "async",
+];
+
+fn operand(before: &str) -> bool {
+    let value = |first: char| first.is_alphanumeric() || matches!(first, '_' | '"' | '\'');
+    matches!(before, ")" | "]" | "}" | "?")
+        || (before.starts_with(value) && !UNENDED.contains(&before))
+}
+
+fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at] != "|" {
+            at += 1;
+            continue;
+        }
+        let operand = at
+            .checked_sub(1)
+            .is_some_and(|before| operand(tokens[before]));
+        let closed = tokens[at + 1..].iter().position(|token| *token == "|");
+        match (operand, closed) {
+            (false, Some(closed)) => {
+                let body = at + closed + 2;
+                found.push((body, closure_end(tokens, body)));
+                at = body;
+            }
+            (true, Some(0)) => at += 2,
+            _ => at += 1,
+        }
+    }
+    found
+}
+
+fn cast(tokens: &[&str], at: usize) -> bool {
+    let named = |first: char| first.is_alphanumeric() || first == '_';
+    let path = |token: &&str| *token == "::" || token.starts_with(named);
+    let ahead = tokens[..at]
+        .iter()
+        .rposition(|token| *token == "as" || !path(token));
+    ahead.is_some_and(|ahead| tokens[ahead] == "as")
+}
+
+fn closure_end(tokens: &[&str], body: usize) -> usize {
+    let typed = tokens[body..].starts_with(&["-", ">"]);
+    let (mut nested, mut angles, mut block) = (0_usize, 0_usize, false);
+    for at in body..tokens.len() {
+        let before = tokens[at - 1];
+        let returned = typed && !block;
+        let shift = before == "<" && before.as_ptr().wrapping_add(1) == tokens[at].as_ptr();
+        let opens = || before == "::" || !(operand(before) || shift) || cast(tokens, at);
+        match tokens[at] {
+            "<" if returned || angles > 0 || opens() => angles += 1,
+            ">" if angles > 0 && before != "-" => angles -= 1,
+            "{" if returned && angles == 0 && nested == 0 => {
+                block = true;
+                nested += 1;
+            }
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" if nested == 0 => return at,
+            ")" | "]" | "}" => {
+                nested -= 1;
+                if block && nested == 0 {
+                    return at + 1;
+                }
+            }
+            "," | ";" if nested == 0 && angles == 0 && !typed => return at,
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
+    let mut found = Vec::new();
+    for (path, text) in tree {
+        let tokens = crate::oracle::guard_tests::tokens(text);
+        let mut closures = closures(&tokens).into_iter().peekable();
+        let mut open = Vec::<(usize, usize, Option<(&str, usize)>)>::new();
+        let (mut depth, mut signatures) = (0_usize, Vec::<usize>::new());
+        for at in 0..tokens.len() {
+            while open.last().is_some_and(|(_, end, _)| *end <= at) {
+                open.pop();
+            }
+            if let Some((_, end)) = closures.next_if(|(body, _)| *body == at) {
+                open.push((0, end, None));
+            }
+            match (tokens[at], signatures.last().copied()) {
+                ("fn", _) if tokens.get(at + 1) != Some(&"(") => signatures.push(0),
+                ("(" | "[", Some(nested)) => {
+                    signatures.pop();
+                    signatures.push(nested + 1);
+                }
+                (")" | "]", Some(nested)) => {
+                    signatures.pop();
+                    signatures.push(nested.saturating_sub(1));
+                }
+                (";", Some(0)) => {
+                    signatures.pop();
+                }
+                ("{", pending) => {
+                    depth += 1;
+                    if pending == Some(0) {
+                        signatures.pop();
+                        open.push((depth, usize::MAX, None));
+                    }
+                }
+                ("}", _) => {
+                    depth = depth.saturating_sub(1);
+                    if open.last().is_some_and(|(body, ..)| *body > depth) {
+                        open.pop();
+                    } else if let Some((.., guard)) = open.last_mut()
+                        && guard.is_some_and(|(_, block)| block > depth)
+                    {
+                        *guard = None;
+                    }
+                }
+                ("spawn_quiet", _) => {
+                    if let (Some(name), Some((.., guard))) = (bound(&tokens, at), open.last_mut()) {
+                        *guard = Some((name, depth));
+                    }
+                }
+                ("drop", _) => {
+                    for (.., guard) in &mut open {
+                        if let Some((name, _)) = *guard
+                            && tokens[at + 1..].starts_with(&["(", name, ")"])
+                        {
+                            *guard = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(start) = start_at(&tokens, at) {
+                let item = tokens[..at].iter().rposition(|token| *token == "use");
+                let imported = item.is_some_and(|item| !tokens[item..at].contains(&";"));
+                let held = open.last().is_some_and(|(.., guard)| guard.is_some());
+                let guarded = held && !imported;
+                found.push((path.clone(), line_of(text, tokens[at]), start, guarded));
+            }
+        }
+    }
+    found
+}
+
+fn unguarded(read: &[(String, usize, String, bool)]) -> Vec<(&str, usize, &str)> {
+    let outside = read.iter().filter(|start| !start.3);
+    outside
+        .map(|(path, line, start, _)| (path.as_str(), *line, start.as_str()))
+        .collect()
+}
+
+#[test]
+fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let read = starts(&tree);
+    assert_eq!(unguarded(&read), Vec::new());
+    for (path, start) in [
+        ("tools.rs", ".spawn()"),
+        ("units.rs", ".spawn()"),
+        ("tools_tests.rs", ".spawn()"),
+        ("commands_tests.rs", ".output()"),
+        ("commands_tests.rs", ".status()"),
+        ("owner_tests.rs", "unshare"),
+    ] {
+        let seen = |(file, _, token, guarded): &(String, usize, String, bool)| {
+            file == path && token == start && *guarded
+        };
+        let moved = "the scan reads no such start under a guard; where the start went under a helper, its row goes";
+        assert!(read.iter().any(seen), "{path}: {start}: {moved}");
+    }
+}
+
+#[test]
+fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
+    type Read = &'static [(usize, &'static str, bool)];
+    let none: Read = &[];
+    let planted: [(&str, Read); 58] = [
+        (
+            "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
+            &[(2, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "fn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n",
+            &[(5, ".output()", false)],
+        ),
+        (
+            "fn case() {\n    command.status();\n    let _quiet = spawn_quiet();\n}\n",
+            &[(2, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    drop(quiet);\n    command.spawn();\n}\n",
+            &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    {\n        let _quiet = spawn_quiet();\n    }\n    command.spawn();\n}\n",
+            &[(5, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _ = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    use super::binding::spawn_quiet;\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    drop(quiet);\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(5, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n",
+            &[(2, "unshare", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n",
+            &[(3, "unshare", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner() {\n        command.spawn();\n    }\n}\n",
+            &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    fn inner() {\n        let _quiet = spawn_quiet();\n    }\n    command.spawn();\n}\n",
+            &[(5, ".spawn()", false)],
+        ),
+        (
+            "fn case(run: fn() -> bool, bytes: [u8; 4]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "fn case(bytes: [u8; { 4 }]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(bytes: [u8; { 4 }]) {\n        command.spawn();\n    }\n}\n",
+            &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(_: [u8; { const fn len() -> usize { 4 } len() }]) {\n        command.status();\n    }\n    command.spawn();\n}\n",
+            &[(4, ".status()", false), (6, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run: fn() = if fast {\n        command.spawn();\n        quick\n    } else {\n        slow\n    };\n}\n",
+            &[(4, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    trait Runs {\n        fn run(&self);\n    }\n    unsafe {\n        libc::fork();\n    }\n}\n",
+            &[(7, "fork", true)],
+        ),
+        (
+            "fn case() -> [u8; 4] {\n    let _quiet = spawn_quiet();\n    command.spawn();\n    [0; 4]\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "trait Runs {\n    fn run(&self);\n}\nimpl Runs for Case {\n    fn run(&self) {\n        Command::status(&mut command);\n    }\n}\n",
+            &[(6, "status", false)],
+        ),
+        (
+            "fn case() {\n    <Command>::status(&mut command);\n}\n",
+            &[(2, "status", false)],
+        ),
+        (
+            "use std::process::Command as Run;\n",
+            &[(1, "Command as", false)],
+        ),
+        ("use libc::fork;\n", &[(1, "fork", false)]),
+        ("use libc::{c_int, system};\n", &[(1, "libc::{", false)]),
+        ("use libc::*;\n", &[(1, "libc::*", false)]),
+        (
+            "fn case() {\n    unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };\n    unsafe { libc::system(line) };\n}\n",
+            &[
+                (2, "syscall", false),
+                (2, "SYS_clone3", false),
+                (3, "libc::system", false),
+            ],
+        ),
+        (
+            "fn case() {\n    unsafe { libc::forkpty(a, b, c, d) };\n    unsafe { libc::close_range(3, 9, libc::CLOSE_RANGE_UNSHARE as _) };\n}\n",
+            &[(2, "forkpty", false), (3, "close_range", false)],
+        ),
+        (
+            "use kept_threads::child::ExactChild;\nfn case() {\n    kept_threads::child::run(ID, LIMIT, body);\n}\n",
+            &[(1, "kept_threads", false), (3, "kept_threads", false)],
+        ),
+        (
+            "fn case() {\n    vfork();\n    posix_spawn();\n    posix_spawnp();\n    popen();\n    libc::clone();\n    libc::daemon();\n    SYS_clone;\n    SYS_fork;\n    SYS_vfork;\n    SYS_unshare;\n    SYS_close_range;\n}\n",
+            &[
+                (2, "vfork", false),
+                (3, "posix_spawn", false),
+                (4, "posix_spawnp", false),
+                (5, "popen", false),
+                (6, "libc::clone", false),
+                (7, "libc::daemon", false),
+                (8, "SYS_clone", false),
+                (9, "SYS_fork", false),
+                (10, "SYS_vfork", false),
+                (11, "SYS_unshare", false),
+                (12, "SYS_close_range", false),
+            ],
+        ),
+        (
+            "fn case() {\n    std::thread::spawn(|| ());\n    scope.spawn(move || ());\n    let copy = name.clone();\n}\n",
+            none,
+        ),
+        (
+            "// command.spawn()\nconst TEXT: &str = \"libc::fork()\";\n",
+            none,
+        ),
+        (
+            "type Run = std::process::Command;\nfn case() {\n    Run::spawn(&mut command);\n}\n",
+            &[(1, "type Command", false)],
+        ),
+        (
+            "fn case() {\n    let make = || spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let held = *spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let count = spawn_quiet().clone();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    use std::process::Command as Run;\n    use libc::{c_int, system};\n    use libc::*;\n    use kept_threads::child::ExactChild;\n    command.spawn();\n    drop(quiet);\n    unsafe { system(line) };\n}\n",
+            &[
+                (3, "Command as", false),
+                (4, "libc::{", false),
+                (5, "libc::*", false),
+                (6, "kept_threads", false),
+                (7, ".spawn()", true),
+            ],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let _quiet = spawn_quiet();\n    move || command.spawn()\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let run = || command.spawn();\n    drop(quiet);\n    run();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    std::thread::spawn(move || command.spawn());\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false), (4, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let run = move || {\n        let _quiet = spawn_quiet();\n        command.spawn();\n    };\n    command.status();\n}\n",
+            &[(4, ".spawn()", true), (6, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> Result<(), String> {\n        command.spawn();\n        Ok(())\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (7, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    walk(&mut |first, second| command.spawn());\n    let run = || cast::<A, B>(command.status());\n    command.output();\n}\n",
+            &[
+                (3, ".spawn()", false),
+                (4, ".status()", false),
+                (5, ".output()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let both = first || second;\n    let mut bits = left | right;\n    bits |= 1;\n    let named = matches!(word, \"a\" | \"b\") || matches!(mode, Mode::A { .. } | Mode::B { .. });\n    command.spawn();\n}\n",
+            &[(7, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let ran = ready || command.status().is_ok();\n    let done = first || second;\n    let bits = left | command.output().is_ok() as u8;\n}\n",
+            &[(3, ".status()", true), (5, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = || {\n        command.spawn();\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let run = || { Command::new(\"true\") }.status();\n    drop(quiet);\n    run();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> Buf<{ 4 }> {\n        command.spawn();\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> [u8; { 4 }] {\n        command.spawn();\n        [0; 4]\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (7, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let one = || cast::<Vec<A>, B>(command.status());\n    let two = || cast::<fn() -> A, B>(command.status());\n    let three = || Ok::<Option<_>, std::io::Error>(Some(command.status()?));\n    let four = || <Command as Runs<A, B>>::status(&mut command);\n    command.output();\n}\n",
+            &[
+                (3, ".status()", false),
+                (4, ".status()", false),
+                (5, ".status()", false),
+                (6, "Command as", false),
+                (6, "status", false),
+                (7, ".output()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || make() as Pair<A, B> == command.status();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || x as <T as Tr<A, B>>::Out == command.status();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || 1 << n;\n    command.output();\n    consume(|| 1 << n, command.status());\n    consume(|| a < b, c > command.spawn());\n}\n",
+            &[
+                (4, ".output()", true),
+                (5, ".status()", true),
+                (6, ".spawn()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || n < <Pair<A, B>>::LEN && command.status().is_ok();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    match || {0} { _ => drop(g) };\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    consume(|| num::<{1 << 2}>(), drop(g));\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    consume(|| 0 as u8 <= 1, drop(g));\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let f = || { let h = spawn_quiet(); drop(h); };\n    c.status();\n}\n",
+            &[(4, ".status()", true)],
+        ),
+    ];
+    for (text, expected) in planted {
+        let read = starts(&[("planted.rs".to_owned(), text.to_owned())]);
+        let found: Vec<_> = read
+            .iter()
+            .map(|(_, line, start, guarded)| (*line, start.as_str(), *guarded))
+            .collect();
+        assert_eq!(found, expected, "{text}");
+    }
 }
