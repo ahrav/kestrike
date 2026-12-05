@@ -1819,13 +1819,18 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
     use crate::failover::records::{Ancestry, Suffix};
     use crate::storage::device::BlockWrite;
     use crate::storage::volume_fixture::OneBlock;
-    use crate::storage::warm_sim::{block_unit, region};
+    use crate::storage::warm_sim::{block_unit, region, row_unit};
     let gate = HostGate::qualified();
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let lap = region();
     let inside = [(block_unit(2), STATUS)];
+    let named = shard_now(&removal_block(BlockWrite::Sealed).0.0).checkpoint;
+    let slot_unit = [(
+        row_unit(named.expect("the record names a checkpoint"), 0),
+        STATUS,
+    )];
     type Row<'r> = (&'r str, bool, Faults<'r>, &'r str, usize, Option<Held>);
-    let rows: [Row<'_>; 3] = [
+    let rows: [Row<'_>; 4] = [
         (
             "an untrusted recovery clock",
             true,
@@ -1838,6 +1843,14 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             "an overlong suffix with one block unread",
             false,
             &inside,
+            "LoadRefusal::Unreadable cause=Saved",
+            2,
+            Some(Held::Unread),
+        ),
+        (
+            "an overlong suffix with one checkpoint unit unread",
+            false,
+            &slot_unit,
             "LoadRefusal::Unreadable cause=Saved",
             2,
             Some(Held::Unread),
@@ -1889,11 +1902,11 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             assert_eq!(owner.open_reason().to_string(), reason, "{row}");
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.cold_root, held.is_none(), "{row}: {warm:?}");
-            assert_eq!(
-                (warm.unread_units, warm.suffix_missed),
-                (0, faults.len() as u64),
-                "{row}"
-            );
+            let unread = match faults {
+                [(unit, _)] if *unit == slot_unit[0].0 => (1, 0),
+                faults => (0, faults.len() as u64),
+            };
+            assert_eq!((warm.unread_units, warm.suffix_missed), unread, "{row}");
             assert_eq!(owner.readiness(), Readiness::Withheld, "{row}");
             fall_back(&gate, unbrought, &mut client(&store), &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
