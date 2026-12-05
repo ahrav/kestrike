@@ -22,6 +22,7 @@ use crate::storage::device::sim::{Fault, Media, SimControl, Unwind};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, OwnerClock, Reserving, Strategy, arena_with};
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
+use crate::storage::portable::{Reading, Trust};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client as store_client, shard};
@@ -225,7 +226,7 @@ fn staged_clocked<R>(
         own_holds(),
         volume,
         || storage(1),
-        ahead_us,
+        (ahead_us, TRUSTED),
         body,
     )
 }
@@ -238,7 +239,18 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(Role::Restart, registry, volume, make, 0, body)
+    staged_as(Role::Restart, registry, volume, make, (0, TRUSTED), body)
+}
+
+/// [`staged_over_on`] whose volume's clock provider reads `reading` from the bring-up's warm load on, until a test
+/// queues another reading.
+pub(crate) fn staged_over_reading<R>(
+    (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
+    reading: Reading,
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, make, (0, reading), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -259,27 +271,28 @@ pub(crate) fn staged_fresh_on<R>(
         shared_table(Vec::new()),
         (store, media),
         make,
-        0,
+        (0, TRUSTED),
         body,
     )
 }
 
 /// The stage of `role` over `registry`, the store and media and the storage `make` builds, under a serving clock
-/// that reads `ahead_us` above the turn clock.
+/// that reads `ahead_us` above the turn clock and a physical-clock provider that reads `reading` from the bring-up
+/// on.
 fn staged_as<R>(
     role: Role,
     registry: Control,
     (store, media): (Shared, Media),
     make: fn() -> Storage<TestPlatform>,
-    ahead_us: u64,
+    (ahead_us, reading): (u64, Reading),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
     let recovered = store.clone();
     let pair = crate::host::recover_tests::role_pair(role, &store);
-    staged_by(
+    staged_reading(
         (registry, pair, role == Role::Fresh),
         (store, media),
-        (make, ahead_us),
+        (make, ahead_us, reading),
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
             tenure(recovered_on(
@@ -322,14 +335,38 @@ pub(crate) fn staged_restart_as<R>(
 /// The serving clock of a [`Stage`]'s owner, which reads the rounds' time.
 pub(crate) type ServingClock = Box<dyn crate::storage::ServingClock>;
 
+/// The reading a [`Stage`]'s physical-clock provider gives from the bring-up on unless a fixture names another.
+const TRUSTED: Reading = Reading {
+    earliest: TEST_EARLIEST,
+    latest: TEST_EARLIEST + 2_000_000,
+    trust: Trust::Trusted,
+};
+
 /// A [`Stage`] over the storage `make` builds, whose tenure `recover` acquires for the host issuing as `own` on
 /// `registry`, over its driver, an arena, a fencing clock and the owner's serving clock, which reads `ahead_us` above
 /// the turn clock. With `driving`, the fencing clock ticks the device, as a fresh acquisition's Register and Acquire
 /// need.
 pub(crate) fn staged_by<R>(
+    table: (Control, crate::failover::evidence::Pair, bool),
+    volume: (Shared, Media),
+    (make, ahead_us): (fn() -> Storage<TestPlatform>, u64),
+    recover: impl for<'a> FnOnce(
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+        ServingClock,
+    ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
+    staged_reading(table, volume, (make, ahead_us, TRUSTED), recover, body)
+}
+
+/// [`staged_by`] whose volume's physical-clock provider reads `reading` from the bring-up on, its warm load's
+/// recovery sample included, until a test queues another reading.
+fn staged_reading<R>(
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
-    (make, ahead_us): (fn() -> Storage<TestPlatform>, u64),
+    (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
     recover: impl for<'a> FnOnce(
         Reserving,
         &'a BufferArena<TestPlatform>,
@@ -359,7 +396,7 @@ pub(crate) fn staged_by<R>(
     let tenure = recover(disk, &arena, &*fencing_clock, Box::new(serving));
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
-    script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    script.queue(&[reading]);
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();

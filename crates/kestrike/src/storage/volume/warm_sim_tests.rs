@@ -607,6 +607,36 @@ pub(crate) fn block_unit(lsn: u64) -> u32 {
     (layout().units - region + lsn % region) as u32
 }
 
+/// The whole records the certified delta blocks of `suffix` hold on `media`, `suffix.start..suffix.certified`, in
+/// replay order, as a reader of the suffix's own session decodes them. A block that fails its identity, checksum,
+/// content or continuation check panics.
+pub(crate) fn certified_records(media: &Media, suffix: &Suffix) -> Vec<SuffixRecord> {
+    use super::super::super::recovery::delta::{Assembler, Block, decode};
+    use super::super::super::recovery::delta_tests::fed;
+    let media = media.borrow();
+    let mut assembler = Assembler::default();
+    let mut records = Vec::new();
+    for lsn in suffix.start..suffix.certified {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        let block = Block {
+            shard: shard(),
+            session: suffix.session,
+            lsn,
+        };
+        let unit = &media[at..at + IO_UNIT];
+        let decoded = decode(Crc32c::detect(), block, suffix.session, unit, Vec::new())
+            .unwrap_or_else(|hole| panic!("certified block {lsn} is a hole: {hole:?}"));
+        assembler
+            .admit(&decoded)
+            .unwrap_or_else(|hole| panic!("certified block {lsn} breaks its suffix: {hole:?}"));
+        for part in decoded {
+            let whole = fed(&mut assembler, part);
+            records.extend(whole.unwrap_or_else(|hole| panic!("block {lsn}: {hole:?}")));
+        }
+    }
+    records
+}
+
 /// The delta block of `session` at `lsn` holding `records`, which must fit one block.
 pub(crate) fn suffix_block(
     session: u64,

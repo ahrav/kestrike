@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::capture::{ADMIT_ARENA, Pass, STALE_EPOCH, Unit};
-use super::tests::{Filling, fill_bytes, fill_step, log_open, periods, records};
+use super::tests::{Filling, fill_step, fill_until, log_open, periods, records};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
 use crate::failover::fresh::tests as fresh_tests;
@@ -15,7 +15,8 @@ use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
-    Stage, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
+    Rounds, Stage, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
+    staged_over_reading,
 };
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::serve::tests::{content, restart_short_of_live};
@@ -26,12 +27,15 @@ use crate::storage::WorkBudget;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, UNIT_LEN, WriteRefused,
 };
+use crate::storage::conservation::{Fault, Holdings};
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::Control;
+use crate::storage::owner_fixture::held_pair;
 use crate::storage::owner_fixture::held_units;
 use crate::storage::owner_fixture::reserve_at;
 use crate::storage::owner_fixture::{residents, units_free};
 use crate::storage::page_coverage::Interval;
+use crate::storage::portable::recovery::{Recovery, Withheld};
 use crate::storage::portable::{Reading, Trust, Untrusted};
 use crate::storage::store::sim::Arm;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -46,13 +50,13 @@ use crate::storage::warm_sim::{
     wide_storage,
 };
 use crate::storage::warm_sim::{
-    block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
-    tenure_replacing,
+    SuffixRecord, block_unit, certified_records, live_only_insert, mark_drained, region,
+    shard_store_with, suffix_block, tenure_replacing,
 };
 use crate::storage::{
     CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD, EngineBudget,
-    FillPublishError, FillReserveError, IO_UNIT, LayoutError, LoadRefusal, MetadataOutcome,
-    Readiness, SlotIndex, SlotState, Storage,
+    ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError, LoadRefusal,
+    MetadataOutcome, Readiness, SlotIndex, SlotState, Storage, TEST_CLOCK,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -164,29 +168,52 @@ fn served_after_restart_on(
     keys: &[u8],
 ) -> Vec<(u8, Fetched, Vec<u8>)> {
     staged_over_on(volume, registry, make, |mut stage| {
-        let mut gets: Vec<(u8, RequestId, Vec<u8>)> = Vec::new();
-        let mut done = Vec::new();
+        let mut gets = Gets::of(keys);
         let served = stage.serve(
             |rounds, _, stop| {
-                let active = rounds.client.borrow().state() == SessionState::Active;
-                if active && gets.len() == done.len() && done.len() < keys.len() {
-                    let n = keys[done.len()];
-                    gets.push((n, rounds.get(n), Vec::new()));
-                }
-                if let Some((n, id, bytes)) = gets.get_mut(done.len())
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
-                {
-                    done.push((*n, outcome, std::mem::take(bytes)));
-                }
-                if done.len() == keys.len() {
+                if gets.turn(rounds) {
                     stop.store(true, Ordering::Release);
                 }
             },
             |_: &mut TestOwner<'_>, _| {},
         );
         assert_eq!(served.exit, Exit::Stopped);
-        done
+        gets.done
     })
+}
+
+/// The GETs of `keys` a stage's client sends one at a time once its session is active, and the outcome and the
+/// bytes of each GET that ended.
+struct Gets<'k> {
+    keys: &'k [u8],
+    sent: Vec<(u8, RequestId, Vec<u8>)>,
+    done: Vec<(u8, Fetched, Vec<u8>)>,
+}
+
+impl<'k> Gets<'k> {
+    fn of(keys: &'k [u8]) -> Self {
+        Self {
+            keys,
+            sent: Vec::new(),
+            done: Vec::new(),
+        }
+    }
+
+    /// One round of the client: sends the next GET once the one before it ended, collects the one in flight, and
+    /// returns whether every GET ended.
+    fn turn(&mut self, rounds: &Rounds<'_>) -> bool {
+        let active = rounds.client.borrow().state() == SessionState::Active;
+        if active && self.sent.len() == self.done.len() && self.done.len() < self.keys.len() {
+            let n = self.keys[self.done.len()];
+            self.sent.push((n, rounds.get(n), Vec::new()));
+        }
+        if let Some((n, id, bytes)) = self.sent.get_mut(self.done.len())
+            && let Some(outcome) = rounds.fetched(*id, bytes)
+        {
+            self.done.push((*n, outcome, std::mem::take(bytes)));
+        }
+        self.done.len() == self.keys.len()
+    }
 }
 
 /// The kind of `pass` and of its unit command, for the per-turn transition check.
@@ -297,13 +324,14 @@ fn a_tenure_with_fills_publishes_a_checkpoint_and_a_restart_loads_the_cut_plus_t
     assert_eq!(served, expected);
 }
 
-/// What [`fill_then_publish`] saw: the FILL's outcome, its slot and the units its entry holds, the publications the
-/// volume made with no portable pair, the tenure's Publishes and those after the FILL, and the store, media and
-/// reservation table the tenure left.
+/// What [`fill_then_publish`] saw: the FILL's outcome, its slot, the units its entry holds and the portable pair its
+/// slot stores, the publications the volume made with no portable pair, the tenure's Publishes and those after the
+/// FILL, and the store, media and reservation table the tenure left.
 struct Filled {
     fill: Option<Result<(), FillPublishError>>,
     slot: Option<usize>,
     units: Option<(u64, u32)>,
+    pair: Option<(u64, u32)>,
     absent: u64,
     published: u64,
     published_after: u64,
@@ -329,6 +357,11 @@ enum Lands {
     /// In the certified suffix over the checkpoint the tenure loaded: the FILL goes out once the open reached
     /// `Opened`, and the tenure stops once the suffix is idle, before any Publish.
     SuffixOverLoaded,
+    /// As `SuffixOverLoaded`, and the tenure stops only once a suffix step certified the suffix through the FILL's
+    /// block: the log holds no pending block and the certified end the store recorded is its durable end, above its
+    /// start. The storage's monotonic clock stands still, so each turn after the FILL seals the open block as an
+    /// elapsed flush interval does (`SuffixLog::flush_due`), and no capture pass has to cut the log.
+    Certified,
     /// Nowhere: the FILL goes out once the open reached `Opened`, its payload reaches the device, and the tenure
     /// stops before the FILL publishes, as a crash between the payload write and the publication stops it. The
     /// suffix records no insert of the FILL, and no Publish follows it.
@@ -339,7 +372,19 @@ enum Lands {
 /// with the volume's clock provider reading untrusted from that FILL on when `untrusted`.
 fn fill_then_publish(
     stage: &mut Stage<'_>,
+    object: (u8, &[u8], bool),
+    policy: CapturePolicy,
+    lands: Lands,
+) -> Filled {
+    fill_until_then_publish(stage, object, u64::MAX, policy, lands)
+}
+
+/// [`fill_then_publish`] whose FILL publishes with the live deadline `expires_at`, in the storage's monotonic
+/// nanoseconds.
+fn fill_until_then_publish(
+    stage: &mut Stage<'_>,
     (n, payload, untrusted): (u8, &[u8], bool),
+    expires_at: u64,
     policy: CapturePolicy,
     lands: Lands,
 ) -> Filled {
@@ -361,7 +406,11 @@ fn fill_then_publish(
             let exit = duties.turn(owner, now);
             let opened = matches!(
                 lands,
-                Lands::Cut | Lands::ColdCut | Lands::SuffixOverLoaded | Lands::Unpublished
+                Lands::Cut
+                    | Lands::ColdCut
+                    | Lands::SuffixOverLoaded
+                    | Lands::Certified
+                    | Lands::Unpublished
             );
             let due = opened || published(&duties) >= 1;
             if duties.open == Open::Opened && due && fill.is_none() && !written {
@@ -376,7 +425,7 @@ fn fill_then_publish(
                     && (filling.as_ref())
                         .is_some_and(|(fill, _)| owner.fill_progress(fill).is_ready());
                 if !written {
-                    fill = fill_bytes(owner, storage, &mut filling, n, payload);
+                    fill = fill_until(owner, storage, &mut filling, (n, payload), expires_at);
                 }
                 published_at = published(&duties);
             }
@@ -385,12 +434,21 @@ fn fill_then_publish(
                 removed = Some(owner.invalidate(&object_key(n), 4, &mut budget).is_ok());
             }
             absent = owner.volume_report().clock.absent.total();
+            if lands == Lands::Certified && fill.is_some() {
+                let _ = storage.with_suffix(|log| log.flush_due(u64::MAX));
+            }
             let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
             let pass_idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
             let after = published(&duties) - published_at;
             let done = match lands {
                 Lands::Cut | Lands::ColdCut => after >= 2 && pass_idle,
                 Lands::Suffix | Lands::SuffixOverLoaded => true,
+                Lands::Certified => storage
+                    .with_suffix(|log| {
+                        let suffix = log.recorded();
+                        suffix.certified > suffix.start && suffix.certified == log.durable()
+                    })
+                    .unwrap_or(false),
                 Lands::SuffixThenRemoval => removed.is_some(),
                 Lands::Unpublished => written,
             };
@@ -416,12 +474,14 @@ fn fill_then_publish(
         capture.abandoned,
         capture.refused
     );
-    let units = (removed.is_none() && (fill == Some(Ok(())) || written))
-        .then(|| held_units(storage, id.expect("the FILL reserved")));
+    let held = removed.is_none() && (fill == Some(Ok(())) || written);
+    let units = held.then(|| held_units(storage, id.expect("the FILL reserved")));
+    let pair = (held && fill.is_some()).then(|| held_pair(storage, id.expect("the FILL reserved")));
     Filled {
         fill,
         slot: id.map(|id| id.slot_index()),
         units,
+        pair,
         absent,
         published: published(&duties),
         published_after: published(&duties) - published_at,
@@ -773,6 +833,449 @@ fn units_an_omitted_live_only_entry_freed_stay_free_when_a_crash_loses_the_later
             assert_eq!(held, (true, false, 5));
         }
     }
+}
+
+/// The live deadline object 9's FILL publishes with in [`expired_at_a_restart`], in the storage's monotonic
+/// nanoseconds. The storage samples tick 1 at every monotonic read (`warm_sim::storage`), so the FILL's portable
+/// lifetime is one millisecond short of ten seconds, far below the lifetime of every other entry of the volume.
+const SHORT_LIFE_NS: u64 = 10 * 1_000_000_000;
+
+/// The reading of tenure A's warm load in [`expired_at_a_restart`]: its earliest bound lies past the portable
+/// deadline of object 9's entry, `TRUSTED.earliest` plus 9,999 milliseconds, so `Recovery::retained` answers
+/// `Expired` for that entry at this load and at every later one whose earliest bound is no lower.
+const LATER: Reading = Reading {
+    earliest: TRUSTED.earliest + SHORT_LIFE_NS,
+    latest: TRUSTED.earliest + SHORT_LIFE_NS + 2_000_000,
+    trust: Trust::Trusted,
+};
+
+/// The reading of tenure B's warm load: twice as wide as [`LATER`], which it holds, with its earliest bound below
+/// object 9's portable deadline and its latest bound above it. `Recovery::deadline` answers `Expired` for the entry
+/// under it and `Recovery::retained` the sample's own second, so a load under it alone keeps the entry as a member
+/// that reads expired.
+const WIDER: Reading = Reading {
+    earliest: LATER.earliest - 2_000_000,
+    latest: LATER.latest,
+    trust: Trust::Trusted,
+};
+
+/// What [`Recovery::retained`] answers for `pair` at a warm load of the stage's storage under `reading`: the storage
+/// converts under [`TEST_CLOCK`], which its roots carry, from a monotonic sample of tick 1.
+fn retained_under(reading: &Reading, pair: (u64, u32)) -> Result<u32, Withheld> {
+    Recovery::new(&TEST_CLOCK.encode(), &TEST_CLOCK, reading, Some(1)).retained(pair)
+}
+
+/// The slots that hold a unit of `run`, a first unit and a count, each with the units it holds, in slot order.
+fn holders(storage: &Storage<TestPlatform>, run: (u64, u32)) -> Vec<(usize, (u64, u32))> {
+    let mut extents = Vec::new();
+    let unlisted = storage.held_extents_into(&mut extents);
+    assert_eq!(unlisted, Ok(0), "every held slot names one direct extent");
+    let end = run.0 + u64::from(run.1);
+    let held = extents.iter().map(|extent| {
+        let slot = extent.holder.slot_index();
+        (slot, held_units(storage, extent.holder))
+    });
+    held.filter(|(_, (start, len))| *start < end && run.0 < start + u64::from(*len))
+        .collect()
+}
+
+/// What [`custody`] reads: the judge's verdict, the held units, the free units and the volume's payload units.
+type Custody = (Result<(), Fault>, u64, u64, u64);
+
+/// The custody of `storage`'s payload units: the fault [`Holdings::judge`] finds between the slot words, the held
+/// extents, the allocator's free runs, the ledgers and the index bindings, the held units, the free units and the
+/// volume's payload units. A conserved custody is `(Ok(()), held, free, held + free)`: every unit is held by one slot
+/// or free, and the two counts sum to the device's payload.
+fn custody(storage: &Storage<TestPlatform>) -> Custody {
+    let (mut bindings, mut holdings, mut extents) = (Vec::new(), Holdings::default(), Vec::new());
+    storage
+        .bindings_into(&mut bindings)
+        .expect("a live storage");
+    storage.holdings_into(&mut holdings);
+    storage
+        .held_extents_into(&mut extents)
+        .expect("a live storage");
+    let held: u64 = (extents.iter())
+        .map(|extent| (extent.bytes.end - extent.bytes.start) / IO_UNIT as u64)
+        .sum();
+    let report = storage.pool_report().expect("a live storage");
+    let ledger = report.ledger.expect("a readable ledger");
+    assert_eq!(ledger.raw.total(), Ok(report.descriptor.raw_bytes));
+    let free = (ledger.raw.free / IO_UNIT) as u64;
+    let payload = report.descriptor.geometry.payload_units();
+    (holdings.judge(&bindings), held, free, payload)
+}
+
+/// What tenure A found of object 9's entry at its restart under [`LATER`], before any FILL: whether the entry's
+/// slot is resident, whether the allocator holds its units free, the slots that hold a unit of them with the units
+/// each holds, the resident count, and the warm load's installed, omitted and superseded counts.
+type Omitted = (bool, bool, Vec<(usize, (u64, u32))>, usize, (u64, u64, u64));
+
+/// Whether `slot` of `storage` is resident.
+fn resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
+    let state = storage.slot_state(SlotIndex(slot));
+    state.is_some_and(|(state, _)| state == SlotState::Resident)
+}
+
+/// The installed, omitted and superseded counts of the warm load that brought `stage`'s tenure up.
+fn warm_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
+    let owner = stage.owner.as_ref().expect("an unserved stage");
+    let warm = owner.recovery_report().warm;
+    (warm.installed, warm.omitted, warm.slot_superseded)
+}
+
+/// What [`expired_at_a_restart`] left: the slot, the units and the stored portable pair of object 9's entry, the
+/// checkpoint tenure W named, what tenure A found, tenure A's FILL when it made one, and the store, media and
+/// reservation table tenure A left.
+struct Expired {
+    slot: usize,
+    units: (u64, u32),
+    pair: (u64, u32),
+    named: NamedCheckpoint,
+    found: Omitted,
+    second: Option<Filled>,
+    volume: (Shared, Media),
+    registry: Control,
+}
+
+/// Tenure W FILLs object 9 under [`TRUSTED`] with the live deadline [`SHORT_LIFE_NS`], which binds a present portable
+/// pair, and publishes it in its cut. Its restart, tenure A, loads that checkpoint under [`LATER`] and, with `lands`,
+/// FILLs object 10 where `lands` places it; with `None` it publishes no FILL and stops once its session is active.
+fn expired_at_a_restart(lands: Option<Lands>) -> Expired {
+    let first = staged_over(warm_volume_certified(0), |mut stage| {
+        let object = (9, &content(9, 9)[..], false);
+        fill_until_then_publish(&mut stage, object, SHORT_LIFE_NS, policy(), Lands::Cut)
+    });
+    assert_eq!((first.fill, first.absent), (Some(Ok(())), 0));
+    assert!(first.published_after >= 2, "W's cut holds object 9");
+    let named = shard_record(&first.volume.0).checkpoint;
+    let named = named.expect("W's record names its checkpoint");
+    let (slot, units) = (first.slot.unwrap(), first.units.unwrap());
+    let pair = first.pair.unwrap();
+    let (found, second, volume, registry) = staged_over_reading(
+        (first.volume, first.registry),
+        || storage(1),
+        LATER,
+        |mut stage| {
+            let storage = stage.storage;
+            let found = (
+                resident(storage, slot),
+                units_free(storage, units),
+                holders(storage, units),
+                residents(storage),
+                warm_counts(&stage),
+            );
+            let second = match lands {
+                Some(lands) => {
+                    let object = (10, &content(10, 10)[..], false);
+                    // A time ceiling no turn of the tenure reaches: no capture pass starts, so the record keeps
+                    // naming W's checkpoint.
+                    let policy = policy_every(1 << 40);
+                    Some(fill_then_publish(&mut stage, object, policy, lands))
+                }
+                None => {
+                    let served = stage.serve(
+                        |rounds, _, stop| {
+                            if rounds.client.borrow().state() == SessionState::Active {
+                                stop.store(true, Ordering::Release);
+                            }
+                        },
+                        |_: &mut TestOwner<'_>, _| {},
+                    );
+                    assert_eq!(served.exit, Exit::Stopped);
+                    None
+                }
+            };
+            let volume = (stage.store.clone(), stage.media.clone());
+            (found, second, volume, stage.registry.clone())
+        },
+    );
+    Expired {
+        slot,
+        units,
+        pair,
+        named,
+        found,
+        second,
+        volume,
+        registry,
+    }
+}
+
+/// What a restart under [`WIDER`] over an [`Expired`] volume holds and serves.
+struct Reloaded {
+    /// The warm load's installed, omitted and superseded counts.
+    warm: (u64, u64, u64),
+    /// Before any GET: whether object 9's slot is resident, the slots that hold a unit of its run with the units
+    /// each holds, the resident count and [`custody`].
+    nine: bool,
+    held: Vec<(usize, (u64, u32))>,
+    residents: usize,
+    custody: Custody,
+    /// The outcome and the bytes of the GETs of objects 1 to 4, 9 and 10, and whether object 9's slot is resident
+    /// once they ended.
+    served: Vec<(u8, Fetched, Vec<u8>)>,
+    nine_after: bool,
+    /// What the expiry sweep left, for a restart that ran it.
+    retired: Option<Retired>,
+}
+
+/// What two steps of the expiry sweep and the return service left of object 9's entry: whether each step chose a
+/// resident to remove; read just before the second step, whether the entry's slot is resident, whether the
+/// allocator holds its run free and the slots that hold a unit of the run; the resident count and [`custody`] before
+/// the second step and behind it and one more service call; and the obligations every service call returned whole
+/// with the bytes they gave back to the allocator.
+struct Retired {
+    chose: [bool; 2],
+    nine: bool,
+    free: bool,
+    held: Vec<(usize, (u64, u32))>,
+    residents: [usize; 2],
+    custody: [Custody; 2],
+    returns: (usize, usize),
+}
+
+/// The turns [`reloaded`] services returns, after the expiry step that removed an entry, for the entry's run to
+/// return to the allocator before it reads the tables as they stand.
+const RETURN_TURNS: u32 = 400;
+
+/// A restart over `expired`'s volume under [`WIDER`]: the tables it holds once `Live`, then the GETs of objects 1 to
+/// 4, 9 and 10. With `retire`, the tenure runs capturing duties, whose open suffix log records a removal, and after
+/// the GETs one step of the expiry sweep, then turns that each seal the log's open block and run the grace
+/// certification and the return service until object 9's run reads free, at most [`RETURN_TURNS`], then a second
+/// step and one more such turn.
+fn reloaded(expired: &Expired, retire: bool) -> Reloaded {
+    let (slot, units) = (expired.slot, expired.units);
+    let volume = (expired.volume.0.clone(), expired.volume.1.clone());
+    staged_over_reading(
+        (volume, expired.registry.clone()),
+        || storage(1),
+        WIDER,
+        |mut stage| {
+            let storage = stage.storage;
+            let warm = warm_counts(&stage);
+            let (nine, held) = (resident(storage, slot), holders(storage, units));
+            let before = (residents(storage), custody(storage));
+            let mut duties = retire.then(|| capture_duties_under(&stage, policy_every(20_000_000)));
+            let keys = [1, 2, 3, 4, 9, 10];
+            let mut gets = Gets::of(&keys);
+            let (ended, read) = (Cell::new(false), Cell::new(false));
+            let (mut nine_after, mut retired) = (None, None);
+            let mut swept: Option<(bool, u32, (usize, usize))> = None;
+            let (served, _) = stage.serve_until(
+                |rounds, _, stop| {
+                    ended.set(gets.turn(rounds));
+                    if read.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.as_mut().and_then(|duties| duties.turn(owner, now));
+                    if !ended.get() || read.get() {
+                        return exit;
+                    }
+                    nine_after.get_or_insert_with(|| resident(storage, slot));
+                    let Some(duties) = duties.as_ref() else {
+                        read.set(true);
+                        return exit;
+                    };
+                    let step = || {
+                        let step = storage.expire_step(&mut WorkBudget::new(1 << 20));
+                        step.expect("the sweep runs").commit.is_some()
+                    };
+                    // The storage's monotonic clock stands still and the stage's volume runs no maintenance, so the
+                    // turn seals the open block as an elapsed flush interval does and runs the grace certification
+                    // and the return service that a funded maintenance call runs.
+                    let service = |returns: &mut (usize, usize)| {
+                        let _ = storage.with_suffix(|log| log.flush_due(u64::MAX));
+                        let _ = storage.certify(&mut WorkBudget::new(1 << 20));
+                        if let Ok(report) = storage.service(&mut WorkBudget::new(1 << 20)) {
+                            returns.0 += report.serviced;
+                            returns.1 += report.reclaimed_bytes;
+                        }
+                    };
+                    match &mut swept {
+                        None if duties.open == Open::Opened => swept = Some((step(), 0, (0, 0))),
+                        None => {}
+                        Some((_, turns, returns))
+                            if *turns < RETURN_TURNS && !units_free(storage, units) =>
+                        {
+                            service(returns);
+                            *turns += 1;
+                        }
+                        Some((first, _, returns)) => {
+                            let nine = resident(storage, slot);
+                            let (free, held) =
+                                (units_free(storage, units), holders(storage, units));
+                            let returned = (residents(storage), custody(storage));
+                            let chose = [*first, step()];
+                            service(returns);
+                            retired = Some(Retired {
+                                chose,
+                                nine,
+                                free,
+                                held,
+                                residents: [returned.0, residents(storage)],
+                                custody: [returned.1, custody(storage)],
+                                returns: *returns,
+                            });
+                            read.set(true);
+                        }
+                    }
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            Reloaded {
+                warm,
+                nine,
+                held,
+                residents: before.0,
+                custody: before.1,
+                served: gets.done,
+                nine_after: nine_after.expect("the GETs ended"),
+                retired,
+            }
+        },
+    )
+}
+
+/// What a restart over the warm fixture serves of objects 1 to 4, 9 and 10 when object 9 misses: the hits of the
+/// predecessor's cut and suffix, a miss for object 9, and for object 10 its bytes when `ten` holds and a miss
+/// otherwise.
+fn served_without_nine(ten: bool) -> Vec<(u8, Fetched, Vec<u8>)> {
+    let ten = match ten {
+        true => (10, Fetched::Complete, content(10, 10)),
+        false => (10, Fetched::Missing, Vec::new()),
+    };
+    served_after_the_fill(None)
+        .into_iter()
+        .chain([ten])
+        .collect()
+}
+
+/// What every [`expired_at_a_restart`] establishes before tenure A's FILL: object 9's entry holds a present portable
+/// pair, `Recovery::retained` answers `Expired` for it under [`LATER`] and the sample's own second under [`WIDER`],
+/// and tenure A's load omitted it, which left its slot not resident, its run free in the allocator with no holder,
+/// and the four objects of the predecessor's cut resident.
+fn assert_omitted_at_the_first_restart(expired: &Expired) {
+    let pair = (TRUSTED.earliest + SHORT_LIFE_NS - 1_000_000, 9_999);
+    assert_eq!(expired.pair, pair, "object 9's present pair");
+    assert_eq!(retained_under(&LATER, pair), Err(Withheld::Expired));
+    assert_eq!(
+        retained_under(&WIDER, pair),
+        Ok(0),
+        "a load under B's reading alone keeps object 9's entry, expired"
+    );
+    assert_eq!(
+        expired.found,
+        (false, true, Vec::new(), 4, (4, 1, 0)),
+        "A's load omitted object 9's entry of slot {} and freed its run {:?}",
+        expired.slot,
+        expired.units
+    );
+}
+
+/// A FILL that reused the units of an entry an earlier load omitted as expired supersedes that entry at a later load
+/// whose reading alone would keep it. Tenure W FILLs object 9 with a present portable pair and names a checkpoint
+/// that holds it. Tenure A loads under [`LATER`], whose earliest bound lies past the pair's deadline: it omits the
+/// entry, which frees its run, and its FILL of object 10 takes exactly that run, in another slot; the INSERT stands
+/// alone in A's certified suffix, and the record still names W's checkpoint. Tenure B loads under [`WIDER`], whose
+/// earliest bound lies below the deadline, so its conversion would restore object 9's entry as a member that reads
+/// expired and holds the run. B's replay supersedes the checkpoint's entry first, by the unit it shares with the
+/// later level's INSERT (ONE-OWNER in `storage::recovery::delta_replay`): the load counts one superseded entry and
+/// omits none, object 9's slot is not resident, object 10's slot alone holds the run, a GET of object 10 returns its
+/// bytes, a GET of object 9 misses, and every payload unit is held by one slot or free.
+#[test]
+fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alone_would_keep_it() {
+    let expired = expired_at_a_restart(Some(Lands::Certified));
+    let (slot, units) = (expired.slot, expired.units);
+    assert_omitted_at_the_first_restart(&expired);
+    let second = expired.second.as_ref().expect("A's FILL");
+    assert_eq!((second.fill, second.absent), (Some(Ok(())), 0));
+    assert_eq!(second.units, Some(units), "object 10's extent is the run");
+    assert_ne!(second.slot, Some(slot), "object 10 holds another slot");
+    assert_eq!(second.published, 0, "A published no checkpoint");
+    let record = shard_record(&expired.volume.0);
+    assert_eq!(record.checkpoint, Some(expired.named));
+    let suffix = *record.ancestry.as_slice().last().expect("A's suffix");
+    assert!(suffix.certified > suffix.start, "{suffix:?}");
+    let certified = certified_records(&expired.volume.1, &suffix);
+    let [SuffixRecord::Insert(insert)] = &certified[..] else {
+        panic!("A's certified suffix holds {certified:?}");
+    };
+    let extents = insert.extents.iter().map(|&bits| {
+        let locator = ExtentLocator::from_bits(bits);
+        (locator.start_unit(), locator.len_units())
+    });
+    assert_eq!(
+        (insert.key, insert.session, Some(insert.slot())),
+        (object_key(10), suffix.session, second.slot)
+    );
+    assert_eq!(extents.collect::<Vec<_>>(), [units]);
+
+    let loaded = reloaded(&expired, false);
+    assert_eq!(
+        loaded.warm,
+        (5, 0, 1),
+        "B's replay superseded object 9's entry and its conversion omitted none"
+    );
+    assert!(!loaded.nine && !loaded.nine_after, "object 9's slot {slot}");
+    let ten = second.slot.expect("A's FILL reserved");
+    assert_eq!(loaded.held, [(ten, units)], "object 10 alone holds the run");
+    assert_eq!(loaded.served, served_without_nine(true));
+    let payload = loaded.custody.3;
+    assert_eq!(loaded.custody, (Ok(()), 5, payload - 5, payload));
+    assert_eq!(loaded.residents, 5);
+    assert!(loaded.retired.is_none());
+}
+
+/// With no replayable successor, an entry an earlier load omitted as expired restores at a later load whose reading
+/// keeps it, as a member that reads expired, and its expiry retirement returns its run once. The history is that of
+/// the case above through tenure A's load under [`LATER`]; tenure A then publishes no FILL. Tenure B loads W's
+/// checkpoint under [`WIDER`]: it installs object 9's entry, whose slot is resident and alone holds the run. A GET of
+/// object 9 misses while the slot stays resident. One step of the expiry sweep then chooses the entry, the return
+/// service gives its run back to the allocator, and a second step chooses nothing: the slot is not resident, no slot
+/// holds the run, the service calls returned one obligation of the run's bytes, the residents and the held units
+/// each fell by the entry's own, and every payload unit is held by one slot or free before the sweep, after the
+/// return and after the second step.
+#[test]
+fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once()
+{
+    let expired = expired_at_a_restart(None);
+    let (slot, units) = (expired.slot, expired.units);
+    assert_omitted_at_the_first_restart(&expired);
+    assert_eq!(
+        shard_record(&expired.volume.0).checkpoint,
+        Some(expired.named)
+    );
+
+    let loaded = reloaded(&expired, true);
+    assert_eq!(
+        loaded.warm,
+        (5, 0, 0),
+        "B's load installed object 9's entry"
+    );
+    assert!(loaded.nine && loaded.nine_after, "object 9's slot {slot}");
+    assert_eq!(loaded.held, [(slot, units)], "object 9 alone holds the run");
+    assert_eq!(loaded.served, served_without_nine(false));
+    let payload = loaded.custody.3;
+    assert_eq!(loaded.custody, (Ok(()), 5, payload - 5, payload));
+    assert_eq!(loaded.residents, 5);
+    let retired = loaded.retired.expect("the sweep ran");
+    assert_eq!(retired.chose, [true, false], "one step retires the entry");
+    assert!(!retired.nine && retired.free, "object 9's run {units:?}");
+    assert_eq!(retired.held, []);
+    assert_eq!(retired.residents, [4, 4]);
+    let returned = (
+        Ok(()),
+        5 - u64::from(units.1),
+        payload - 5 + u64::from(units.1),
+        payload,
+    );
+    assert_eq!(retired.custody, [returned, returned]);
+    let run_bytes = units.1 as usize * IO_UNIT;
+    assert_eq!(retired.returns, (1, run_bytes), "one return of the run");
 }
 
 /// A body one byte past one extent's payload, behind object 9's four metadata bytes.

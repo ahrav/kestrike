@@ -246,6 +246,17 @@ pub(super) fn fill_bytes<'w>(
     n: u8,
     payload: &[u8],
 ) -> Option<Result<(), FillPublishError>> {
+    fill_until(owner, storage, filling, (n, payload), u64::MAX)
+}
+
+/// [`fill_bytes`] whose publication's live deadline is `expires_at`, in the storage's monotonic nanoseconds.
+pub(super) fn fill_until<'w>(
+    owner: &mut TestOwner<'w>,
+    storage: &'w Storage<TestPlatform>,
+    filling: &mut Filling<'w>,
+    (n, payload): (u8, &[u8]),
+    expires_at: u64,
+) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
         let fill = reserve_at(
             storage,
@@ -272,7 +283,8 @@ pub(super) fn fill_bytes<'w>(
     }
     let (fill, _) = filling.take()?;
     let mut budget = WorkBudget::new(1024);
-    Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).map(drop))
+    let published = owner.publish_fill(fill, expires_at, 2, &mut budget);
+    Some(published.map(drop))
 }
 
 pub(super) fn log_open(storage: &Storage<TestPlatform>) -> bool {

@@ -1093,6 +1093,16 @@ pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u3
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
 
+/// The portable pair the slot of member `id` holds, its deadline in nanoseconds and its lifetime in milliseconds,
+/// read under one pool hold.
+pub(crate) fn held_pair(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let expiry = access.tables().expiry(id.slot_index());
+    access.release();
+    (expiry.deadline_ns, expiry.lifetime_ms)
+}
+
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.
 pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");
