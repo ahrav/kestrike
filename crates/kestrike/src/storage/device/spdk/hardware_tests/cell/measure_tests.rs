@@ -134,6 +134,20 @@ fn a_run_on_low_cpus_holds_the_low_cpus_and_leaves_its_starter_s_mask_and_one_lo
     assert_eq!(why, &format!("{premise}{lone:?} holds {:?}", &lowest[..1]));
 }
 
+#[test]
+fn a_bound_with_fewer_than_two_cpus_below_it_refuses_the_run_and_its_closure_stays_unrun() {
+    let permitted = CpuSet::current().unwrap();
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let run = || ran.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = on_cpus_below(0, run);
+    let premise = format!(
+        "the case needs two permitted CPUs below the driver's lcore bound 0: {permitted:?} holds []"
+    );
+    assert_eq!(refused, Err(premise));
+    let ran = ran.into_inner();
+    assert!(!ran, "the refused run's closure ran");
+}
+
 pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }

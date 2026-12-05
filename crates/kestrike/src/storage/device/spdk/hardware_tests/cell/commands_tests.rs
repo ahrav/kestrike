@@ -4361,12 +4361,18 @@ fn fill_and_check_refuse_a_consistent_peer_of_another_run_or_cycle_than_the_cell
         assert!(peer(&cell.exercise).is_ok(), "{header:?}");
         let mut mem = Mem::new();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{header:?}");
-        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
-        assert_eq!(cell.connects.get(), 0, "{header:?}: no connect");
         for written in [LEDGER, "cell-pattern"] {
             assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
         }
+        let workload = cell.exercise.snapshot().unwrap();
+        let (record, _) = patterned(&cell.exercise, &workload).unwrap();
+        state::publish(cell.dir(), "cell-pattern", record.as_bytes()).unwrap();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
+        assert_eq!(cell.connects.get(), 0, "{header:?}: no connect");
+        assert!(!cell.dir().join(LEDGER).exists(), "{header:?}");
+        let standing = state::read(cell.dir(), "cell-pattern").unwrap();
+        assert_eq!(standing, Some(record), "{header:?}: the pattern record");
     }
     let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
     let stated = "fill and check refuse a peer whose open record names another run or cycle than this cell's open record;";
