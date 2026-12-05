@@ -2033,7 +2033,12 @@ fn a_target_that_spells_a_tracked_name_as_escapes_matches_no_tracked_name() {
 /// For a walk that ends without an answer, `stopped` returns whether the ending is
 /// `Stopped::Absent`, beside the refusal the ending holds.
 fn stopped(name: &str) -> Result<bool, (bool, Outcome)> {
-    let mut built = built(name, &recorded_files(name));
+    stopped_in(name, &recorded_files(name))
+}
+
+/// `stopped_in` is [`stopped`] for the case `name` with `files` as its tracked tree.
+fn stopped_in(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Result<bool, (bool, Outcome)> {
+    let mut built = built(name, files);
     let target = Text::from_os(built.target.as_os_str());
     let found = stopped_gates(&mut built.sources, &target);
     reads_of(&built.root);
@@ -2074,7 +2079,10 @@ fn a_target_with_no_file_above_and_no_manifest_ends_the_walk_as_absent() {
 /// cannot parse `src/lib.rs`. In `no_repository`, `git ls-files` exits with status 128 outside a
 /// Git repository. In `later_parent_walked` the walk above `src/main.rs`, which declares the
 /// target, ends at an absence: the walk keeps that refusal and reads on, and the ungated line of
-/// `src/lib.rs` answers ungated.
+/// `src/lib.rs` answers ungated. With that line gated, and with `src/lib.rs` empty, the walk finds
+/// no ungated placement and the kept refusal is its answer, as `Other`. The fourth tree of
+/// [`a_line_that_places_a_file_decides_beside_a_file_above_that_no_file_declares`] is the same
+/// arrangement with the gated line and holds the kept sentence.
 #[test]
 fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
     for name in [
@@ -2089,5 +2097,14 @@ fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
         expected("parent_within_limit"),
         refused("no file above src/lib.rs declares it, and it is no crate root")
     );
-    assert_eq!(stopped("later_parent_walked"), Ok(false));
+    let name = "later_parent_walked";
+    assert_eq!(stopped(name), Ok(false));
+    let files = recorded_files(name);
+    assert_eq!(files[1], (b"src/lib.rs".to_vec(), b"mod a;\n".to_vec()));
+    for line in [&b"#[cfg(test)]\nmod a;\n"[..], b""] {
+        let mut files = files.clone();
+        files[1].1 = line.to_vec();
+        let kept = refused("no `mod main;` line in src/lib.rs declares src/main.rs");
+        assert_eq!(stopped_in(name, &files), Err((false, kept)));
+    }
 }
