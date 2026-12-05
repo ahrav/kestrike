@@ -2072,7 +2072,11 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         .to_str()
         .expect("UTF-8")
         .to_owned();
-    let part = format!("{receipt}.part");
+    let part = dir
+        .join("link/one.receipt.part")
+        .to_str()
+        .expect("UTF-8")
+        .to_owned();
     for (job, output) in [
         (one.as_str(), linked.as_str()),
         (linked.as_str(), part.as_str()),

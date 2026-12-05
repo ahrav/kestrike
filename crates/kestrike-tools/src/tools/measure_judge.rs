@@ -753,11 +753,11 @@ fn settled(path: &Path) -> Result<Vec<u8>, String> {
         .try_reserve_exact(length as usize + 1)
         .map_err(|_| longer())?;
     let read = (&mut file)
-        .take(OUTPUT_MAX_BYTES + 1)
+        .take(length + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    match read as u64 > OUTPUT_MAX_BYTES {
-        true => Err(longer()),
+    match read as u64 > length {
+        true => Err("the file yields more bytes than the length it reported".to_owned()),
         false => Ok(bytes),
     }
 }
