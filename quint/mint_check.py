@@ -93,7 +93,7 @@ def cases(Case):
     bound = int(CONSTANTS["BOUND"])
     yield Case("mint-typecheck", command="typecheck", family="mint")
     yield Case("mint-safety", invariant="safety", family="mint", depth=bound + 1)
-    for name in ("NoEpochReuse", "MintAfterBump"):
+    for name in ("NoEpochReuse", "MintAfterBump", "EndedMintsNothing", "CrossBehindMint", "InDomain"):
         yield Case(f"mint-holds-{name}", invariant=name, family="mint", depth=bound + 1)
     # `mint-bound` tests whether a `step` history can reach `BOUND + 1` steps.
     yield Case("mint-bound", invariant="BoundCutsNoHistory", expected="violation", family="mint",
