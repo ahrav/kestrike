@@ -1632,11 +1632,13 @@ pub(crate) fn generator(
     };
     let mut pattern = Pattern::new(seed, 0, 1);
     let mut matched = true;
+    let mut covered = 0usize;
     for piece in bytes.chunks(piece) {
         matched &= pattern.matches(piece);
+        covered += piece.len();
     }
     let last = clock();
-    let (Some(last), true) = (last, std::hint::black_box(matched)) else {
+    let (Some(last), true, PATTERN_BYTES) = (last, std::hint::black_box(matched), covered) else {
         return null;
     };
     let Some(pattern_us) = last.checked_sub(first).filter(|&elapsed| elapsed > 0) else {

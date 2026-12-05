@@ -2710,6 +2710,22 @@ fn a_gated_run_never_released_at_steady_is_cut_with_limit_inside_the_wait_and_st
 }
 
 #[test]
+fn a_gated_run_never_released_at_load_is_cut_with_limit_inside_the_wait_and_makes_no_open() {
+    let (ungated, _) = run_with(&plan(), TAPE, &Scratch::new(), STEP_US);
+    let (_, _, phases) = form(ungated.samples.text());
+    assert_eq!(ungated.opens.len(), 3);
+    let plan = Plan {
+        limit_us: phases[0].begin_us + 40 * STEP_US,
+        ..plan()
+    };
+    let ran = released_ahead(&plan, "");
+    assert_eq!(ran.cut.map(|cut| cut.what), Some("limit".to_owned()));
+    assert_eq!(ran.opens.len(), 0);
+    let (_, _, phases) = form(ran.samples.text());
+    assert_eq!(names(&phases), [""; 0]);
+}
+
+#[test]
 fn a_gated_run_whose_go_closes_at_saturation_is_cut_with_step_and_stops_its_tenure() {
     let plan = plan();
     let close = |word: &str| match word {
@@ -2722,6 +2738,28 @@ fn a_gated_run_whose_go_closes_at_saturation_is_cut_with_step_and_stops_its_tenu
     let (_, _, phases) = form(ran.samples.text());
     assert_eq!(names(&phases), ["load", "steady"]);
     assert!(ran.samples.whole());
+}
+
+#[test]
+fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next_phase_s_begin() {
+    let (plan, scratch, tape) = (plan(), Scratch::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let ran = gated(&mut rig, scratch.path(), &plan, &tape, walled(&now), None);
+    assert_eq!(ran.cut, None);
+    let (_, _, phases) = form(ran.samples.text());
+    let [load, steady, saturation, ..] = phases.as_slice() else {
+        panic!("{}", ran.samples.text());
+    };
+    for (before, after) in [(load, steady), (steady, saturation)] {
+        let (from_us, to_us) = (before.end_us.unwrap(), after.begin_us);
+        let between = |(at, _): &&(u64, usize)| from_us <= *at && *at < to_us;
+        let stepped: Vec<_> = rig.stepped.iter().filter(between).collect();
+        assert!(stepped.is_empty(), "{} {stepped:?}", after.name);
+    }
+    let within = |(at, _): &(u64, usize)| load.begin_us < *at && *at < load.end_us.unwrap();
+    assert!(rig.stepped.iter().any(within));
 }
 
 #[test]
