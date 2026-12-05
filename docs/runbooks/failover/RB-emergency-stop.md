@@ -32,9 +32,13 @@ owner. An owner that accepted a request leaves its drain only by a resume in pla
 check) or by the withdrawal; no input aborts a running planned exit from outside (`failover/planned/machine.rs`).
 Nothing in the code closes one zone and color to writable traffic.
 
-An `Abandon` frees the action's slot and cancels no request. A copy still in transit, one whose delivery timed out
-or one the transport accepted and the owner has not yet taken, is accepted whenever it reaches its owner at the
-action's tenure: a request's deadline counts from its receipt (`failover/planned/request.rs`). A restart withdraws
+An `Abandon` frees the action's slot and cancels no request. A copy still in transit, one whose delivery timed
+out or one the transport accepted and the owner has not yet taken, can still be accepted when it reaches its
+owner at the action's tenure: a request's deadline counts from its receipt, and the owner's ledger answers a
+repeat for the latest operation the tenure accepted, consumed for an earlier one, busy while another operation or
+a roll runs, and accept where no check refuses (`Ledger::admit` in `failover/planned/request.rs`). An accepted
+operation can still resume in place, so neither the copy's arrival nor its admission proves a restart. A restart
+withdraws
 while the record names any standby and does not read whether that standby's host is in flight
 (`failover/planned/machine.rs`). After the abandon the gate counts the owner in flight again only once its report
 shows the exit (`failover/rollout/gate.rs`), so a command admitted before that can put the owner's standby in

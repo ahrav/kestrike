@@ -230,11 +230,14 @@ generations only rise across it.
   proofs of [RB-emergency-stop](RB-emergency-stop.md) step 4. An `Accepted` decision does not end the hold, and
   neither does a `Done` or a stop that meets one part alone. Where the procedure ends on a refusal with no wave
   of this rollback installed, no wave is left to finish or stop, and the hold ends with that refusal. An
-  `Abandon` cancels no request: a copy still in transit can reach its owner at the action's tenure, where the
-  owner's ledger accepts an operation the tenure has not taken and answers a copy of one it has taken as a repeat
-  or as consumed, which starts nothing (`Ledger::admit`, [RB-wave](RB-wave.md) step 7); an accepted copy restarts
-  that host toward the artifact. While such a proof is missing, or waits on a read that runbook marks
-  `TBD - BLOCKS EXECUTION`, the hold stands.
+  `Abandon` cancels no request: a copy still in transit can reach its owner at the action's tenure. There the
+  owner's ledger answers, in the order `Ledger::admit` checks ([RB-wave](RB-wave.md) step 7): a repeat for the
+  latest operation the tenure accepted and consumed for an earlier one, each of which starts nothing; busy while
+  another operation or a roll runs; and accept where no check refuses, which makes the request the running
+  operation. An accepted operation can still resume in place and restart nothing. So neither the arrival of a
+  copy nor its admission proves a restart toward the artifact or rules one out: the hold stands until each
+  abandoned restart holds its proof, and a proof that waits on a read RB-emergency-stop marks
+  `TBD - BLOCKS EXECUTION` is missing.
   Example: an accepted rollback is stopped, and one abandoned restart shows none of the three proofs; a host
   whose build declares writes of `0x8005` is then about to attach a device of the zone. The hold still stops that
   attach: the abandoned request can yet move its owner to an artifact that decodes no `0x8005` root.
