@@ -7497,6 +7497,12 @@ fn a_record_with_an_empty_or_malformed_mandatory_field_makes_the_table_unreadabl
         Err(IdentityError::NotFound),
         "premise: a whole sysfs and an absent listing"
     );
+    table("21 20 0:25 / /sys ro,nosuid - sysfs sysfs ro\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs mounted read-only, ro first in both options fields"
+    );
     let cover =
         "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
     table(cover);
