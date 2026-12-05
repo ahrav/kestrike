@@ -462,7 +462,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         submitted
     }
 
-    /// Submits `cell`'s staged command once the gate passed, while fewer than `metadata_commands` are outstanding and the fill writes hold no slot it needs. A fill write holding its slot, a full table or a full device queue keeps it staged; any other refusal of a checkpoint-unit command yields `UnitDone::Failed`, of a suffix block write parks its failed result for the next delta stage, and of any other command ends the metadata, a probe as `SlotUnreadable` and a write as `MetadataFailed`.
+    /// Submits `cell`'s staged command once the gate passed, while fewer than `metadata_commands` are outstanding and the fill writes hold no slot it needs. A fill write holding its slot, a full table or a full device queue keeps it staged; any other refusal of a checkpoint-unit command yields `UnitDone::Failed`, of a suffix block write parks its failed result for the next delta stage, and of any other command ends the metadata, a probe as `unprobed` ends it and a write as `MetadataFailed`.
     fn submit(&mut self, cell: usize) -> u32 {
         use crate::failover::serving::MetadataKind;
         let Some(target) = self.metadata.commands[cell].as_ref().map(|c| c.target) else {
@@ -600,7 +600,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             } => (slot, Some((format, session))),
             _ => unreachable!("only a probe or a RESET stages a bootstrap command"),
         };
-        // A wider root read may extend past the metadata prefix. If a piece ends beyond the device's usable capacity, the bootstrap ends with `MetadataOutcome::SlotUnreadable` for the probed slot before buffer acquisition.
+        // The device's usable capacity bounds each piece because a wider root read can extend beyond the metadata prefix.
         let piece = match (&self.metadata.wider, written) {
             (Some(wide), None) => {
                 let usable = self.table.geometry().capacity();

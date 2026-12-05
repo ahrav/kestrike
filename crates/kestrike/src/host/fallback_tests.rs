@@ -253,6 +253,7 @@ struct Run<'f> {
     /// The link whose status cell the bring-up hands over to; `None` for a link of the incarnation's own.
     link: Option<&'f crate::host::link::Link>,
     cut: Option<(u32, usize, Cut)>,
+    root_reads: Option<&'f std::cell::Cell<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +270,7 @@ impl Run<'_> {
             physical: ScriptedClock::trusted(),
             link: None,
             cut: None,
+            root_reads: None,
         }
     }
 }
@@ -307,6 +309,7 @@ fn incarnation_through<S: Store, R>(
         physical,
         link,
         cut,
+        root_reads,
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
@@ -381,6 +384,21 @@ fn incarnation_through<S: Store, R>(
     }
     if let Some((unit, nth, cut)) = cut {
         assert!(seen.get() >= nth, "{cut:?}: no read {nth} at unit {unit}");
+    }
+    if let Some(root_reads) = root_reads {
+        use crate::storage::device::Operation;
+        use crate::storage::device::sim::Captured;
+        let root = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
+        let events = control.capture().events;
+        let read = |event: &Captured| match event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => device.start() < root,
+            _ => false,
+        };
+        root_reads.set(events.iter().filter(|event| read(event)).count());
     }
     let result = then(&mut brought, named.as_ref(), &volume_storage, client);
     let custody = match brought {
@@ -1709,6 +1727,108 @@ fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps
             matches!(state, Readiness::Withheld | Readiness::Closed),
             "{row}: {state:?}"
         );
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "{row}: the checkpoint stays named"
+        );
+    }
+}
+
+#[test]
+fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_cold_root() {
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    use crate::storage::warm_sim::{block_unit, region};
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let lap = region();
+    let inside = [(block_unit(2), STATUS)];
+    let rows: [(&str, bool, Faults<'_>, &str, usize, Option<Held>); 3] = [
+        (
+            "an untrusted recovery clock",
+            true,
+            &[],
+            "LoadRefusal::Unrestorable cause=Clock",
+            2,
+            Some(Held::Cause),
+        ),
+        (
+            "an overlong suffix with one block unread",
+            false,
+            &inside,
+            "LoadRefusal::Unreadable cause=Saved",
+            2,
+            Some(Held::Unread),
+        ),
+        (
+            "an overlong suffix with every read passing",
+            false,
+            &[],
+            "LoadRefusal::Unreadable cause=Saved",
+            8,
+            None,
+        ),
+    ];
+    for (row, untrusted, faults, reason, root_reads, held) in rows {
+        let ((store, media), _) = removal_block(BlockWrite::Sealed);
+        if !untrusted {
+            crate::failover::takeover::tests::rewrite(&store, |record| {
+                let [suffix] = record.ancestry.as_slice() else {
+                    panic!("{row}: the record names one suffix");
+                };
+                let overlong = Suffix {
+                    end: suffix.start + lap + 1,
+                    ..*suffix
+                };
+                ShardRecord {
+                    ancestry: Ancestry::new(&[overlong]).expect("one suffix"),
+                    ..record
+                }
+            });
+        }
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let counted = std::cell::Cell::new(0);
+        let run = Run {
+            faults,
+            physical: match untrusted {
+                true => ScriptedClock::untrusted(),
+                false => ScriptedClock::trusted(),
+            },
+            root_reads: Some(&counted),
+            ..Run::owner()
+        };
+        let fallen = incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("{row}: the load reached Live");
+            };
+            let owner = owner(unbrought);
+            assert_eq!(owner.open_reason().to_string(), reason, "{row}");
+            let warm = owner.recovery_report().warm;
+            assert_eq!(warm.cold_root, held.is_none(), "{row}: {warm:?}");
+            assert_eq!(
+                (warm.unread_units, warm.suffix_missed),
+                (0, faults.len() as u64),
+                "{row}"
+            );
+            assert_eq!(owner.readiness(), Readiness::Withheld, "{row}");
+            fall_back(&gate, unbrought, &mut client(&store), &mut {
+                crate::failover::report::RecoveryStatus::NO_ATTEMPT
+            })
+        });
+        assert_eq!(counted.get(), root_reads, "{row}: the root reads");
+        let Some(held) = held else {
+            assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+            continue;
+        };
+        assert_eq!(fallen, Fallback::Held(held), "{row}");
         let bumped = ShardRecord {
             attempts: before.attempts + 1,
             ..before

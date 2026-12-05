@@ -4270,6 +4270,93 @@ fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
 }
 
 #[test]
+fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_and_limit_alone() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    use super::super::super::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, entries, _) = written(2);
+    let pair = [0, 4096];
+    let behind = [0, 4096, 8192, 12_288, 16_384, 0];
+    let cases: [(Planted, Option<LoadCause>, &[u64]); 3] = [
+        (|entry, _| entry.lifetime_ms = 0, Some(Saved), &behind),
+        (
+            |entry, _| entry.extents.push(entry.extents[0]),
+            Some(Limit),
+            &behind,
+        ),
+        (
+            |entry, _| entry.deadline_ns = u64::MAX / 2,
+            Some(Clock),
+            &[],
+        ),
+    ];
+    for (edit, cause, cold) in cases {
+        let mut entry = entries[0].clone();
+        edit(&mut entry, 0);
+        let load = vec![entry, entries[1].clone()];
+        let before = store.borrow().clone();
+        relaunch(
+            &store,
+            |storage, _| handed(storage, load),
+            |_, volume, control| {
+                let case = format!("{cause:?}");
+                let mut at_refusal = None;
+                for _ in 0..512 {
+                    if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                        break;
+                    }
+                    if volume.metadata.refused.is_some() && at_refusal.is_none() {
+                        at_refusal = Some(submitted(control, Operation::Read).len());
+                    }
+                    tick(volume, control);
+                }
+                let refusal = LoadRefusal::Unrestorable;
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal),
+                    "{case}"
+                );
+                let warm = volume.recovery_record().warm;
+                assert_eq!(warm.cause, cause, "{case}");
+                assert_eq!(
+                    (warm.unread_units, warm.suffix_missed, warm.installed),
+                    (0, 0, 0),
+                    "{case}"
+                );
+                assert_eq!(warm.cold_root, !cold.is_empty(), "{case}");
+                assert_eq!(
+                    volume.open_reason().to_string(),
+                    reason(refusal, cause),
+                    "{case}"
+                );
+                assert_eq!(volume.readiness(), State::Withheld, "{case}");
+                let reads = submitted(control, Operation::Read);
+                let starts: Vec<u64> = reads.iter().map(|&(_, start)| start).collect();
+                assert_eq!(
+                    starts,
+                    [&pair[..], cold].concat(),
+                    "{case}: the gate's pair, then the cold root reads behind the refusal"
+                );
+                assert_eq!(
+                    at_refusal,
+                    (!cold.is_empty()).then_some(pair.len()),
+                    "{case}: the conversion refused before the first cold root read"
+                );
+                assert!(
+                    submitted(control, Operation::Write).is_empty(),
+                    "{case}: no write"
+                );
+            },
+        );
+        assert!(
+            *store.borrow() == before,
+            "{cause:?}: the media is unchanged"
+        );
+    }
+}
+
+#[test]
 fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_saved() {
     let (store, entries, _) = written(3);
     relaunch(&store, whole(&entries), |storage, volume, control| {
