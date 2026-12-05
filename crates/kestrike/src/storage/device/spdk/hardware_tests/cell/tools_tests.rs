@@ -1806,22 +1806,22 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
 
 fn closure_end(tokens: &[&str], body: usize) -> usize {
     let typed = tokens[body..].starts_with(&["-", ">"]);
-    let (mut nested, mut angles, mut block) = (0_usize, 0_usize, None::<usize>);
+    let (mut nested, mut angles, mut block) = (0_usize, 0_usize, false);
     for at in body..tokens.len() {
         let before = tokens[at - 1];
-        let returned = typed && block.is_none();
+        let returned = typed && !block;
         match tokens[at] {
             "<" if returned || angles > 0 || before == "::" || !operand(before) => angles += 1,
             ">" if angles > 0 && before != "-" => angles -= 1,
-            "{" if returned && angles == 0 => {
-                block = Some(nested);
+            "{" if returned && angles == 0 && nested == 0 => {
+                block = true;
                 nested += 1;
             }
             "(" | "[" | "{" => nested += 1,
             ")" | "]" | "}" if nested == 0 => return at,
             ")" | "]" | "}" => {
                 nested -= 1;
-                if block == Some(nested) {
+                if block && nested == 0 {
                     return at + 1;
                 }
             }
@@ -1938,7 +1938,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 49] = [
+    let planted: [(&str, Read); 50] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2147,6 +2147,10 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> Buf<{ 4 }> {\n        command.spawn();\n    };\n    command.output();\n}\n",
             &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> [u8; { 4 }] {\n        command.spawn();\n        [0; 4]\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (7, ".output()", true)],
         ),
         (
             "fn case() {\n    let _quiet = spawn_quiet();\n    let one = || cast::<Vec<A>, B>(command.status());\n    let two = || cast::<fn() -> A, B>(command.status());\n    let three = || Ok::<Option<_>, std::io::Error>(Some(command.status()?));\n    let four = || <Command as Runs<A, B>>::status(&mut command);\n    command.output();\n}\n",
