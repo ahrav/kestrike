@@ -67,10 +67,13 @@
 //! where the write fails; where the block fails as well, the write runs under the action and the mask
 //! SIGXFSZ had at the tool's start.
 //!
-//! The research-artifact scan asks its caller for three dispositions, and the tool's start gives each:
-//! SIGXFSZ caught; SIGPIPE ignored, as Rust's start-up sets it; and SIGCHLD at its default, which
-//! [`cancel`] sets. A write of the scan's lines that fails, past the file size limit or to a pipe with no
-//! reader, is the scan's code 120 and one failed check.
+//! The research-artifact scan asks its caller for three dispositions, and the tool sets each before its
+//! first child starts: SIGXFSZ caught, by [`catch_file_size_signal`] in [`entered`]; SIGPIPE ignored,
+//! as Rust's start-up sets it before `main`; and SIGCHLD at its default, which keeps each ended child's
+//! status until its wait and which [`cancel`]'s installation sets. The tool waits only on the children
+//! it starts itself, so the scan alone reaps the scan's Git children. A write of the scan's lines that
+//! fails, past the file size limit or to a pipe with no reader, is the scan's code 120 and one failed
+//! check.
 
 mod cancel;
 mod clock;

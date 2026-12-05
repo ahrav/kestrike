@@ -3182,10 +3182,17 @@ the weakened-test scan. A Git read of the sent commits that exits nonzero ends
 the push with exit 2 and Git's words, as every read of the plan does; with
 `refs/remotes/origin/main` at an object the clone lacks, that read fails. A
 scan in flight runs to its end before a recorded signal ends the push with
-`128 + n`. The scan reads no
+`128 + n`. The scan reads commits through Git alone and no
 file's content by its path; Git tests one name at the work tree's top, the
 scanned commit's full id, and an entry of that name makes the scan exit 2, a
-failed check of the push. No deadline stands over a scan and no cap over the
+failed check of the push. Three further states of the clone, which
+[the scan's guide](tools.md#the-research-artifact-scan) names, bear on it: a
+work tree's top the scan cannot enter gives exit 1; `submodule.recurse` read
+as true with an active submodule whose repository lacks the commit its gitlink
+records gives exit 2; and in a partial clone the tree's listing with sizes and
+the reads of manifests can fetch objects the clone lacks, so there the scan can
+add objects to the clone's store, and it writes nothing else. No deadline
+stands over a scan and no cap over the
 count of commits: a push costs one scan for each commit it sends.
 
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
