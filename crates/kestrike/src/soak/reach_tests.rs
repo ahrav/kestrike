@@ -1723,6 +1723,10 @@ fn a_run_whose_last_turn_reached_live_and_whose_window_expired_ends_unrenewed() 
         store: None,
     };
     assert_eq!(run.failure, Some(unrenewed), "{run:?}");
+    assert!(
+        names_failure(&run.line, Some(unrenewed)),
+        "the lifecycle line names the failure whole: {run:?}"
+    );
     assert!(code(&run.line, "opened fresh"), "{run:?}");
     drop(lock);
     remove(&state);
