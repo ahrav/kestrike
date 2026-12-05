@@ -746,7 +746,7 @@ fn stepped_units(
             let ((release, word), step) = gate();
             ends.push((Some(release), BufReader::new(word)));
             let clock = &clock;
-            let serial = format!("vol0unit{k}");
+            let serial = format!("vol0e{k}");
             units.push(scope.spawn(move || unit_run(dir, &serial, mask, clock, Some(step))));
         }
         for word in WORDS {
@@ -903,7 +903,7 @@ fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let clock = AtomicU64::new(5_000_000);
     for (k, mask) in [&permitted[..2], &permitted[2..4]].into_iter().enumerate() {
         let (dir, clock) = (dirs[k], &clock);
-        let serial = format!("vol0unit{k}");
+        let serial = format!("vol0e{k}");
         let record = std::thread::scope(|scope| {
             scope
                 .spawn(move || unit_run(dir, &serial, mask, clock, None))
@@ -2197,7 +2197,7 @@ fn a_shape_with_a_zero_in_a_member_the_measure_command_admits_above_zero_alone_i
 }
 
 #[test]
-fn an_identity_with_no_serial_or_a_namespace_the_measure_command_admits_for_no_device_is_refused() {
+fn an_identity_whose_serial_or_namespace_the_measure_command_admits_for_no_device_is_refused() {
     let unnamed = "cell-identity or cell-record names no device or owner CPU";
     let rewritten = |serial: &str, namespace: &str| {
         let pair = Pair::golden();
@@ -2206,8 +2206,14 @@ fn an_identity_with_no_serial_or_a_namespace_the_measure_command_admits_for_no_d
         state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
         pair
     };
+    let past = "serial-of-21-letters-";
+    assert_eq!(past.len(), 21);
     for (serial, namespace) in [
         ("", "nvme2n1"),
+        ("vol 0b", "nvme2n1"),
+        ("vol=0b", "nvme2n1"),
+        (past, "nvme2n1"),
+        ("vol0b\u{e9}", "nvme2n1"),
         ("vol0b", ""),
         ("vol0b", "nvme2n1/x"),
         ("vol0b", "nvme-2n1"),
@@ -2219,7 +2225,9 @@ fn an_identity_with_no_serial_or_a_namespace_the_measure_command_admits_for_no_d
         let named = refusal.starts_with("unit 2 ") && refusal.ends_with(unnamed);
         assert!(named, "{serial:?} {namespace:?}: {refusal}");
     }
-    for (serial, namespace) in [("vol-0b", "sdb"), ("vol0b", "N1")] {
+    let volume = "vol0123456789abcdef01";
+    assert_eq!(volume.len(), 21);
+    for (serial, namespace) in [("vol-0b", "sdb"), (volume, "N1")] {
         let pair = rewritten(serial, namespace);
         let (exit, record) = pair.merged(None);
         assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");

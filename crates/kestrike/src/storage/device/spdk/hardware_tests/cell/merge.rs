@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::binding::OwnerLock;
+use super::binding::{OwnerLock, serial_admitted};
 use super::inputs::{CLASSES, Reader, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
 use super::owner::FORM;
@@ -62,7 +62,8 @@ share_ppm is not the quotient of its other members or whose span_us and hit_byte
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
 lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0
-or above the unit's share or a share above its free count; an identity whose serial is empty or whose namespace
+or above the unit's share or a share above its free count; an identity whose serial is neither 1 to 20 printable
+ASCII characters with no space and no = nor a volume ID (vol or vol- and hexadecimal digits), or whose namespace
 is not letters and digits alone;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape; two
@@ -613,7 +614,7 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
         ));
     }
     let Owned { owner, recovery } = read.cpus;
-    let device = !identity.serial.is_empty() && node_name(&identity.namespace);
+    let device = serial_admitted(&identity.serial) && node_name(&identity.namespace);
     let owned =
         owner < u64::from(spdk_sys::RTE_MAX_LCORE) && (1..MAX_CPUS as u64).contains(&recovery);
     if !(device && owned) {
