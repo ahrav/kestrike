@@ -4314,6 +4314,93 @@ fn a_report_basis_close_judges_a_fill_whose_budget_ends_between_two_polls_by_the
     }
 }
 
+const NO_CLOCK: SoakFailure = SoakFailure::Maintenance {
+    contended: 0,
+    clock_unavailable: true,
+};
+
+#[test]
+fn a_failed_terminal_applied_ahead_of_the_close_stands_ahead_of_a_failure_its_first_poll_raises() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    for latched in [true, false] {
+        super::ABORTED.set(None);
+        let (state, mut lock) = scratch(&format!("reach-close-entry-{latched}"));
+        let device = media(MEDIA);
+        let mut key = None;
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live));
+            let control = scene.soak.device.clone().unwrap();
+            let token = staged_fill(scene).expect("a staged fill's write");
+            key = scene.soak.filling.as_ref().map(|fill| fill.key);
+            control.hold(token);
+            if latched {
+                control.fault(token, failed_write(-5));
+                control.release(token);
+                scene.step();
+            } else {
+                control.release(token);
+            }
+            let fill = scene.soak.filling.as_ref().expect("premise: an open fill");
+            assert_eq!(
+                fill.fill.terminal_failed(&scene.soak.volume),
+                latched,
+                "premise: a poll ahead of the close applied the failed terminal"
+            );
+            assert!(scene.soak.volume.record_window_open(), "premise: open");
+            assert_eq!(scene.soak.failure(), None, "premise: no turn read the mark");
+            crate::storage::owner_fixture::set_clock(scene.soak.storage, &[None]);
+        })
+        .unwrap();
+        let key = key.expect("premise: the fill's key");
+        let expected = match latched {
+            true => SoakFailure::Fill { key },
+            false => NO_CLOCK,
+        };
+        assert_eq!(run.failure, Some(expected), "latched={latched}: {run:?}");
+        assert!(names_failure(&run.line, Some(expected)), "{run:?}");
+        assert_eq!(super::ABORTED.get(), Some((key, latched)), "{run:?}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
+fn a_report_basis_close_records_a_failed_terminal_applied_ahead_of_it_ahead_of_its_first_poll_s_failure()
+ {
+    for latched in [true, false] {
+        super::ABORTED.set(None);
+        let mut key = None;
+        let closed = report_basis_closed(|soak, control| {
+            let (open, token) = staged_write(soak, control);
+            key = Some(open);
+            if latched {
+                control.fault(token, failed_write(-5));
+                control.release(token);
+                soak.poll();
+            } else {
+                control.release(token);
+            }
+            let fill = soak.filling.as_ref().expect("premise: an open fill");
+            assert_eq!(
+                fill.fill.terminal_failed(&soak.volume),
+                latched,
+                "premise: a poll ahead of the close applied the failed terminal"
+            );
+            crate::storage::owner_fixture::set_clock(soak.storage, &[None]);
+        });
+        let key = key.expect("premise: the fill's key");
+        let line = &closed.line;
+        let expected = match latched {
+            true => SoakFailure::Fill { key },
+            false => NO_CLOCK,
+        };
+        assert_eq!(closed.failure, Some(expected), "latched={latched}: {line}");
+        assert!(names_failure(line, Some(expected)), "{line}");
+        assert_eq!(super::ABORTED.get(), Some((key, latched)), "{line}");
+    }
+}
+
 #[test]
 fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_ends_never_serving()
 {

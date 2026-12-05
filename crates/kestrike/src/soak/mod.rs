@@ -1349,9 +1349,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let _ = self.release(self.leases.len());
         self.closing = true;
-        if let Some(filling) = &mut self.filling {
-            filling.paused = true;
-        }
+        self.pause();
         self.poll();
         for at in 0..self.reads.len() {
             self.cancel(at);
