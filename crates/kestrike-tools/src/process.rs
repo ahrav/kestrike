@@ -29,10 +29,18 @@
 //! reap outside the stop. A child that the kernel holds at the leader's id after the leader read as
 //! [`Leader::Reaped`], or after `ESRCH` from the SIGKILL that follows the group's signals, ends the
 //! stop with its error at once: the id may then name another child of this process.
+//!
+//! A start that registers [`exec_last`]'s hook last reports the kernel's refusal of a file as its
+//! error: that hook calls `execve` on each candidate path of the program. The standard library's own
+//! start after a hook calls `execvp`, which in glibc runs a file the kernel refuses with `ENOEXEC`
+//! by `/bin/sh`; `start_leader` of `test_run::supervise` starts that way.
 
+use std::collections::BTreeMap;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -347,6 +355,370 @@ pub(crate) fn file_size_signal_default() -> io::Result<()> {
     // caller, and is async-signal-safe.
     if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) } == libc::SIG_ERR {
         return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether a command's environment was cleared with `env_clear`, which the standard library's
+/// stable accessors leave unreported; [`exec_last`] takes it from its caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    /// The child starts from this process's environment with the command's own changes.
+    Inherited,
+    /// The child's environment contains exactly the variables the command set.
+    Cleared,
+}
+
+/// What a child of [`exec_last`] passes to `execve`: the candidate paths in the order of the search,
+/// the argument array, and the environment array, `None` where the child keeps the environment
+/// block it inherits. Each array ends with a null pointer, and each of its other pointers leads
+/// into the buffer of a `CString` that `_texts` owns.
+struct Image {
+    candidates: Vec<CString>,
+    argv: Vec<*const libc::c_char>,
+    envp: Option<Vec<*const libc::c_char>>,
+    _texts: Vec<CString>,
+}
+
+// SAFETY: Each non-null pointer in `argv` and `envp` points into the heap buffer of a `CString`
+// that `_texts` owns. A buffer keeps its address when the value moves and is freed only with the
+// value, and `Image::of` is the last code to write a buffer or an array, so a thread may hold
+// the value.
+unsafe impl Send for Image {}
+// SAFETY: `Image::of` leaves the arrays and their backing buffers immutable, so multiple threads
+// can read them concurrently.
+unsafe impl Sync for Image {}
+
+/// The standard library reports this error message for a NUL byte in command data.
+const NUL: &str = "nul byte found in provided data";
+
+fn c_text(bytes: &[u8]) -> io::Result<CString> {
+    CString::new(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, NUL))
+}
+
+/// `default_path` is the search path the C library gives a program whose environment holds no
+/// `PATH`: the value `confstr` returns for `_CS_PATH`, which glibc's `execvp` searches.
+///
+/// # Errors
+///
+/// `default_path` returns an error if the second `confstr` call returns zero or a length greater
+/// than the first call reported.
+fn default_path() -> io::Result<Vec<u8>> {
+    // SAFETY: with a null buffer of length 0, `confstr` writes nothing and returns the length the
+    // value needs with its NUL.
+    let needed = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
+    let mut bytes = vec![0_u8; needed];
+    // SAFETY: `bytes` is writable for `needed` bytes, the length passed, and outlives the call.
+    let written = unsafe { libc::confstr(libc::_CS_PATH, bytes.as_mut_ptr().cast(), needed) };
+    if written == 0 || written > needed {
+        return Err(io::Error::other("confstr gives no default search path"));
+    }
+    bytes.truncate(written - 1);
+    Ok(bytes)
+}
+
+/// `candidates` lists the paths a search for `program` tries, in order, as glibc 2.34's `execvp`
+/// lists them: `program` itself where it is empty or holds a `/`; otherwise each entry of `path`,
+/// or of [`default_path`] where the child has no `PATH`, joined with `program` by a `/`. An empty
+/// entry gives `program` alone, which the kernel reads against the child's working directory as
+/// it reads every relative candidate. An entry of `PATH_MAX` bytes or more gives `program` alone
+/// where another entry follows it, and ends the list where it is the last. The list includes
+/// paths regardless of whether they exist.
+///
+/// # Errors
+///
+/// `candidates` returns `ENAMETOOLONG` ahead of the fork for a searched `program` of more than
+/// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long.
+/// Glibc tries each entry for such a name and returns the kernel's error, which is `ENOENT`
+/// where every entry's directory is missing. `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and propagates errors
+/// from [`default_path`].
+fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
+    let name = program.as_bytes();
+    if name.is_empty() || name.contains(&b'/') {
+        return Ok(vec![c_text(name)?]);
+    }
+    if name.len() > libc::NAME_MAX as usize {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    }
+    let path = match path {
+        Some(path) => path.as_bytes().to_vec(),
+        None => default_path()?,
+    };
+    let mut entries = path.split(|&byte| byte == b':').peekable();
+    let mut found = Vec::new();
+    while let Some(entry) = entries.next() {
+        let long = entry.len() >= libc::PATH_MAX as usize;
+        if long && entries.peek().is_none() {
+            break;
+        }
+        let joined = if entry.is_empty() || long {
+            name.to_vec()
+        } else {
+            [entry, b"/", name].concat()
+        };
+        found.push(c_text(&joined)?);
+    }
+    Ok(found)
+}
+
+/// `shown` reads from the standard library's alternate `Debug` text of `command` the two facts
+/// its accessors leave out: whether the command's `arg0` differs from its program, and whether
+/// its environment was cleared. The `Debug` format is an implementation detail of the toolchain
+/// and can vary by toolchain; [`read`] expects the Rust 1.99.0 format.
+///
+/// # Errors
+///
+/// `shown` returns `InvalidInput`, in fixed words, for a text [`read`] refuses.
+fn shown(command: &Command) -> io::Result<(bool, bool)> {
+    read(&format!("{command:#?}")).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the command's debug form is unknown to this build, so its arg0 and the clearing of \
+             its environment cannot be read",
+        )
+    })
+}
+
+/// The openings of the top-level lines the Rust 1.99.0 format prints behind the `env` field.
+const BEHIND_ENV: [&str; 9] = [
+    "    cwd: ",
+    "    uid: ",
+    "    gid: ",
+    "    groups: ",
+    "    stdin: ",
+    "    stdout: ",
+    "    stderr: ",
+    "    pgroup: ",
+    "    create_pidfd: ",
+];
+
+/// `read` takes three fields from the alternate `Debug` text of a command, each at its own line
+/// and indentation: `program` on the second line, `args[0]` on the fourth after the `args`
+/// opener on the third, and `clear` on the line after the `env` opener. The `env` opener is the
+/// top-level line behind the closing line of `args`; where that line opens one of the
+/// [`BEHIND_ENV`] fields or closes the text, the command's environment is unchanged and reads
+/// as kept. The format prints `program` at field indentation and each escaped argument on one
+/// eight-space-indented line, so `read` treats those argument lines as data. `read` returns
+/// whether `arg0` differs from the program and whether the environment was cleared. `read`
+/// returns `None` when a required line is missing or fails its prefix or literal check. It
+/// ignores the first line and any lines after it determines `cleared`.
+fn read(text: &str) -> Option<(bool, bool)> {
+    let mut lines = text.lines().skip(1);
+    let program = lines.next()?.strip_prefix("    program: ")?;
+    if lines.next()? != "    args: [" {
+        return None;
+    }
+    let first = lines.next()?.strip_prefix("        ")?;
+    let mut lines = lines.skip_while(|line| line.starts_with("        "));
+    if lines.next()? != "    ]," {
+        return None;
+    }
+    let cleared = match lines.next()? {
+        "    env: CommandEnv {" => match lines.next()? {
+            "        clear: true," => true,
+            "        clear: false," => false,
+            _ => return None,
+        },
+        "}" => false,
+        line if BEHIND_ENV.iter().any(|field| line.starts_with(field)) => false,
+        _ => return None,
+    };
+    Some((program != first, cleared))
+}
+
+/// `agreed` holds `command` to what [`exec_last`] builds an image from: its `arg0` is its program,
+/// and its environment is cleared exactly where `environment` is [`Environment::Cleared`].
+///
+/// # Errors
+///
+/// `agreed` propagates the error of [`shown`] and returns `InvalidInput` with fixed words for a
+/// command that differs in either.
+fn agreed(command: &Command, environment: Environment) -> io::Result<()> {
+    let (renamed, cleared) = shown(command)?;
+    let fault = if renamed {
+        "the command sets an arg0 of its own, which the hook's image leaves out"
+    } else if cleared != (environment == Environment::Cleared) {
+        "the command's clearing of its environment differs from the one its start names"
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, fault))
+}
+
+impl Image {
+    /// `of` reads the program, the arguments and the environment changes back from `command`, so
+    /// the image and the command come from one description. The environment is the one the
+    /// standard library would install: with no change and no clearing, the inherited block;
+    /// otherwise this process's variables, unless cleared, with the command's sets and removals
+    /// applied, one entry a name in the order of the names' bytes. The search path is the value
+    /// of the first entry of that environment that starts with `PATH=`, the entry `getenv` reads.
+    ///
+    /// # Errors
+    ///
+    /// `of` propagates errors from [`candidates`] and returns `InvalidInput` for a NUL byte in a
+    /// variable's name or value. The standard library replaces a program or an argument that
+    /// holds a NUL byte before an accessor returns it, and refuses the command at its start.
+    fn of(command: &Command, environment: Environment) -> io::Result<Self> {
+        let cleared = environment == Environment::Cleared;
+        let mut texts = vec![c_text(command.get_program().as_bytes())?];
+        for argument in command.get_args() {
+            texts.push(c_text(argument.as_bytes())?);
+        }
+        let arguments = texts.len();
+        let changed = cleared || command.get_envs().next().is_some();
+        let path = if changed {
+            let mut variables = BTreeMap::new();
+            if !cleared {
+                variables.extend(std::env::vars_os());
+            }
+            for (name, value) in command.get_envs() {
+                match value {
+                    Some(value) => variables.insert(name.to_owned(), value.to_owned()),
+                    None => variables.remove(name),
+                };
+            }
+            for (name, value) in &variables {
+                texts.push(c_text(&[name.as_bytes(), b"=", value.as_bytes()].concat())?);
+            }
+            texts[arguments..]
+                .iter()
+                .find_map(|entry| entry.as_bytes().strip_prefix(b"PATH="))
+                .map(|value| OsStr::from_bytes(value).to_owned())
+        } else {
+            std::env::var_os("PATH")
+        };
+        let array = |texts: &[CString]| -> Vec<*const libc::c_char> {
+            texts
+                .iter()
+                .map(|text| text.as_ptr())
+                .chain([std::ptr::null()])
+                .collect()
+        };
+        Ok(Self {
+            candidates: candidates(command.get_program(), path.as_deref())?,
+            argv: array(&texts[..arguments]),
+            envp: changed.then(|| array(&texts[arguments..])),
+            _texts: texts,
+        })
+    }
+
+    /// `exec` tries the candidates in order and returns the error the search ends on. An error
+    /// other than `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` and `ETIMEDOUT` ends the
+    /// search at its candidate. After the last candidate the error is `EACCES` where a candidate
+    /// gave it, and the last candidate's error otherwise. A call of `execve` that succeeds
+    /// replaces the process, so `exec` returns after failed calls alone.
+    fn exec(&self) -> io::Error {
+        let envp = match &self.envp {
+            Some(envp) => envp.as_ptr(),
+            None => inherited(),
+        };
+        let mut denied = false;
+        let mut last = io::Error::from_raw_os_error(libc::ENOENT);
+        for candidate in &self.candidates {
+            // SAFETY: `execve` is async-signal-safe. `candidate` is a NUL-terminated text, and
+            // `argv` and `envp` are null-terminated arrays of pointers to NUL-terminated texts:
+            // the image built them before the fork and this child only reads them, or `envp` is
+            // the block the child inherited. A call that returns has failed and left the child
+            // as it was.
+            unsafe { libc::execve(candidate.as_ptr(), self.argv.as_ptr(), envp) };
+            last = io::Error::last_os_error();
+            match last.raw_os_error() {
+                Some(libc::EACCES) => denied = true,
+                Some(
+                    libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT,
+                ) => {}
+                _ => return last,
+            }
+        }
+        if denied {
+            io::Error::from_raw_os_error(libc::EACCES)
+        } else {
+            last
+        }
+    }
+}
+
+/// `inherited` is the environment block of the calling process, which a forked child holds as its
+/// own copy.
+fn inherited() -> *const *const libc::c_char {
+    unsafe extern "C" {
+        static mut environ: *const *const libc::c_char;
+    }
+    // SAFETY: `environ` is the C library's pointer to the process's environment block; the read
+    // copies one pointer, and the forked child that calls this has one thread.
+    unsafe { environ }
+}
+
+/// `exec_last` registers on `command` a final `pre_exec` hook that calls `execve`, so a start of
+/// `command` reports the raw OS error from the hook's search as the spawn error. The kernel's
+/// `ENOEXEC` for an executable text file with no `#!` line is `Exec format error`. glibc's
+/// `execvp` invokes `/bin/sh` on `ENOEXEC`; the standard library reaches `execvp` only if all
+/// hooks return `Ok(())`, and this hook returns an error or replaces the process. On a musl
+/// target, whose `execvp` starts no shell, `exec_last` checks `command` against `environment`
+/// and its `arg0`, returns `Ok(())` and leaves `command` as it is: the start is the standard
+/// library's own, with musl's search. On every other C library `exec_last` registers the hook,
+/// and the search the hook makes there is the one measured on glibc.
+///
+/// Callers register their other hooks on `command`, and set its program, arguments and
+/// environment, before calling `exec_last`, and call it once per `Command`, directly ahead of
+/// the start. The image holds what `command` held at the call: a program, an argument or a
+/// variable set after the call stays out of the image the child starts. A hook registered after
+/// the call is skipped, since this hook replaces the process or returns its error. After a
+/// second call on one command, the first call's image is the one that starts. Each earlier hook
+/// runs before the `execve`, in registration order, after the standard library has set the
+/// child's standard streams, working directory and process group.
+///
+/// `exec_last` builds the hook's `execve` image from `command` and `environment`: the program,
+/// the arguments and the environment. `argv[0]` is the command's program, and `exec_last`
+/// refuses a command whose `arg0` differs from it. The image carries the environment because the
+/// standard library installs a child's environment after the hooks have run. `environment`
+/// determines the base environment, and `exec_last` refuses a command whose own clearing differs
+/// from it; the image applies the command's sets and removals to the base and holds one entry per
+/// name, ordered by the names' bytes. When `environment` is [`Environment::Inherited`] and
+/// `command` leaves the environment unchanged, the child uses the inherited block.
+///
+/// The search follows glibc 2.34's `execvp` and uses the child's `PATH`. A program that is empty
+/// or holds a `/` is the one candidate. For any other program, the parent appends the program
+/// name to each entry of the child's `PATH`, or of the value glibc's `confstr` gives for
+/// `_CS_PATH` where the child has none; an empty entry names the working directory. An entry of
+/// `PATH_MAX` bytes or more contributes the program name alone when another entry follows it
+/// and adds no candidate where it is the last, which is the one way the candidate list can be
+/// empty. The kernel reads a relative candidate against the child's
+/// working directory, which the standard library has set before the hook runs. Before the fork,
+/// the parent constructs the candidate paths regardless of file existence. The child tries the
+/// candidates in order until `execve` succeeds, an error ends the search, or the candidates run
+/// out. On `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT`, the errors after
+/// which glibc 2.34's `execvp` continues, the child tries the next candidate. Any other error
+/// immediately becomes the spawn error. A search that runs out of candidates fails with `EACCES`
+/// if any attempt returned `EACCES`, and with the last candidate's error otherwise; a search
+/// with an empty candidate list, for a program within `NAME_MAX` bytes, fails with `ENOENT`,
+/// the hook's own result.
+///
+/// # Errors
+///
+/// `exec_last` returns `InvalidInput` for a command whose `arg0` differs from its program, for a
+/// command whose clearing differs from `environment` and for a NUL byte in a variable's name or
+/// value, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
+/// [`shown`] and [`default_path`]. The first two and the error of [`shown`] come back on every
+/// C library. Each of these errors leaves the hook list unchanged. A NUL
+/// byte in the program or in an argument reaches `exec_last` replaced by the standard library,
+/// which refuses the command at its start; for a command that holds such an argument and a
+/// searched program of more than `NAME_MAX` bytes, `exec_last` returns `ENAMETOOLONG` first.
+pub(crate) fn exec_last(command: &mut Command, environment: Environment) -> io::Result<()> {
+    agreed(command, environment)?;
+    if cfg!(target_env = "musl") {
+        return Ok(());
+    }
+    let image = Image::of(command, environment)?;
+    // SAFETY: the hook runs in the forked child and calls `Image::exec` alone, which calls
+    // `execve` and reads `errno`, both async-signal-safe, allocates nothing, takes no lock and
+    // has no panicking path. The image was built before the fork and the child only reads it;
+    // the closure owns it, and the path that returns the error drops only errors that hold a raw
+    // code and no allocation. The caller
+    // registers the hook last, so `execve` replaces the child's image after all earlier hooks
+    // have run.
+    unsafe {
+        command.pre_exec(move || Err(image.exec()));
     }
     Ok(())
 }
