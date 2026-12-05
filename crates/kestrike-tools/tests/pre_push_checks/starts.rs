@@ -362,8 +362,9 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
 }
 
 /// The tool's own environment block holds an entry with an empty name, `=NAMELESS`, and otherwise
-/// exactly the variables the tool gives a check. Each check's block holds no such entry. The
-/// control arm starts the same stand-in by the raw start with the same block, and it counts one.
+/// exactly the variables the tool gives a check, with `PATH` once and then twice. Each check's
+/// block holds no such entry. The control arm starts the same stand-in by the raw start with the
+/// same block, and it counts one.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_s_environment_holds_no_entry_without_a_name() {
@@ -375,25 +376,29 @@ fn a_check_s_environment_holds_no_entry_without_a_name() {
         "#!/bin/sh\ncount=$(tr '\\0' '\\n' < /proc/$$/environ | grep -c '^=NAMELESS$')\n\
          printf 'nameless %s\\n' \"$count\" >> \"$STUB_LOG.which\"\n",
     );
-    let mut environ = searched(&fx, &[&counts]);
-    environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
-    environ.push((OsString::new(), "NAMELESS".into()));
+    let b = directory(&fx, "b");
     let stand_in = counts.join("python3");
-    let control = finished(spawn_with_input(
-        &mut raw(&stand_in, &[], &environ, &fx.repo),
-        "",
-    ));
-    assert_eq!(control.code, Some(0), "{}", control.stderr);
-    assert_eq!(which_log(&fx), ["nameless 1"]);
-    fs::remove_file(fx.logged(".which")).expect("the log is removed");
-    let run = push(&fx, &environ, &head, &fx.base);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        which_log(&fx),
-        ["nameless 0", "nameless 0"],
-        "{}",
-        run.stderr
-    );
+    for mut environ in [searched(&fx, &[&counts]), searched(&fx, &[&counts, &b])] {
+        environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
+        environ.push((OsString::new(), "NAMELESS".into()));
+        let control = finished(spawn_with_input(
+            &mut raw(&stand_in, &[], &environ, &fx.repo),
+            "",
+        ));
+        assert_eq!(control.code, Some(0), "{}", control.stderr);
+        assert_eq!(which_log(&fx), ["nameless 1"]);
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        let run = push(&fx, &environ, &head, &fx.base);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(
+            which_log(&fx),
+            ["nameless 0", "nameless 0"],
+            "{}",
+            run.stderr
+        );
+        fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        fx.clear();
+    }
 }
 
 const ROLE: &str = "KESTRIKE_PRE_PUSH_STARTS";

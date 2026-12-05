@@ -117,9 +117,9 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 const LIBRARY_START: &str = "==";
 
 /// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
-/// of `environ`, each with its first value, the one [`crate::environ::get`] reads. The standard
-/// library builds the child's environment block from the command's recorded changes at every start,
-/// so no entry of this process's own block reaches the child as it stands there.
+/// of `environ`, each with its first value, the one [`crate::environ::get`] reads. For every command
+/// it returns, the child's environment block is built from the environment handed in, so a raw entry
+/// of this process's own block, such as one with an empty name, reaches no child.
 ///
 /// The caller adds arguments, streams, a working directory and `pre_exec` hooks of its own, then calls
 /// [`ready`] on the finished command and starts it. The start searches the child's `PATH` for a
