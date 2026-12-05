@@ -99,6 +99,7 @@ thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static ABORTED: std::cell::Cell<Option<(u8, bool)>> = const { std::cell::Cell::new(None) };
 }
 
 const ACTOR: u16 = 1;
@@ -461,6 +462,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     paused_turns: u64,
     closed_total: u64,
     was_paused: bool,
+    closing: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -536,6 +538,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             paused_turns: 0,
             closed_total: 0,
             was_paused: false,
+            closing: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -696,7 +699,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         filling.paused = true;
         let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
-        let waits = outstanding && filling.begun.elapsed() <= self.config.patience;
+        let waits =
+            outstanding && (self.closing || filling.begun.elapsed() <= self.config.patience);
         if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
             self.fail(SoakFailure::Fill { key: filling.key });
         }
@@ -704,6 +708,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.filling = Some(filling);
             return;
         }
+        #[cfg(test)]
+        ABORTED.set(Some((
+            filling.key,
+            filling.fill.terminal_failed(&self.volume),
+        )));
         filling.fill.abort();
         self.aborted_fill = true;
         self.settled += 1;
@@ -795,7 +804,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         };
         #[cfg(test)]
-        AT_ADVANCE.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
+        if let Some(mut hook) = AT_ADVANCE.take() {
+            hook();
+        }
         let progress = filling.fill.progress(&self.volume);
         if filling.paused
             || (progress.failed && !filling.fill.terminal_failed(&self.volume) && self.paused())
@@ -1337,6 +1348,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
+        self.closing = true;
         if let Some(filling) = &mut self.filling {
             filling.paused = true;
         }
@@ -1356,6 +1368,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             {
                 self.fail(SoakFailure::Fill { key: filling.key });
             }
+            #[cfg(test)]
+            ABORTED.set(Some((
+                filling.key,
+                filling.fill.terminal_failed(&self.volume),
+            )));
             filling.fill.abort();
             self.aborted_fill = true;
         }
