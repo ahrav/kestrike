@@ -808,6 +808,9 @@ fn a_commit_two_lines_send_is_scanned_once_in_first_seen_order() {
     }
 }
 
+/// In a clone whose `origin` has no URL, `refs/remotes/origin/main` is not read for a push to `fork`, and
+/// the push passes. In a clone of the project the ref is a bound, and the read that names its object
+/// fails: for `fork` the test that a bound names a commit, for `origin` the list of record commits.
 #[test]
 fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_with_exit_2() {
     let fx = Fixture::new();
@@ -816,6 +819,9 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
     let reference = fx.repo.join(".git/refs/remotes/origin/main");
     super::push::directory(reference.parent().expect("the ref has a parent"), 0o755);
     fs::write(&reference, format!("{}\n", "1".repeat(40))).expect("the ref is written");
+    let unread = pushed_to(&fx, "fork", &[(&head, &fx.base)]);
+    assert_eq!(unread.code, Some(0), "{}", unread.stderr);
+    assert_eq!(swept(&unread), [head[..12].to_owned()], "{}", unread.stderr);
     fx.git(&["config", "remote.origin.url", PROJECT]);
     for (to, read) in [
         ("fork", "pre-push: git rev-list --max-count=1 "),
