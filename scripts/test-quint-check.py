@@ -529,6 +529,26 @@ class LossCases(unittest.TestCase):
                     check.judge(case, log, 1)
 
 
+class OverlapRoster(unittest.TestCase):
+    """The overlap family's roster scan reads the model text as Quint does."""
+
+    MODEL = (ROOT / "quint/overlap.qnt").read_text()
+    WITNESS = '  val witnessAck = s.nPhase == "acked"\n'
+
+    def scan(self, *edits):
+        text = self.MODEL
+        for old, new in edits:
+            self.assertEqual(text.count(old), 1)
+            text = text.replace(old, new)
+        check.overlap_checks.check_model(text)
+
+    def test_a_string_that_holds_a_backslash_ends_at_its_next_double_quote(self):
+        with self.assertRaisesRegex(ValueError, r"records no \['H1'\]"):
+            self.scan(('rec("H1")', 'WATCH == "H1"'),
+                      ("  pure val NONE = -1\n", '  pure val NONE = -1\n  pure val slash = "\\"  // rec("H1")\n'))
+        self.scan((self.WITNESS, '  pure val sep = "\\"\n  pure val marker = "/*"\n' + self.WITNESS + "  // */\n"))
+
+
 class Dispatch(unittest.TestCase):
     def test_every_dispatcher_refuses_an_undeclared_family(self):
         source = ROOT / "quint"

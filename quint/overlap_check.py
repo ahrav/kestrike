@@ -62,10 +62,11 @@ def settings(config, watch, bound=CONSTANTS["BOUND"]):
 
 
 def uncommented(text):
-    """Return the model text with each `//` and `/* */` comment blanked, keeping string literals and newlines."""
+    """Return the model text with each `//` and `/* */` comment blanked, keeping string literals and newlines. A
+    string ends at its next double quote, as in Quint, where a backslash is an ordinary character."""
     def blank(match):
         return match.group(0) if match.group(0).startswith('"') else re.sub(r"[^\n]", " ", match.group(0))
-    return re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', blank, text, flags=re.S)
+    return re.sub(r'"[^"]*"|//[^\n]*|/\*.*?\*/', blank, text, flags=re.S)
 
 
 def recorded(text):
