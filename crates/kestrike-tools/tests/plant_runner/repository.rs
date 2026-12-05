@@ -435,3 +435,12 @@ pub fn is_root() -> bool {
 pub fn shown(path: &Path) -> String {
     String::from_utf8(path.as_os_str().as_bytes().to_vec()).expect("a fixture path is UTF-8")
 }
+
+/// `no_score_directory` returns the expected reason when the checks reject `place`, a link or an entry
+/// that is no directory, as the score's directory.
+pub fn no_score_directory(place: &Path, kind: &str) -> String {
+    format!(
+        "{} is {kind}; the score's directory must be a directory of the checkout",
+        shown(place)
+    )
+}

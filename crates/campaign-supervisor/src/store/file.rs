@@ -36,7 +36,7 @@ impl From<&Metadata> for Identity {
             inode: status.ino(),
             size: status.size(),
             modified: (status.mtime(), status.mtime_nsec()),
-            changed: (status.ctime(), status.ctime_nsec()),
+            changed: step::changed((status.ctime(), status.ctime_nsec())),
         }
     }
 }

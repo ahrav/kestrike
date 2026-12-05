@@ -81,6 +81,65 @@ fn a_second_holder_gets_none() {
     assert!(taken_soon(&scratch.0).is_some());
 }
 
+/// A command with an `arg0` of its own, and a command whose clearing differs from the environment
+/// its start names, are refused before the spawn; the same commands named as built start.
+#[test]
+fn a_command_the_start_s_image_cannot_carry_is_refused_before_the_spawn() {
+    use crate::process::Environment;
+    use std::os::unix::process::CommandExt;
+    let scratch = Scratch::new("reserve-refused");
+    let reservation = reserve_host(&scratch.0)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    let quiet = |cleared: bool| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        if cleared {
+            command.env_clear();
+        }
+        command
+    };
+    let mut renamed = quiet(false);
+    renamed.arg0("other");
+    let renaming = "the command sets an arg0 of its own, which the hook's image leaves out";
+    let clearing = "the command's clearing of its environment differs from the one its start names";
+    for (command, named, words) in [
+        (renamed, Environment::Inherited, renaming),
+        (quiet(true), Environment::Inherited, clearing),
+        (quiet(false), Environment::Cleared, clearing),
+    ] {
+        let refused = match reservation.spawn_holding(command, named) {
+            Err(refused) => refused,
+            Ok(child) => {
+                drop(Reaped(child));
+                panic!("{named:?}: the start returned a child");
+            }
+        };
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{named:?}"
+        );
+        assert_eq!(refused.to_string(), words, "{named:?}");
+        assert_eq!(refused.raw_os_error(), None, "{named:?}");
+    }
+    for (cleared, named) in [
+        (false, Environment::Inherited),
+        (true, Environment::Cleared),
+    ] {
+        let mut child = Reaped(
+            reservation
+                .spawn_holding(quiet(cleared), named)
+                .expect("the command starts as it was built"),
+        );
+        let limit = std::time::Duration::from_secs(60);
+        let status = crate::process::exited_within(&mut child.0, limit, None)
+            .expect("the child's status reads")
+            .expect("the child exits within a minute");
+        assert!(status.success(), "{status}");
+    }
+}
+
 /// A child started with the reservation holds the lock after the parent's value drops, until the child
 /// ends, while the parent's own descriptor keeps its close-on-exec flag; a child started without it
 /// holds nothing once the parent's value drops.
@@ -93,7 +152,7 @@ fn a_child_started_with_the_reservation_holds_it() {
     let fd = reservation.file.as_raw_fd();
     let child = Reaped(
         reservation
-            .spawn_holding(sleeper())
+            .spawn_holding(sleeper(), crate::process::Environment::Inherited)
             .expect("the child starts"),
     );
     assert!(!cloexec(&child.0.id().to_string(), fd));
@@ -232,7 +291,7 @@ fn low_descriptor_probe() {
         fd > libc::STDERR_FILENO,
         cloexec("self", fd)
     ));
-    match reservation.spawn_holding(stand_in()) {
+    match reservation.spawn_holding(stand_in(), crate::process::Environment::Inherited) {
         Ok(child) => {
             drop(Reaped(child));
             outcome.push("a child started".to_owned());
@@ -243,7 +302,7 @@ fn low_descriptor_probe() {
     let filler = open_inheritable_null();
     outcome.push(format!("the null device fills {filler}"));
     let status = reservation
-        .spawn_holding(stand_in())
+        .spawn_holding(stand_in(), crate::process::Environment::Inherited)
         .and_then(|mut child| child.wait());
     outcome.push(format!(
         "started once filled: {}, exit {:?}",
@@ -252,7 +311,7 @@ fn low_descriptor_probe() {
     ));
     let child = Reaped(
         reservation
-            .spawn_holding(sleeper())
+            .spawn_holding(sleeper(), crate::process::Environment::Inherited)
             .expect("the child starts"),
     );
     let never = directory.join("never");
@@ -439,7 +498,7 @@ fn start_probe() {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         }
-        match reservation.spawn_holding(command) {
+        match reservation.spawn_holding(command, crate::process::Environment::Inherited) {
             Ok(mut child) => {
                 let code = child.wait().ok().and_then(|status| status.code());
                 format!("started, exit {code:?}")
@@ -564,12 +623,12 @@ fn a_reservation_closed_in_the_child_fails_the_start() {
         });
     }
     let error = reservation
-        .spawn_holding(command)
+        .spawn_holding(command, crate::process::Environment::Inherited)
         .expect_err("the flag change fails in the child");
     assert_eq!(error.raw_os_error(), Some(libc::EBADF));
     assert!(!record.exists(), "the stand-in ran");
     let status = reservation
-        .spawn_holding(quiet())
+        .spawn_holding(quiet(), crate::process::Environment::Inherited)
         .and_then(|mut child| child.wait())
         .expect("the control starts");
     assert!(status.success());
