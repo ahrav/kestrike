@@ -3233,8 +3233,8 @@ const ELSEWHERE_ROLE: &str = "KESTRIKE_PROCESS_ELSEWHERE_ROLE";
 /// reaped at the closing `SIGKILL` gives `ECHILD` at the reap's `try_wait`, and the stop returns
 /// `ReapedElsewhere` with zero calls of the leader's kill. A leader reaped inside that kill, which then
 /// returns `ESRCH`, gives `ECHILD` at the second `try_wait` and the same result. The guard `Held` kills
-/// and reaps a leader that still runs at its drop, including during panic unwinding. After an outside
-/// reap the guard's `try_wait` returns `ECHILD`, because the role has no other child.
+/// and reaps a leader that still runs at its drop, including during panic unwinding. Once the outside
+/// reap has run, the role forgets the guard, so the guard never polls the freed id.
 #[test]
 fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
     let name = "an_unbounded_reap_reports_a_leader_reaped_elsewhere";
@@ -3243,12 +3243,13 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         let procfs = Path::new("/proc");
         let mut child = Held(group_leader("exec sleep 120"));
         let pid = pid_of(&child);
-        let mut kills = 0;
+        let (mut kills, mut freed) = (0, false);
         let closing = {
             let mut send = |group: libc::pid_t, signal: i32| {
                 let delivered = super::signal_group(group, signal);
                 if signal == libc::SIGKILL {
                     reap_outside(pid);
+                    freed = true;
                 }
                 delivered
             };
@@ -3258,19 +3259,24 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
             };
             super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill)
         };
-        drop(child);
+        if freed {
+            std::mem::forget(child);
+        }
         let mut child = Held(group_leader("exec sleep 120"));
-        let mut asked = 0;
+        let (mut asked, mut freed) = (0, false);
         let unfound = {
             let mut kill = |child: &mut std::process::Child| {
                 asked += 1;
                 child.kill()?;
                 reap_outside(pid_of(child));
+                freed = true;
                 Err(refusal(libc::ESRCH))
             };
             super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill)
         };
-        drop(child);
+        if freed {
+            std::mem::forget(child);
+        }
         let elsewhere = |stopped: &std::io::Result<super::GroupStopped>| {
             matches!(stopped, Ok(super::GroupStopped::ReapedElsewhere))
         };
