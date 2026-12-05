@@ -1749,7 +1749,8 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let lap = region();
     let inside = [(block_unit(2), STATUS)];
-    let rows: [(&str, bool, Faults<'_>, &str, usize, Option<Held>); 3] = [
+    type Row<'r> = (&'r str, bool, Faults<'r>, &'r str, usize, Option<Held>);
+    let rows: [Row<'_>; 3] = [
         (
             "an untrusted recovery clock",
             true,
