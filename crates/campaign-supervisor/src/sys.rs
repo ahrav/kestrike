@@ -1184,6 +1184,9 @@ mod tests {
     #[test]
     fn an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error() {
         let _processes = crate::store::fixture::processes();
+        if crate::sys::euid() == 0 {
+            return;
+        }
         let mut limited = std::process::Command::new("/bin/sh");
         limited
             .args(["-c", "ulimit -f 1 && exec \"$0\" \"$@\""])
