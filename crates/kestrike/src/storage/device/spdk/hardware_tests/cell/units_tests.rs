@@ -956,6 +956,29 @@ impl Units for Listed {
     }
 }
 
+/// `stop_exit` answers a clean claim from the open record it validated, and counts each ready record's open record
+/// toward exit 1. The validated status determines the claim's result; `opened` keeps the ready loop's observation
+/// across the later scan.
+#[test]
+fn stop_exit_answers_from_the_open_records_it_read() {
+    let source = include_str!("units.rs");
+    let from = &source[source.find("\npub(crate) fn stop_exit(").unwrap()..];
+    let body = &from[..from.find("\n}\n").unwrap()];
+    let claim = "if let Some((status, true)) = ending(dir, last, base)? {";
+    let claim = &body[body.find(claim).unwrap()..];
+    let claim = &claim[..claim.find("\n        }\n").unwrap()];
+    assert!(
+        claim.contains("return Ok(i32::from(status != 0));"),
+        "{claim}"
+    );
+    let ready = &body[body
+        .find("for ordinal in ordinals(dir, \"ready\")")
+        .unwrap()..];
+    let ready = &ready[..ready.find("\n    }\n").unwrap()];
+    assert!(ready.contains("opened = true;"), "{ready}");
+    assert!(body.contains("if ended_now || opened {"), "{body}");
+}
+
 /// The stop error reports unnamed rows and failed stops in census order.
 #[test]
 fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {

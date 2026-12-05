@@ -1742,14 +1742,15 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
             "start {last} holds an open record and no tenure record"
         ));
     }
-    match ready_digest(dir, last, base)? {
-        Some(loaded) if loaded != sha256_of(workload) => {
+    match super::units::ready_state(dir, last, base)? {
+        Some((loaded, _)) if loaded != sha256_of(workload) => {
             let name = Reader::name("WORKLOAD");
             Err(format!(
                 "{name}: the owner of start {last} loaded another workload"
             ))
         }
-        None if opening.open != Opened::Refused => Err(format!(
+        Some((_, true)) => Ok((last, opening)),
+        _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
         _ => Ok((last, opening)),

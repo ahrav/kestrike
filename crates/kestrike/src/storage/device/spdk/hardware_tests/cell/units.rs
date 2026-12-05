@@ -127,6 +127,15 @@ pub(crate) fn ready_digest(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<String>, String> {
+    let read = ready_state(dir, ordinal, base)?;
+    Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn ready_state(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(String, bool)>, String> {
     let name = ready_name(ordinal);
     let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
     let Some(text) = state::read(dir, &name).map_err(unread)? else {
@@ -138,10 +147,10 @@ pub(crate) fn ready_digest(
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     let formed = digest.len() == 64 && digest.bytes().all(hex);
     if formed && ready_record(base, ordinal, digest) == text {
-        return Ok(Some(digest.to_owned()));
+        return Ok(Some((digest.to_owned(), true)));
     }
     if formed && pending_ready_record(base, ordinal, digest) == text {
-        return Ok(None);
+        return Ok(Some((digest.to_owned(), false)));
     }
     Err(format!(
         "{name} is no ready record of this run, cycle and ordinal"
@@ -769,28 +778,26 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
         started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
     }
+    let mut opened = false;
     for ordinal in ordinals(dir, "ready").map_err(unread)? {
         if opening(dir, ordinal, base)?.is_none() {
             let name = ready_name(ordinal);
             return Err(format!("{name} stands with no open record of its start"));
         }
+        opened = true;
     }
     if last > 0 {
         started(dir, last, base)?;
-        let (ended, claimed) = ending(dir, last, base)?
-            .map_or((None, false), |(status, claimed)| (Some(status), claimed));
-        if claimed {
+        if let Some((status, true)) = ending(dir, last, base)? {
             let (open, _) =
                 opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
             if open.open == Opened::Refused {
                 return Err("a clean end record stands beside a refused open".to_owned());
             }
-        }
-        if ended == Some(0) {
-            return Ok(0);
+            return Ok(i32::from(status != 0));
         }
     }
-    if ended_now {
+    if ended_now || opened {
         return Ok(1);
     }
     for ordinal in ordinals(dir, "open").map_err(unread)? {

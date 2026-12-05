@@ -3836,6 +3836,30 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
     );
 }
 
+/// On a refused open, a pending ready record for another workload makes fill and check exit 2. Fill exits before
+/// connecting; check returns empty output. LEDGER and cell-pattern remain absent after both commands.
+#[test]
+fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_refused_open() {
+    for (digest, exits) in [("ab".repeat(32), (2, 2)), (loaded_digest(), (1, 0))] {
+        let cell = Cell::new(Opened::Refused);
+        let base = &cell.exercise.base;
+        let pending = pending_ready_record(base, 1, &digest);
+        state::publish(cell.dir(), &super::units::ready_name(1), pending.as_bytes()).unwrap();
+        let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            panic!("fill connected behind a refused open")
+        };
+        assert_eq!(filled(&cell.exercise, refused), exits.0, "{digest}");
+        let (exit, out) = cell.check(&seen("b1", true), None);
+        assert_eq!(exit, exits.1, "{digest}: {out}");
+        if exits.1 == 2 {
+            assert!(out.is_empty(), "{out}");
+            for written in [LEDGER, "cell-pattern"] {
+                assert!(!cell.dir().join(written).exists(), "{written}");
+            }
+        }
+    }
+}
+
 /// On a refused open, fill exits 1 before socket access; check exits 0 and reports open="refused" and reason_code="check:open" in RESULT.
 #[test]
 fn a_refused_open_gives_fill_1_and_check_a_result_where_no_owner_listens() {
