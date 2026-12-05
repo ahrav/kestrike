@@ -8,7 +8,12 @@ Usage:
 
 It builds once with `cargo test --no-run --message-format=json`, adding
 `--release` when given so a loom lane failure rebuilds the lane's release
-executable. The build runs in its own process group, so an interruption stops
+executable. A `--release` run sets `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`
+for the build, the listings and the attempts, whatever count the invoking
+environment names: the loom lane builds the library test target at that
+count (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), where the release
+profile's one unit does not fit that target's compiler into a build
+runner's memory. The build runs in its own process group, so an interruption stops
 the compiler and build-script processes with it. It resolves the target's
 test executable from the compiler artifact and requires exactly one
 `--list --exact` line; a matching `--list --ignored --exact` line marks the
@@ -20,7 +25,8 @@ An attempt passes only when it exits 0, its output holds exactly one
 ignored test, as `select-tests.py` parses outcome lines, and its one summary
 reads `1 passed; 0 failed; 0 ignored`. The first other outcome stops the run.
 
-`artifact.json` records the listed build and run environment variables and
+`artifact.json` records the listed build and run environment variables,
+the release build's codegen-unit count among them, and
 every `KESTRIKE_*` input a hardware test reads. Every run past its
 argument checks writes a new directory under
 `--artifacts`, keyed by run ID, CI run attempt and lane, holding
@@ -76,10 +82,13 @@ RESULTS = {
 ENVIRONMENT = (
     "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUST_BACKTRACE", "RUST_MIN_STACK",
     "CARGO_BUILD_TARGET", "CARGO_UNSTABLE_BUILD_STD", "CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG", "SPDK_PKG_CONFIG_PATH",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
     "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTUP_TOOLCHAIN", "ASAN_OPTIONS",
     "LOOM_MAX_PREEMPTIONS", "LOOM_MAX_BRANCHES", "LOOM_CHECKPOINT_FILE",
     "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB",
 )
+# The codegen units of a `--release` build, as `LIBRARY_TEST_UNITS` of scripts/rust-lane.sh sets them for the loom lane.
+LIBRARY_TEST_UNITS = "16"
 DOC_TEST = re.compile(r" - .*\(line \d+\)")
 PASSED = re.compile(r"^test result: ok\. 1 passed; 0 failed; 0 ignored; \d+ measured; \d+ filtered out;")
 FAILED = re.compile(r"^test result: FAILED\. \d+ passed; [1-9]\d* failed;")
@@ -151,6 +160,8 @@ class Run:
                 suffix += 1
                 candidate = base.with_name(f"{base.name}.{suffix}")
         self.dir = candidate
+        if self.args.release:
+            os.environ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = LIBRARY_TEST_UNITS
         status = probe(self, "git-status", ["git", "status", "--porcelain", "--untracked-files=all"]).splitlines()
         server, repository = os.environ.get("GITHUB_SERVER_URL"), os.environ.get("GITHUB_REPOSITORY")
         self.record.update(

@@ -1056,7 +1056,8 @@ class LaneCancellation(unittest.TestCase):
             (self.dir / "bin" / name).chmod(0o755)
         env = dict(self.env, HOME=str(run / "home"), EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
                    STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4243", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB=lane,
-                   LLVM="22.1.8", STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse")
+                   LLVM="22.1.8", STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
+                   CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
         step = subprocess.run(["bash", "scripts/rust-lane.sh", lane], cwd=root, env=env,
                               capture_output=True, text=True, timeout=120, check=False)
         return step, evidence, exe
@@ -1073,6 +1074,11 @@ class LaneCancellation(unittest.TestCase):
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
         self.assertEqual(identity["sha256"], hashlib.sha256(exe.read_bytes()).hexdigest())
         self.assertIn("CARGO_PROFILE_RELEASE_LTO", identity["profile_env"])
+        # The lane builds the library test target at its own unit count, whatever the step's environment names,
+        # and the identity records the count the build ran under.
+        self.assertEqual(build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
+        self.assertEqual((identity["codegen_units"], identity["profile_env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]),
+                         ("16", "16"))
         self.assertIn("- objdump LLVM (http://llvm.org/):   LLVM version 22.1.8", (evidence / "pins.txt").read_text())
         step, evidence, _ = self.tag_compare_lane("tag-compare-x86-64", "x86_64")
         self.assertEqual(step.returncode, 1, step.stderr)
@@ -3224,6 +3230,58 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("      MODULE: ${{ matrix.module }}\n", workflow_jobs(WORKFLOW.read_text())["loom"])
         self.assertEqual(self.cancel("loom", self.commands["loom"]), [])
         self.assertIn("- loom v0.7.2", self.pins_written())
+
+    def test_the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins(self):
+        """The loom lane's release build of the library test target runs at `LIBRARY_TEST_UNITS` codegen units,
+        whatever count the step's environment names, and `pins.txt`, which the lane's receipt binds, holds the
+        count. The stub cargo fails the listing, the lane's first release build, and its environment is the one
+        dumped last."""
+        dump = self.dir / "cargo-env.txt"
+        step = subprocess.run(
+            ["bash", "scripts/rust-lane.sh", "loom", "credit_model"], cwd=ROOT,
+            env=dict(self.env, STUB_EXIT="124", STUB_ENV_DUMP=str(dump), CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1"),
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(step.returncode, 1, step.stderr)
+        evidence = self.dir / "evidence"
+        self.assertIn("list failed", (evidence / "failure.txt").read_text())
+        build_env = env_dump(dump)
+        self.assertEqual((build_env["RUSTFLAGS"], build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]), ("--cfg loom", "16"))
+        self.assertIn("- release codegen units 16 (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)\n", (evidence / "pins.txt").read_text())
+
+    def test_every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count(self):
+        """The lanes' count is `LIBRARY_TEST_UNITS` of rust-lane.sh; the tag comparison's judge and the tools that
+        rebuild a loom lane's executable each hold the same count. Every function of the lane script that hands
+        Cargo `--release` sets the count on its build: each of them builds a test target that holds the image
+        cache's module tree, the fuzz lanes' instrumented worker among them."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lanes = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", script, re.M)
+        self.assertEqual(len(lanes), 1, lanes)
+        self.assertEqual(load("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").CODEGEN_UNITS, lanes[0])
+        with self.subTest(script="reproduce-test.py"):
+            self.assertEqual(load("reproduce_test", ROOT / "scripts/reproduce-test.py").LIBRARY_TEST_UNITS, lanes[0])
+        # The orderings check is a Rust tool here, and its count is a constant of its pins module.
+        pins = (ROOT / "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs").read_text()
+        with self.subTest(tool="weaken-orderings"):
+            self.assertEqual(re.findall(r'^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$', pins, re.M), lanes)
+        releasing = {name: body for name, body in re.findall(r"^(\w+)\(\) \{\n(.*?)^\}$", script, re.M | re.S)
+                     if re.search(r"\s--release\s", body)}
+        self.assertEqual(sorted(releasing), ["campaign_fuzz", "loom", "tag_compare"])
+        for name, body in releasing.items():
+            with self.subTest(function=name):
+                self.assertRegex(body, r'CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS\b')
+
+    def test_every_documented_loom_command_names_the_lanes_unit_count(self):
+        """A loom command that a manifest or a model's text gives builds what the loom lane builds: it sets
+        the lane's codegen-unit count beside `--cfg loom`, since `--release` alone builds one unit."""
+        units = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)
+        self.assertEqual(len(units), 1, units)
+        found = subprocess.run(["git", "grep", "-n", "-E", r'RUSTFLAGS="--cfg loom" .*cargo test .*--release', "--", "crates"],
+                               cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertGreaterEqual(len(found), 14, found)
+        for line in found:
+            with self.subTest(line=line):
+                self.assertIn(f'RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS={units[0]} cargo test ', line)
 
     def test_a_step_whose_command_returns_124_records_the_exit(self):
         # `deadline` returns 124 when its timer wins; the stub returns it directly.
@@ -5896,6 +5954,7 @@ class LaneCancellation(unittest.TestCase):
             '  *" --test sim_worker "*)\n'
             '    if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; '
             'else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"\n'
+            '    echo "units=[${CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}]" >> "$STUB_BUILD_ENV"\n'
             f"    echo '{json.dumps(build)}'; exit {build_exit} ;;\n"
             '  *" fuzz run "*" frame "*) [ -z "${STUB_FRAME_ARGS:-}" ] || printf \'%s\\n\' "$@" > "$STUB_FRAME_ARGS"; '
             f'cat "$STUB_RUN"; exit {frame_exit} ;;\n'
@@ -5979,6 +6038,19 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("the worker wrote no campaign seeds", (self.dir / "evidence" / "failure.txt").read_text())
         self.assertTrue(recorded, "the instrumented build never ran")
         self.assertTrue(recorded.startswith("encoded unset RUSTFLAGS=[-Zsanitizer=address "), recorded)
+
+    def test_the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it(self):
+        """The worker's target holds Kestrike's module tree, so its instrumented release build runs at
+        `LIBRARY_TEST_UNITS` codegen units, whatever count the step's environment names, and `pins.txt`, which
+        the lane's receipt binds, holds the count."""
+        units = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)
+        self.assertEqual(len(units), 1, units)
+        step, recorded = self.campaign_fuzz(worker_exit=1, CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
+        self.assertEqual(step.returncode, 1, step.stderr)
+        self.assertIn("the worker wrote no campaign seeds", (self.dir / "evidence" / "failure.txt").read_text())
+        self.assertEqual(recorded.splitlines()[1:], [f"units=[{units[0]}]"], recorded)
+        self.assertIn(f"- release codegen units {units[0]} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n",
+                      (self.dir / "evidence" / "pins.txt").read_text())
 
     def test_an_interrupted_campaign_step_records_its_exit(self):
         """The frame run records exit 0 before the campaign; a campaign step that passes its deadline must
