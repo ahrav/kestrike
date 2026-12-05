@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use super::{Entry, Finding, Marked, findings, marked_lines, tree_entries};
+use super::{Admission, Entry, Finding, Mark, findings, marked_lines, tree_entries};
 use crate::text::Text;
 
 /// The tests assemble attributes at run time, so no source line of this file opens with one the scan
@@ -23,7 +23,12 @@ fn lines(found: &[Finding]) -> Vec<String> {
 }
 
 fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, String>, usize> {
-    marked_lines(records, head).map(|marked| marked.first)
+    marked_lines(records, head).map(|marked| {
+        marked
+            .into_iter()
+            .map(|(path, mark)| (path, mark.detail))
+            .collect()
+    })
 }
 
 fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> {
@@ -36,10 +41,17 @@ fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> 
             size: None,
         })
         .collect();
-    let marked = Marked {
-        first: marked.clone(),
-        credited: HashSet::new(),
-    };
+    let marked = marked
+        .iter()
+        .map(|(path, detail)| {
+            let detail = detail.clone();
+            let mark = Mark {
+                detail,
+                credited: false,
+            };
+            (path.clone(), mark)
+        })
+        .collect();
     findings(&entries, &marked, &[], &[])
 }
 
@@ -293,6 +305,107 @@ fn one_path_refused_by_several_classes_gives_a_line_for_each() {
             "refuses bench-path:src/bench/benchmarks/benches/callgrind.out.rs has a component named benchmarks\n",
             "refuses benches-path:src/bench/benchmarks/benches/callgrind.out.rs lies under a benches directory\n",
             "refuses profile-output:src/bench/benchmarks/benches/callgrind.out.rs is named as Callgrind output\n",
+        ]
+    );
+}
+
+fn credited(line: &str) -> bool {
+    let records = record("abc", b"a.rs", "1", line.as_bytes());
+    let marked = marked_lines(&records, "abc").expect("the record is of Git's form");
+    marked[&b"a.rs".to_vec()].credited
+}
+
+#[test]
+fn credit_falls_to_a_line_ascii_through_its_keyword_behind_ascii_white_space() {
+    for prefix in ["", " ", "\t", "\u{b}", "\u{c}", "\r", " \t"] {
+        assert!(credited(&format!("{prefix}{HASH}[bench]")), "{prefix:?}");
+        assert!(
+            credited(&format!("{prefix}{HASH}![feature(test)]")),
+            "{prefix:?}"
+        );
+    }
+    assert!(credited(&format!("{HASH}[bench] \u{a0}")));
+    for line in [
+        format!(" \u{1f}{HASH}[bench]"),
+        format!("\u{3000}{HASH}[bench]"),
+        format!("{HASH}[\u{2002}bench]"),
+        format!("{HASH}\u{a0}[bench]"),
+        format!("{HASH}!\u{3000}[feature(test)]"),
+    ] {
+        assert!(!credited(&line), "{line:?}");
+    }
+}
+
+/// `marked_lines` validates a later crediting line's number and preserves the first matching line's
+/// detail; it skips number validation for later lines that earn no credit.
+#[test]
+fn a_later_crediting_line_has_its_number_checked_and_a_later_plain_one_is_skipped() {
+    let first = record(
+        "abc",
+        b"a.rs",
+        "2",
+        format!("\u{1f}{HASH}[bench]").as_bytes(),
+    );
+    let mut records = first.clone();
+    records.extend(record(
+        "abc",
+        b"a.rs",
+        "3x",
+        format!(" {HASH}[bench]").as_bytes(),
+    ));
+    assert_eq!(marked_lines(&records, "abc").err(), Some(first.len()));
+    let mut records = first.clone();
+    records.extend(record(
+        "abc",
+        b"a.rs",
+        "3x",
+        format!("\u{3000}{HASH}[bench]").as_bytes(),
+    ));
+    let marked = marked_lines(&records, "abc").expect("the plain line is skipped");
+    let mark = &marked[&b"a.rs".to_vec()];
+    assert_eq!(
+        (mark.detail.as_str(), mark.credited),
+        ("line 2 holds #[bench]", false)
+    );
+    let mut records = first;
+    records.extend(record(
+        "abc",
+        b"a.rs",
+        "3",
+        format!(" {HASH}[bench]").as_bytes(),
+    ));
+    let marked = marked_lines(&records, "abc").expect("the records are of Git's form");
+    let mark = &marked[&b"a.rs".to_vec()];
+    assert_eq!(
+        (mark.detail.as_str(), mark.credited),
+        ("line 2 holds #[bench]", true)
+    );
+}
+
+/// A covered path counts as a file where any of its records is regular; a path listed as a link
+/// alone triggers both a `bench-path` finding and a `stale-admission` finding for its path
+/// admission.
+#[test]
+fn a_path_listed_as_a_link_and_as_a_file_is_covered_as_a_file() {
+    let record = |regular| Entry {
+        path: b"bench/a.txt".to_vec(),
+        regular,
+        id: None,
+        size: None,
+    };
+    let admitted = [Admission::Path(Text::from("bench/a.txt"))];
+    for both in [[false, true], [true, false]] {
+        let entries = both.map(record);
+        assert!(
+            findings(&entries, &HashMap::new(), &admitted, &[]).is_empty(),
+            "{both:?}"
+        );
+    }
+    assert_eq!(
+        lines(&findings(&[record(false)], &HashMap::new(), &admitted, &[])),
+        [
+            "refuses bench-path:bench/a.txt has a component named bench\n",
+            "refuses stale-admission:bench/a.txt admits no path the scan refuses\n",
         ]
     );
 }

@@ -1,4 +1,8 @@
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+
 use super::{ALLOWED, HASH, Repo, TOOL, summary};
+use crate::pre_push_checks::push::{Run, finished, spawn_with_input, which};
 
 const ADMISSIONS: &str = "verification/end-to-end-benchmarks.json";
 
@@ -678,7 +682,6 @@ fn an_admissions_file_off_its_form_gives_no_verdict() {
         |at: usize| format!("{file}: entry {at} {KEYS}, or with the keys path and reason alone\n");
     let at0 = |why: &str| format!("{file}: entry 0 {why}\n");
     let whole = entry(&[]);
-    let list = list_of;
     let path =
         |path: &str, reason: &str| object(&[("path", quoted(path)), ("reason", quoted(reason))]);
     let mut cases: Vec<(String, String)> = vec![
@@ -692,61 +695,61 @@ fn an_admissions_file_off_its_form_gives_no_verdict() {
             shape.clone(),
         ),
         (format!("{{\"admitted\": {{\"serve\": {whole}}}}}"), shape),
-        (list(&[quoted("serve")]), keys(0)),
+        (list_of(&[quoted("serve")]), keys(0)),
         (
-            list(&["[\"manifest\", \"name\", \"reason\"]".to_owned()]),
+            list_of(&["[\"manifest\", \"name\", \"reason\"]".to_owned()]),
             keys(0),
         ),
-        (list(&[whole.clone(), entry(&[("reason", "")])]), keys(1)),
-        (list(&[entry(&[("owner", "\"x\"")])]), keys(0)),
+        (list_of(&[whole.clone(), entry(&[("reason", "")])]), keys(1)),
+        (list_of(&[entry(&[("owner", "\"x\"")])]), keys(0)),
         (
-            list(&[entry(&[("reason", "[\"a\"]")])]),
+            list_of(&[entry(&[("reason", "[\"a\"]")])]),
             at0("holds a value that is not a string"),
         ),
         (
-            list(&[entry(&[("name", &quoted(" \t"))])]),
+            list_of(&[entry(&[("name", &quoted(" \t"))])]),
             at0("names no target"),
         ),
         (
-            list(&[entry(&[("reason", &quoted(" \n"))])]),
+            list_of(&[entry(&[("reason", &quoted(" \n"))])]),
             at0("gives no reason"),
         ),
         (
-            list(&[entry(&[("manifest", &quoted("crates/demo"))])]),
+            list_of(&[entry(&[("manifest", &quoted("crates/demo"))])]),
             at0("names a manifest that is no Cargo.toml path"),
         ),
         (
-            list(&[entry(&[("manifest", &quoted("crates/demo/NotCargo.toml"))])]),
+            list_of(&[entry(&[("manifest", &quoted("crates/demo/NotCargo.toml"))])]),
             at0("names a manifest that is no Cargo.toml path"),
         ),
         (
-            list(&[whole.clone(), entry(&[("reason", &quoted("again"))])]),
+            list_of(&[whole.clone(), entry(&[("reason", &quoted("again"))])]),
             format!("{file}: entry 1 repeats serve of crates/demo/Cargo.toml\n"),
         ),
         (
-            list(&[entry(&[("path", &quoted("crates/demo/benches/"))])]),
+            list_of(&[entry(&[("path", &quoted("crates/demo/benches/"))])]),
             keys(0),
         ),
         (
-            list(&[object(&[("path", quoted("crates/demo/benches/"))])]),
+            list_of(&[object(&[("path", quoted("crates/demo/benches/"))])]),
             keys(0),
         ),
         (
-            list(&[object(&[
+            list_of(&[object(&[
                 ("path", quoted("crates/demo/benches/")),
                 ("name", quoted("serve")),
             ])]),
             keys(0),
         ),
         (
-            list(&[object(&[
+            list_of(&[object(&[
                 ("path", "[\"crates/demo/benches/\"]".to_owned()),
                 ("reason", quoted("a")),
             ])]),
             at0("holds a value that is not a string"),
         ),
         (
-            list(&[path("crates/demo/benches/", " ")]),
+            list_of(&[path("crates/demo/benches/", " ")]),
             at0("gives no reason"),
         ),
     ];
@@ -760,21 +763,18 @@ fn an_admissions_file_off_its_form_gives_no_verdict() {
         "crates/demo/../demo/benches/",
     ] {
         cases.push((
-            list(&[path(refused, "a")]),
+            list_of(&[path(refused, "a")]),
             at0("names a path that is no path from the top of the tree"),
         ));
     }
     cases.push((
-        list(&[
+        list_of(&[
             path("crates/demo/benches/", "a"),
             path("crates/demo/benches/", "again"),
         ]),
         format!("{file}: entry 1 repeats crates/demo/benches/\n"),
     ));
-    repo.commit(&[(
-        "crates/demo/Cargo.toml",
-        format!("{PACKAGE}\n[[bench]]\nname = \"serve\"\n"),
-    )]);
+    repo.commit(&[serve_target()]);
     for (text, message) in &cases {
         repo.commit(&[(ADMISSIONS, text)]);
         unjudged(&repo, message);
@@ -784,7 +784,7 @@ fn an_admissions_file_off_its_form_gives_no_verdict() {
         &repo,
         &format!("{file}: invalid utf-8 sequence of 1 bytes from index 18\n"),
     );
-    repo.commit(&[(ADMISSIONS, list(&[whole]))]);
+    repo.commit(&[(ADMISSIONS, list_of(&[whole]))]);
     repo.passes();
 }
 
@@ -830,13 +830,28 @@ fn a_target_named_across_a_carriage_return_is_refused_as_a_line_feed() {
 #[test]
 fn a_manifest_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_judged() {
     let repo = Repo::new("bound");
-    let content = format!("{PACKAGE}\n[[bench]]\nname = \"edge\"\n");
+    let content = format!("{PACKAGE}\n[[bench]]\nname = \"edge\"");
     let mut at_bound = vec![b'#'];
     at_bound.resize((1 << 20) - content.len() - 1, b' ');
     at_bound.push(b'\n');
     at_bound.extend_from_slice(content.as_bytes());
     repo.commit(&[("crates/demo/Cargo.toml", &at_bound)]);
-    repo.refused(&["bench-target:crates/demo/Cargo.toml edge"]);
+    let path = logger(&repo);
+    let (run, starts) = logged(&repo, &path, "at");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    super::assert_refused(
+        &run,
+        &head,
+        &["bench-target:crates/demo/Cargo.toml edge"],
+        "at",
+    );
+    let read = |starts: &str| {
+        let id = repo.git(&["rev-parse", "HEAD:crates/demo/Cargo.toml"]);
+        starts
+            .lines()
+            .any(|start| start.ends_with(&format!("cat-file blob {id}")))
+    };
+    assert!(read(&starts), "{starts}");
     let mut over = vec![b' '];
     over.extend_from_slice(&at_bound);
     repo.commit(&[("crates/demo/Cargo.toml", &over)]);
@@ -844,6 +859,8 @@ fn a_manifest_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_judged() {
         &repo,
         "crates/demo/Cargo.toml holds 1048577 bytes, over the 1048576 the scan reads\n",
     );
+    let (_, starts) = logged(&repo, &path, "over");
+    assert!(!read(&starts), "{starts}");
 }
 
 #[test]
@@ -1014,11 +1031,11 @@ fn a_repeated_key_of_the_admissions_file_takes_its_last_value() {
     let path = r#"{"path": "x", "path": "tools/bench/a.rs", "reason": "r"}"#;
     repo.commit(&[
         ("tools/bench/a.rs", "\n".to_owned()),
-        (ADMISSIONS, format!("{{\"admitted\": [{serve}, {path}]}}")),
+        (ADMISSIONS, list_of(&[serve.clone(), path.to_owned()])),
     ]);
     repo.passes();
     let blank = r#"{"path": "tools/bench/a.rs", "reason": "r", "reason": " "}"#;
-    repo.commit(&[(ADMISSIONS, format!("{{\"admitted\": [{blank}]}}"))]);
+    repo.commit(&[(ADMISSIONS, list_of(&[blank.to_owned()]))]);
     unjudged(&repo, &format!("{ADMISSIONS}: entry 0 gives no reason\n"));
     let separator = list_of(&[entry(&[("name", &quoted("\u{1c}"))])]);
     repo.commit(&[(ADMISSIONS, separator)]);
@@ -1113,7 +1130,18 @@ fn an_admissions_file_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_ju
     at_bound.resize((1 << 20) - 1, b' ');
     at_bound.push(b'}');
     repo.commit(&[(ADMISSIONS, &at_bound)]);
-    repo.refused(&["stale-admission:missing.rs admits no path the scan refuses"]);
+    let path = logger(&repo);
+    let (run, starts) = logged(&repo, &path, "at");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let stale = ["stale-admission:missing.rs admits no path the scan refuses"];
+    super::assert_refused(&run, &head, &stale, "at");
+    let read = |starts: &str| {
+        let id = repo.git(&["rev-parse", &format!("HEAD:{ADMISSIONS}")]);
+        starts
+            .lines()
+            .any(|start| start.ends_with(&format!("cat-file blob {id}")))
+    };
+    assert!(read(&starts), "{starts}");
     let mut over = vec![b' '];
     over.extend_from_slice(&at_bound);
     repo.commit(&[(ADMISSIONS, &over)]);
@@ -1121,6 +1149,39 @@ fn an_admissions_file_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_ju
         &repo,
         &format!("{ADMISSIONS} holds 1048577 bytes, over the 1048576 the scan reads\n"),
     );
+    let (_, starts) = logged(&repo, &path, "over");
+    assert!(!read(&starts), "{starts}");
+}
+
+const LOGGER: &str =
+    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$LOGGER_LOG\"\nexec \"$REAL_GIT\" \"$@\"\n";
+
+/// `logger` writes [`LOGGER`] as `git` in a directory of mode 0700 under `repo` and returns a `PATH`
+/// that names that directory ahead of the test process's `PATH`.
+fn logger(repo: &Repo) -> std::ffi::OsString {
+    let bin = repo.temp.join("logger");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&bin)
+        .expect("the logger's directory is made");
+    crate::restart::executable(&bin.join("git"), LOGGER);
+    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("the PATH joins")
+}
+
+/// `logged` scans `HEAD` with `PATH` set to `path` and returns the run and the contents of the log
+/// named `{name}.log`.
+fn logged(repo: &Repo, path: &std::ffi::OsStr, name: &str) -> (Run, String) {
+    let log = repo.temp.join(format!("{name}.log"));
+    let mut command = repo.tool(&[], &repo.repo);
+    command
+        .env("PATH", path)
+        .env("REAL_GIT", which("git"))
+        .env("LOGGER_LOG", &log);
+    let run = finished(spawn_with_input(&mut command, ""));
+    (run, std::fs::read_to_string(&log).expect("the log reads"))
 }
 
 #[test]
@@ -1296,39 +1357,106 @@ fn a_bench_line_behind_a_space_outside_ascii_keeps_no_path_entry_in_use() {
     let later = format!("\u{1f}{HASH}[bench]\nfn hot() {{}}\n {HASH}[bench]\nfn two() {{}}\n");
     repo.commit(&[("crates/demo/src/hot.rs", later)]);
     repo.passes();
+    let near = format!("\u{1f}{HASH}[bench]\nfn hot() {{}}\n {HASH} feature x\n");
+    let mixed = format!(" \u{1f}{HASH}[bench]\nfn hot() {{}}\n");
+    for refused in [near, mixed] {
+        repo.commit(&[("crates/demo/src/hot.rs", refused)]);
+        repo.refused(&[
+            "stale-admission:crates/demo/src/ admits no path the scan refuses",
+            "stale-admission:crates/demo/src/hot.rs admits no path the scan refuses",
+        ]);
+    }
+    for prefix in ["", "\t"] {
+        let first = format!("{prefix}{HASH}[bench]\nfn hot() {{}}\n");
+        repo.commit(&[("crates/demo/src/hot.rs", first)]);
+        repo.passes();
+    }
 }
 
-#[test]
-fn a_manifest_the_tree_lists_twice_gives_no_verdict() {
-    let repo = Repo::new("listed-twice");
-    let id = repo.blob(PACKAGE.as_bytes());
-    let mut tree = Vec::new();
-    for _ in 0..2 {
-        tree.extend_from_slice(b"100644 Cargo.toml\0");
-        tree.extend((0..id.len()).step_by(2).map(|at| {
+/// `literal_tree` writes a tree of `rows`, each a mode, a name and an object id, in the order given
+/// with `git hash-object -t tree --literally`, and returns a commit of it.
+fn literal_tree(repo: &Repo, rows: &[(&str, &[u8], &str)]) -> String {
+    let mut bytes = Vec::new();
+    for (mode, name, id) in rows {
+        bytes.extend_from_slice(format!("{mode} ").as_bytes());
+        bytes.extend_from_slice(name);
+        bytes.push(0);
+        bytes.extend((0..id.len()).step_by(2).map(|at| {
             u8::from_str_radix(&id[at..at + 2], 16).expect("an object id is hexadecimal")
         }));
     }
-    let tree_file = repo.temp.join("tree");
-    std::fs::write(&tree_file, &tree).expect("the tree is written");
+    let file = repo.temp.join("tree");
+    std::fs::write(&file, &bytes).expect("the tree is written");
     let tree = repo.git(&[
         std::ffi::OsStr::new("hash-object"),
         std::ffi::OsStr::new("-t"),
         std::ffi::OsStr::new("tree"),
         std::ffi::OsStr::new("--literally"),
         std::ffi::OsStr::new("-w"),
-        tree_file.as_os_str(),
+        file.as_os_str(),
     ]);
-    let commit = repo.git(&["commit-tree", &tree, "-m", "a tree that lists a path twice"]);
-    let run = repo.scan(&["--head", &commit]);
-    assert_eq!(
-        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+    repo.git(&["commit-tree", &tree, "-m", "a literal tree"])
+}
+
+type Rows<'a> = Vec<(&'a str, &'a [u8], &'a str)>;
+
+fn scan_literal(repo: &Repo, rows: &[(&str, &[u8], &str)]) -> Run {
+    let commit = literal_tree(repo, rows);
+    repo.scan(&["--head", &commit])
+}
+
+#[test]
+fn a_manifest_the_tree_lists_twice_gives_no_verdict() {
+    let repo = Repo::new("listed-twice");
+    let id = repo.blob(PACKAGE.as_bytes());
+    let link = repo.blob(b"elsewhere");
+    let not_json = repo.blob(b"not json");
+    let twice = |path: &str| format!("{TOOL}: git ls-tree: the tree lists {path} twice\n");
+    let file = |name: &'static str, id: &str| ("100644", name.as_bytes(), id.to_owned());
+    let verification = |rows: &[(&str, &[u8], String)]| {
+        let rows: Vec<(&str, &[u8], &str)> =
+            rows.iter().map(|(m, n, i)| (*m, *n, i.as_str())).collect();
+        let commit = literal_tree(&repo, &rows);
+        repo.git(&["rev-parse", &format!("{commit}^{{tree}}")])
+    };
+    let json = "end-to-end-benchmarks.json";
+    let doubled = verification(&[file(json, &id), file(json, &id)]);
+    let off_form = verification(&[file(json, &not_json)]);
+    let arms: [(Rows, String); 4] = [
         (
-            Some(2),
-            "",
-            "scan-research-artifacts: git ls-tree: the tree lists Cargo.toml twice\n"
-        )
-    );
+            vec![
+                ("100644", b"Cargo.toml", &id),
+                ("100644", b"Cargo.toml", &id),
+            ],
+            twice("Cargo.toml"),
+        ),
+        (
+            vec![
+                ("120000", b"Cargo.toml", &link),
+                ("100644", b"Cargo.toml", &id),
+            ],
+            twice("Cargo.toml"),
+        ),
+        (
+            vec![("40000", b"verification", &doubled)],
+            twice(ADMISSIONS),
+        ),
+        (
+            vec![
+                ("100644", b"Cargo.toml", &id),
+                ("100644", b"Cargo.toml", &id),
+                ("40000", b"verification", &off_form),
+            ],
+            format!("{TOOL}: {ADMISSIONS} is not JSON: expected a value at byte 0\n"),
+        ),
+    ];
+    for (rows, line) in arms {
+        let run = scan_literal(&repo, &rows);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr),
+            (Some(2), "", line)
+        );
+    }
 }
 
 #[test]
@@ -1448,6 +1576,32 @@ fn the_admissions_checks_run_in_order_entry_by_entry() {
             list_of(&[entry(&[]), entry(&[]), "7".to_owned()]),
             "entry 1 repeats serve of crates/demo/Cargo.toml",
         ),
+        (
+            list_of(&[entry(&[("manifest", "7"), ("reason", "")])]),
+            &format!("entry 0 {KEYS}, or with the keys path and reason alone"),
+        ),
+        (
+            list_of(&[entry(&[("name", &quoted(" ")), ("reason", "7")])]),
+            "entry 0 holds a value that is not a string",
+        ),
+        (
+            list_of(&[r#"{"path": "/x", "reason": " "}"#.to_owned()]),
+            "entry 0 gives no reason",
+        ),
+        (
+            list_of(&[entry(&[
+                ("manifest", &quoted("x.toml")),
+                ("reason", &quoted(" ")),
+            ])]),
+            "entry 0 gives no reason",
+        ),
+        (
+            list_of(&[entry(&[
+                ("manifest", &quoted("x.toml")),
+                ("name", &quoted(" ")),
+            ])]),
+            "entry 0 names no target",
+        ),
     ];
     for (text, line) in rows {
         repo.commit(&[(ADMISSIONS, text)]);
@@ -1473,12 +1627,12 @@ fn the_index_and_the_worktree_copies_of_a_manifest_and_the_admissions_file_chang
     ]);
     let admits = admitted(&[&["crates/demo/Cargo.toml", "paths", "drives a whole GET"]]);
     repo.write(ADMISSIONS.as_bytes(), admits.as_bytes());
-    repo.git(&["add", "--", ADMISSIONS]);
     repo.write(b"crates/demo/Cargo.toml", ALLOWED.as_bytes());
-    repo.write(ADMISSIONS.as_bytes(), admitted(&[]).as_bytes());
-    repo.git(&["add", "--", "crates/demo/Cargo.toml"]);
-    repo.write(ADMISSIONS.as_bytes(), admits.as_bytes());
-    repo.write(b"crates/demo/Cargo.toml", bench().as_bytes());
+    repo.git(&["add", "--", ADMISSIONS, "crates/demo/Cargo.toml"]);
+    let stale = admitted(&[&["x/", "r"]]);
+    repo.write(ADMISSIONS.as_bytes(), stale.as_bytes());
+    let worktree = format!("{PACKAGE}\n[[bench]]\nname = \"worktree\"\n");
+    repo.write(b"crates/demo/Cargo.toml", worktree.as_bytes());
     let run = repo.scan(&[]);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr),
@@ -1487,5 +1641,297 @@ fn the_index_and_the_worktree_copies_of_a_manifest_and_the_admissions_file_chang
             "refuses bench-target:crates/demo/Cargo.toml paths\n",
             summary(&head, 1)
         )
+    );
+}
+
+fn constant_at(containers: usize, constant: &str) -> String {
+    format!(
+        "{{\"admitted\": {}{constant}{}, \"admitted\": []}}",
+        "[".repeat(containers - 1),
+        "]".repeat(containers - 1)
+    )
+}
+
+/// The depth check counts non-finite constants inside values that a later `admitted` or `reason` key
+/// replaces. `null`, `1`, and the string `"NaN"` add zero levels.
+#[test]
+fn a_non_finite_constant_counts_one_level_below_its_container() {
+    let repo = Repo::new("constant-depth");
+    let line = format!("{ADMISSIONS} is not JSON: nesting deeper than 992 levels\n");
+    for constant in ["NaN", "Infinity", "-Infinity"] {
+        repo.commit(&[(ADMISSIONS, constant_at(991, constant))]);
+        repo.passes();
+        repo.commit(&[(ADMISSIONS, constant_at(992, constant))]);
+        unjudged(&repo, &line);
+    }
+    for leaf in ["null", "1", "\"NaN\""] {
+        repo.commit(&[(ADMISSIONS, constant_at(992, leaf))]);
+        repo.passes();
+    }
+    let in_entry = |arrays: usize| {
+        let reason = format!("{}NaN{}", "[".repeat(arrays), "]".repeat(arrays));
+        format!(
+            "{{\"admitted\": [{{\"path\": \"bench/\", \"reason\": {reason}, \"reason\": \"r\"}}]}}"
+        )
+    };
+    repo.commit(&[
+        ("bench/a.txt", "\n".to_owned()),
+        (ADMISSIONS, in_entry(988)),
+    ]);
+    repo.passes();
+    repo.commit(&[(ADMISSIONS, in_entry(989))]);
+    unjudged(&repo, &line);
+}
+
+#[test]
+fn brackets_and_escapes_inside_a_string_leave_the_admissions_depth_as_it_stands() {
+    let repo = Repo::new("string-depth");
+    let line = format!("{ADMISSIONS} is not JSON: nesting deeper than 992 levels\n");
+    let openers = format!("\"{}\"", "[".repeat(1000));
+    for string in [r#""]]}}""#, r#""\"]""#, r#""\\""#, r#""[{\\""#, &openers] {
+        let nested = |depth: usize| {
+            format!(
+                "{{\"admitted\": {string}, \"admitted\": {}{}, \"admitted\": []}}",
+                "[".repeat(depth - 1),
+                "]".repeat(depth - 1)
+            )
+        };
+        repo.commit(&[(ADMISSIONS, nested(992))]);
+        repo.passes();
+        repo.commit(&[(ADMISSIONS, nested(993))]);
+        unjudged(&repo, &line);
+    }
+}
+
+#[test]
+fn a_dotted_key_that_extends_an_array_of_tables_is_judged() {
+    let repo = Repo::new("extends-array");
+    for (form, table) in [
+        ("[a]\narr.inner.value = 1\n", "long"),
+        ("[a.arr.inner]\nvalue = 1\n", "header"),
+    ] {
+        let manifest = format!("{PACKAGE}\n[[a.arr]]\n\n{form}\n[[bench]]\nname = \"serve\"\n");
+        repo.commit(&[("crates/demo/Cargo.toml", manifest)]);
+        let run = repo.scan(&[]);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (
+                Some(1),
+                "refuses bench-target:crates/demo/Cargo.toml serve\n"
+            ),
+            "{table}: {}",
+            run.stderr
+        );
+    }
+}
+
+/// `scan_with` scans `HEAD` with `LC_ALL` set to `locale`.
+fn scan_with(repo: &Repo, locale: &str) -> Run {
+    let mut command = repo.tool(&[], &repo.repo);
+    command.env("LC_ALL", locale);
+    finished(spawn_with_input(&mut command, ""))
+}
+
+#[test]
+fn a_bench_line_with_a_byte_outside_ascii_ahead_of_its_keyword_keeps_no_path_entry_in_use() {
+    let repo = Repo::new("keyword-credit");
+    let entries = admitted(&[&["crates/demo/src/hot.rs", "r"], &["crates/demo/src/", "r"]]);
+    let stale = [
+        "refuses stale-admission:crates/demo/src/ admits no path the scan refuses\n",
+        "refuses stale-admission:crates/demo/src/hot.rs admits no path the scan refuses\n",
+    ]
+    .concat();
+    for space in ["\u{2002}", "\u{a0}"] {
+        let hot = format!("{HASH}[{space}bench]\nfn hot() {{}}\n");
+        let head = repo.commit(&[
+            ("crates/demo/src/hot.rs", hot),
+            (ADMISSIONS, entries.clone()),
+        ]);
+        for locale in ["C", "C.UTF-8"] {
+            let run = scan_with(&repo, locale);
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr),
+                (Some(1), stale.as_str(), summary(&head, 2)),
+                "{space:?} {locale}"
+            );
+        }
+    }
+    repo.commit(&[(
+        "crates/demo/src/hot.rs",
+        format!("{HASH}[ bench]\nfn hot() {{}}\n"),
+    )]);
+    for locale in ["C", "C.UTF-8"] {
+        let run = scan_with(&repo, locale);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(0), "", ""),
+            "{locale}"
+        );
+    }
+}
+
+fn tree_of(repo: &Repo, rows: &[(&str, &[u8], &str)]) -> String {
+    let commit = literal_tree(repo, rows);
+    repo.git(&["rev-parse", &format!("{commit}^{{tree}}")])
+}
+
+#[test]
+fn a_manifest_whose_path_names_another_object_than_its_record_gives_no_verdict() {
+    let repo = Repo::new("lookup");
+    let top = repo.blob(b"[workspace]\n\n[[bench]]\nname = \"top\"\n");
+    let own = repo.blob(b"[workspace]\n\n[[bench]]\nname = \"own\"\n");
+    let inner = tree_of(&repo, &[("100644", b"Cargo.toml", &own)]);
+    for (name, judged) in [(".", false), ("d", true)] {
+        let entries = admitted(&[
+            &[&format!("{name}/Cargo.toml"), "own", "r"],
+            &["Cargo.toml", "top", "r"],
+        ]);
+        let entries = repo.blob(entries.as_bytes());
+        let verification = tree_of(
+            &repo,
+            &[("100644", b"end-to-end-benchmarks.json", &entries)],
+        );
+        let mut rows = vec![("100644", b"Cargo.toml".as_slice(), top.as_str())];
+        rows.insert(usize::from(judged), ("40000", name.as_bytes(), &inner));
+        rows.push(("40000", b"verification", &verification));
+        let commit = literal_tree(&repo, &rows);
+        let run = repo.scan(&["--head", &commit]);
+        let line = format!(
+            "{TOOL}: ./Cargo.toml: {commit}:./Cargo.toml names {top}, and the listing {own}\n"
+        );
+        let expected = if judged {
+            (Some(0), "", String::new())
+        } else {
+            (Some(2), "", line)
+        };
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr),
+            expected,
+            "{name}"
+        );
+    }
+    let shadow = repo.blob(b"a blob of the directory's name\n");
+    let crates = tree_of(&repo, &[("100644", b"Cargo.toml", &own)]);
+    let commit = literal_tree(
+        &repo,
+        &[
+            ("100644", b"crates", &shadow),
+            ("40000", b"crates", &crates),
+        ],
+    );
+    let run = repo.scan(&["--head", &commit]);
+    let prefix =
+        format!("{TOOL}: crates/Cargo.toml: git rev-parse {commit}:crates/Cargo.toml: fatal: ");
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.starts_with(&prefix), "{}", run.stderr);
+    let commit = literal_tree(&repo, &[("40000", b"crates", &crates)]);
+    let run = repo.scan(&["--head", &commit]);
+    super::assert_refused(
+        &run,
+        &commit,
+        &["bench-target:crates/Cargo.toml own"],
+        "control",
+    );
+}
+
+/// A blob record whose id names an annotated tag lists the tag's size, and the scan refuses the blob
+/// the tag names by the bytes it reads.
+#[test]
+fn a_tag_in_a_blob_record_is_bounded_by_the_bytes_read() {
+    let repo = Repo::new("tag-bound");
+    let tagged = |name: &str, content: &[u8]| {
+        let blob = repo.blob(content);
+        repo.git(&["tag", "-a", "-m", "t", name, &blob]);
+        repo.git(&["rev-parse", name])
+    };
+    let content = format!("{PACKAGE}\n[[bench]]\nname = \"edge\"");
+    let mut at_bound = vec![b' '; (1 << 20) - content.len()];
+    at_bound.extend_from_slice(content.as_bytes());
+    let mut over = vec![b' '];
+    over.extend_from_slice(&at_bound);
+    let at = tagged("manifest-at", &at_bound);
+    let commit = literal_tree(&repo, &[("100644", b"Cargo.toml", &at)]);
+    super::assert_refused(
+        &repo.scan(&["--head", &commit]),
+        &commit,
+        &["bench-target:Cargo.toml edge"],
+        "at",
+    );
+    let over_tag = tagged("manifest-over", &over);
+    let commit = literal_tree(&repo, &[("100644", b"Cargo.toml", &over_tag)]);
+    let run = repo.scan(&["--head", &commit]);
+    let line = format!("{TOOL}: Cargo.toml holds 1048577 bytes, over the 1048576 the scan reads\n");
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr),
+        (Some(2), "", line)
+    );
+    let mut text = vec![b' '; (1 << 20) - 2];
+    text.splice(0..0, *b"{\"admitted\": []");
+    text.truncate((1 << 20) - 1);
+    text.push(b'}');
+    let mut too_long = vec![b' '];
+    too_long.extend_from_slice(&text);
+    for (name, content, code) in [
+        ("admissions-at", &text, Some(0)),
+        ("admissions-over", &too_long, Some(2)),
+    ] {
+        let tag = tagged(name, content);
+        let verification = tree_of(&repo, &[("100644", b"end-to-end-benchmarks.json", &tag)]);
+        let commit = literal_tree(&repo, &[("40000", b"verification", &verification)]);
+        let run = repo.scan(&["--head", &commit]);
+        let line =
+            format!("{TOOL}: {ADMISSIONS} holds 1048577 bytes, over the 1048576 the scan reads\n");
+        let line = if code == Some(0) { String::new() } else { line };
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr),
+            (code, "", line),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_the_scan_cannot_read_gives_its_line_ahead_of_a_missing_top() {
+    let repo = Repo::new("read-ahead-of-top");
+    let outside = repo.temp.join("outside");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&outside)
+        .expect("the directory is made");
+    let scan = || {
+        let mut command = repo.tool(&[], &outside);
+        command
+            .env("GIT_DIR", repo.repo.join(".git"))
+            .env("GIT_WORK_TREE", repo.temp.join("missing"));
+        finished(spawn_with_input(&mut command, ""))
+    };
+    repo.commit(&[("crates/demo/Cargo.toml", "[package\n")]);
+    let run = scan();
+    let prefix = format!("{TOOL}: crates/demo/Cargo.toml is not TOML: ");
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.starts_with(&prefix), "{}", run.stderr);
+    repo.commit(&[("crates/demo/Cargo.toml", ALLOWED)]);
+    let run = scan();
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(1), ""),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .starts_with(&format!("{TOOL}: the work tree's top ")),
+        "{}",
+        run.stderr
     );
 }

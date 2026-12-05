@@ -578,13 +578,16 @@ and the paths `benches/<name>.rs` and `benches/<name>/..` beside that manifest w
 hold, by the spellings of the paths and of the manifest alone: the manifest declares the target `name`,
 or declares no such target and holds a `[package]` whose `autobenches` is anything but `false`; the
 scan reads no edition and checks no source file's presence. A declared target with
-a `path` narrows that: the file where the `path` is `benches/<name>.rs`, and the directory where the
+a string `path` narrows that: the file where the `path` is `benches/<name>.rs`, and the directory where the
 `path` is that file or a file below the directory written with no `..`. Where the entry admits a
 target or a path, it also admits the harness crates of that manifest's package tables and of its
 `[target.X]` tables, and of no `[workspace]` table. An entry with the keys `path` and `reason` admits the file at `path`, or with a `/`
 at its end each path below it, where `benches-path`, `bench-path` or `bench-line` refuses it. An entry
-that covers a file refused by `bench-line` alone is in use only where one of the file's attribute lines
-has ASCII white space alone ahead of its `#`. `name`
+that covers a file suppresses that file's refusals; the scan decides for each entry over the whole tree
+whether it is in use, by a target it admits or by a covered file that credits it. A file refused by
+`benches-path` or `bench-path` credits each entry that covers it; a file refused by `bench-line` alone
+credits them where one of its attribute lines has ASCII white space alone ahead of its `#` and ASCII
+alone from the line's start through the first `bench` or `feature` behind that `#`. `name`
 and `reason` each hold a character that is not white space. No entry admits a path that is a link or a
 submodule, a profiler's output, or a harness crate by its path. A tree without the file admits nothing.
 
@@ -592,10 +595,11 @@ Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by clas
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
 a refused command line, or a manifest or an admissions file the scan cannot read: a path the listing
 names twice, a link or a submodule, one above 1,048,576 bytes by the size the listing gives or by the
-bytes `git cat-file` writes, a listing record with no object id, a blob Git cannot read, a reader
+bytes `git cat-file` writes, a listing record with no object id, a path whose `<commit>:<path>` fails
+to resolve or names another object than the listing's record, a blob Git cannot read, a reader
 thread that does not start, bytes that are not UTF-8, a manifest that is not TOML or that holds a
 carriage return outside a `\r\n`, and an admissions file that is not JSON, nests deeper than 992
-levels, or is off the form above (another top-level shape, an entry with other keys or a value that is not a
+levels (each `NaN`, `Infinity` or `-Infinity` one level below its container), or is off the form above (another top-level shape, an entry with other keys or a value that is not a
 string, a blank `name` or `reason`, a `manifest` that is no `Cargo.toml` path, a `path` that is empty,
 starts with `/` or holds an empty component, `.` or `..`, or one entry listed twice). The scan reads
 the admissions file and then each manifest in the listing's order, and the first it cannot read gives
@@ -608,8 +612,9 @@ failed: after a failed write to standard output the tool tries one line on stand
 failed write to standard error it writes nothing more. In a refusal line, a path, a target's name, a
 crate or a table that holds a
 character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate
-escape. A line with no verdict on standard error writes a path or a value as it stands, with a byte
-that is no UTF-8 as its surrogate escape.
+escape. A line with no verdict on standard error writes a path or a value of a manifest or of the
+admissions file as it stands, with a byte that is no UTF-8 as its surrogate escape; the work tree's
+top prints as a refusal line's path prints. The text behind a failed Git command is Git's.
 
 The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
 `scan` judges one commit and writes its lines to two descriptors it is given; its caller catches or
@@ -623,8 +628,13 @@ lane's `cargo test` does.
 
 The tool holds the tree's listing and the lines `git grep` selects whole, with no bound on their size,
 and beside them one blob at a time: it reads the admissions file and each manifest by the object id of
-its listing record, parses a manifest on a thread with a stack of 64 MiB and keeps of it the targets,
-the crates and `autobenches`. The bound of 1 MiB on those blobs is the tool's own.
+its listing record, parses and drops each on a thread with a stack of 64 MiB, and keeps of a manifest
+the targets, the crates and `autobenches`. Ahead of the first read one `git rev-parse` resolves
+`<commit>:<path>` of those blobs from the caller's directory; where an answer differs from the
+listing's id or the command fails, the tool resolves each path again ahead of its read. The bound of
+1 MiB on those blobs is the tool's own and judges, without capping a read: a blob the listing gives
+above it is refused ahead of its read, and a blob whose bytes read pass it, as a tag's peeled blob in
+a blob's record or one listed `BAD` can, is refused once held whole.
 
 `git grep` runs with `LC_ALL=C` in its own copy of the environment and the pattern
 `^[^[:graph:]]*#.*(bench|feature)`, which selects a line whose bytes ahead of its first `#` are ASCII
@@ -686,25 +696,37 @@ children take the environment as the caller hands it. Where the tool differs fro
   finds no TOML document, the tool judges the manifest on what it holds: under a TOML 1.0 reader, a line
   break or a trailing comma in an inline table, `\e` or `\x41` in a string or a quoted key, and a time
   without seconds; under every reader, a leading byte order mark, a second of 60, the year 0000, and the
-  integers the parser keeps as unchecked text (`0x`, `1_a`, 4,301 digits); under the oldest reader
-  alone, a lowercase `t` or `z` in a datetime. Where the script judges, the tool gives exit 2: arrays
-  nested 81 deep and a dotted key of 81 parts, and under the oldest reader alone a lone carriage return
-  in a multi-line string and a dotted key that extends a header's table. Where the script ends in a
-  traceback with exit 1, the tool gives exit 2: 1,100
-  nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
-  deep or more, a value that a repeated key replaces counted; 993 is the depth at which the script,
-  run by Python 3.9.25 as the self-test runs it, ends in a traceback. Each `\r\n` of a manifest reads as `\n` in
-  both; a carriage return that stands after that fold, as in `\r\r\n`, gives exit 2 where both readers
-  judge a multi-line string that holds it. The script with no TOML reader gives no
-  verdict on a tree with a manifest, and the tool judges it.
-- A file refused by `bench-line` alone, whose attribute lines each have a character outside ASCII white
-  space ahead of the `#`, keeps no entry that covers it in use, so the entry is refused as
-  `stale-admission`; under a UTF-8 locale whose `[[:space:]]` holds U+3000, the script's `git grep`
-  selects such a line opened by U+3000, uses the entry and passes.
+integers the parser keeps as unchecked text (`0x`, `1_a`, 4,301 digits); under the oldest reader
+alone, a lowercase `t` or `z` in a datetime; under the later readers alone, a dotted key that extends
+an array of tables (`[[a.arr]]`, `[a]`, `arr.inner.value = 1`). Where the script judges, the tool
+gives exit 2: arrays and inline tables nested 81 deep together, and a dotted key or a table header of
+81 parts; under the oldest reader alone, a lone carriage return in a multi-line string and a dotted
+key that extends a header's table. Where the script ends in a
+traceback with exit 1, the tool gives exit 2: 1,100
+nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
+deep or more, a value that a repeated key replaces counted and a `NaN` or an infinity counted one
+level below its container; 993 is the depth at which the script,
+run by Python 3.9.25 as the self-test runs it, ends in a traceback. Each `\r\n` of a manifest reads as `\n` in
+both; a carriage return that stands after that fold, as in `\r\r\n`, gives exit 2, as the later readers
+give; pip's `tomli` 1.0.3 judges one inside a multi-line basic string. The script with no TOML reader gives no
+verdict on a tree with a manifest, and the tool judges it.
+- A file refused by `bench-line` alone credits no entry that covers it where each of its attribute
+  lines has a character outside ASCII white space ahead of the `#`, or one outside ASCII ahead of its
+  `bench` or `feature`; where nothing else credits the entry, it is refused as `stale-admission`.
+  Under a UTF-8 locale whose `[[:space:]]` holds U+3000, the script's `git grep` selects such a line
+  opened by U+3000, uses the entry and passes. Under C and UTF-8 locales the script credits `#[`,
+  U+2002, `bench]` and passes, where the tool refuses the entry, on the strict side: under GB18030 the
+  script's pattern reads the byte ahead of the `b` with it as one character, selects no line and
+  refuses the entry, a side read from the encoding's byte table and not run.
 - A tree whose listing names a manifest or the admissions file twice gives exit 2, where the script
   reads the first record's blob for each.
+- Where `<commit>:<path>` of a manifest or the admissions file fails to resolve, both give exit 2.
+  Where it names another object than the listing's record, as `./Cargo.toml` of a subtree named `.`,
+  which the lookup resolves from the working directory, the script judges that object's text and the
+  tool gives exit 2.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
-  message, the JSON reader's reason and byte offset, and Rust's UTF-8 error. A failed blob read names
+  message or the scan's own `a carriage return stands outside a line break`, the JSON reader's reason
+  and byte offset or the scan's own `nesting deeper than 992 levels`, and Rust's UTF-8 error. A failed blob read names
   the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the
   line of a failed listing names `git ls-tree -r -z -l --full-tree`, and Git reads the size of every
   blob of the tree, which in a partial clone can fetch blobs the clone lacks.

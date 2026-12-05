@@ -1,5 +1,6 @@
 //! [`read`] parses one manifest and returns its bench targets, its benchmark harness crates and
-//! whether its package lets Cargo find bench targets under `benches/`.
+//! whether it holds a `[package]` table where `autobenches` is absent or has a value other than the
+//! boolean `false`.
 
 use std::io;
 
@@ -37,9 +38,9 @@ const DEPENDENCY_TABLES: [&str; 5] = [
     "build_dependencies",
 ];
 
-/// The stack of the thread that parses a manifest and drops its parsed tree. The parser takes 80
-/// levels of nesting, and a dotted key of 80 parts at each of 80 nested inline tables builds a tree
-/// some 6,400 tables deep, whose drop descends one call for each table.
+/// The stack of each thread [`on_stack`] starts. The TOML parser takes 80 levels of nesting, and a
+/// dotted key of 80 parts at each of 80 nested inline tables builds a tree some 6,400 tables deep,
+/// whose drop descends one call for each table.
 const STACK: usize = 64 << 20;
 
 pub struct Manifest {
@@ -54,11 +55,10 @@ pub struct Manifest {
     pub finds: bool,
 }
 
-/// `read` folds each `\r\n` of `text` into `\n` and parses it as TOML on a thread of its own with a
-/// stack of [`STACK`] bytes. `read` joins that thread before it returns, and a panic of the thread
-/// resumes in the caller. The inner result is the manifest, or the parser's message for text that is
-/// no TOML document; a carriage return that stands in the text after the fold gives a message of its
-/// own before `read` starts the parser thread.
+/// `read` folds each `\r\n` of `text` into `\n` and parses it as TOML through [`on_stack`]. The inner
+/// result is the manifest, or the parser's message for text that is no TOML document; a carriage
+/// return that stands in the text after the fold gives a message of its own before `read` starts the
+/// parser thread.
 ///
 /// # Errors
 ///
@@ -70,10 +70,21 @@ pub fn read(text: &str) -> io::Result<Result<Manifest, String>> {
             "a carriage return stands outside a line break".to_owned()
         ));
     }
+    on_stack(|| parsed(&text))
+}
+
+/// `on_stack` runs `work` on a scoped thread with a stack of [`STACK`] bytes and joins it before it
+/// returns, so `work` builds and drops its values on that thread's stack; a panic of the thread
+/// resumes in the caller.
+///
+/// # Errors
+///
+/// `on_stack` returns the error of a thread that does not start.
+pub fn on_stack<T: Send>(work: impl FnOnce() -> T + Send) -> io::Result<T> {
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .stack_size(STACK)
-            .spawn_scoped(scope, || parsed(&text))?;
+            .spawn_scoped(scope, work)?;
         Ok(worker
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))

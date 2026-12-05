@@ -71,9 +71,9 @@ impl Finding {
     }
 }
 
-/// `shown` is the form of a path, a name, a crate or a table in a refusal line: [`Text::repr`] where
-/// [`Text::is_printable`] fails, so no such value starts a second line.
-fn shown(text: &Text) -> String {
+/// `shown` is the form of a path, a name, a crate, a table or the work tree's top in a line: [`Text::repr`]
+/// where [`Text::is_printable`] fails, so no such value starts a second line.
+pub fn shown(text: &Text) -> String {
     if text.is_printable() {
         text.to_string()
     } else {
@@ -124,26 +124,24 @@ pub fn tree_entries(listing: &[u8]) -> Vec<Entry> {
 }
 
 /// `marked_lines` reads the output of `git grep -z -n` over the tree `head`, one record a
-/// `<head>:<path>`, a NUL, the line's number, a NUL, the line and a line feed, and returns in
-/// [`Marked::first`] for each path that ends in `.rs` the detail of its first record whose line,
-/// decoded with each invalid sequence replaced by U+FFFD, opens with a bench attribute or with a
-/// `feature` attribute whose list holds `test`, and fills [`Marked::credited`]. The path is the
-/// record's bytes from the length of `head` and a colon up to the first NUL.
+/// `<head>:<path>`, a NUL, the line's number, a NUL, the line and a line feed, and returns a [`Mark`]
+/// for each path that ends in `.rs` and has a record whose line, decoded with each invalid sequence
+/// replaced by U+FFFD, opens with a bench attribute or with a `feature` attribute whose list holds
+/// `test`. The path is the record's bytes from the length of `head` and a colon up to the first NUL.
 ///
 /// # Errors
 ///
 /// A record that lacks either NUL or the line feed behind them, or whose counted line's number is no
 /// run of ASCII digits behind an optional `-` that fits `i64`, returns the offset of the record's first
 /// byte. Git writes a line's number with `%d` of an `int`, so a line past `i32::MAX` takes the `-`.
-pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
+pub fn marked_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, Mark>, usize> {
     let find = |byte: u8, from: usize| {
         records[from..]
             .iter()
             .position(|&b| b == byte)
             .map(|at| from + at)
     };
-    let mut found = HashMap::new();
-    let mut credited = HashSet::new();
+    let mut found: HashMap<Vec<u8>, Mark> = HashMap::new();
     let mut at = 0;
     while at < records.len() {
         let start = at;
@@ -154,8 +152,8 @@ pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
             .get(at + head.len() + 1..name_end)
             .unwrap_or_default();
         at = line_end + 1;
-        let counted = found.contains_key(path);
-        if !path.ends_with(b".rs") || (counted && credited.contains(path)) {
+        let counted = found.get(path).map(|mark| mark.credited);
+        if !path.ends_with(b".rs") || counted == Some(true) {
             continue;
         }
         let bytes = &records[number_end + 1..line_end];
@@ -163,11 +161,8 @@ pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
         let Some(attribute) = attribute(&line) else {
             continue;
         };
-        let visible = bytes
-            .iter()
-            .take_while(|&&byte| byte != b'#')
-            .all(|byte| b" \t\n\x0b\x0c\r".contains(byte));
-        if counted && !visible {
+        let credited = credits(bytes);
+        if counted.is_some() && !credited {
             continue;
         }
         let digits = &records[name_end + 1..number_end];
@@ -179,27 +174,43 @@ pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
             })
             .and_then(|text| text.parse::<i64>().ok())
             .ok_or(start)?;
-        if visible {
-            credited.insert(path.to_vec());
-        }
-        if !counted {
-            found.insert(path.to_vec(), format!("line {number} holds {attribute}"));
-        }
+        found
+            .entry(path.to_vec())
+            .and_modify(|mark| mark.credited = true)
+            .or_insert_with(|| Mark {
+                detail: format!("line {number} holds {attribute}"),
+                credited,
+            });
     }
-    Ok(Marked {
-        first: found,
-        credited,
-    })
+    Ok(found)
 }
 
-/// What [`marked_lines`] reads of the records of `git grep`.
-pub struct Marked {
-    /// The detail of each path's first attribute line.
-    pub first: HashMap<Vec<u8>, String>,
-    /// Each path with an attribute line whose bytes ahead of its first `#` are ASCII white space:
-    /// space, tab, line feed, vertical tab, form feed or carriage return, which `[[:space:]]` holds
-    /// under every locale.
-    pub credited: HashSet<Vec<u8>>,
+/// What [`marked_lines`] reads of one path's records of `git grep`.
+pub struct Mark {
+    /// The detail of the path's first attribute line.
+    pub detail: String,
+    /// The path has an attribute line for which [`credits`] holds.
+    pub credited: bool,
+}
+
+/// `credits` holds where the bytes of `line` ahead of its first `#` are ASCII white space (space, tab,
+/// line feed, vertical tab, form feed or carriage return, which `[[:space:]]` holds under every
+/// locale) and each byte from the line's start through the first `bench` or `feature` behind that `#`
+/// is ASCII, which every ASCII-compatible locale reads as the same characters.
+fn credits(line: &[u8]) -> bool {
+    let Some(hash) = line.iter().position(|&byte| byte == b'#') else {
+        return false;
+    };
+    let keyword = (hash..line.len()).find_map(|at| {
+        [&b"bench"[..], b"feature"]
+            .iter()
+            .find(|word| line[at..].starts_with(word))
+            .map(|word| at + word.len())
+    });
+    line[..hash]
+        .iter()
+        .all(|byte| b" \t\n\x0b\x0c\r".contains(byte))
+        && keyword.is_some_and(|end| line[..end].is_ascii())
 }
 
 /// `attribute` names the attribute `line` opens with: a bench attribute, or a `feature` attribute whose
@@ -221,10 +232,12 @@ fn attribute(line: &str) -> Option<&'static str> {
 /// entry, of [`harness_crates`] and of [`stale`]. [`paths`] reads the builds [`targets`] returns, and
 /// [`harness_crates`] and [`stale`] read the indexes in `used` that [`targets`] and [`paths`] add.
 /// `admitted` holds each admission once, as [`super::admissions::admissions`] returns it, so an index
-/// stands for one admission.
+/// stands for one admission, and `manifests` holds each path once, so each [`Build`] stands for one
+/// manifest. When `admitted` is nonempty, `paths` treats every entry sharing a regular entry's path as
+/// regular; when it is empty, `paths` receives each entry's own `regular` flag.
 pub fn findings(
     entries: &[Entry],
-    marked: &Marked,
+    marked: &HashMap<Vec<u8>, Mark>,
     admitted: &[Admission],
     manifests: &[(Text, Manifest)],
 ) -> Vec<Finding> {
@@ -232,12 +245,13 @@ pub fn findings(
     let (mut found, builds) = targets(manifests, admitted, &mut used);
     let regular: HashSet<&[u8]> = entries
         .iter()
-        .filter(|entry| entry.regular)
+        .filter(|entry| entry.regular && !admitted.is_empty())
         .map(|entry| entry.path.as_slice())
         .collect();
     for entry in entries {
-        let file = regular.contains(entry.path.as_slice());
-        found.extend(paths(entry, file, marked, admitted, &builds, &mut used));
+        let path = entry.path.as_slice();
+        let file = entry.regular || regular.contains(path);
+        found.extend(paths(path, file, marked, admitted, &builds, &mut used));
     }
     found.extend(harness_crates(manifests, admitted, &used));
     found.extend(stale(admitted, &used));
@@ -283,23 +297,21 @@ fn targets(
     (found, builds)
 }
 
-/// `paths` splits the path of `entry` at `/` into its directories and its base name. It gives
-/// `benches-path` where a directory is `benches`; `bench-path` for `bench`, then `benchmarks`, where
-/// any component of the path equals that name; and `bench-line` with the detail `marked` holds for
-/// the path. Where one of these three refuses a regular file and an admission [`covers`] it, `paths`
-/// suppresses all three; it adds each covering admission's index to `used` where the file has a
-/// `benches-path` or `bench-path` refusal or is in [`Marked::credited`]. It also gives
-/// `profile-output` for each row of [`PROFILE_OUTPUT`] that matches the whole base name, even when an
-/// admission covers the file.
+/// `paths` splits `path` at `/` into its directories and its base name. It gives `benches-path` where a
+/// directory is `benches`; `bench-path` for `bench`, then `benchmarks`, where any component of the
+/// path equals that name; and `bench-line` with the detail of the path's [`Mark`]. Where one of these
+/// three refuses a path whose `file` is `true` and an admission [`covers`] it, `paths` suppresses all
+/// three; it adds each covering admission's index to `used` where the path has a `benches-path` or
+/// `bench-path` refusal or a [`Mark`] with `credited`. It also gives `profile-output` for each row of
+/// [`PROFILE_OUTPUT`] that matches the whole base name, even when an admission covers the file.
 fn paths(
-    entry: &Entry,
+    path: &[u8],
     file: bool,
-    marked: &Marked,
+    marked: &HashMap<Vec<u8>, Mark>,
     admitted: &[Admission],
     builds: &HashMap<Text, Build>,
     used: &mut HashSet<usize>,
 ) -> Vec<Finding> {
-    let path = &entry.path;
     let mut components = path.rsplit(|&byte| byte == b'/');
     let base = components
         .next()
@@ -316,8 +328,9 @@ fn paths(
         }
     }
     let named = !refused.is_empty();
-    if let Some(detail) = marked.first.get(path) {
-        refused.push(("bench-line", detail.clone()));
+    let mark = marked.get(path);
+    if let Some(mark) = mark {
+        refused.push(("bench-line", mark.detail.clone()));
     }
     let profiles: Vec<&str> = PROFILES
         .iter()
@@ -329,13 +342,17 @@ fn paths(
     }
     let path_text = Text::from_os(OsStr::from_bytes(path));
     if !refused.is_empty() && file {
-        let covering: Vec<usize> = (0..admitted.len())
-            .filter(|&at| covers(&admitted[at], &path_text, builds))
-            .collect();
-        if !covering.is_empty() {
-            if named || marked.credited.contains(path) {
-                used.extend(covering);
+        let credit = named || mark.is_some_and(|mark| mark.credited);
+        let mut covered = false;
+        for (at, admission) in admitted.iter().enumerate() {
+            if covers(admission, &path_text, builds) {
+                covered = true;
+                if credit {
+                    used.insert(at);
+                }
             }
+        }
+        if covered {
             refused.clear();
         }
     }

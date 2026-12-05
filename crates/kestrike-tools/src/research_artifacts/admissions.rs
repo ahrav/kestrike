@@ -7,21 +7,18 @@ pub const ADMISSIONS: &str = "verification/end-to-end-benchmarks.json";
 
 pub const MANIFEST: &str = "Cargo.toml";
 
-const TARGET_KEYS: [&str; 3] = ["manifest", "name", "reason"];
-
-const PATH_KEYS: [&str; 2] = ["path", "reason"];
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Admission {
-    /// The bench target `name` of the manifest at `manifest`, with its source files.
+    /// The bench target `name` of the manifest at `manifest`, with the paths under `benches/` that
+    /// [`covers`] gives it.
     Target { manifest: Text, name: Text },
     /// The file at the path, or with a `/` at its end each path below it.
     Path(Text),
 }
 
-/// The bench targets one manifest declares, each name with the `path` it gives, and whether its
-/// package lets Cargo find bench targets under `benches/`. A later target of one name replaces the
-/// earlier, and an unnamed target stands under `None`.
+/// The bench targets one manifest declares, each name with the `path` it gives, and `finds`, which is
+/// `true` where the manifest holds a `[package]` table whose `autobenches` is anything but the boolean
+/// `false`. A later target of one name replaces the earlier, and an unnamed target stands under `None`.
 pub struct Build {
     pub declared: HashMap<Option<Text>, Option<Text>>,
     pub finds: bool,
@@ -34,8 +31,9 @@ pub struct Build {
 ///
 /// # Errors
 ///
-/// `admissions` returns an error for invalid JSON, any root other than an object whose sole key
-/// `admitted` holds an array, or the first invalid or repeated entry.
+/// `admissions` returns an error, in this order, for invalid JSON, nesting deeper than [`DEPTH`] in
+/// text that `json::parse` accepts, any root other than an object whose sole key `admitted` holds an
+/// array, or the first invalid or repeated entry.
 pub fn admissions(text: &str) -> Result<Vec<Admission>, String> {
     let data = json::parse(text).map_err(|error| format!("{ADMISSIONS} is not JSON: {error}"))?;
     if depth(text) > DEPTH {
@@ -53,14 +51,14 @@ pub fn admissions(text: &str) -> Result<Vec<Admission>, String> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     for (at, entry) in entries.iter().enumerate() {
-        let place = format!("{ADMISSIONS}: entry {at}");
-        let admission = admission(entry).map_err(|why| format!("{place} {why}"))?;
+        let admission =
+            admission(entry).map_err(|why| format!("{ADMISSIONS}: entry {at} {why}"))?;
         if !seen.insert(admission.clone()) {
             let repeated = match &admission {
                 Admission::Target { manifest, name } => format!("{name} of {manifest}"),
                 Admission::Path(path) => path.to_string(),
             };
-            return Err(format!("{place} repeats {repeated}"));
+            return Err(format!("{ADMISSIONS}: entry {at} repeats {repeated}"));
         }
         found.push(admission);
     }
@@ -71,12 +69,12 @@ fn shape() -> String {
     format!("{ADMISSIONS} is not an object whose one key `admitted` holds a list")
 }
 
-/// `admissions` rejects array or object nesting deeper than `DEPTH`, counting the root as level one.
-/// The count includes values that repeated keys replace.
+/// `admissions` rejects a document whose [`depth`] exceeds `DEPTH`. The count includes values that
+/// repeated keys replace.
 const DEPTH: usize = 992;
 
-/// `depth` counts the deepest nesting of arrays and objects of `text`, a JSON document, by the
-/// delimiters outside JSON strings.
+/// `depth` returns the most arrays and objects open at one byte of `text` outside JSON strings, with
+/// one more at an `N` or `I` byte.
 fn depth(text: &str) -> usize {
     let (mut depth, mut deepest, mut string, mut escaped) = (0_usize, 0, false, false);
     for byte in text.bytes() {
@@ -96,6 +94,7 @@ fn depth(text: &str) -> usize {
                 deepest = deepest.max(depth);
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
+            b'N' | b'I' => deepest = deepest.max(depth + 1),
             _ => {}
         }
     }
@@ -106,44 +105,44 @@ const KEYS: &str = "is not an object with the keys manifest, name and reason alo
                     path and reason alone";
 
 fn admission(entry: &Value) -> Result<Admission, &'static str> {
+    fn string(value: &Value) -> Result<&Text, &'static str> {
+        match value {
+            Value::String(text) => Ok(text),
+            _ => Err("holds a value that is not a string"),
+        }
+    }
     let Value::Object(object) = entry else {
         return Err(KEYS);
     };
-    let keyed = |keys: &[&str]| {
-        object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
+    let field = |key| object.get(key);
+    let fields = (field("manifest"), field("name"), field("path"));
+    let (reason, form) = match (object.len(), field("reason"), fields) {
+        (3, Some(reason), (Some(manifest), Some(name), None)) => {
+            (reason, Ok((string(manifest)?, string(name)?)))
+        }
+        (2, Some(reason), (None, None, Some(path))) => (reason, Err(string(path)?)),
+        _ => return Err(KEYS),
     };
-    if !keyed(&TARGET_KEYS) && !keyed(&PATH_KEYS) {
-        return Err(KEYS);
-    }
-    if object
-        .iter()
-        .any(|(_, value)| !matches!(value, Value::String(_)))
-    {
-        return Err("holds a value that is not a string");
-    }
-    let text = |key| match object.get(key) {
-        Some(Value::String(value)) => Some(value),
-        _ => None,
-    };
-    if text("name").is_some_and(|name| name.strip().is_empty()) {
+    let reason = string(reason)?;
+    if form.is_ok_and(|(_, name)| name.strip().is_empty()) {
         return Err("names no target");
     }
-    if text("reason").is_some_and(|reason| reason.strip().is_empty()) {
+    if reason.strip().is_empty() {
         return Err("gives no reason");
     }
-    if let Some(path) = text("path") {
-        let bytes = path.as_bytes();
-        let parts = bytes.strip_suffix(b"/").unwrap_or(bytes);
-        if parts
-            .split(|&byte| byte == b'/')
-            .any(|part| [&b""[..], b".", b".."].contains(&part))
-        {
-            return Err("names a path that is no path from the top of the tree");
+    let (manifest, name) = match form {
+        Ok(target) => target,
+        Err(path) => {
+            let bytes = path.as_bytes();
+            let parts = bytes.strip_suffix(b"/").unwrap_or(bytes);
+            if parts
+                .split(|&byte| byte == b'/')
+                .any(|part| [&b""[..], b".", b".."].contains(&part))
+            {
+                return Err("names a path that is no path from the top of the tree");
+            }
+            return Ok(Admission::Path(path.clone()));
         }
-        return Ok(Admission::Path(path.clone()));
-    }
-    let (Some(manifest), Some(name)) = (text("manifest"), text("name")) else {
-        return Err(KEYS);
     };
     let bytes = manifest.as_bytes();
     if bytes != MANIFEST.as_bytes() && !bytes.ends_with(format!("/{MANIFEST}").as_bytes()) {
@@ -173,6 +172,16 @@ pub fn covers(admission: &Admission, path: &Text, builds: &HashMap<Text, Build>)
         }
         Admission::Target { manifest, name } => (manifest, name),
     };
+    let bytes = manifest.as_bytes();
+    let directory = &bytes[..bytes.len().saturating_sub(MANIFEST.len())];
+    let Some(rest) = path
+        .as_bytes()
+        .strip_prefix(directory)
+        .and_then(|rest| after(rest, name.as_bytes()))
+        .filter(|rest| *rest == b".rs" || rest.starts_with(b"/"))
+    else {
+        return false;
+    };
     let Some(build) = builds.get(manifest) else {
         return false;
     };
@@ -187,14 +196,5 @@ pub fn covers(admission: &Admission, path: &Text, builds: &HashMap<Text, Build>)
         after(source, name).is_some_and(|rest| rest.starts_with(b"/"))
             && !source.split(|&byte| byte == b'/').any(|part| part == b"..")
     });
-    let bytes = manifest.as_bytes();
-    let directory = &bytes[..bytes.len().saturating_sub(MANIFEST.len())];
-    let Some(rest) = path
-        .as_bytes()
-        .strip_prefix(directory)
-        .and_then(|rest| after(rest, name))
-    else {
-        return false;
-    };
     (by_name && rest == b".rs") || ((by_name || inside) && rest.starts_with(b"/"))
 }
