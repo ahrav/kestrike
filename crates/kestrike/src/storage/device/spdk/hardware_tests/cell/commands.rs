@@ -27,8 +27,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
-    ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
+    prefix, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -57,7 +57,7 @@ fn usage(why: &str) -> i32 {
 }
 
 fn failed(why: &str) -> i32 {
-    eprintln!("cell: {why}");
+    told(format_args!("{why}"));
     1
 }
 
@@ -188,10 +188,6 @@ pub(crate) trait Owner: Steps {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String>;
-
-    fn releases_whole(&self) -> bool {
-        true
-    }
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
@@ -230,10 +226,6 @@ impl Owner for Binder {
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
         Binder::release_under(self, lock, serial, whole)
-    }
-
-    fn releases_whole(&self) -> bool {
-        false
     }
 }
 
@@ -357,7 +349,8 @@ pub(crate) fn settle_held(
         Err(why) => (Err(why), None),
     };
     if let Ok(Some(false)) = held {
-        eprintln!("cell: the mappings file is of an earlier boot: stop reads the block node");
+        let earlier = "the mappings file is of an earlier boot: stop reads the block node";
+        told(format_args!("{earlier}"));
     }
     (settle_step(held), read)
 }
@@ -457,16 +450,8 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-fn settled(
-    binder: &dyn Owner,
-    serial: &str,
-    whole: Option<&Recorded>,
-    limit_us: u64,
-) -> (String, Result<(), String>) {
-    let timed: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit_us);
-    settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read))
-}
-
+/// `settled_on` releases against `caller`, or against the record its settle step read under the owner lock where
+/// `caller` is `None`. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
@@ -479,7 +464,7 @@ pub(crate) fn settled_on(
 ) -> (String, Result<(), String>) {
     let dir = binder.state_dir();
     let (step, read) = settle_held(dir, serial, binder.host().instance_and_boot(), binder);
-    let whole = caller.or(read.as_ref().filter(|_| binder.releases_whole()));
+    let whole = caller.or(read.as_ref());
     let clock = std::cell::RefCell::new(clock);
     let tick = || {
         let mut clock = clock.borrow_mut();
@@ -550,8 +535,13 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(binder: &dyn Owner, serial: &str, whole: Option<&Recorded>, limit_us: u64) -> bool {
-    let settled = settled(binder, serial, whole, limit_us);
+fn released(
+    binder: &dyn Owner,
+    serial: &str,
+    whole: Option<&Recorded>,
+    timed: (&mut dyn FnMut() -> Option<u64>, u64),
+) -> bool {
+    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
     released_by(settled, &mut std::io::stdout().lock())
 }
 
@@ -560,12 +550,12 @@ pub(crate) fn released_by(
     out: &mut impl std::io::Write,
 ) -> bool {
     if let Err(error) = &released {
-        eprintln!("cell: {error}");
+        told(format_args!("{error}"));
     }
     let line = serde_json::json!({"kernel_read": read}).to_string();
     let written = tagged(out, "RELEASE", &line);
     if let Err(error) = &written {
-        eprintln!("cell: standard output: {:?}", error.kind());
+        told(format_args!("standard output: {:?}", error.kind()));
     }
     released.is_ok() && written.is_ok()
 }
@@ -635,9 +625,12 @@ pub(crate) fn yielded(
         return false;
     }
     if let Err(refused) = still_last(dir, ordinal, &lock) {
-        eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code);
+        told(format_args!(
+            "start {ordinal} hands nothing back: {}",
+            refused.code
+        ));
         if let Stopped::Unfinished(why) = stopped {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
         }
         return false;
     }
@@ -645,11 +638,11 @@ pub(crate) fn yielded(
         true => mark_cleared(dir, ordinal, boot),
         false => took_cleared(dir, ordinal),
     };
-    let freed = release(lock).map_err(|error| eprintln!("cell: {error}"));
+    let freed = release(lock).map_err(|error| told(format_args!("{error}")));
     match stopped {
         Stopped::Clean => cleared && freed.is_ok(),
         Stopped::Unfinished(why) | Stopped::Unproven(why) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             false
         }
     }
@@ -669,7 +662,9 @@ pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) ->
         read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()))
     });
     if !own {
-        eprintln!("cell: the custody mark stays: no {name} of this boot stands");
+        told(format_args!(
+            "the custody mark stays: no {name} of this boot stands"
+        ));
         return false;
     }
     mark_cleared(dir, ordinal, boot)
@@ -684,7 +679,7 @@ pub(crate) fn untaken(dir: &Path, ordinal: u64, early: Option<Option<String>>) -
 
 pub(crate) fn mark_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
     let Some(boot) = boot else {
-        eprintln!("cell: the host's boot id");
+        told(format_args!("the host's boot id"));
         return false;
     };
     if !took_cleared(dir, ordinal) {
@@ -693,11 +688,11 @@ pub(crate) fn mark_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bo
     match custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))) {
         Ok((_, Stopped::Clean)) => true,
         Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             false
         }
         Err(refused) => {
-            eprintln!("cell: {}", refused.why());
+            told(format_args!("{}", refused.why()));
             false
         }
     }
@@ -708,7 +703,7 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
     match state::remove(dir, &name) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: {name}: {:?}", error.kind());
+            told(format_args!("{name}: {:?}", error.kind()));
             false
         }
     }
@@ -737,7 +732,10 @@ pub(crate) fn returned(
             held();
             release(lock);
         }
-        Err(refused) => eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code),
+        Err(refused) => told(format_args!(
+            "start {ordinal} hands nothing back: {}",
+            refused.code
+        )),
     }
     last.is_ok()
 }
@@ -772,7 +770,7 @@ impl Hand<'_> {
                 || std::thread::sleep(NODE_POLL),
             );
             if let Err(error) = released {
-                eprintln!("cell: {error}");
+                told(format_args!("{error}"));
             }
         });
     }
@@ -791,7 +789,7 @@ impl Hand<'_> {
             Err(untenured) => untenured,
         };
         if untenured.is_marked() {
-            eprintln!("cell: {}", untenured.why());
+            told(format_args!("{}", untenured.why()));
             noted("custody");
             return None;
         }
@@ -843,6 +841,27 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     }
 }
 
+/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
+/// may hold the device, so `held_last` preserves the mappings record and the custody mark, attempts to publish the open
+/// refusal with the code from [`still_last`], calls `teardown(env)` under `lock`, drops `lock`, and returns `None`
+/// regardless of the publication outcome.
+pub(crate) fn held_last<E>(
+    base: &Base,
+    ordinal: u64,
+    (lock, env): (OwnerLock, E),
+    teardown: impl FnOnce(E) -> Result<(), String>,
+) -> Option<(OwnerLock, E)> {
+    let Err(refused) = still_last(&base.state, ordinal, &lock) else {
+        return Some((lock, env));
+    };
+    open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
+    if let Err(unfinished) = teardown(env) {
+        told(format_args!("{unfinished}"));
+    }
+    drop(lock);
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Untaken {
     Custody(Untenured),
@@ -877,7 +896,7 @@ pub(crate) fn relinquished(
     unbound: Result<(), String>,
 ) -> bool {
     if let Err(unfinished) = unbound {
-        eprintln!("cell: {unfinished}");
+        told(format_args!("{unfinished}"));
     }
     match refused {
         Untaken::Custody(refused) => !refused.is_marked(),
@@ -890,17 +909,17 @@ fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
     let read = state::read(dir, &name);
     let own = read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()));
     if own && let Err(error) = state::remove(dir, &name) {
-        eprintln!("cell: {name}: {:?}", error.kind());
+        told(format_args!("{name}: {:?}", error.kind()));
         return false;
     }
     match custody_ended(dir, boot, early, Ok(((), Stopped::Clean))) {
         Ok((_, Stopped::Clean)) => true,
         Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             false
         }
         Err(refused) => {
-            eprintln!("cell: {}", refused.why());
+            told(format_args!("{}", refused.why()));
             false
         }
     }
@@ -1025,21 +1044,15 @@ fn tenure(
         }
     };
     drop(lock);
-    let Some((mut lock, env)) =
-        hand.attached(binder.bound(dir, &binding, &boot, shape.cpus), &binding)
+    let Some((lock, env)) = hand.attached(binder.bound(dir, &binding, &boot, shape.cpus), &binding)
     else {
         return false;
     };
-    if let Err(refused) = still_last(dir, ordinal, &lock) {
-        noted(&refusal(&refused.code));
-        if let Err(unfinished) = unbound(env) {
-            eprintln!("cell: {unfinished}");
-        }
-        drop(lock);
+    let Some((mut lock, env)) = held_last(base, ordinal, (lock, env), unbound) else {
         return false;
-    }
+    };
     if let Err(refused) = taken(dir, ordinal, &boot, hand.early) {
-        eprintln!("cell: {}", refused.why());
+        told(format_args!("{}", refused.why()));
         noted(&refusal("custody"));
         match relinquished(dir, (ordinal, &boot, hand.early), &refused, unbound(env)) {
             true => hand.back(lock, Some(&binding), false),
@@ -1053,7 +1066,7 @@ fn tenure(
         Err(refused) => {
             noted(&refusal(&refused.code));
             if let Err(unfinished) = unbound(env) {
-                eprintln!("cell: {unfinished}");
+                told(format_args!("{unfinished}"));
             }
             hand.back(lock, Some(&binding), true);
             return false;
@@ -1354,26 +1367,26 @@ pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
 
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
 /// `Standing::Unrestored` or [`Standing::Misbound`]. For a misbound refusal it passes `release` the record the bind
-/// wrote.
+/// wrote. `Err` holds `start`'s exit code, 1, after a failed custody mark or any bind refusal.
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
     release: impl FnOnce(Option<&Recorded>) -> bool,
-) -> Option<i32> {
-    match bound.map(drop) {
-        Ok(()) => {
+) -> Result<T, i32> {
+    match bound {
+        Ok(bound) => {
             let Err(why) = custody() else {
-                return None;
+                return Ok(bound);
             };
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             release(None);
         }
         Err((why, standing)) => {
-            eprintln!("cell: {why}");
+            told(format_args!("{why}"));
             let _ = handed_back(standing, |wrote| Ok(release(wrote)));
         }
     }
-    Some(1)
+    Err(1)
 }
 
 /// `opened_by` returns `true` exactly when `tagged` writes and flushes the `OPEN` line to `out` successfully and
@@ -1385,10 +1398,10 @@ pub(crate) fn opened_by(
     match opened {
         Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
             Ok(()) => return opening.open != Opened::Refused,
-            Err(error) => eprintln!("cell: standard output: {:?}", error.kind()),
+            Err(error) => told(format_args!("standard output: {:?}", error.kind())),
         },
-        Ok(None) => eprintln!("cell: the unit ended with no open record"),
-        Err(error) => eprintln!("cell: {error}"),
+        Ok(None) => told(format_args!("the unit ended with no open record")),
+        Err(error) => told(format_args!("{error}")),
     }
     false
 }
@@ -1473,6 +1486,25 @@ pub(crate) fn start_by<U: Units>(
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
+/// `start` requires a record from its bind to hand the volume back. When `whole` is `None`, `held_or_kept` returns
+/// `false` and leaves the binding for `stop`.
+pub(crate) fn held_or_kept(
+    whole: Option<&Recorded>,
+    hand: impl FnOnce(Option<&Recorded>) -> bool,
+) -> bool {
+    if whole.is_none() {
+        told(format_args!(
+            "start holds no record of its bind: it handed nothing back, and the binding stands for stop"
+        ));
+        return false;
+    }
+    hand(whole)
+}
+
+pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<String> {
+    path.ok()?.into_os_string().into_string().ok()
+}
+
 fn launched(
     var: Var<'_>,
     binder: &dyn Owner,
@@ -1491,8 +1523,8 @@ fn launched(
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
-    let Ok(executable) = std::env::current_exe() else {
-        return failed("the test executable's path is unreadable");
+    let Some(executable) = spelled(std::env::current_exe()) else {
+        return failed("the test executable's path is unreadable or not UTF-8");
     };
     let held = match state_held(dir, 0) {
         Ok(held) => held,
@@ -1526,37 +1558,58 @@ fn launched(
     let custody = || marked(dir, &boot);
     let handed = |serial: &str, whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(binder, serial, whole, limit))
+            .is_some_and(|limit| released(binder, serial, whole, (&mut clock_us, limit)))
     };
-    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok())
-        .filter(|_| binder.releases_whole())
-        .cloned();
+    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let release = |made: Option<&Recorded>| {
-        handed(handed_serial(&device.serial, made), made.or(wrote.as_ref()))
+        let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
+        held_or_kept(made.or(wrote.as_ref()), hand)
     };
-    if let Some(exit) = prelaunch(bound, custody, release) {
-        return exit;
-    }
+    let admitted = match prelaunch(bound, custody, release) {
+        Ok(admitted) => admitted,
+        Err(exit) => return exit,
+    };
+    submitted(
+        var,
+        binder,
+        (base, ordinal, &executable),
+        &admitted,
+        units,
+        &clock_us,
+    )
+}
+
+/// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
+/// record. It returns 0 when [`opened_by`] accepts the record and writes its `OPEN` line. Otherwise `submitted` passes
+/// [`unwound`] a callback that releases the volume against `admitted`, and `submitted` returns 1.
+pub(crate) fn submitted(
+    var: Var<'_>,
+    binder: &dyn Owner,
+    (base, ordinal, executable): (&Base, u64, &str),
+    admitted: &Recorded,
+    units: &mut impl Runner,
+    clock: &dyn Fn() -> Option<u64>,
+) -> i32 {
+    let (dir, serial) = (base.state.as_path(), admitted.serial());
     let mut env = unit_env(var, ordinal);
     env.extend(binder.passed());
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
     let unit = unit_name(base, ordinal);
-    let words = cased_words(&unit, base.limit_s, &env, &executable, binder.case());
+    let words = cased_words(&unit, base.limit_s, &env, executable, binder.case());
     let ran = units.run(&words);
-    let unlaunched = ran.as_ref().err().cloned();
-    let opened = ran
-        .map_err(|unlaunched| unlaunched.to_string())
+    let opened = (ran.as_ref())
+        .map_err(ToString::to_string)
         .and_then(|()| units.deadline())
-        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut clock_us, limit)));
+        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut || clock(), limit)));
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
-    let ceasing = ceasing(unlaunched.as_ref(), || units.shows(&unit, dir, ordinal));
-    let release = |limit| released(binder, &device.serial, wrote.as_ref(), limit);
-    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut clock_us, release) {
-        eprintln!("cell: {why}");
+    let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
+    let release = |limit| released(binder, serial, Some(admitted), (&mut || clock(), limit));
+    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut || clock(), release) {
+        told(format_args!("{why}"));
     }
     1
 }
@@ -1593,8 +1646,11 @@ pub(crate) fn stop_by(
     };
     let boot = boot_id();
     let custody = (boot.as_deref(), no_iommu_allowed());
-    let release = |serial: &str, limit| released(&*binder, serial, None, limit);
-    stop_run(base, units, clock, release, custody)
+    let clock = std::cell::RefCell::new(clock);
+    let mut read = || (*clock.borrow_mut())();
+    let mut waited = || (*clock.borrow_mut())();
+    let release = |serial: &str, limit| released(&*binder, serial, None, (&mut read, limit));
+    stop_run(base, units, &mut waited, release, custody)
 }
 
 pub(crate) fn stop_run(

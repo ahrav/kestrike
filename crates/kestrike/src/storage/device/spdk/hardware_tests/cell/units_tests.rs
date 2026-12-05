@@ -15,11 +15,11 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
-    Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, over_budget, own_unit, pending_ready_record, queued_units, ran, ready_digest,
-    ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by, stop_status,
-    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
+    Unlaunched, Waited, awaited, census, closed, ended, jobs_words, launched, list_words,
+    live_units, named, none_above, over_budget, own_unit, pending_ready_record, queued_units, ran,
+    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by,
+    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -288,6 +288,38 @@ fn a_unit_s_environment_splits_at_space_tab_newline_and_carriage_return_alone() 
         );
         assert!(own_unit(&held, state, 3), "{wide:?} stays in its value");
     }
+}
+
+#[test]
+fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_shown_unit_to_its_start()
+ {
+    let source = include_str!("units.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let runner = &source[source.find("\nimpl Runner for Systemd {").unwrap()..];
+    let body = |name: &str| {
+        let from = &runner[runner.find(name).unwrap()..];
+        tokens(&from[..from.find("\n    }\n").unwrap()])
+    };
+    let run = concat!(
+        "fnrun(&mutself,words:&[String])->Result<(),Unlaunched>{",
+        "letlimit_us=self.deadline().map_err(Unlaunched::Unstarted)?;",
+        "letmutcommand=system_tool(\"\").map_err(Unlaunched::Unstarted)?;",
+        "command.args(words);",
+        "launched(ran(\"\",command,false,(&mutclock_us,limit_us),))",
+    );
+    assert_eq!(body("\n    fn run("), run);
+    let shows = concat!(
+        "fnshows(&mutself,unit:&str,state:&Path,ordinal:u64)->Result<bool,String>{",
+        "matchself.ran(\"\",&show_words(unit),(true,u64::MAX))?{",
+        "(status,text)ifstatus.success()=>Ok(own_unit(&text,state,ordinal)),",
+        "(status,_)=>Err(format!(\"\")),}",
+    );
+    assert_eq!(body("\n    fn shows("), shows);
+    let unmade = Systemd::new(u64::MAX).run(&[]);
+    assert!(
+        matches!(&unmade, Err(Unlaunched::Unstarted(why)) if why == "the clock"),
+        "a limit past the clock's range launches nothing: {unmade:?}"
+    );
 }
 
 #[test]
@@ -801,7 +833,7 @@ other-4-1.service loaded active running other
         ["stop", "--", "-dash-1-4-1.service"]
     );
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
-    let words = run_words("made-run-1-4-1", 60, &env, Path::new("/opt/kestrike-test"));
+    let words = run_words("made-run-1-4-1", 60, &env, "/opt/kestrike-test");
     assert_eq!(
         words,
         [
@@ -1816,7 +1848,7 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
 fn the_unit_s_words_name_the_owner_case_they_are_given() {
     use super::units::cased_words;
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
-    let executable = Path::new("/opt/kestrike-test");
+    let executable = "/opt/kestrike-test";
     let words = run_words("made-run-1-4-1", 60, &env, executable);
     let ebs = cased_words("made-run-1-4-1", 60, &env, executable, OWNER_CASE);
     assert_eq!(words, ebs);
