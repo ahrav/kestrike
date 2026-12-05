@@ -990,8 +990,10 @@ enum Then {
     Release,
     ReleasedLast,
     DelayedLast,
+    CopiedLast,
     Outrun,
     Altered,
+    Rival,
     ArmKept,
 }
 
@@ -1020,7 +1022,9 @@ fn drop_steps(fleet: &Fleet<'_>) -> usize {
 fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
     use crate::storage::warm_sim::{block_unit, region};
     let config = match then {
-        Then::DelayedLast => Config::cold_fallback(1, false).hostile(Plant::TwinTenure, TWIN),
+        Then::DelayedLast | Then::CopiedLast => {
+            Config::cold_fallback(1, false).hostile(Plant::TwinTenure, TWIN)
+        }
         _ => Config::cold_fallback(1, false),
     };
     let mut draws = Draws::record(config.root);
@@ -1058,6 +1062,15 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             return Ok(());
         }
         if matches!(then, Then::DelayedLast) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            assert_eq!(fleet.store.0.borrow().parked().len(), 1, "the parked drop");
+            fleet.store.0.borrow_mut().delay_parked();
+            assert!(fleet.store.0.borrow().parked().is_empty());
+            fleet.settle_attempts();
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            return Ok(());
+        }
+        if matches!(then, Then::CopiedLast) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             let parked: Vec<_> = fleet.store.0.borrow().parked().iter().cloned().collect();
             let [(key, write)] = &parked[..] else {
@@ -1111,6 +1124,38 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             assert!(!fleet.cells[FAULTED].dropped, "no drop stands");
             return Ok(());
         }
+        if matches!(then, Then::Rival) {
+            use crate::storage::store::{Outcome, Refusal, Store, Write};
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
+            let item = fleet.store.0.borrow().current(&key).cloned();
+            let item = item.expect("the shard record");
+            let named = ShardRecord::decode(&item.value).expect("a shard record");
+            assert!(named.checkpoint.is_some());
+            let write = Write::Exact {
+                expect: item.version,
+                value: hosts::emptied(&named).encode(),
+            };
+            let parked: Vec<_> = fleet.store.0.borrow().parked().iter().cloned().collect();
+            assert_eq!(parked, [(key, write.clone())], "the parked drop");
+            let mut raw = fleet.store.clone();
+            let wrote = Store::write(&mut raw, &key, &write);
+            assert!(matches!(wrote, Outcome::Committed(_)), "{wrote:?}");
+            assert_eq!(
+                fleet.store.release(),
+                [Outcome::NotCommitted(Refusal::Condition)],
+                "the parked drop"
+            );
+            fleet.settle_attempts();
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (0, 0));
+            assert!(!fleet.cells[FAULTED].dropped, "no drop stands");
+            assert_eq!(drop_steps(fleet), 0, "no drop step");
+            assert!(fleet.refused.is_empty(), "no next incarnation is queued");
+            fleet.run_hosts(live, slots)?;
+            assert!(live[FAULTED].is_none(), "no incarnation follows");
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (0, 0));
+            return Ok(());
+        }
         if matches!(then, Then::Release) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert!(
@@ -1150,8 +1195,10 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             | Then::Release
             | Then::ReleasedLast
             | Then::DelayedLast
+            | Then::CopiedLast
             | Then::Outrun
             | Then::Altered
+            | Then::Rival
             | Then::ArmKept
             | Then::Recut => {}
         }
@@ -1333,6 +1380,23 @@ fn a_drop_that_a_plants_write_commits_behind_the_scripts_end_is_recorded_in_the_
 }
 
 #[test]
+fn a_second_copy_of_a_parked_drop_that_a_plants_write_commits_is_no_drop_of_the_attempt() {
+    let (passes, unanswered) = drop_write();
+    let boot = unanswered.shards[FAULTED].recoveries[0];
+    let report = hosted_drop(Arm::Hold, Then::CopiedLast, passes);
+    assert!(report.planted, "the plant's write committed");
+    assert_eq!(report.evidence.drops, []);
+    let records = versions(&report);
+    let [.., named, last] = records else {
+        panic!("{records:?}");
+    };
+    assert!(named.checkpoint.is_some());
+    assert_eq!(*last, hosts::emptied(named));
+    assert_eq!(report.shards[FAULTED].recoveries, [boot]);
+    assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
+}
+
+#[test]
 fn a_fallback_that_keeps_the_checkpoint_leaves_the_members_restart_arm_pending() {
     let (passes, _) = drop_write();
     let report = hosted_drop(COMMITTED, Then::ArmKept, passes);
@@ -1353,7 +1417,7 @@ fn a_parked_drop_released_behind_the_next_restarts_bump_leaves_no_drop() {
 #[test]
 fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_the_checkpoint_rule()
  {
-    let (passes, _) = drop_write();
+    let (passes, unanswered) = drop_write();
     let report = hosted_drop(Arm::Hold, Then::Altered, passes);
     assert_eq!(report.evidence.drops, []);
     let records = versions(&report);
@@ -1367,6 +1431,17 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
             ..hosts::emptied(named)
         }
     );
+    assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
+    let boot = unanswered.shards[FAULTED].recoveries[0];
+    let report = hosted_drop(Arm::Hold, Then::Rival, passes);
+    assert_eq!(report.evidence.drops, []);
+    let records = versions(&report);
+    let [.., named, last] = records else {
+        panic!("{records:?}");
+    };
+    assert_eq!(*last, hosts::emptied(named));
+    assert_eq!(report.shards[FAULTED].recoveries, [boot]);
+    assert_eq!(report.shards[FAULTED].blockers, [STALE]);
     assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
 }
 

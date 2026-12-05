@@ -3532,6 +3532,7 @@ struct Attempt {
     tenure: Tenure,
     restores: Option<crate::failover::records::NamedCheckpoint>,
     cause: Option<crate::storage::LoadCause>,
+    sent: std::ops::RangeInclusive<u64>,
 }
 
 /// A crash episode from the crash on. `dropped` tells whether a live tenure was dropped.
@@ -5181,6 +5182,7 @@ impl<'c> Fleet<'c> {
         let decided = crate::host::fallback::decided(owner, exit);
         let host = self.topology.members[member].host;
         let mut recovery = self.cells[at].marked(host);
+        let first = self.store.0.borrow().received() + 1;
         let fallback = match self.hosts.is_empty() {
             true => {
                 let mut client = crate::storage::store_tests::client(&self.store);
@@ -5200,6 +5202,7 @@ impl<'c> Fleet<'c> {
             }
         };
         self.cells[at].mark(host, recovery);
+        let sent = first..=self.store.0.borrow().received();
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
             return;
         }
@@ -5218,6 +5221,7 @@ impl<'c> Fleet<'c> {
             tenure: serving.tenure,
             restores: serving.restores,
             cause,
+            sent,
         };
         let settled = self.settle_drop(&attempt);
         if let Fallback::Dropped(read) = &fallback {
@@ -5247,7 +5251,10 @@ impl<'c> Fleet<'c> {
         let after = cell.history(&self.store);
         let record = after.get(attempt.base)?;
         let named = &attempt.named;
-        let committed = named.checkpoint.is_some()
+        let key = Key::Shard(cell.placement.shard);
+        let writer = self.store.0.borrow().writer(&key, attempt.base);
+        let committed = writer.is_some_and(|serial| attempt.sent.contains(&serial))
+            && named.checkpoint.is_some()
             && named.checkpoint == attempt.restores
             && *record == hosts::emptied(named);
         if !committed {
