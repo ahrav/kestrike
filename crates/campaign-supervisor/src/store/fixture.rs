@@ -43,17 +43,15 @@ pub(crate) fn scripted<T>(
     at: impl IntoIterator<Item = (usize, Outcome)>,
     op: impl FnOnce() -> T,
 ) -> (Option<T>, Vec<Step>) {
-    step::install(Some(Script {
+    let script = Script {
         at: at.into_iter().collect(),
         ..Script::default()
-    }));
-    let result = catch_unwind(AssertUnwindSafe(op));
-    let script = step::install(None).expect("the script stays installed");
-    match result {
-        Ok(value) => (Some(value), script.reached),
-        Err(payload) => {
+    };
+    match caught(script, op) {
+        (Ok(value), reached) => (Some(value), reached),
+        (Err(payload), reached) => {
             assert!(payload.is::<Killed>(), "the operation panicked");
-            (None, script.reached)
+            (None, reached)
         }
     }
 }
@@ -61,16 +59,41 @@ pub(crate) fn scripted<T>(
 /// Runs `op` under the scan bound `bound`, returning its result and trace.
 /// The prior script is restored before a panic propagates.
 pub(crate) fn bounded<T>(bound: usize, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
-    let prior = step::install(Some(Script {
-        scan_bound: Some(bound),
-        ..Script::default()
-    }));
+    under(
+        Script {
+            scan_bound: Some(bound),
+            ..Script::default()
+        },
+        op,
+    )
+}
+
+/// `stamped` runs `op` with `changed` as this thread's status-change time
+/// override. A fixture runner called inside `op` installs its own script
+/// and restores `changed` when the runner exits.
+pub(crate) fn stamped<T>(changed: (i64, i64), op: impl FnOnce() -> T) -> T {
+    under(
+        Script {
+            changed: Some(changed),
+            ..Script::default()
+        },
+        op,
+    )
+    .0
+}
+
+fn under<T>(script: Script, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
+    match caught(script, op) {
+        (Ok(value), reached) => (value, reached),
+        (Err(payload), _) => std::panic::resume_unwind(payload),
+    }
+}
+
+fn caught<T>(script: Script, op: impl FnOnce() -> T) -> (std::thread::Result<T>, Vec<Step>) {
+    let prior = step::install(Some(script));
     let result = catch_unwind(AssertUnwindSafe(op));
     let script = step::install(prior).expect("the script stays installed");
-    match result {
-        Ok(value) => (value, script.reached),
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
+    (result, script.reached)
 }
 
 static CASES: AtomicUsize = AtomicUsize::new(0);
@@ -206,13 +229,11 @@ pub(crate) fn reread<T>(mut read: impl FnMut() -> T, accepted: impl Fn(&T) -> bo
 /// Runs `op` with `observe` called at each step it reaches, as another
 /// controller acting at that moment would, and no scripted fault.
 pub(crate) fn observed<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce() -> T) -> T {
-    step::install(Some(Script {
+    let script = Script {
         observe: Some(Box::new(observe)),
         ..Script::default()
-    }));
-    let result = op();
-    step::install(None);
-    result
+    };
+    under(script, op).0
 }
 
 /// Moves the state directory at `state` to `old` and makes an empty
