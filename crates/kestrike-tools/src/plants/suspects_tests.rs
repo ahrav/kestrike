@@ -270,7 +270,7 @@ const REPLAYED: [(&str, &str); 2] = [
 /// `class_words` reads match arms from these supervisor functions.
 const WATCHED: [&str; 2] = ["ending", "compared"];
 /// `pinned` checks `DIGESTS` against [`Source::digest`] for each `WATCHED` supervisor function.
-const DIGESTS: [(&str, &str); 2] = [
+const DIGESTS: &[(&str, &str)] = &[
     (
         "ending",
         "32c1a8881eeb8a4559138fd09ea98016e9d2b9da6ad93494f378364fe772f034",
@@ -909,7 +909,7 @@ const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands be
 fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class() {
     let live = seeds();
     let held = class_words(&live, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
-    assert_eq!((held, pinned(&live, &DIGESTS)), (Ok(()), Ok(())));
+    assert_eq!((held, pinned(&live, DIGESTS)), (Ok(()), Ok(())));
 }
 
 #[test]
@@ -2003,7 +2003,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
     ];
     for (clause, plants) in kept {
         let text = plant(&live, plants);
-        let held = (read(&text), pinned(&text, &DIGESTS));
+        let held = (read(&text), pinned(&text, DIGESTS));
         assert_eq!(held, (Ok(()), Ok(())), "{clause}");
     }
     let changed: [(&str, &[Plant], &str); 10] = [
@@ -2102,7 +2102,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
     for (clause, plants, function) in changed {
         let text = plant(&live, plants);
         assert_eq!(read(&text), Ok(()), "{clause}");
-        let refusal = pinned(&text, &DIGESTS).expect_err(clause);
+        let refusal = pinned(&text, DIGESTS).expect_err(clause);
         let named = format!("{SEEDS}: the tokens of fn {function} have the digest ");
         let printed = refusal
             .strip_prefix(named.as_str())
@@ -2112,14 +2112,17 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
             refusal.contains("and only then record the printed digest") && refusal.ends_with(ROW),
             "{clause}: {refusal}"
         );
-        let records = DIGESTS.map(|(name, record)| match name == function {
-            true => (name, printed),
-            false => (name, record),
-        });
+        let records = DIGESTS
+            .iter()
+            .map(|&(name, record)| match name == function {
+                true => (name, printed),
+                false => (name, record),
+            });
+        let records: Vec<(&str, &str)> = records.collect();
         assert_eq!(pinned(&text, &records), Ok(()), "{clause}: {refusal}");
     }
-    let twice = [DIGESTS[0], DIGESTS[1], DIGESTS[1]];
-    let unread = [DIGESTS[0], DIGESTS[1], ("ended", DIGESTS[0].1)];
+    let twice = [DIGESTS, &DIGESTS[1..]].concat();
+    let unread = [DIGESTS, &[("ended", "")]].concat();
     let faults: [(&[Plant], &str, &str); 3] = [
         (
             &DIGESTS[1..],
