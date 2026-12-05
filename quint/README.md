@@ -8235,10 +8235,10 @@ one mint.
 
 ### The step bound
 
-`BOUND` is 22 steps, and every action above counts one step. A slot's
+`BOUND` is 28 steps, and every action above counts one step. A slot's
 longest life is nine steps (read, ready, issue, decide, two deliveries,
 mint, crossing, stop), so three whole lives and the outside write take
-28. The named histories fit:
+28, the longest history of the instance. The named histories take:
 
 | History | Steps |
 |---|---|
@@ -8251,12 +8251,12 @@ mint, crossing, stop), so three whole lives and the outside write take
 | The three-run history from `E = 0`, whose first two runs are fresh | 15 |
 | Three crossings from either record: seven actions of each slot | 21 |
 
-The case `mint-bound` tests the premise that 22 steps cut no history: it
-runs the instance with `BOUND` at 23 and the invariant
-`BoundCutsNoHistory`, which says that no history takes step 23. It
-passes on a violation, a history of the model's own `step` that takes
-step 23, a trace of 24 states. The premise fails, so the bound is a
-cutoff and the label is "exhaustive within the instance and `BOUND` 22".
+The case `mint-bound` tests the premise that 28 steps cut no history: it
+runs the instance with `BOUND` at 29 and the invariant
+`BoundCutsNoHistory`, which says that no history takes step 29. It
+passes on a completed search of the model's own `step` at depth 29,
+the 29 states of a history of 28 steps. The premise holds, so the
+label is "exhaustive within the instance".
 
 ### The cases
 
@@ -8265,7 +8265,7 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
   and the three further invariants, from both records under the free
-  scheduler, and must reach depth 23. Five `mint-holds-` cases complete
+  scheduler, and must reach depth 29. Five `mint-holds-` cases complete
   the same search on each of the five by name. The registry pins the
   count of distinct states of each completed search.
 - `mint-bound` decides the label, as above.

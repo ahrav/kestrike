@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-CONSTANTS = {"BOUND": "22", "STARTS": "Set(0, 1)"}
+CONSTANTS = {"BOUND": "28", "STARTS": "Set(0, 1)"}
 WITNESSES = tuple(re.findall(r"(?m)^  val (witness\w+) =", (Path(__file__).resolve().parent / "mint.qnt").read_text()))
 # From `E = 1`, the first restart stops with its bump pending, the store commits that bump behind the second
 # restart's read, the store refuses the second restart's bump, and the third restart crosses under pre-bump 2,
@@ -112,8 +112,8 @@ def cases(Case):
     for name in ("NoEpochReuse", "MintAfterBump", "EndedMintsNothing", "CrossBehindMint", "InDomain"):
         yield Case(f"mint-holds-{name}", invariant=name, family="mint", depth=bound + 1)
     # `mint-bound` tests whether a `step` history can reach `BOUND + 1` steps.
-    yield Case("mint-bound", invariant="BoundCutsNoHistory", expected="violation", family="mint",
-               settings={"BOUND": str(bound + 1)}, trace=bound + 2,
+    yield Case("mint-bound", invariant="BoundCutsNoHistory", family="mint",
+               settings={"BOUND": str(bound + 1)}, depth=bound + 1,
                extra=f"  val BoundCutsNoHistory = turn <= {bound}\n")
     for witness in WITNESSES:
         yield Case(f"mint-reach-{witness}", invariant="unreached", expected="violation", family="mint", after=1,
