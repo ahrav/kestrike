@@ -82,7 +82,8 @@ module mint {
   /// One delivery of the reply to the bump of `slot`, to the slot `target`. The sender accepts the reply's first
   /// delivery alone, where that delivery reaches the sender while its bump is in flight: a commit acknowledges the
   /// bump and a refusal ends the run. Every other delivery changes the delivery count alone. An accepted commit adds
-  /// to `acks` the slot that the delivery reached, where it is the reply's first delivery.
+  /// to `acks` the slot that the delivery reached, where it is the reply's first delivery and its sender's bump is in
+  /// flight; the ghost tests both itself, apart from `accepted`.
   action deliver(slot: int, target: int): bool = {
     val i = st.incs.get(slot)
     val counted = {...i, sent: i.sent + 1}
@@ -90,7 +91,7 @@ module mint {
     all {tick, canDeliver(i),
       st' = if (accepted and i.bump == "committed")
           {...held(st, slot, {...counted, phase: "acknowledged"}),
-            acks: if (i.sent == 0) st.acks.union(Set((target, i.e))) else st.acks}
+            acks: if (i.sent == 0 and i.phase == "issued") st.acks.union(Set((target, i.e))) else st.acks}
         else if (accepted)
           {...held(st, slot, {...counted, phase: "ended", end: "Refused"}), quit: st.quit.union(Set(slot))}
         else held(st, slot, counted)}
