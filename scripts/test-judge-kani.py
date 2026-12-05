@@ -1411,16 +1411,16 @@ class JudgeKani(unittest.TestCase):
 
     def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
         """With `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG` naming a second repository and its files, as under a Git
-        hook, with a counted configuration pair that names an ignore file of `*` and a configuration parameter that
-        turns line-end conversion on, and with the user's configuration directory holding that ignore file and an
-        attributes file that makes every file text, each of three cases that make a scratch repository passes, the
-        judge's own Git among its calls, and the second repository keeps its configuration, its index, its `HEAD` and
-        its branch."""
+        hook, with a counted configuration pair that names an ignore file of `*` and `Cargo.lock` and a configuration
+        parameter that turns line-end conversion on, and with the user's configuration directory holding that ignore
+        file and an attributes file that makes every file text, each of four cases that make a scratch repository
+        passes, the judge's own Git among its calls and a file added by its name among the fixture's, and the second
+        repository keeps its configuration, its index, its `HEAD` and its branch."""
         other, ignoring = Path(self.temp.name) / "other", Path(self.temp.name) / "ignoring"
         other.mkdir()
         for directory in (ignoring / "git", ignoring / ".config/git"):
             directory.mkdir(parents=True)
-            (directory / "ignore").write_text("*\n")
+            (directory / "ignore").write_text("*\nCargo.lock\n")
             (directory / "attributes").write_text("* text\n")
         apart = fixture_git_env(Path(self.temp.name) / "git-home")
 
@@ -1438,14 +1438,16 @@ class JudgeKani(unittest.TestCase):
                   "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile", "GIT_CONFIG_VALUE_0": str(ignoring / "git" / "ignore"),
                   "GIT_CONFIG_PARAMETERS": "'core.autocrlf=true'", "XDG_CONFIG_HOME": str(ignoring), "HOME": str(ignoring)}
         for case in (self.test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks,
+                     self.test_the_run_record_follows_the_lane_batch_by_batch,
                      self.test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one,
                      self.test_the_tree_state_names_every_tracked_change_and_flag):
             planted = mock.patch.dict(os.environ, plants)
             planted.start()
             self.addCleanup(planted.stop)
             case()
-            if (Path(self.temp.name) / "repo").exists():
-                shutil.rmtree(Path(self.temp.name) / "repo")
+            for used in (Path(self.temp.name) / "repo", self.evidence):
+                if used.exists():
+                    shutil.rmtree(used)
         self.assertEqual(state(), before)
 
     def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
