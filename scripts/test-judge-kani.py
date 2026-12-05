@@ -209,10 +209,11 @@ def subject_faults(text, harness_files, tracked):
     into full paths, `x as y` read as `x`, a glob `*` and a `self` inside braces segments like a name; (b) each
     path of the text that begins with the whole word `crate`,
     `super` or `self` and goes on with one or more `::` segments of word characters; (c) for each module `x` the
-    code declares by `mod x;`, `self::x` and each path of the text that begins with the bare name `x`, read as
-    `self::x::...`; (d) each file the code takes in by `include!`, `include_str!` or `include_bytes!` with a
-    string literal as its first argument, the literal read from the harness file's directory, whatever the
-    file's type. Any other path names nothing, and `r#x` reads `x`.
+    code declares by `mod x;`, `self::x` and each path of the text that begins with `x` spelt exactly as the
+    declaration spells it, an `r#` ahead of it included, read as `self::x::...`; (d) each file the code takes in by
+    `include!`, `include_str!` or `include_bytes!` whose first argument is a plain string literal, from `"` to `"`
+    with no backslash, the literal read from the harness file's directory, whatever the file's type. Any other
+    path names nothing. A path that R2 takes reads `r#x` as `x` where R3 and R4 place it.
     R3, the module path: `<src>` is the last `src/` directory of the path, and the file's module M its path below
     `<src>` without `.rs`, a final `/mod` dropped, `/` read as `::`; `lib.rs` and `main.rs` are the empty module.
     `crate::p` is `p`. In a block's text `self::p` is `M::verification::p`, one `super` is M and each further one
@@ -238,7 +239,7 @@ def subject_faults(text, harness_files, tracked):
     meets such a refusal, or a `#[path]` on a harness file's module or on a module its read text declares in code,
     brings it to the maintainers. The refusals: a path that a read of the code with blanks around
     `::` finds and the text's read lacks, a `mod` item whose name it does not take or with no file at its place, an
-    include it does not place, a path that begins with `crate`, `super`, `self` or a declared module, or a
+    include it does not place, one whose first argument is a raw string or holds a backslash among them, a path that begins with `crate`, `super`, `self` or a declared module, or a
     `mod x;`, in a harness file with no `src/` directory, a path that begins with a name that a `Cargo.toml`
     gives by `name =` (a package or a target, `-` read as `_`), or a tracked `.rs` file whose text holds
     `kani::proof`, blanks allowed around `::`, with no line that `HARNESS_LINE` fits. A path of such a name, and
