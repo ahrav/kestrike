@@ -83,6 +83,9 @@ pub fn tagged(text: &str) -> bool {
     TAGGED.is_match(text)
 }
 
+/// Whether `text`, behind the leading anchor [`unled`] removes where one stands, holds no `<`, each
+/// `](` of it opens a [`DESTINATION`] match followed by `)`, and it holds no `][` and no `![` outside
+/// those matches.
 pub fn bare(text: &str) -> bool {
     BARE.is_match(text)
 }
