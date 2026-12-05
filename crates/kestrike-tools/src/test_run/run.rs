@@ -308,9 +308,11 @@ impl<'a> Run<'a> {
             Stop::Fault(text!("save: ", &path, ": ", error.to_string()))
         };
         let unfit = || failed(&"the record does not fit in memory");
-        let record = Value::Object(self.record.clone());
-        let mut written = json::try_indented_by_nonfinite(&record, 2).map_err(|_| unfit())?;
-        written.try_reserve(1).map_err(|_| unfit())?;
+        // Rust drops the cloned record at this statement's semicolon, before `save` constructs an
+        // `unfit` fault, appends the line feed, or opens `artifact.json`.
+        let rendered = json::try_indented_by_nonfinite(&Value::Object(self.record.clone()), 2);
+        let mut written = rendered.map_err(|_| unfit())?;
+        written.try_reserve_exact(1).map_err(|_| unfit())?;
         written.push('\n');
         let mut file = fs::File::create(&path).map_err(|error| failed(&error))?;
         let wrote = file.write_all(written.as_bytes());

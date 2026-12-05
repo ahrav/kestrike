@@ -29,8 +29,10 @@ use crate::text::{Text, text};
 /// check, `build` returns `the build named <n> executables for lib: <list>` ([`REJECTED`]). A
 /// non-object JSON value on an output line, a non-object `target` or `profile`, a `kind` of another
 /// type, a sole non-string `executable`, a Cargo process that cannot start, a failed read and a failed
-/// save are faults. When `named` cannot reserve memory to parse an output line, `build` returns the
-/// fault `build: line <n> of build.stdout does not fit in memory` before it saves.
+/// save are faults. When [`json::try_parse`] cannot reserve memory for a line of `build.stdout`,
+/// `build` returns the fault `build: line <n> of build.stdout does not fit in memory` before it
+/// saves. `build` copies each named executable's value with `clone`. Allocation failure in `clone`
+/// ends the process.
 pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
     let request = run.request();
     let package = request
