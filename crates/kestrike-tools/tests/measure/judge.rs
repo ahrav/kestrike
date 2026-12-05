@@ -1452,10 +1452,10 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             }
         };
         assert!(text.contains(usage), "{args:?}: {text}");
-        let file = if args[0] == "fio-shape-job" {
-            "OUTPUT"
+        let (file, bounds) = if args[0] == "fio-shape-job" {
+            ("OUTPUT", TAPE_SHAPE)
         } else {
-            "FILE"
+            ("FILE", JUDGE_SHAPE)
         };
         let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
         let whole = |line: &str| line.strip_prefix("  ") == Some(command.as_str());
@@ -1464,7 +1464,6 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             "{args:?}: one line holds {command}"
         );
         let usage = text.split_whitespace().collect::<Vec<&str>>().join(" ");
-        let bounds = [JUDGE_SHAPE, TAPE_SHAPE][usize::from(file == "OUTPUT")];
         let flat = shape_section(&usage, bounds);
         for sentence in [
             command.as_str(),
@@ -1561,11 +1560,8 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         let named = "JOBFILE of the command below is the path of the file that holds the \
                      fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio \
                      reads no option and no standard input in it.";
-        assert_eq!(flat.matches(named).count(), 1, "{named}: {text}");
         let output = format!("{named} {truncates} {runs}{sentence}");
         assert_eq!(flat.matches(&output).count(), 1, "{output}: {text}");
-        assert_eq!(flat.matches(truncates).count(), 1, "{truncates}: {text}");
-        assert_eq!(flat.matches(overwrite).count(), 1, "{overwrite}: {text}");
         assert_eq!(flat.matches(verify).count(), 1, "{verify}: {text}");
         let (warned, verified) = (flat.find(overwrite), flat.find(verify));
         assert!(
@@ -1575,8 +1571,6 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
         let bound = format!("and then runs {command} {stays}");
         assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
-        assert_eq!(flat.matches(stays).count(), 1, "{stays}: {text}");
-        assert_eq!(flat.matches(&command).count(), 1, "{command}: {text}");
         // Counting in the whole usage keeps each sentence unique across sections.
         for sentence in [named, truncates, overwrite, verify, stays, &command] {
             assert_eq!(usage.matches(sentence).count(), 1, "{sentence}: {text}");

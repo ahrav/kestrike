@@ -448,34 +448,55 @@ impl<'a> Source<'a> {
 
     /// `digest` returns the SHA-256 of `function`'s item as 64 lowercase hexadecimal digits.
     ///
-    /// The item is a run of siblings that ends with the brace group `body` returns. The run
-    /// starts at the first sibling after the nearest preceding brace group or `;`, or at the
-    /// first sibling overall. It holds the doc comments and attributes ahead of the `fn`, the
-    /// signature and the body.
+    /// The item is a run of siblings of the brace group `body` returns. The run starts at the
+    /// first sibling after the nearest preceding brace group or `;`, or at the first sibling
+    /// overall. The run includes the brace group `body` returns. Where the next sibling is a
+    /// `Kind::Punct` entry other than `#`, as `>` is behind a const argument, the run extends
+    /// to the next brace group sibling, and `digest` refuses the item when a `;` sibling comes
+    /// first. The run holds the doc comments and attributes ahead of the `fn`, the signature
+    /// and the body.
     ///
     /// The digest hashes each word that `words` gives for the run, in order: the word's byte
-    /// length as eight little-endian bytes, then its bytes. A doc comment or a literal is one
-    /// word. For each sign directly followed by another sign, the digest then hashes the sign's
-    /// entry offset in the run as eight little-endian bytes, so `&&` and `& &` differ.
-    /// Inter-token whitespace and plain comments preserve the digest when sign adjacency stays
-    /// the same.
+    /// length as eight little-endian bytes, then its bytes.
+    /// For each `Kind::Punct` entry that ends where the next `Kind::Punct` entry starts,
+    /// the digest then hashes the entry's zero-based index relative to the run's first token
+    /// entry as eight little-endian bytes, so `&&` and `& &` differ. An edit of white space or
+    /// of a plain comment preserves the digest when it preserves the words and those adjacent
+    /// pairs.
     fn digest(&self, function: &str) -> Result<String, String> {
         let entries = self.tokens.entries();
         let body = self.body(function)?;
         let siblings = self.inside(entries[body].group());
-        let place = entries[body].place();
+        let mut place = entries[body].place();
         let cut = |&at: &usize| self.braced(at) || self.word(at) == ";";
         let start = siblings[..place]
             .iter()
             .rposition(cut)
             .map_or(0, |cut| cut + 1);
+        let sign = |at: usize| matches!(entries[at].kind(), Kind::Punct);
+        while let Some(&next) = siblings.get(place + 1)
+            && sign(next)
+            && self.word(next) != "#"
+        {
+            let behind = &siblings[place + 1..];
+            match behind.iter().position(cut) {
+                Some(by) if self.braced(behind[by]) => place += 1 + by,
+                _ => {
+                    return Err(format!(
+                        "line {} of {SEEDS}: a sign follows the first brace group behind the \
+                         name of fn {function}, as one follows a const argument, and no brace \
+                         group ends the item behind it; {ROW}",
+                        entries[next].line()
+                    ));
+                }
+            }
+        }
         let mut hash = Sha256::new();
         for word in self.words(&siblings[start..=place]) {
             hash.update((word.len() as u64).to_le_bytes());
             hash.update(word);
         }
-        let (first, end) = (siblings[start], entries[body].range().end);
-        let sign = |at: usize| matches!(entries[at].kind(), Kind::Punct);
+        let (first, end) = (siblings[start], entries[siblings[place]].range().end);
         for at in (first..entries.len()).take_while(|&at| entries[at].range().start < end) {
             let next = entries.get(at + 1).filter(|_| sign(at) && sign(at + 1));
             if next.is_some_and(|next| next.range().start == entries[at].range().end) {
@@ -846,7 +867,8 @@ fn source(seeds: &str) -> Result<Source<'_>, String> {
 /// and paired with its function's digest in `seeds`. It reports a record name outside `WATCHED`
 /// first.
 fn pinned(seeds: &str, records: &[(&str, &str)]) -> Result<(), String> {
-    let source = source(seeds)?;
+    let seeds = seeds.replace("\r\n", "\n");
+    let source = source(&seeds)?;
     if let Some((name, _)) = records.iter().find(|(name, _)| !WATCHED.contains(name)) {
         return Err(format!(
             "DIGESTS of {CASES} records a digest of fn {name}, a function of {SEEDS} whose class \
@@ -888,6 +910,7 @@ fn plant(live: &str, plants: &[(&str, &str)]) -> String {
     text
 }
 
+const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
 const SOME_ARM: &str = "Some(replayed) => Some((\"replay differs\", Some(replayed))),";
 const MATCHED: &str = "match self::block(&mut rest, seed, listing) {";
 const COMPARED_END: &str = "..Block::default()\n            }),\n        )),\n    }";
@@ -914,7 +937,6 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
 
 #[test]
 fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() {
-    const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
     const VIOLATION_ARM: &str = "Outcome::Violation => Ending::Suspect(\"violation\".into()),";
     const NONE_HEAD: &str = "\"replay differs\",\n";
     const COMPLETE: &str = "Terminal::Complete { outcome, .. } => match outcome {";
@@ -1960,12 +1982,11 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
 
 #[test]
 fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_alone() {
-    const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
     const VIOLATION_END: &str =
         "Outcome::Violation => Ending::Suspect(\"violation\".into()),\n            },";
     let live = seeds();
     let read = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
-    let kept: [(&str, &[Plant]); 3] = [
+    let kept: [(&str, &[Plant]); 4] = [
         (
             "white space between the tokens of each function",
             &[
@@ -1990,14 +2011,32 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
             ],
         ),
         (
-            "a token of the item ahead of each function and of the item behind fn compared",
+            "an item planted ahead of each function and one behind fn compared",
             &[
                 (
-                    ".map_or(&[], |census| &census.windows)",
-                    ".map_or(&[], |census| &census.window)",
+                    "    /// How the run of `profile` ended. A summary earns its ending only",
+                    "    const AHEAD: u8 = 0;\n    /// How the run of `profile` ended. A summary \
+                     earns its ending only",
                 ),
-                ("        None => ending,", "        None => ended,"),
-                ("/// What one batch runs.", "/// What one batch starts."),
+                (
+                    "/// The suspect class of a replay of the run of `seed` the sweep read as",
+                    "fn ahead() {}\n/// The suspect class of a replay of the run of `seed` the \
+                     sweep read as",
+                ),
+                (
+                    "..Block::default()\n            }),\n        )),\n    }\n}",
+                    "..Block::default()\n            }),\n        )),\n    }\n}\nconst BEHIND: u8 = 0;",
+                ),
+            ],
+        ),
+        (
+            "a line of the doc comment ahead of each function ended by a carriage return too",
+            &[
+                (
+                    "    /// rule of [`crate::sim::agrees`].\n",
+                    "    /// rule of [`crate::sim::agrees`].\r\n",
+                ),
+                ("/// process`.\n", "/// process`.\r\n"),
             ],
         ),
     ];
@@ -2121,11 +2160,29 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
         let records: Vec<(&str, &str)> = records.collect();
         assert_eq!(pinned(&text, &records), Ok(()), "{clause}: {refusal}");
     }
-    let twice = [DIGESTS, &DIGESTS[1..]].concat();
+    let compared: Vec<Plant> = DIGESTS
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name == "compared")
+        .collect();
+    let twice = [DIGESTS, &compared].concat();
     let unread = [DIGESTS, &[("ended", "")]].concat();
+    let digest = |text: &str| source(text).and_then(|source| source.digest("ending"));
+    let signed = [(
+        "fn ending(&self, profile: &Text) -> Ending {",
+        "fn ending(&self, profile: &Text) -> Ending<{ 0 }> {",
+    )];
+    let signed = plant(&live, &signed);
+    let edited = [(
+        "Suspect(\"no terminal\".into())",
+        "Suspect(\"no end\".into())",
+    )];
+    let edited = plant(&signed, &edited);
+    assert!(digest(&signed).is_ok() && digest(&edited).is_ok());
+    assert_ne!(digest(&signed), digest(&edited));
     let faults: [(&[Plant], &str, &str); 3] = [
         (
-            &DIGESTS[1..],
+            &compared,
             "the tokens of fn ending have the digest",
             "holds 0 records of that function",
         ),
@@ -2134,7 +2191,7 @@ fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_al
             "the tokens of fn compared have the digest",
             "holds 2 records of that function",
         ),
-        (&unread, "records a digest of fn ended", SUSPECTS),
+        (&unread, "records a digest of fn ended", "does not read"),
     ];
     for (records, reason, held) in faults {
         let refusal = pinned(&live, records).expect_err(reason);
