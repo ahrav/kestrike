@@ -1189,6 +1189,7 @@ class Lane(unittest.TestCase):
         q.update(offered_rate=3, build_environment={"CARGO_PROFILE_DEV_OPT_LEVEL": "3"})
         q["protocol"].update(requests=5)
         workload, seed = q["workloads"]["request-weighted"], 7
+        self.assertEqual(workload["weights"], [1, 1, 1, 1], "the records below are seed 7's draws under these weights")
         header = {"workload": "request-weighted", "records": workload["records"], "weights": workload["weights"],
                   "rate": 3, "requests": 5, "seed": seed, "previous": "none", "slots": 2, "source": 0,
                   "started_unix_ms": 0}
@@ -1224,13 +1225,16 @@ class Lane(unittest.TestCase):
         manifest = self.write_manifest()
         document, bound = json.loads(manifest.read_text()), hashlib.sha256(manifest.read_bytes()).hexdigest()
         receipts = [self.receipt(owner_err)[1], self.receipt(err)[1]]
+        # A recorder selects this case by name, runs it through the `run = {"id": "gate-1"` assignment and reads
+        # `manifest`, `receipts` and `samples` from its locals.
         run = {"id": "gate-1", "workload": "request-weighted", "receipts": receipts}
         written = [json.loads(Path(path).read_text()) for path in run["receipts"]]
         lane = lane_module()
         self.assertEqual(lane.judge_profile(document["platforms"], "hit-gate", document["profiles"]["hit-gate"],
                                             written, bound, self.revision), (True, []))
-        rustc = subprocess.run([self.env.get("RUSTC", "rustc"), "-vV"], env=self.env, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+        probed = subprocess.run([self.env.get("RUSTC", "rustc"), "-vV"], cwd=self.checkout, env=self.env,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        rustc = (probed.stdout or probed.stderr).strip()
         instance = lane.host_facts()["instance"]
         for (role, peer, volume, address), receipt in zip((("owner", "10.0.1.7", "vol-0abc", "10.0.1.5"),
                                                            ("client", "10.0.1.5", None, "10.0.1.7")), written):

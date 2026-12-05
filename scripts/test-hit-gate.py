@@ -213,6 +213,11 @@ class Command(unittest.TestCase):
                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
                 self.assertEqual((run.returncode, run.stdout, run.stderr),
                                  (2, "", "hit-gate.py: the commands run as bash scripts/tool.sh hit-gate\n"))
+        with self.subTest(standard_error="closed"):
+            run = subprocess.run([sys.executable, str(ROOT / "scripts/hit-gate.py"), "check"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 preexec_fn=lambda: os.close(2), timeout=60)
+            self.assertEqual((run.returncode, run.stdout), (2, b""))
 
     def test_the_receipt_replaces_only_a_regular_file_at_the_output_path(self):
         with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
@@ -232,7 +237,7 @@ class Command(unittest.TestCase):
             self.assertTrue(output.is_symlink())
             with self.assertRaises(FileNotFoundError):
                 gate.write_receipt(str(Path(temp) / "no" / "r"), "refused\n")
-            with self.assertRaisesRegex(gate.Refusal, "holds a `..` step"):
+            with self.assertRaisesRegex(gate.Refusal, r"holds a `\.\.` step"):
                 gate.write_receipt(f"{temp}/no/../receipt.json", "refused\n")
             self.assertEqual(target.read_text(), "kept\n")
             self.assertTrue(output.is_symlink())

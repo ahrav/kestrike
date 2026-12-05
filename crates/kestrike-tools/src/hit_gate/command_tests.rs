@@ -29,6 +29,7 @@ use crate::hit_gate::{
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::{Scratch, names_in};
 use crate::python;
 use crate::text::Text;
@@ -559,7 +560,7 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
         committed == input("manifest"),
         "the committed manifest is the recorded one; where it changes, the rows are recorded again in a \
          checkout of commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
-         scripts/hit-gate.py"
+         scripts/hit-gate.py, with the changed manifest committed on top"
     );
     let catalog = scratch("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
@@ -936,59 +937,29 @@ fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name
     file(&dir.join("run.samples"), samples.as_bytes());
     let revision = string(at(&LANE_RUN, "revision"));
     let (digest, id) = (Text::from(digest.as_str()), Text::from("gate-1"));
-    let shared = object_of(vec![
-        (
-            "receipts",
-            lane_receipts(&dir, "shared", ["i-one", "i-one"], false),
-        ),
-        ("workload", text("request-weighted")),
-    ]);
-    let refusal = admit(
-        &lane,
-        &document,
-        &digest,
-        members(&shared),
-        &id,
-        revision,
-        7,
-    )
-    .expect_err("roles on one instance give no run of a remote client");
-    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
-    let sentence = refusal.sentence().to_string();
+    let run_of = |label: &str, instances: [&str; 2], doubled: bool| {
+        object_of(vec![
+            ("receipts", lane_receipts(&dir, label, instances, doubled)),
+            ("workload", text("request-weighted")),
+        ])
+    };
+    let refused = |run: &Value| {
+        let refusal = admit(&lane, &document, &digest, members(run), &id, revision, 7)
+            .expect_err("the lane's run is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+        refusal.sentence().to_string()
+    };
+    let sentence = refused(&run_of("shared", ["i-one", "i-one"], false));
     assert!(
         sentence.contains("roles share the host 'i-one'"),
         "{sentence}"
     );
-    let apart = object_of(vec![
-        (
-            "receipts",
-            lane_receipts(&dir, "apart", ["i-owner", "i-client"], false),
-        ),
-        ("workload", text("request-weighted")),
-    ]);
-    let doubled = object_of(vec![
-        (
-            "receipts",
-            lane_receipts(&dir, "doubled", ["i-owner", "i-client"], true),
-        ),
-        ("workload", text("request-weighted")),
-    ]);
-    let refusal = admit(
-        &lane,
-        &document,
-        &digest,
-        members(&doubled),
-        &id,
-        revision,
-        7,
-    )
-    .expect_err("a client receipt with its case doubled is uncredited");
-    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
-    let sentence = refusal.sentence().to_string();
+    let sentence = refused(&run_of("doubled", ["i-owner", "i-client"], true));
     assert!(
         sentence.starts_with("run gate-1 is uncredited: role client ran ["),
         "{sentence}"
     );
+    let apart = run_of("apart", ["i-owner", "i-client"], false);
     let run = admit(&lane, &document, &digest, members(&apart), &id, revision, 7)
         .expect("the lane's run is admitted");
     assert_eq!(
@@ -1196,6 +1167,37 @@ fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() 
         refused.err
     );
     assert_eq!(fs::read(&output).expect("the output reads"), b"older\n");
+    let name = "a receipt over an earlier one under the mask 022";
+    let row = row(name);
+    let arranged = Arranged::of(row);
+    let mut opens = Opens::of(&arranged.scratch.0);
+    let helped = arranged.under(|args| {
+        let mut args = args.to_vec();
+        args.push(OsString::from("-h"));
+        ran_under(&top(), &args, arranged.dir())
+    });
+    assert_eq!(
+        helped,
+        Ran {
+            exit: 0,
+            out: JUDGE_HELP.to_owned(),
+            err: String::new(),
+        }
+    );
+    assert_eq!(opens.opened(), [""; 0], "the help request opened a file");
+    let receipt = arranged.scratch.0.join("receipt.json");
+    assert_eq!(
+        fs::read(&receipt).expect("the receipt reads"),
+        b"an earlier receipt\n"
+    );
+    let judged = arranged.ran(&top());
+    assert_eq!(judged, recorded_ran(row), "{name}");
+    let opened = opens.opened();
+    assert!(
+        opened.iter().any(|file| file == "manifest.json"),
+        "{opened:?}"
+    );
+    assert_eq!(arranged.after(), recorded_after(row), "{name}");
 }
 
 #[test]

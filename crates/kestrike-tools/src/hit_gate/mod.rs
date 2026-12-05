@@ -132,9 +132,10 @@
 //! dependency set across the campaign; where they differ in any of them, the campaign gains a
 //! reason and an `inconclusive` verdict. A cell refused after its runs are admitted, as one whose
 //! two runs hold the same sample lines, carries no identity, and the comparison passes over it. A
-//! role named `toolchain` takes the identity's toolchain entry, and the revisions' dependency
-//! digests take the entry of a role named `dependencies`. Cells then match where they differ in the
-//! displaced toolchain or in that role's hardware.
+//! role named `toolchain` takes each run's toolchain entry, so the runs of a cell and the cells of the
+//! campaign match where they differ in the displaced toolchain. The revisions' dependency digests take
+//! the entry of a role named `dependencies` in the cell's identity, so cells match where they differ
+//! in that role's hardware, which the runs of one cell still compare.
 //!
 //! # The latencies
 //!
@@ -189,7 +190,8 @@
 //! requires the manifest's recovery object, which predeclares its bounds, to name its blocker, and
 //! [`judge`] writes that blocker as the recovery result's reason and adds an `inconclusive`
 //! verdict. A failed preservation qualification makes the verdict `handoff` whatever was measured.
-//! A missing declared cell leaves its cell `inconclusive`. A cell with a missing block fails where
+//! A missing declared cell is `inconclusive`. A cell with a missing block and no generator-limited
+//! run fails where
 //! the candidate arm breaches a ceiling or the non-hit bound, and absent evidence leaves the cell
 //! `inconclusive` where no candidate bound fails. A safety gap adds a reason and an `inconclusive`
 //! verdict. [`worst`] combines the verdicts: `handoff`, then
