@@ -6,6 +6,11 @@
 //! ungated line declares the target. A crate root ends a walk as ungated. Each recursive call adds
 //! a distinct file to the trail, and a trail of [`DEPTH`] files ends the walk with a fault.
 //!
+//! A declaring file that no file declares places nothing. The walk keeps that refusal, the first
+//! one it meets, and reads on: one ungated line of a placed file answers ungated, and where none is
+//! found the kept refusal is the answer. A file above the target that cannot be read or listed
+//! refuses the target at once; the refusal of a file beside it that cannot is kept the same way.
+//!
 //! A [`Place`] holds a path's text as its caller spelled it. The walk compares places, looks names
 //! up among the tracked names, matches a module's name against the lister's rows and writes its
 //! sentences by that text, and encodes a place to bytes for `lstat` and the open alone. A tracked
@@ -357,6 +362,7 @@ impl Walk<'_> {
             }
         }
         let mut gates = Vec::new();
+        let mut unplaced = None;
         for (parent, file) in &parents {
             if files(below).any(|passed| passed == parent) {
                 continue;
@@ -367,6 +373,8 @@ impl Walk<'_> {
                     .map_err(|error| self.wrapped("its parent module ", parent, error))?;
                 self.declarations(parent, &data)?
             };
+            let mut found = Vec::new();
+            let mut refused = None;
             for row in rows.iter() {
                 if *row.kind() != "module"
                     || !declares_module(row.text().as_bytes(), name.as_bytes())
@@ -374,17 +382,33 @@ impl Walk<'_> {
                     continue;
                 }
                 if *row.build() == "gated" {
-                    gates.push(true);
+                    found.push(true);
                     continue;
                 }
-                gates.push(self.gates(parent, Some(&walked))?);
+                match self.gates(parent, Some(&walked)) {
+                    Ok(gate) => found.push(gate),
+                    Err(error) if error.kind() == Kind::Refused => {
+                        refused = Some(error);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            match refused {
+                Some(error) => {
+                    unplaced.get_or_insert(error);
+                }
+                None => gates.extend(found),
             }
         }
-        if gates.iter().all(|gate| *gate)
-            && target.name() != "mod.rs"
-            && !self.beside(&walked, &mut gates)?
-        {
+        if !gates.iter().all(|gate| *gate) {
             return Ok(false);
+        }
+        if target.name() != "mod.rs" && !self.beside(&walked, &mut gates, &mut unplaced)? {
+            return Ok(false);
+        }
+        if let Some(error) = unplaced {
+            return Err(error);
         }
         if !parents.is_empty() && gates.is_empty() {
             let mut places = Vec::new();
@@ -408,12 +432,17 @@ impl Walk<'_> {
                 " declares it, and it is no crate root"
             )));
         }
-        Ok(!gates.is_empty() && gates.iter().all(|gate| *gate))
+        Ok(!gates.is_empty())
     }
 }
 
 impl Walk<'_> {
-    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Refusal> {
+    fn beside(
+        &mut self,
+        walked: &Trail<'_>,
+        gates: &mut Vec<bool>,
+        unplaced: &mut Option<Refusal>,
+    ) -> Result<bool, Refusal> {
         let target = walked.file;
         let folder = target.parent();
         let listed = Arc::clone(&self.listed);
@@ -422,7 +451,6 @@ impl Walk<'_> {
             .and_then(|_| names_in(&listed, &self.root, &folder));
         let rust = Text::from(".rs");
         let file_name = target.name();
-        let mut unplaced = None;
         for sibling in names
             .into_iter()
             .flatten()
@@ -480,7 +508,7 @@ impl Walk<'_> {
                 return Ok(false);
             }
         }
-        unplaced.map_or(Ok(true), Err)
+        Ok(true)
     }
 }
 
