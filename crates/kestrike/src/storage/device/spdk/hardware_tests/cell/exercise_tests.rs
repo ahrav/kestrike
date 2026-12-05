@@ -1484,6 +1484,12 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
             "an end record of {what}"
         );
     }
+    cycle.publish("end", 1, &super::exercise::pending_end_record(base, 1));
+    assert_eq!(
+        clean(dir, 2, &second, base),
+        Ok(false),
+        "a pending clean end beside an accepted open"
+    );
     cycle.publish("end", 1, &clean_line);
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
     noted(2, Opened::Refused, false);
