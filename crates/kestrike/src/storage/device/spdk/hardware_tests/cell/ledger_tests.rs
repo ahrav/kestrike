@@ -866,7 +866,7 @@ fn the_ledgers_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_an
     let mut row = Vec::new();
     let refused = streamed(
         io::BufReader::with_capacity(64, rows),
-        &header(),
+        Some(&header()),
         BOUNDS,
         &mut row,
     );
@@ -907,7 +907,7 @@ fn an_open_refuses_a_first_line_past_the_row_bound_with_no_line_feed_as_no_heade
     let refused = Book::open(dir, &header()).map(drop).unwrap_err();
     assert_eq!(refused, "the ledger holds no header line");
     assert_eq!(std::fs::read(&path).unwrap(), long);
-    let read = |bytes: &[u8]| streamed(bytes, &header(), BOUNDS, &mut Vec::new()).map(drop);
+    let read = |bytes: &[u8]| streamed(bytes, Some(&header()), BOUNDS, &mut Vec::new()).map(drop);
     assert!(matches!(read(&long), Err(Unread::Header)));
     long.truncate(BOUNDS.row);
     match read(&long) {
@@ -930,7 +930,7 @@ fn a_long_tail_of_no_utf8_and_no_line_feed_stays_within_the_row_bound_and_is_cut
     torn.resize(prefix.len() + 3 * BOUNDS.row, 0xff);
     let mut row = Vec::new();
     let blocks = io::BufReader::with_capacity(1000, &torn[..]);
-    let read = streamed(blocks, &header(), BOUNDS, &mut row).unwrap();
+    let read = streamed(blocks, Some(&header()), BOUNDS, &mut row).unwrap();
     assert!(
         row.capacity() <= BOUNDS.row,
         "{} bytes held",
@@ -964,7 +964,7 @@ fn the_ledgers_reader_admits_a_row_at_its_bound_and_a_ledger_at_its_cap_and_refu
     let input = bytes.as_bytes();
     let read = |input: &[u8], bounds: Bounds| {
         let blocks = io::BufReader::with_capacity(16, input);
-        streamed(blocks, &header(), bounds, &mut Vec::new())
+        streamed(blocks, Some(&header()), bounds, &mut Vec::new())
     };
     let at = Bounds {
         row: row(0).len(),
@@ -1204,7 +1204,7 @@ fn the_ledgers_reader_retries_an_interrupted_read_and_returns_any_other_read_err
             kind,
         };
         let blocks = io::BufReader::with_capacity(16, rows);
-        streamed(blocks, &header(), BOUNDS, &mut Vec::new())
+        streamed(blocks, Some(&header()), BOUNDS, &mut Vec::new())
     };
     let plain = read(None).unwrap();
     assert_eq!(plain.ledger.lines.len(), 2);

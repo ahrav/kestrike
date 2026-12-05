@@ -1953,7 +1953,7 @@ pub(crate) fn peer_rows(rows: impl BufRead, expected: &Header) -> Result<Ledger,
         )
     };
     let mut row = Vec::new();
-    match streamed(rows, expected, BOUNDS, &mut row) {
+    match streamed(rows, Some(expected), BOUNDS, &mut row) {
         Ok(read) => Ok(read.ledger),
         Err(Unread::Row(error)) => Err(named(error)),
         Err(Unread::Header) => Err(named(HEADER_BOUND.to_owned())),
