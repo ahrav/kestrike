@@ -754,11 +754,7 @@ fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
                 break pid.parse().expect("premise: the report holds a process ID");
             }
         };
-        let mut unwaited = Unreaped {
-            case: id,
-            pid: borne,
-            status: None,
-        };
+        let mut unwaited = None;
         let release = HELD.take();
         let (root, own) = (proc(), std::process::id());
         let numbered = proc_numbers_caller(&root).unwrap();
@@ -793,6 +789,11 @@ fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
                 seized, 0,
                 "premise: the case traces process {borne}: {refusal}"
             );
+            unwaited = Some(Unreaped {
+                case: id,
+                pid: borne,
+                status: None,
+            });
             waits(named.as_raw_fd()).expect("premise: a wait finds a process the caller traces");
             names_process(&root, named.as_raw_fd(), borne, numbered)
                 .expect("premise: the descriptor names the traced process");
@@ -835,9 +836,11 @@ fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
         }
 
         drop(release);
-        unwaited
-            .reap()
-            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        if let Some(mut traced) = unwaited {
+            traced
+                .reap()
+                .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        }
         let outcome = bearer.finish(Instant::now() + DEADLINE);
         assert!(credited(CONTROL, &outcome), "{outcome:?}");
     });
