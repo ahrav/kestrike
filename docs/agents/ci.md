@@ -3174,7 +3174,14 @@ matches that name by prefix, so the tool lists each ref's name with its object
 and takes the object of the full name alone. The tool
 compares that URL by host and path with the `repository` value of the tools
 crate's manifest, with the scheme, a user part, one trailing slash and a
-trailing `.git` set aside; a port is part of the host. In such a clone
+trailing `.git` set aside. A URL with a scheme names a place only under
+`https`, `http`, `ssh`, `git`, `git+ssh` or `ssh+git`, and its host ends at
+the first `/`, with no `?` or `#` ahead of it. A text without a scheme parts
+at its first colon, as `user@host:path`, and names a place only where no `/`
+stands ahead of that colon. The host holds ASCII letters, digits, `.`, `-`,
+`:`, `[` and `]` alone, so a port is part of the host. Every other text names
+no place, and `refs/remotes/origin/main` is then no bound. In a clone whose
+`origin` passes that test,
 `refs/remotes/origin/main` bounds the list for every destination, since the
 project's main branch holds what that ref reaches. In a clone whose `origin`
 names another repository or has no URL, the destination's own bounds stand

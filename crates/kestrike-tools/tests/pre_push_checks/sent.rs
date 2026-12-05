@@ -46,8 +46,10 @@ fn unscanned(tip: &str, remedy: &str) -> String {
     )
 }
 
-/// `spellings` returns URLs that name the project's host and path, then URLs that name another place: a
-/// longer path, another owner, another host, a host with a port, a local path and a bare word.
+/// `spellings` returns URLs that name the project's host and path, then texts that name another place or
+/// none: a longer path, another owner, another host, a host with a port, a local path, a bare word, a
+/// host that ends at `?` or at `#` ahead of the project's, a `file` URL, a local path with a colon behind
+/// the project's host, and a remote helper's form.
 fn spellings() -> (Vec<String>, Vec<String>) {
     let place = PROJECT
         .strip_prefix("https://")
@@ -72,6 +74,11 @@ fn spellings() -> (Vec<String>, Vec<String>) {
         format!("ssh://git@{host}:22/{path}"),
         format!("/srv/git/{path}"),
         "elsewhere".to_owned(),
+        format!("https://mirror.example?@{place}"),
+        format!("https://mirror.example#@{place}"),
+        format!("file://{place}"),
+        format!("/srv/x@{host}:{path}"),
+        format!("helper::{PROJECT}"),
     ];
     (project, other)
 }

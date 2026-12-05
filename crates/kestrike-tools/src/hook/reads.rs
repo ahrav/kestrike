@@ -155,16 +155,40 @@ pub const SENT_LIMIT: usize = 200;
 /// The project's repository, as the crate's manifest declares it.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
+/// The schemes of a URL whose host and path [`place`] reads.
+const SCHEMES: [&str; 6] = ["https", "http", "ssh", "git", "git+ssh", "ssh+git"];
+
 /// `place` is the host and the path a remote's URL names, with its scheme, a user part, one trailing
-/// slash and a trailing `.git` set aside. A URL with a scheme parts host and path at the first `/`
-/// behind `://`, and one without at its first `:`, as `user@host:path`; a text with neither names no place.
+/// slash and a trailing `.git` set aside, and `None` for a text that names no such place:
+///
+/// 1. A URL with `://` names a place only under a scheme of [`SCHEMES`], spelled so.
+/// 2. Its host part ends at the first `/`, `?` or `#`, and that byte is `/`.
+/// 3. A text without `://` parts host and path at its first `:`, as `user@host:path`, and names a
+///    place only where no `/` stands ahead of that `:`.
+/// 4. The host behind the user part holds ASCII letters, digits, `.`, `-`, `:`, `[` and `]` alone, so
+///    a port is part of the host.
 fn place(url: &str) -> Option<(&str, &str)> {
-    let (rest, separator) = match url.split_once("://") {
-        Some((_, rest)) => (rest, '/'),
-        None => (url, ':'),
+    let (authority, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let end = rest.find(['/', '?', '#'])?;
+            if !SCHEMES.contains(&scheme) || !rest[end..].starts_with('/') {
+                return None;
+            }
+            (&rest[..end], &rest[end + 1..])
+        }
+        None => url
+            .split_once(':')
+            .filter(|(host, _)| !host.contains('/'))?,
     };
-    let (host, path) = rest.split_once(separator)?;
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if !host
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+    {
+        return None;
+    }
     let path = path.strip_suffix('/').unwrap_or(path);
     Some((host, path.strip_suffix(".git").unwrap_or(path)))
 }

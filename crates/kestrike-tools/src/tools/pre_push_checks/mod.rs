@@ -22,7 +22,11 @@
 //! the object of `refs/remotes/origin/main`, which the tool takes from the line of that full name in
 //! the listing of `git for-each-ref`. The tool compares the URL
 //! with the `repository` value of the crate's manifest, the scheme, a user part, one trailing slash and
-//! a trailing `.git` set aside. That test reads the clone's configuration and no network, so it shows
+//! a trailing `.git` set aside. A URL names a place under the schemes `https`, `http`, `ssh`, `git`,
+//! `git+ssh` and `ssh+git`, where its host ends at the first `/` with no `?` or `#` ahead of it, or
+//! with no scheme as `user@host:path`, where no `/` stands ahead of the first `:`; the host holds ASCII
+//! letters, digits, `.`, `-`, `:`, `[` and `]` alone. That test reads the clone's configuration and no
+//! network, so it shows
 //! where the clone records `origin` to point. Where no bound names a commit, none given or none that
 //! `git rev-list --max-count=1` answers with a commit, a tip with a parent is refused with exit 2 and
 //! `pre-push: <tip>: its history was not scanned: this clone knows no commit that the destination holds;
