@@ -3,7 +3,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{Opens, artifact, opened_in, own_among, owners_in, printed, record, shell_word};
+use super::{
+    Opens, artifact, opened_in, own_among, owners_in, present_among, printed, record, shell_word,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -247,6 +249,58 @@ fn both_watches_return_the_two_files_this_process_opens() {
     );
 }
 
+/// A second process alone opens the file: `present` returns no name, and the watch of every
+/// process beside it holds that open. Two opens by this process around a further open by the
+/// second process are one name.
+#[test]
+fn present_names_the_file_this_process_opened_and_none_that_a_second_process_alone_opened() {
+    let bench = Bench::new("opens-present");
+    let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
+    bench.read_by_a_second_process();
+    assert_eq!(own.present(), Vec::<String>::new());
+    counted_by_every_process(&mut every, 1);
+    bench.read();
+    bench.read_by_a_second_process();
+    bench.read();
+    assert_eq!(own.present(), ["file"]);
+    counted_by_every_process(&mut every, 3);
+    assert_eq!(own.present(), Vec::<String>::new());
+    bench.read();
+    assert_eq!(
+        own.opened(),
+        ["file"],
+        "a read of the names leaves no entry for a later read of the opens"
+    );
+}
+
+/// This process opens `file` and `other` twice in turn and a second process then opens `file`,
+/// the history on which the two lists fit two orders of this process's opens. `present` returns
+/// both names.
+#[test]
+fn present_names_both_files_this_process_opened_in_turn_around_a_second_process_s_open() {
+    let bench = Bench::new("opens-undecided");
+    let other = bench.watched.join("other");
+    fs::write(&other, b"read").expect("the second file is written");
+    let mut own = Opens::own(&bench.watched);
+    for _ in 0..2 {
+        bench.read();
+        fs::read(&other).expect("the second file reads");
+    }
+    bench.read_by_a_second_process();
+    assert_eq!(own.present(), ["file", "other"]);
+}
+
+#[test]
+fn present_fails_the_case_on_the_watch_of_every_process() {
+    let bench = Bench::new("opens-unnamed");
+    let refused = std::panic::catch_unwind(|| Opens::of(&bench.watched).present())
+        .expect_err("the watch of every process tells no opener");
+    assert_eq!(
+        message(refused),
+        "Opens::of names no opener, so present needs a watch that Opens::own made"
+    );
+}
+
 fn message(panic: Box<dyn std::any::Any + Send>) -> String {
     match panic.downcast::<String>() {
         Ok(message) => *message,
@@ -460,11 +514,7 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
         ),
     ];
     for (names, events, kept) in rows {
-        let owned = names.iter().map(|name| (*name).to_owned()).collect();
-        let events: Vec<(String, bool)> = events
-            .iter()
-            .map(|(name, own)| ((*name).to_owned(), *own))
-            .collect();
+        let (owned, events) = lists(names, events);
         assert_eq!(own_among(owned, &events), *kept, "{names:?} {events:?}");
     }
     type Undecided<'a> = (&'a [&'a str], &'a [(&'a str, bool)]);
@@ -485,17 +535,171 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
         ),
     ];
     for (names, events) in undecided {
-        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-        let events: Vec<(String, bool)> = events
-            .iter()
-            .map(|(name, own)| ((*name).to_owned(), *own))
-            .collect();
+        let (names, events) = lists(names, events);
         let refused = std::panic::catch_unwind(|| own_among(names, &events));
         assert_eq!(
             message(refused.expect_err("an order that two histories share is refused")),
             "another process opened a between this process's opens of it and of another file, so \
              the order of this process's opens is undecided"
         );
+    }
+}
+
+fn lists(names: &[&str], events: &[(&str, bool)]) -> (Vec<String>, Vec<(String, bool)>) {
+    let names = names.iter().map(|name| (*name).to_owned()).collect();
+    let events = events
+        .iter()
+        .map(|(name, own)| ((*name).to_owned(), *own))
+        .collect();
+    (names, events)
+}
+
+/// Each row holds its history, the inotify names, the group's events and the names kept. Another
+/// process opens `n` once while this process opens `b`, and the two queues hold the two opens in
+/// opposite orders. The other process's entry of `n` then lies outside the fixed places around
+/// the `false` event, so `own_among` keeps both entries of `n`: one more than this process
+/// opened.
+#[test]
+fn own_among_keeps_another_process_s_entry_that_lies_outside_the_fixed_places() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, bool)], &'a [&'a str]);
+    let rows: &[Row<'_>] = &[
+        (
+            "ahead of this process's first open of n: the inotify queue holds the other \
+             process's open ahead of the open of b, the group behind it",
+            &["a", "n", "b", "c", "n"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+                ("n", true),
+            ],
+            &["a", "n", "b", "c", "n"],
+        ),
+        (
+            "ahead of this process's first open of n: the group holds the other process's open \
+             ahead of the open of b, the inotify queue behind it",
+            &["a", "b", "n", "c", "n"],
+            &[
+                ("a", true),
+                ("n", false),
+                ("b", true),
+                ("c", true),
+                ("n", true),
+            ],
+            &["a", "b", "n", "c", "n"],
+        ),
+        (
+            "behind this process's first open of n: the inotify queue holds the other \
+             process's open ahead of the open of b, the group behind it",
+            &["n", "a", "n", "b", "c"],
+            &[
+                ("n", true),
+                ("a", true),
+                ("b", true),
+                ("n", false),
+                ("c", true),
+            ],
+            &["n", "a", "n", "b", "c"],
+        ),
+        (
+            "behind this process's first open of n: the group holds the other process's open \
+             ahead of the open of b, the inotify queue behind it",
+            &["n", "a", "b", "n", "c"],
+            &[
+                ("n", true),
+                ("a", true),
+                ("n", false),
+                ("b", true),
+                ("c", true),
+            ],
+            &["n", "a", "b", "n", "c"],
+        ),
+    ];
+    for (history, names, events, kept) in rows {
+        let (names, events) = lists(names, events);
+        assert_eq!(own_among(names, &events), *kept, "{history}");
+    }
+}
+
+/// Each row holds the inotify names, the group's events, what `own_among` makes of the two (the
+/// names kept, or `None` where it panics over the order) and what `present_among` returns for the
+/// events. On the first two rows and on the fourth and fifth `own_among` panics, and on the third
+/// it keeps an entry of another process.
+#[test]
+fn present_among_names_this_process_s_files_where_own_among_fails_over_the_order() {
+    type Row<'a> = (
+        &'a [&'a str],
+        &'a [(&'a str, bool)],
+        Option<&'a [&'a str]>,
+        &'a [&'a str],
+    );
+    let rows: &[Row<'_>] = &[
+        (
+            &["c", "b", "a", "a", "b", "a", "c", "b"],
+            &[
+                ("c", true),
+                ("b", true),
+                ("a", true),
+                ("a", false),
+                ("b", false),
+                ("c", false),
+            ],
+            None,
+            &["a", "b", "c"],
+        ),
+        (
+            &["a", "b", "a", "b", "a", "b"],
+            &[("a", true), ("b", true), ("b", false), ("a", false)],
+            None,
+            &["a", "b"],
+        ),
+        (
+            &["a", "a", "z"],
+            &[("a", true), ("z", false), ("a", false)],
+            Some(&["a", "a"]),
+            &["a"],
+        ),
+        (
+            &["a", "b", "a", "b", "a"],
+            &[("a", true), ("b", true), ("a", false)],
+            None,
+            &["a", "b"],
+        ),
+        (
+            &["a", "b", "a", "b", "a", "c", "a"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("a", false),
+                ("c", true),
+                ("a", false),
+            ],
+            None,
+            &["a", "b", "c"],
+        ),
+        (&["a"], &[("a", false)], Some(&[]), &[]),
+        (&["b"], &[("a", true)], Some(&[]), &["a"]),
+        (
+            &["b", "a", "a"],
+            &[("b", true), ("a", false), ("a", true), ("b", true)],
+            Some(&["b", "a"]),
+            &["a", "b"],
+        ),
+        (&[], &[], Some(&[]), &[]),
+    ];
+    for (names, events, kept, present) in rows {
+        let (names, events) = lists(names, events);
+        assert_eq!(present_among(&events), *present, "{names:?} {events:?}");
+        let ordered = std::panic::catch_unwind(|| own_among(names.clone(), &events));
+        match (ordered, kept) {
+            (Ok(ordered), Some(kept)) => assert_eq!(ordered, *kept, "{names:?} {events:?}"),
+            (Err(refused), None) => assert!(
+                message(refused).ends_with("so the order of this process's opens is undecided"),
+                "{names:?} {events:?}"
+            ),
+            (ordered, kept) => panic!("{names:?} {events:?}: {ordered:?}, not {kept:?}"),
+        }
     }
 }
 
@@ -524,6 +728,14 @@ fn the_opens_role_runs_only_with_the_token_of_its_start() {
         ("own_keeps_adjacent_opens_of_a_file_apart", 1),
         (
             "own_keeps_the_writing_open_of_a_file_made_behind_the_watch_apart_from_a_later_open",
+            1,
+        ),
+        (
+            "present_names_the_file_this_process_opened_and_none_that_a_second_process_alone_opened",
+            2,
+        ),
+        (
+            "present_names_both_files_this_process_opened_in_turn_around_a_second_process_s_open",
             1,
         ),
     ] {
