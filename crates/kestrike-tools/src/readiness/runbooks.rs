@@ -153,6 +153,11 @@ fn labels(alarm: &Text, row: &Value) -> Result<Vec<Text>, Refusal> {
 /// `monitors` returns the monitors gate's reasons from the alarm catalog's rows `alarms`, or the one
 /// reason of an absent catalog for `None`. The reasons name, in document order, the rows that hold
 /// the label `assumed`, then the rows that hold no label, then a catalog with zero rows.
+///
+/// # Errors
+///
+/// `monitors` returns a fault for a row that is no object, for a `basis` that Python reads as true
+/// and that is no object, and for a basis label that is no text.
 pub fn monitors(alarms: Option<&Object>) -> Result<Vec<Text>, Refusal> {
     let Some(alarms) = alarms else {
         return Ok(vec![Text::from(ABSENT_MONITORS)]);
