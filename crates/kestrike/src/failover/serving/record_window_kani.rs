@@ -11,7 +11,7 @@
 //!
 //! After a close at `t`, admission at or after `t` requires a refresh sent after the latest close to renew the
 //! window.
-//! Every admission lies inside the half-open window `[start, end)`.
+//! Every admission lies inside the half-open window `[start, end)`, less than `delta` after its start.
 //!
 //! Bounds: four events and five observations.
 //! `delta` ranges over all `u64` values starting at 3, the minimum that `Bounds::new(1, 1, delta, 1, 1, 0)`
@@ -21,6 +21,12 @@
 //!
 //! Every observation carries the machine's own token.
 //! A refresh stands for a naming read through its send time alone.
+//!
+//! [`Machine`]: super::Machine
+//! [`Machine::step`]: super::Machine::step
+//! [`Event::Refresh`]: super::Event::Refresh
+//! [`Event::ReadFailed`]: super::Event::ReadFailed
+//! [`Event::Expire`]: super::Event::Expire
 
 #[cfg(kani)]
 mod verification {
@@ -105,6 +111,44 @@ mod verification {
         Expire(u64),
     }
 
+    /// The harness derives close times from the event stream.
+    ///
+    /// A refresh renews when `latest` is unset or its send time exceeds `latest`, the greatest close so far.
+    /// `sealed` holds the earliest close since the last renewing refresh and bars observations at or after that time.
+    /// `start` holds the latest send time of a renewing refresh; a failed read sent after it closes the window.
+    #[derive(Clone, Copy)]
+    struct Closes {
+        latest: Option<u64>,
+        sealed: Option<u64>,
+        start: Option<u64>,
+    }
+
+    impl Closes {
+        fn step(&mut self, step: Step) -> Option<u64> {
+            let close = match step {
+                Step::Refresh(at) => {
+                    if self.latest.is_none_or(|close| at > close) {
+                        self.sealed = None;
+                        self.start = Some(later(self.start, at));
+                    }
+                    None
+                }
+                Step::ReadFailed(at) if self.start.is_none_or(|start| at > start) => Some(at),
+                Step::ReadFailed(_) => None,
+                Step::Expire(at) => Some(at),
+            };
+            if let Some(at) = close {
+                self.latest = Some(later(self.latest, at));
+                self.sealed = Some(self.sealed.map_or(at, |sealed| sealed.min(at)));
+            }
+            close
+        }
+
+        fn bars(self, now: u64) -> bool {
+            self.sealed.is_some_and(|close| now >= close)
+        }
+    }
+
     impl Step {
         fn any() -> Self {
             let time: u64 = kani::any();
@@ -173,8 +217,15 @@ mod verification {
         }
     }
 
-    fn admits_inside_the_window(machine: &Machine, now: u64, admitted: bool, after_close: bool) {
-        if after_close {
+    fn admits_inside_the_window(
+        machine: &Machine,
+        closes: Closes,
+        delta: u64,
+        now: u64,
+        answer: Outcome,
+    ) {
+        let admitted = matches!(answer, Outcome::Admitted(_));
+        if closes.bars(now) {
             assert!(
                 !admitted,
                 "an observation at or after a close admits only after a renewal sent after the latest close"
@@ -186,10 +237,16 @@ mod verification {
                     && machine.window_end().is_some_and(|end| now < end),
                 "an admission lies inside the half-open window"
             );
+            assert!(
+                machine
+                    .window_start()
+                    .is_some_and(|start| start <= now && now - start < delta),
+                "an admission lies less than delta after the window's start"
+            );
         }
     }
 
-    fn setup() -> (Token, u64, State, Window, Machine) {
+    fn setup() -> (Token, u64, State, Option<u64>, Window, Machine) {
         let token = token();
         let delta = delta();
         let state = if kani::any() {
@@ -207,14 +264,15 @@ mod verification {
             token,
             delta,
             state,
+            closed,
             reference,
             crossed(token, delta, state, closed),
         )
     }
 
-    fn observe(machine: &mut Machine, token: Token) -> (u64, Outcome) {
+    fn observe(machine: &Machine, token: Token) -> (u64, Outcome) {
         let now: u64 = kani::any();
-        let outcome = machine.step(Event::Metadata {
+        let outcome = machine.clone().step(Event::Metadata {
             token,
             now,
             kind: MetadataKind::ResetRoot,
@@ -225,59 +283,41 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(17)]
     fn the_record_window_closes_and_renews_by_its_rule_over_four_events() {
-        let (token, delta, state, mut reference, mut machine) = setup();
-        let mut latest = reference.closed;
-        let mut sealed = reference.closed;
-        let (now, answer) = observe(&mut machine, token);
+        let (token, delta, state, closed, mut reference, mut machine) = setup();
+        let mut closes = Closes {
+            latest: closed,
+            sealed: closed,
+            start: None,
+        };
+        let (now, answer) = observe(&machine, token);
         kani::cover!(
-            answer == denied(Denial::WindowExpired),
-            "the crossing admits nothing"
+            answer == denied(Denial::WindowExpired) && closes.bars(now),
+            "the crossing admits nothing at or after the prior close"
         );
-        admits_inside_the_window(
-            &machine,
-            now,
-            matches!(answer, Outcome::Admitted(_)),
-            sealed.is_some_and(|close| now >= close),
-        );
+        admits_inside_the_window(&machine, closes, delta, now, answer);
         assert!(
             answer == reference.admission(token, now),
             "the crossing's answer equals the reference's"
         );
         let mut trace = 0u8;
+        let mut traced: Option<u64> = None;
         for _ in 0..4 {
             let step = Step::any();
             let before = reference;
-            let start = machine.window_start();
             let expected = step.reference(&mut reference, state, delta);
             let outcome = step.step(&mut machine);
-            let closes = match step {
-                Step::Expire(at) => Some(at),
-                Step::ReadFailed(at) if start.is_none_or(|start| at > start) => Some(at),
-                Step::Refresh(_) | Step::ReadFailed(_) => None,
-            };
-            if let Some(at) = closes {
-                latest = Some(later(latest, at));
-                sealed = Some(sealed.map_or(at, |close| close.min(at)));
+            let close = closes.step(step);
+            let earlier_expiry =
+                matches!(step, Step::Expire(at) if traced.is_some_and(|traced| at < traced));
+            if let Some(at) = close {
+                traced = Some(later(traced, at));
             }
-            if let Step::Refresh(at) = step
-                && latest.is_none_or(|close| at > close)
-            {
-                sealed = None;
-            }
-            let (now, answer) = observe(&mut machine, token);
+            let (now, answer) = observe(&machine, token);
             let admitted = matches!(answer, Outcome::Admitted(_));
-            let after_close = sealed.is_some_and(|close| now >= close);
-            kani::cover!(
-                after_close && machine.window_start().is_some(),
-                "an observation at or after the close of an opened window"
-            );
-            kani::cover!(
-                closes.is_some_and(|at| at <= now)
-                    && before.start.is_some_and(|start| start <= now)
-                    && before.end.is_some_and(|end| now < end),
-                "an observation inside the window a close cut"
-            );
-            admits_inside_the_window(&machine, now, admitted, after_close);
+            let cut = close.is_some_and(|at| at <= now)
+                && matches!(before.admission(token, now), Outcome::Admitted(_))
+                && !admitted;
+            admits_inside_the_window(&machine, closes, delta, now, answer);
             match step {
                 Step::Refresh(_) => assert!(
                     outcome == expected,
@@ -310,24 +350,25 @@ mod verification {
                 "the answer equals the reference's"
             );
             trace = match (trace, step, outcome) {
-                (0, Step::Refresh(_), Outcome::Moved { .. }) => 1,
+                (0, Step::Refresh(_), Outcome::Moved { .. }) if admitted => 1,
                 (
                     1,
                     Step::ReadFailed(_) | Step::Expire(_),
                     Outcome::Stayed(Reason::WindowClosed),
-                ) => 2,
+                ) if cut => 2,
                 (2, Step::Refresh(_), Outcome::Stayed(Reason::BeforeExpiry)) => 3,
-                (3, Step::Refresh(_), Outcome::Moved { .. }) => 4,
+                (3, Step::Refresh(_), Outcome::Moved { .. }) if admitted => 4,
                 (trace, ..) => trace,
             };
             kani::cover!(
                 matches!(step, Step::ReadFailed(_))
                     && outcome == Outcome::Stayed(Reason::WindowClosed)
-                    && before.end.is_some(),
-                "a failed read closes an open window"
+                    && cut
+                    && closes.bars(now),
+                "a failed read cuts an open window"
             );
             kani::cover!(
-                matches!(step, Step::Expire(at) if before.end.is_some_and(|end| end > at)),
+                matches!(step, Step::Expire(_)) && cut,
                 "an expiry cuts an open window"
             );
             kani::cover!(
@@ -363,17 +404,31 @@ mod verification {
                     && machine.window_start().is_some_and(|start| start < now),
                 "a denial at the exclusive end"
             );
+            kani::cover!(
+                answer == denied(Denial::WindowNotStarted),
+                "an observation before the start is denied as not started"
+            );
+            kani::cover!(
+                matches!(step, Step::Refresh(at) if before.start.is_some_and(|start| at < start)
+                    && before.end.is_some_and(|end| at.saturating_add(delta) < end))
+                    && matches!(outcome, Outcome::Moved { .. }),
+                "an earlier refresh renews and keeps both bounds"
+            );
+            kani::cover!(
+                earlier_expiry,
+                "an expiry earlier than a close of the trace"
+            );
         }
         kani::cover!(
             trace == 4,
-            "one trace opens, closes, refuses a refresh at or before the close and reopens"
+            "one trace admits, cuts the window, refuses a refresh at or before the close and admits again"
         );
     }
 
     #[kani::proof]
     #[kani::unwind(17)]
     fn each_planted_window_differs_from_the_reference() {
-        let (token, delta, state, mut reference, mut machine) = setup();
+        let (token, delta, state, _, mut reference, mut machine) = setup();
         for _ in 0..2 {
             let step = Step::any();
             step.reference(&mut reference, state, delta);
@@ -406,23 +461,30 @@ mod verification {
         let refresh = renewed.refresh(state, at, delta);
         let mut failed = reference;
         let failure = failed.read_failed(at);
+        let reference_refuses =
+            refresh == Outcome::Stayed(Reason::BeforeExpiry) && reference.closed == Some(at);
         kani::cover!(
-            matches!(renewed_at_close, Outcome::Moved { .. })
-                && refresh == Outcome::Stayed(Reason::BeforeExpiry)
+            matches!(renewed_at_close, Outcome::Moved { .. }) && reference_refuses,
+            "a planted earlier close renews on the refresh the reference refuses at its close"
         );
         kani::cover!(
             matches!(admitted_after_close, Outcome::Admitted(_))
-                && refresh == Outcome::Stayed(Reason::BeforeExpiry)
+                && reference_refuses
                 && reference.closed == Some(now)
-                && renewed.admission(token, now) == denied(Denial::WindowExpired)
+                && renewed.admission(token, now) == denied(Denial::WindowExpired),
+            "a planted earlier close admits at the close an observation the reference refuses"
         );
         kani::cover!(
             closed_at_start == Outcome::Stayed(Reason::WindowClosed)
                 && failure == Outcome::Stayed(Reason::Availability)
+                && reference.start == Some(at),
+            "a planted earlier start closes on the failed read the reference keeps at its start"
         );
         kani::cover!(
             matches!(admitted_at_end, Outcome::Admitted(_))
                 && reference.admission(token, now) == denied(Denial::WindowExpired)
+                && reference.end == Some(now),
+            "a planted later end admits at the end an observation the reference refuses"
         );
     }
 }
