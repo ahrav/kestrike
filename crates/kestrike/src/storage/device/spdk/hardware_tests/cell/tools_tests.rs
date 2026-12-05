@@ -1965,7 +1965,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 73] = [
+    let planted: [(&str, Read); 75] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2285,6 +2285,14 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(h);\n    c.status();\n}\n",
             &[(4, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || p as &Pair<u8, u8> == { c.status(); q };\n    drop(g);\n    f();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(h);\n    keep(g);\n    c.status();\n}\n",
+            &[(5, ".status()", true)],
         ),
     ];
     for (text, expected) in planted {
