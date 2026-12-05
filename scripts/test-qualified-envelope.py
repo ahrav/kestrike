@@ -371,7 +371,7 @@ class QualifiedEnvelope(unittest.TestCase):
         argv = ["asan", "--record", str(self.record), "--bindings", str(self.bindings), "--target", "x86_64-unknown-linux-gnu",
                 "--rustflags=-Zsanitizer=address", "--sanitizer", "address", "--compilers", "GCC",
                 "--configure", "c" * 64, "--archives", "a" * 64, "--lineage", "unrecorded", "--runtime", str(self.runtime),
-                "--rustc", "rustc (stub)", "--llvm", "22.1.8", "--build-minutes", "15", "--run-minutes", "20"]
+                "--rustc", "rustc (stub)", "--llvm", "22.1.8", "--build-minutes", "63", "--run-minutes", "119"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
         result = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, env=env, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
