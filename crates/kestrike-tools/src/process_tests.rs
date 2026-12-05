@@ -3194,7 +3194,7 @@ fn a_leader_that_runs_behind_an_empty_group_is_killed_ahead_of_an_unbounded_reap
 /// If adding the grace or reap bound to the monotonic clock reading overflows, the stop returns
 /// `InvalidInput` ahead of SIGTERM. The stop's cleanup then sends `SIGKILL` to the group and to the
 /// leader. Here the group's signal reports success and delivers nothing, so the leader's status comes
-/// from the `SIGKILL` to its own id; with a representable reap bound the cleanup also reaps it.
+/// from the `SIGKILL` sent to its PID, and cleanup reaps the leader.
 #[test]
 fn a_bound_past_the_clock_s_range_is_refused_ahead_of_the_first_signal() {
     let scratch = crate::paths::tests::Scratch::new("clock-range");
@@ -3220,9 +3220,72 @@ fn a_bound_past_the_clock_s_range_is_refused_ahead_of_the_first_signal() {
         let error = stopped.expect_err(name);
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name}");
         assert_eq!((sent, kills), (vec![libc::SIGKILL], 1), "{name}");
-        assert!(reaped || reap == Duration::MAX, "{name}: the cleanup reaps");
+        assert!(reaped, "{name}: the cleanup reaps");
         let status = child.wait().expect("the case reaps its child");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
+    }
+}
+
+/// `admitted_bound` is one second short of the longest whole number of seconds that the monotonic
+/// clock holds past its reading at the call. The clock holds the bound at each reading within a
+/// second after the call. Adding the bound to a reading at least two seconds after the call overflows.
+fn admitted_bound() -> Duration {
+    let now = Instant::now();
+    let (mut held, mut past) = (0, u64::MAX);
+    while past - held > 1 {
+        let middle = held + (past - held) / 2;
+        if now.checked_add(Duration::from_secs(middle)).is_some() {
+            held = middle;
+        } else {
+            past = middle;
+        }
+    }
+    Duration::from_secs(held - 1)
+}
+
+/// Each row takes its bound from a fresh clock reading. After calling `signal_group`, the sender waits
+/// until a clock reading plus `bound` overflows. With `bound` as the grace period, the stop reaps the
+/// leader with `SIGTERM` status. With `bound` as the reap's limit, a leader that ignores `SIGTERM`
+/// outlives the grace period, and the stop reaps it with `SIGKILL` status. The sender forwards a signal
+/// only to the leader's own group while the leader is unreaped.
+#[test]
+fn a_bound_the_clock_held_at_the_start_holds_to_the_stop_s_end() {
+    let grace = Duration::from_millis(50);
+    for (name, by) in [("grace", libc::SIGTERM), ("reap", libc::SIGKILL)] {
+        let mut child = Held(if by == libc::SIGTERM {
+            group_leader("exec sleep 120")
+        } else {
+            ignoring_term()
+        });
+        let pid = pid_of(&child);
+        let pinned = Pinned::child(&child);
+        let bound = admitted_bound();
+        let mut sent = Vec::new();
+        let mut send = |group: libc::pid_t, signal: i32| {
+            sent.push(signal);
+            if group != pid || waitable(pid, false).is_none() {
+                return Err(refusal(libc::EPERM));
+            }
+            let delivered = super::signal_group(group, signal);
+            while Instant::now().checked_add(bound).is_some() {
+                std::thread::sleep(PAUSE);
+            }
+            delivered
+        };
+        let stop = if by == libc::SIGTERM {
+            super::GroupStop::new(bound, None, Some(WAIT), PAUSE)
+        } else {
+            super::GroupStop::new(grace, None, Some(bound), PAUSE)
+        };
+        let stopped = stop_sending(&mut child, &stop, &mut send);
+        let reaped = pinned.reaped();
+        pinned.released();
+        assert!(
+            matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(by)),
+            "{name}: {stopped:?}"
+        );
+        assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL], "{name}");
+        assert!(reaped, "{name}: the stop reaps the leader");
     }
 }
 

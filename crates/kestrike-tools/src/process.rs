@@ -652,6 +652,27 @@ fn polled_until<T>(
     cutoff: Option<Instant>,
     cap: Duration,
     ended: &dyn Fn() -> bool,
+    step: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    polled_while(&until(cutoff), cap, ended, step)
+}
+
+fn until(cutoff: Option<Instant>) -> impl Fn() -> Option<Duration> {
+    move || cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()))
+}
+
+/// The closure measures elapsed time from the call to `within`. Subtracting elapsed time from `limit`
+/// supports durations whose deadlines would exceed the range of `Instant`.
+fn within(limit: Duration) -> impl Fn() -> Option<Duration> {
+    let start = Instant::now();
+    move || Some(limit.saturating_sub(start.elapsed()))
+}
+
+/// `polled_while` is [`polled`] with `left` giving the time left to the limit, `None` for no limit.
+fn polled_while<T>(
+    left: &dyn Fn() -> Option<Duration>,
+    cap: Duration,
+    ended: &dyn Fn() -> bool,
     mut step: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
     let mut pause = FIRST_PAUSE.min(cap);
@@ -659,7 +680,7 @@ fn polled_until<T>(
         if let Some(value) = step()? {
             return Ok(Some(value));
         }
-        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
+        let left = left();
         if left == Some(Duration::ZERO) || ended() {
             return Ok(None);
         }
@@ -698,19 +719,20 @@ pub(crate) fn leader_left_by(
     cap: Duration,
     ended: &dyn Fn() -> bool,
 ) -> io::Result<Leader> {
-    left_under(Path::new("/proc"), pid, cutoff, cap, ended)
+    left_under(Path::new("/proc"), pid, &until(cutoff), cap, ended)
 }
 
-/// `left_under` is [`leader_left_by`] with `root` as the procfs.
+/// `left_under` is [`leader_left_by`] with `root` as the procfs and `left` giving the time left to the
+/// limit, `None` for no limit.
 fn left_under(
     root: &Path,
     pid: u32,
-    cutoff: Option<Instant>,
+    left: &dyn Fn() -> Option<Duration>,
     cap: Duration,
     ended: &dyn Fn() -> bool,
 ) -> io::Result<Leader> {
     let own = std::process::id();
-    let left = polled_until(cutoff, cap, ended, || {
+    let left = polled_while(left, cap, ended, || {
         Ok(Some(leader_under(root, pid, own)?).filter(|&state| state != Leader::Running))
     })?;
     Ok(left.unwrap_or(Leader::Running))
@@ -805,7 +827,10 @@ enum Signalled {
 /// the group; a grace for the leader's exit; when the leader still runs and the stop has a second grace,
 /// SIGKILL to the group and the second grace; a closing SIGKILL to the group; and the reap within its
 /// bound. Each grace starts once its signal is sent and ends at the leader's exit, at its bound or when the
-/// stop's check holds. Keeping the leader unreaped reserves its id, and so its group's, throughout
+/// stop's check holds. The stop refuses a grace or a reap bound that overflows the monotonic clock's
+/// reading at its start, ahead of every signal. Each grace and a bounded reap measure their bound by
+/// the time elapsed since their own start, so a bound admitted at the start holds until the stop
+/// returns. Keeping the leader unreaped reserves its id, and so its group's, throughout
 /// signaling, which holds only while the caller is `child`'s only waiter from its start until the stop
 /// returns: no other code of the process waits for `child` or for any child, and SIGCHLD is neither
 /// ignored nor set with `SA_NOCLDWAIT`. An exited leader held unreaped meets that. If a signal finds the
@@ -903,8 +928,8 @@ fn signals(
     stop: &GroupStop<'_>,
     send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
 ) -> io::Result<Signalled> {
-    cutoff(stop.grace)?;
-    stop.reap.map(cutoff).transpose()?;
+    admitted(stop.grace)?;
+    stop.reap.map_or(Ok(()), admitted)?;
     if leader_under(root, pid, std::process::id())? == Leader::Reaped {
         return Ok(Signalled::Gone);
     }
@@ -912,7 +937,7 @@ fn signals(
         return Ok(Signalled::Reap);
     }
     let ends = || stop.ends();
-    let left = || left_under(root, pid, Some(cutoff(stop.grace)?), stop.poll, &ends);
+    let left = || left_under(root, pid, &within(stop.grace), stop.poll, &ends);
     let mut state = left()?;
     if state == Leader::Running && stop.second_grace {
         if !send(group, libc::SIGKILL)? {
@@ -961,8 +986,8 @@ fn reap_signalled(
     }
 }
 
-fn cutoff(limit: Duration) -> io::Result<Instant> {
-    Instant::now().checked_add(limit).ok_or_else(|| {
+fn admitted(limit: Duration) -> io::Result<()> {
+    Instant::now().checked_add(limit).map(drop).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "a stop's bound lies past the range of the monotonic clock",
@@ -972,10 +997,7 @@ fn cutoff(limit: Duration) -> io::Result<Instant> {
 
 fn reap(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
     reaped(match stop.reap {
-        Some(limit) => {
-            let cutoff = Some(cutoff(limit)?);
-            polled_until(cutoff, stop.poll, &|| false, || child.try_wait())
-        }
+        Some(limit) => polled_while(&within(limit), stop.poll, &|| false, || child.try_wait()),
         None => child.wait().map(Some),
     })
 }
