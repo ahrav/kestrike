@@ -100,13 +100,9 @@ struct Mark {
 }
 
 /// The highest store values one host observed or adopted.
-///
-/// The marks lie in one allocation in entry order, one mark an entry. A log that keeps the watermark it last
-/// recorded copies the whole watermark once a record, and a copy is then one allocation and one copy of the
-/// marks, and its release one free, whatever the number of marks. A new entry's mark moves the marks above it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
-    marks: Vec<(Entry, Mark)>,
+    marks: BTreeMap<Entry, Mark>,
 }
 
 /// Host-local durable storage for the watermark. One client process writes a log.
@@ -159,70 +155,40 @@ pub trait WatermarkLog {
     }
 }
 
-impl Mark {
-    /// Whether a result at `version` holding `value` falls below this mark, or holds its version with another
-    /// value.
-    fn refuses(&self, (version, value): (Version, Value)) -> bool {
-        let reused = version == self.version && value != self.value;
-        version < self.version || value < self.value || reused
-    }
-}
-
 impl Watermark {
-    /// The index of `entry`'s mark, or the index that keeps the marks in entry order when a mark of `entry` is
-    /// inserted there.
-    fn place(&self, entry: Entry) -> Result<usize, usize> {
-        self.marks.binary_search_by_key(&entry, |&(held, _)| held)
-    }
-
-    fn mark(&self, entry: Entry) -> Option<&Mark> {
-        self.place(entry).ok().map(|at| &self.marks[at].1)
-    }
-
     /// Checks a result of `key` at `version` holding `value` and raises the mark to it, returning whether the mark
     /// changed. A volume key has no entry, so its result checks nothing.
     pub(super) fn observe(&mut self, key: Key, at: (Version, Value)) -> Result<bool, Regression> {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
         };
+        self.check(key, at)?;
         let (version, value) = at;
-        match self.place(entry) {
-            Ok(held) => {
-                let held = &mut self.marks[held].1;
-                if held.refuses(at) {
-                    return Err(Regression::Value(key));
-                }
-                let mark = Mark {
-                    version,
-                    value,
-                    adopted: held.adopted,
-                };
-                Ok(std::mem::replace(held, mark) != mark)
-            }
-            Err(free) => {
-                let mark = Mark {
-                    version,
-                    value,
-                    adopted: None,
-                };
-                self.marks.insert(free, (entry, mark));
-                Ok(true)
-            }
-        }
+        let adopted = self.marks.get(&entry).and_then(|held| held.adopted);
+        let mark = Mark {
+            version,
+            value,
+            adopted,
+        };
+        Ok(self.marks.insert(entry, mark) != Some(mark))
     }
 
     /// Refuses a result of `key` at `version` holding `value` that falls below the mark, or that holds the mark's
     /// version with another value, and leaves the mark as it is.
     pub(super) fn check(&self, key: Key, at: (Version, Value)) -> Result<(), Regression> {
-        let held = Entry::of(key).and_then(|entry| self.mark(entry));
-        let regressed = held.is_some_and(|held| held.refuses(at));
+        let (version, value) = at;
+        let held = Entry::of(key).and_then(|entry| self.marks.get(&entry));
+        let regressed = held.is_some_and(|held| {
+            let reused = version == held.version && value != held.value;
+            version < held.version || value < held.value || reused
+        });
         (!regressed).then_some(()).ok_or(Regression::Value(key))
     }
 
     /// Refuses an absent record of `key` when the watermark holds a mark for it: shard records and pages are never
     /// deleted, so the record's absence is a lost or rolled-back write.
     pub(super) fn absent(&self, key: Key) -> Result<(), Regression> {
-        let held = Entry::of(key).is_some_and(|entry| self.place(entry).is_ok());
+        let held = Entry::of(key).is_some_and(|entry| self.marks.contains_key(&entry));
         (!held).then_some(()).ok_or(Regression::Value(key))
     }
 
@@ -231,7 +197,8 @@ impl Watermark {
     /// count.
     pub(super) fn check_checkpoint(&self, record: &ShardRecord) -> Result<(), Regression> {
         let adopted = self
-            .mark(Entry::Shard(record.shard))
+            .marks
+            .get(&Entry::Shard(record.shard))
             .and_then(|mark| mark.adopted);
         let Some((generation, ck)) = adopted else {
             return Ok(());
@@ -249,21 +216,22 @@ impl Watermark {
 
     /// Records the checkpoint `record` names as adopted at its generation.
     pub(super) fn adopt_checkpoint(&mut self, record: &ShardRecord) {
-        let held = self.place(Entry::Shard(record.shard)).ok();
-        if let (Some(held), Some(named)) = (held, record.checkpoint) {
-            self.marks[held].1.adopted = Some((record.generation, named));
+        let mark = self.marks.get_mut(&Entry::Shard(record.shard));
+        if let (Some(mark), Some(named)) = (mark, record.checkpoint) {
+            mark.adopted = Some((record.generation, named));
         }
     }
 
     /// The version the watermark holds for `key`.
     pub(super) fn held(&self, key: &Key) -> Option<Version> {
         let entry = Entry::of(*key)?;
-        self.mark(entry).map(|mark| mark.version)
+        self.marks.get(&entry).map(|mark| mark.version)
     }
 
     /// The `(version, (g, E))` the watermark holds for `shard`.
     pub(crate) fn shard_mark(&self, shard: Shard) -> Option<(Version, Value)> {
-        self.mark(Entry::Shard(shard))
+        self.marks
+            .get(&Entry::Shard(shard))
             .map(|mark| (mark.version, mark.value))
     }
 
@@ -330,15 +298,13 @@ impl Watermark {
                 None => free = true,
                 Some(_) if free => return Err(CodecError::Flag),
                 Some((entry, held)) => {
-                    if indices.insert(entry, index).is_some() {
+                    if mark.marks.insert(entry, held).is_some() {
                         return Err(CodecError::Field);
                     }
-                    mark.marks.push((entry, held));
+                    indices.insert(entry, index);
                 }
             }
         }
-        // The slots hold each entry once, in any order.
-        mark.marks.sort_unstable_by_key(|&(entry, _)| entry);
         Ok((mark, indices, count))
     }
 }
@@ -486,7 +452,7 @@ impl FileLog {
         }
         let mut slots = Vec::with_capacity(entries.len());
         for &entry in entries {
-            let Some(held) = mark.mark(entry) else {
+            let Some(held) = mark.marks.get(&entry) else {
                 return Ok(false);
             };
             let index = table.slots.get(&entry).copied().unwrap_or(next);
@@ -530,9 +496,9 @@ impl WatermarkLog for FileLog {
         let file = crate::bind::Mappings::write_kept(&self.path, &bytes)?;
         let slots = mark
             .marks
-            .iter()
+            .keys()
             .enumerate()
-            .map(|(index, (entry, _))| (*entry, index));
+            .map(|(index, entry)| (*entry, index));
         self.table = Some(Table {
             file,
             slots: slots.collect(),
@@ -612,7 +578,3 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]
 mod decode_tests;
-
-#[cfg(test)]
-#[path = "watermark_order_tests.rs"]
-mod order_tests;
