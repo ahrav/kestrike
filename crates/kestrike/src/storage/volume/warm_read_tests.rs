@@ -2930,6 +2930,7 @@ enum Cut {
     Gone,
     Withdraw,
     Health,
+    Expire,
 }
 
 fn cut_behind_a_refusal(
@@ -2967,6 +2968,10 @@ fn cut_behind_a_refusal(
                 let _ = volume.authority_event(Event::Withdraw(Cause::Planned));
             }
             Cut::Health => _ = volume.storage.withdraw(),
+            Cut::Expire => {
+                use crate::failover::serving::Event;
+                let _ = volume.authority_event(Event::Expire { now: 0 });
+            }
         }
         if failing {
             use super::super::super::device::DeviceStatus;
@@ -3040,7 +3045,7 @@ enum Confirmed {
     Cut(Cut),
 }
 
-fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool) {
+fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, State) {
     use super::super::super::device::sim::Fault;
     use super::super::super::device::{BlockWrite, DeviceStatus};
     use super::super::super::volume_fixture::OneBlock;
@@ -3083,6 +3088,10 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool) {
                 let _ = volume.authority_event(Event::Withdraw(Cause::Planned));
             }
             Confirmed::Cut(Cut::Health) => _ = volume.storage.withdraw(),
+            Confirmed::Cut(Cut::Expire) => {
+                use crate::failover::serving::Event;
+                let _ = volume.authority_event(Event::Expire { now: 0 });
+            }
         }
         for _ in 0..32 {
             super::tests::tick(volume, control);
@@ -3096,6 +3105,7 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool) {
             volume.metadata_outcome(),
             volume.recovery_report().warm.cold_root,
             volume.is_lost(),
+            volume.readiness(),
         )
     })
 }
@@ -3105,20 +3115,46 @@ fn the_cold_answer_permits_only_behind_the_confirming_reads_whole_completion() {
     let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
     let unanswered = MetadataOutcome::Bootstrapping;
     let rows = [
-        (Confirmed::Whole, (refused, true, false)),
-        (Confirmed::Failed, (refused, false, false)),
-        (Confirmed::Short, (refused, false, false)),
-        (Confirmed::Stalled, (unanswered, false, false)),
-        (Confirmed::Latched, (unanswered, false, true)),
-        (Confirmed::Cut(Cut::Gone), (unanswered, false, true)),
-        (Confirmed::Cut(Cut::Close), (unanswered, false, false)),
-        (Confirmed::Cut(Cut::Withdraw), (unanswered, false, false)),
-        (Confirmed::Cut(Cut::Health), (unanswered, false, false)),
+        (Confirmed::Whole, (refused, true, false, State::Withheld)),
+        (Confirmed::Failed, (refused, false, false, State::Withheld)),
+        (Confirmed::Short, (refused, false, false, State::Withheld)),
+        (
+            Confirmed::Stalled,
+            (unanswered, false, false, State::Loading),
+        ),
+        (
+            Confirmed::Latched,
+            (unanswered, false, true, State::Withheld),
+        ),
+        (
+            Confirmed::Cut(Cut::Gone),
+            (unanswered, false, true, State::Withheld),
+        ),
+        (
+            Confirmed::Cut(Cut::Close),
+            (unanswered, false, false, State::Closed),
+        ),
+        (
+            Confirmed::Cut(Cut::Withdraw),
+            (unanswered, false, false, State::Withheld),
+        ),
+        (
+            Confirmed::Cut(Cut::Health),
+            (unanswered, false, false, State::Withheld),
+        ),
+        (
+            Confirmed::Cut(Cut::Expire),
+            (unanswered, false, false, State::Withheld),
+        ),
     ];
     let ended: Vec<_> = (rows.iter())
         .map(|&(ending, _)| (ending, confirming_read_ends(ending)))
         .collect();
-    assert_eq!(ended, rows.to_vec(), "(outcome, cold answer, volume lost)");
+    assert_eq!(
+        ended,
+        rows.to_vec(),
+        "(outcome, cold answer, volume lost, readiness)"
+    );
 }
 
 #[test]

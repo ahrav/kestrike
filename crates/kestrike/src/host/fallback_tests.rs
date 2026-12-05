@@ -268,6 +268,15 @@ enum Behind {
 enum Cut {
     Gone,
     Health,
+    Clock,
+}
+
+struct Stalling(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl crate::storage::ServingClock for Stalling {
+    fn now_us(&self) -> Option<u64> {
+        (!self.0.get()).then_some(0)
+    }
 }
 
 impl Run<'_> {
@@ -323,14 +332,16 @@ fn incarnation_through<S: Store, R>(
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
+    let stalled = std::rc::Rc::new(std::cell::Cell::new(false));
     let (disk, control) = host_over(registry, media, identity.pair);
     let tenure = tenure(restarted_through(
         identity,
         (&mut *client, reached_over(store)),
         (disk, &arena, &clock),
-        match gone_behind {
-            Some(_) => Box::new(Ticking::default()),
-            None => Box::new(ZeroClock),
+        match (gone_behind, cut) {
+            (Some(_), _) => Box::new(Ticking::default()),
+            (None, Some((_, _, Cut::Clock))) => Box::new(Stalling(std::rc::Rc::clone(&stalled))),
+            (None, _) => Box::new(ZeroClock),
         },
         &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
     ));
@@ -356,7 +367,8 @@ fn incarnation_through<S: Store, R>(
                 match cut {
                     Cut::Gone if seen.get() == nth => control.set_gone(),
                     Cut::Health if seen.get() == nth => _ = volume_storage.withdraw(),
-                    Cut::Gone | Cut::Health => {}
+                    Cut::Clock if seen.get() == nth => stalled.set(true),
+                    Cut::Gone | Cut::Health | Cut::Clock => {}
                 }
             }
             let planned = (faults.iter()).position(|(unit, _)| op == 0 && *unit == start);
@@ -1740,6 +1752,7 @@ fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps
         (Cut::Health, 0, 2),
         (Cut::Gone, 0, 3),
         (Cut::Health, 0, 3),
+        (Cut::Clock, 0, 3),
     ] {
         let row = format!("{cut:?} with read {nth} of unit {unit} in flight");
         let (store, media) = sealed_damaged_volume(false);

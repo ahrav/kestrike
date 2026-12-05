@@ -875,6 +875,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.metadata_authorized(MetadataKind::CheckpointRoot) {
             self.rooted(true);
         } else {
+            let _ = self.storage.readiness.withhold_loading();
             self.stop();
         }
     }
