@@ -101,7 +101,7 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -787,13 +787,17 @@ impl Host {
     /// `Unverifiable("route")` when `proc/net/dev` is unreadable.
     fn holds_name(&self, netdev: &str) -> Result<bool, EniError> {
         let devices = self
-            .kernel_text(&self.proc.join("net/dev"))
+            .kernel_text(&self.task_net().join("dev"))
             .ok_or(EniError::Unverifiable("route"))?;
         // Two header lines precede one `name: counters` line a device.
         Ok(devices.lines().skip(2).any(|line| {
             line.split_once(':')
                 .is_some_and(|(name, _)| name.trim() == netdev)
         }))
+    }
+
+    fn task_net(&self) -> PathBuf {
+        self.proc.join("thread-self/net")
     }
 
     /// The [`settled_table`] of `table` under `proc/net`, read where no
@@ -806,7 +810,7 @@ impl Host {
     /// not have, and an error of another kind when a mount covers the table
     /// or the census or the mount table cannot be read.
     fn shown_table(&self, table: &str) -> io::Result<String> {
-        let net = self.proc.join("net");
+        let net = self.task_net();
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text)?;
         for entry in [table, "rt6_stats"] {
@@ -838,7 +842,7 @@ impl Host {
             return Err(EniError::NotEna);
         }
         let routes = self
-            .kernel_text(&self.proc.join("net/route"))
+            .kernel_text(&self.task_net().join("route"))
             .ok_or(EniError::Unverifiable("route"))?;
         let default = routes.lines().skip(1).any(|line| {
             let mut fields = line.split_whitespace();
@@ -946,11 +950,16 @@ impl Host {
         // Disabling IPv6 removes `net/if_inet6`, so a missing table reads
         // as empty, and `ip` then refuses IPv6 route and rule reads, so the
         // capture reads the link line alone.
-        let v6_table = self.proc.join("net/if_inet6");
-        let ipv6 = !matches!(
-            self.kernel(&v6_table).and_then(fs::symlink_metadata),
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-        );
+        let task_net = self.task_net();
+        let v6_table = task_net.join("if_inet6");
+        let ipv6 = match self.kernel(&v6_table).and_then(fs::symlink_metadata) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                (self.kernel(&task_net).and_then(fs::metadata))
+                    .map_err(|_| EniError::Unverifiable("addresses"))?;
+                false
+            }
+            _ => true,
+        };
         let reads6: &[&[&str]] = &[
             &["route", "show", "table", "all", "dev", netdev],
             &["rule", "show"],

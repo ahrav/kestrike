@@ -2401,7 +2401,7 @@ fn release_restores_the_recorded_mtu_first_and_keeps_the_record_on_failure() {
 fn a_bind_on_a_host_without_ipv6_admits_the_eni() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    assert!(!fixture.root.join("proc/net/if_inet6").exists());
+    assert!(!fixture.root.join("proc/thread-self/net/if_inet6").exists());
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert("ip -6 -o route show table all dev ens6".into(), None);
     outputs.insert("ip -6 -o rule show".into(), None);
@@ -2585,7 +2585,7 @@ fn the_eni_s_second_check_repeats_its_refusals() {
         (
             |host| {
                 fs::write(
-                    host.proc.join("net/if_inet6"),
+                    host.proc.join("thread-self/net/if_inet6"),
                     "20010db8000000000000000000000005 03 40 00 80 ens6\n",
                 )
                 .unwrap()
@@ -2594,7 +2594,7 @@ fn the_eni_s_second_check_repeats_its_refusals() {
         ),
         (
             |host| {
-                let path = host.proc.join("net/route");
+                let path = host.proc.join("thread-self/net/route");
                 let route = fs::read_to_string(&path).unwrap();
                 fs::write(
                     path,

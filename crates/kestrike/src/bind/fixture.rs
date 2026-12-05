@@ -235,6 +235,8 @@ impl Fixture {
         // fixture uses the process's status and mount table for the calling
         // thread.
         symlink("self", fixture.host.proc.join("thread-self")).unwrap();
+        // procfs links `net` to the leader's `self/net`.
+        symlink("self/net", fixture.host.proc.join("net")).unwrap();
         fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();
@@ -245,9 +247,9 @@ impl Fixture {
         fixture.file("proc/self/status", &format!("Name:\ttest\n{TRACER}"));
         fixture.file("sys/kernel/uevent_seqnum", "7065\n");
         fixture.file("proc/kallsyms", "ffffffff81000000 T _stext\n");
-        fixture.file("proc/net/rt6_stats", RT6_STATS);
+        fixture.file("proc/thread-self/net/rt6_stats", RT6_STATS);
         fixture.file("proc/sys/net/ipv6/conf/default/disable_ipv6", "0\n");
-        fixture.file("proc/net/dev", NET_DEV_HEADER);
+        fixture.file("proc/thread-self/net/dev", NET_DEV_HEADER);
         fixture.controller("nvme0", "0000:00:04.0", "vol0aaaaaaaaaaaaaaaaa", sector);
         fixture.partition("nvme0n1", "nvme0n1p1");
         fixture.controller("nvme1", BDF, "vol0123456789abcdef0", sector);
@@ -270,7 +272,7 @@ impl Fixture {
             ),
         );
         fixture.file(
-            "proc/net/route",
+            "proc/thread-self/net/route",
             "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nens5\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\nens6\t0001000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n",
         );
         fixture
@@ -321,7 +323,7 @@ impl Fixture {
 
     /// Adds `name` to `proc/net/dev`, the kernel's listing of devices by their current names.
     pub(super) fn live_netdev(&self, name: &str) {
-        let path = self.host.proc.join("net/dev");
+        let path = self.host.proc.join("thread-self/net/dev");
         let listing = fs::read_to_string(&path).unwrap_or_else(|_| NET_DEV_HEADER.to_owned());
         fs::write(path, format!("{listing}{}", net_dev_line(name))).unwrap();
     }
