@@ -1314,13 +1314,16 @@ class JudgeKani(unittest.TestCase):
 
     def subject_inputs(self, root=ROOT):
         """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
-        where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict. The
-        repository's root is read under the caller's environment, and a fixture's root under the environment its
-        fixture set for the case."""
-        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
+        where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict, with
+        an object other than the empty blob: `git add -N` records its placeholder as such an entry with the empty
+        blob, and no list is empty. The repository's root is read under the caller's environment, and a fixture's root
+        under the environment its fixture set for the case."""
+        git = ["git", "-C", str(root)]
+        listing = subprocess.run([*git, "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
+        empty = subprocess.run([*git, "hash-object", "-t", "blob", "--stdin"], input=b"", capture_output=True, check=True).stdout.strip()
         entries = [(*fields.split(b" "), name) for fields, name in (entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry)]
-        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" for mode, _, stage, name in entries),
-                        "the list is no regular file of the index")
+        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" and blob != empty
+                            for mode, blob, stage, name in entries), "the list is no regular file of the index")
         names = [name for *_, name in entries]
         tracked = {name.decode("utf-8", "surrogateescape") for name in names}
         return judge_kani.verus.utf8_text(root / SUBJECTS), harness_census(root, names), tracked
@@ -1360,6 +1363,10 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual((root / SUBJECTS).read_text(), passing)
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
         git("rm", "-q", "--cached", SUBJECTS)
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        git("add", "-N", SUBJECTS)
+        self.assertRegex(git("ls-files", "-s", SUBJECTS), r"\A100644 \w+ 0\t")
+        self.assertEqual((root / SUBJECTS).read_text(), passing)
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
         os.replace(root / SUBJECTS, root / "list.json")
         (root / SUBJECTS).symlink_to("../../list.json")
