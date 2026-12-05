@@ -379,8 +379,7 @@ impl Host {
         };
         let class = self.sys.join("class/nvme");
         let mounts = self.mount_records()?;
-        let whole = self.whole(&mounts, &self.sys, "sysfs");
-        let absent = || match whole {
+        let absent = || match self.whole(&mounts, &self.sys, "sysfs") {
             true => IdentityError::NotFound,
             false => IdentityError::Unverifiable("controllers"),
         };
@@ -1750,8 +1749,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("mounts")` when the table cannot be read or a record
-    /// has no ` - ` separator.
+    /// The check returns `Unverifiable("mounts")` if reading the table fails
+    /// or [`linked_records`] refuses it.
     fn mount_records(&self) -> Result<String, IdentityError> {
         let mounts = self.mount_table().ok();
         (mounts.filter(|mounts| linked_records(mounts).is_some()))
@@ -2713,7 +2712,7 @@ fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
 /// field between single spaces. The kernel escapes a space inside a field,
 /// so the first ` - ` ends the optional fields. `records` yields `None`
 /// when a line lacks the ` - ` separator.
-pub(super) fn records(mounts: &str) -> impl DoubleEndedIterator<Item = Option<Mount<'_>>> {
+pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
     mounts.lines().map(|record| {
         let (head, tail) = record.split_once(" - ")?;
         let mut head = head.split(' ');

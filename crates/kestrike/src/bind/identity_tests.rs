@@ -7437,6 +7437,31 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
     );
     table("21 20 0:25 / /sys rw - sysfs sysfs rw\n");
     assert_eq!(fixture.host.kernel_text(&seqnum), Some("7065".to_owned()));
+    for record in [
+        "2x 20 0:25 / /sys rw - sysfs sysfs rw\n",
+        "21 2x 0:25 / /sys rw - sysfs sysfs rw\n",
+    ] {
+        table(record);
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("mounts")),
+            "{record}"
+        );
+    }
+    table("21 20 0:25 / /sys rw - sysfs - rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs whose source is -"
+    );
+    table(
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:30 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+    );
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs with a mount below it beside the listing"
+    );
 }
 
 /// The kernel lists mounts by ID, and a mount moved over another keeps its older ID, so it can list ahead of the
@@ -7531,11 +7556,13 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
     let fixture = Fixture::new(4096);
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
     let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
-    let read = |links: [&str; 2]| {
+    let read = |links: [&str; 2], linked: bool| {
         let [root, sysfs] = links;
         let table = format!(
             "{root} 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n{sysfs} 0:25 / /sys rw - sysfs sysfs rw\n"
         );
+        let checked = super::identity::linked_records(&table).is_some();
+        assert_eq!(checked, linked, "the links of {links:?}");
         fixture.file("proc/self/mountinfo", &table);
         let unused = fixture.host.check_unused("nvme1n1").err();
         (
@@ -7545,7 +7572,11 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
         )
     };
     for links in [["20 999", "21 20"], ["20 20", "21 20"]] {
-        assert_eq!(read(links).0, Err(IdentityError::NotFound), "{links:?}");
+        assert_eq!(
+            read(links, true).0,
+            Err(IdentityError::NotFound),
+            "{links:?}"
+        );
     }
     let unreadable = Some(IdentityError::Unverifiable("mounts"));
     for links in [["20 21", "21 20"], ["21 1", "21 20"]] {
@@ -7554,7 +7585,7 @@ fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
             unreadable.clone(),
             false,
         );
-        assert_eq!(read(links), refused, "{links:?}");
+        assert_eq!(read(links, false), refused, "{links:?}");
     }
 }
 
@@ -7574,7 +7605,7 @@ fn a_subtree_of_the_base_s_own_file_system_at_the_base_covers_it_for_every_reade
         ),
     ];
     for (mount, entry) in &entries {
-        for (root, shown) in [("/", true), ("/kernel", false)] {
+        for (root, shown) in [("/", true), ("/kernel", false), ("/x\\04", false)] {
             fixture.rooted_mounts(&[
                 (
                     "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n",
