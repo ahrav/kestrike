@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::flip::{FlipRefusal, superseded};
@@ -8,11 +8,11 @@ use super::loss::{Evidence, single_reach};
 use super::reconcile::{ReconcileError, Reconciler, Successor, Supersession};
 use super::records::{
     Ancestry, CodecError, Execution, NamedCheckpoint, Namespace, Reach, Record, ShardRecord,
-    Suffix, TenureBinding, VolumeId,
+    Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
-use super::retire::Target;
+use super::retire::{Retirement, Role, Target, Trigger};
 use super::zone_loop::evidence::InstanceState;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Mismatch};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::MetadataOutcome;
 use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
@@ -73,13 +73,16 @@ fn reconciler(store: &Shared) -> Reconciler<Shared, MemLog> {
     Reconciler::new(client(store))
 }
 
-#[track_caller]
-pub(crate) fn assert_started(result: &Result<Supersession, ReconcileError>, next: Successor) {
-    let witness = format!(
+fn witness(next: Successor) -> String {
+    format!(
         "Ok(Started(AttachRecorded {{ volume: {:?}, host: {:?} }}))",
         next.volume, next.host
-    );
-    assert_eq!(format!("{result:?}"), witness);
+    )
+}
+
+#[track_caller]
+pub(crate) fn assert_started(result: &Result<Supersession, ReconcileError>, next: Successor) {
+    assert_eq!(format!("{result:?}"), witness(next));
 }
 
 fn ended(execution: &[u8; 8]) -> Evidence {
@@ -859,9 +862,7 @@ fn a_rerun_after_a_crash_inside_the_creation_records_the_attach_on_the_provision
 
 #[test]
 fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with_no_write() {
-    use super::records::{
-        CreationSource, Lineage, Modification, RecordedPair, VolumeRecord, VolumeState,
-    };
+    use super::records::{CreationSource, Lineage, Modification, RecordedPair};
     use crate::failover::evidence::Pair;
     use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as PairKey};
     use crate::host::duties::tests::rewrite;
@@ -890,6 +891,16 @@ fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with
     );
     assert_eq!(store.0.borrow().commit_count(&at), written);
     assert_eq!(commits(&store), shard_written);
+    assert_eq!(
+        (enrolled.shard, volume_record(&store, next.volume)),
+        (None, enrolled.clone()),
+        "behind the rerun the enrolled record the step created holds its value and names no shard"
+    );
+    assert_eq!(
+        displaced(&store, next),
+        [Err(ReconcileError::ForeignVolume); 2],
+        "once displaced, the enrolled volume whose record names no shard retires under neither entry"
+    );
     let later = Successor {
         era: next.era + 1,
         ..next
@@ -1812,7 +1823,6 @@ fn a_rerun_refuses_an_attached_volume_record_that_a_receipt_s_create_named_for_a
 #[test]
 fn a_rerun_refuses_an_enrolled_volume_record_that_a_receipt_s_create_named_for_another_shard_behind_the_provisioning()
  {
-    use super::records::VolumeRecord;
     use crate::failover::evidence::Pair;
     use crate::failover::identity::Exhid;
     use crate::host::duties::tests::rewrite;
@@ -1860,30 +1870,160 @@ fn a_rerun_refuses_an_enrolled_volume_record_that_a_receipt_s_create_named_for_a
     );
 }
 
+fn volume_record(store: &Shared, volume: VolumeId) -> VolumeRecord {
+    let held = store.0.borrow();
+    VolumeRecord::decode(&held.current(&Key::Volume(volume)).unwrap().value).unwrap()
+}
+
+struct Unstamps {
+    inner: Shared,
+    drops: bool,
+}
+
+impl Store for Unstamps {
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let (Key::Volume(_), Write::Exact { expect, value }, true) = (key, write, self.drops)
+        else {
+            return self.inner.write(key, write);
+        };
+        let unnamed = VolumeRecord {
+            shard: None,
+            ..VolumeRecord::decode(value).unwrap()
+        };
+        let write = Write::Exact {
+            expect: *expect,
+            value: unnamed.encode(),
+        };
+        self.inner.write(key, &write)
+    }
+}
+
+fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileError>; 2] {
+    let copy = |of: &Shared| Shared(Rc::new(RefCell::new(of.0.borrow().clone())));
+    let moved = copy(store);
+    let later = Successor {
+        generation: ShardGeneration::new(next.generation.get() + 1).unwrap(),
+        ..successor("vol-0d")
+    };
+    let started = reconciler(&moved).supersede(shard(), lost_alone(&stored(&moved).1), later);
+    assert_started(&started, later);
+    let named = stored(&moved).1;
+    assert_eq!(
+        (named.active, named.spare, named.standby),
+        (later.volume, None, None),
+        "premise: the shard record names the displaced volume in no role"
+    );
+    assert!(
+        moved
+            .0
+            .borrow()
+            .current(&Key::Replacement(shard()))
+            .is_none(),
+        "premise: the shard holds no replacement receipt"
+    );
+    let at = Key::Volume(next.volume);
+    let before = volume_record(&moved, next.volume);
+    [false, true].map(|spare| {
+        let own = copy(&moved);
+        let written = (commits(&own), own.0.borrow().commit_count(&at));
+        let mut step = reconciler(&own);
+        let retired = match spare {
+            false => step.retire(shard(), next.volume),
+            true => {
+                let trigger = Trigger::Attachment(Mismatch::Duplicate);
+                let target = Target::of(&named);
+                let request = Retirement::new(next.volume, Role::Spare, target, trigger).unwrap();
+                step.retire_spare(shard(), &request)
+            }
+        };
+        let after = volume_record(&own, next.volume);
+        let writes = (commits(&own), own.0.borrow().commit_count(&at));
+        match retired {
+            Ok(_) => {
+                let kept = VolumeRecord {
+                    state: VolumeState::Retired,
+                    ..before.clone()
+                };
+                assert_eq!(after, kept, "{spare}: a retirement changes the state alone");
+                assert_eq!(writes, (written.0 + 1, written.1 + 1), "{spare}");
+            }
+            Err(_) => {
+                assert_eq!(after, before, "{spare}: a refusal writes no volume record");
+                assert_eq!(writes, written, "{spare}");
+            }
+        }
+        assert_eq!(stored(&own).1, named, "{spare}: the shard record's value");
+        retired.map(|_| after.state)
+    })
+}
+
+fn own_record_checks(named: bool, drops: bool) -> Result<(), &'static str> {
+    let read = populated(Reach::Attached);
+    let next = successor("vol-0c");
+    let store = crashed_before_the_creation(read, next);
+    let mut first = reconciler(&store);
+    let provisioned = match named {
+        true => first.provision_for(shard(), next.volume, next.layout),
+        false => first.provision(next.volume, next.layout),
+    };
+    let stamp = named.then(shard);
+    if provisioned.map(|held| held.value().shard) != Ok(stamp) {
+        return Err("premise: the provisioned record names the step's own shard or none");
+    }
+    let written = commits(&store);
+    for _ in 0..2 {
+        let through = Unstamps {
+            inner: store.clone(),
+            drops,
+        };
+        let mut step = Reconciler::new(Client::open(through, MemLog::default()).unwrap());
+        let rerun = step.supersede(shard(), ended(b"incarn-9"), next);
+        if format!("{rerun:?}") != witness(next) {
+            return Err("a rerun returns the attach witness");
+        }
+        if commits(&store) != written {
+            return Err("a rerun writes no shard record");
+        }
+        if attach_era(&store, next.volume) != [next.era] {
+            return Err("the volume record holds the one attach event");
+        }
+        if volume_record(&store, next.volume).shard != stamp {
+            return Err("behind the attach the volume record names the shard it named before it");
+        }
+    }
+    let retires = match named {
+        true => [Ok(VolumeState::Retired); 2],
+        false => [Err(ReconcileError::ForeignVolume); 2],
+    };
+    if displaced(&store, next) != retires {
+        return Err(
+            "the displaced volume retires where its record names the shard and nowhere else",
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_rerun_completes_the_creation_over_a_volume_record_that_names_no_shard_or_its_own() {
     for named in [false, true] {
-        let read = populated(Reach::Attached);
-        let next = successor("vol-0c");
-        let store = crashed_before_the_creation(read, next);
-        let mut first = reconciler(&store);
-        let provisioned = match named {
-            true => first.provision_for(shard(), next.volume, next.layout),
-            false => first.provision(next.volume, next.layout),
-        };
-        assert_eq!(
-            provisioned.map(|held| held.value().shard),
-            Ok(named.then(shard)),
-            "{named}"
-        );
-        let written = commits(&store);
-        let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
-        assert_started(&rerun, next);
-        assert_eq!(commits(&store), written, "{named}");
-        assert_eq!(attach_era(&store, next.volume), [next.era], "{named}");
-        let again = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
-        assert_started(&again, next);
+        assert_eq!(own_record_checks(named, false), Ok(()), "{named}");
     }
+}
+
+#[test]
+fn negative_control_an_attach_write_that_drops_the_shard_the_volume_record_names() {
+    assert_eq!(
+        own_record_checks(true, true),
+        Err("behind the attach the volume record names the shard it named before it")
+    );
 }
 
 #[test]
@@ -1988,7 +2128,6 @@ fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
 #[test]
 fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_attach_witness_with_no_write()
  {
-    use super::records::VolumeRecord;
     use crate::failover::evidence::Pair;
     use crate::failover::identity::Exhid;
     use crate::host::duties::tests::rewrite;
@@ -2022,6 +2161,16 @@ fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_a
     assert_eq!(
         (commits(&store), store.0.borrow().commit_count(&at)),
         before
+    );
+    assert_eq!(
+        volume_record(&store, next.volume),
+        *held.value(),
+        "behind the rerun the enrolled record holds its value, the step's own shard included"
+    );
+    assert_eq!(
+        displaced(&store, next),
+        [Ok(VolumeState::Retired); 2],
+        "once displaced, the enrolled volume whose record names the step's shard retires under either entry"
     );
 }
 
