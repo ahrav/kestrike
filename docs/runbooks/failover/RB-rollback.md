@@ -143,12 +143,13 @@ generations only rise across it.
   release lacks, or of one that fails `rollout::compatible`, halts nothing. The gate restarts no host there and
   has compared nothing for the host with no fresh report: wait for that host's fresh report and compare its set by
   this step before the controller moves a host of the color outside the gate, and move it only behind step 3's
-  read of both lists under the hold. A family fails in
-  either direction: the procedure ends here with the current artifact in place. The gate refuses that artifact
-  only at a tick that holds a fresh report of a host whose build fails the comparison. A wave in
+  read of both lists under the hold. A family fails in either direction: the procedure ends here with the current
+  artifact in place. The gate refuses that artifact `incompatible` only where the tick that takes the command
+  reads a failing digest from a fresh report and the release lists for that digest a set that fails as the
+  build's own does. A wave in
   flight goes on past that end: stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that
-  refusal, behind its showing that such a report stays fresh through the tick that takes the command.
+  refusal, behind the rehearsal's two showings.
   An earlier artifact whose declared read range holds recovery block version `0x8005` passes the second list's
   stop whatever kinds it attaches; the comparison of that family must still pass in both directions. Where it
   attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
@@ -245,8 +246,8 @@ generations only rise across it.
   (`Gate::color_done`), there ahead of the `stale` hold (step 1's deviation).
 - **Timeout:** two ticks.
 - **Deviation:** `Accepted` for the artifact that step 1 showed incompatible, which only
-  [the rehearsal](#rehearsal-game-day-gd-13) submits: the gate decided without a fresh report of the host whose
-  build fails the comparison and installed the release. Do not go on to step 3: stop the installed wave by
+  [the rehearsal](#rehearsal-game-day-gd-13) submits: the gate decided without reading the incompatible set for
+  that host and installed the release. Do not go on to step 3: stop the installed wave by
   [RB-emergency-stop](RB-emergency-stop.md);
   the drill ends there by the abort of its restoration, which accounts for each command the drill sent and each
   restart delivered before anything is sent again (the rehearsal). For the drill's first artifact the same end
@@ -350,25 +351,30 @@ command undecided (`gate.state` reads `Idle` or `Done`; the readback of the unre
 command's decision is `TBD - BLOCKS EXECUTION`): the gate answers a repeat of the installed release, and a
 rollback of an earlier color of it, `Accepted` ahead of its format check (`Gate::start`), and an `Accepted` there
 shows nothing of the formats.
-The gate decides on the reports that are fresh at the tick that takes the command, so
-that refusal holds only while the report of the host whose build fails the comparison is fresh at that tick;
-where it is not, the decision reads `Accepted`, the gate installs the drill's release and clears a latched halt.
-So the first artifact is submitted only behind a showing that the report of at least one host whose build fails
-the comparison stays fresh through the last tick that can take the command: for the report in hand, its age at
-the send, with each tick the command can wait in the loop's queue and one tick period more added, stays inside
-the loop's freshness bound (`fresh_periods` times `report_period_us`, [RB-wave](RB-wave.md)). That showing needs
-the host's identity, the bound on the queue's wait and the gate's clock at the deciding tick: it is
-`TBD - BLOCKS EXECUTION`, and without it the first artifact is not submitted and the drill ends at step 1.
-Behind that showing the
-submission is safe to make: the gate checks the format sets before it installs the
+The gate decides on the reports that are fresh at the tick that takes the command, so that refusal holds only
+while the report of the host whose build fails the comparison is fresh at that tick; where it is not, the gate
+decides without that build: the decision can read `Accepted`, where the gate installs the drill's release and
+clears a latched halt, or `Refused` for another reason, `authorization`, `rebuilding`, `digest`, `busy`, `store`
+or `order` (`Gate::start`).
+So the first artifact is submitted only behind two showings, each a readback this guide marks
+`TBD - BLOCKS EXECUTION`; without either, the first artifact is not submitted and the drill ends at step 1. The
+first: at the tick that takes the command the gate reads the incompatible digest for that host. The host's fact
+is fresh there, through the last tick the queued command can wait for: the loop has accepted an advance of the
+host's reports, the host's silence on the loop's clock lies within `fresh_periods` times `report_period_us`
+([RB-wave](RB-wave.md)), and its evidence reads no conflict. The report the gate reads there names that digest:
+no later report of the host names another. The second: the format set the release lists for that digest equals
+the set the build of that digest declares. The gate compares the release's sets and reads no artifact (step 1),
+so its decision follows the release's entry where the two differ.
+Behind those two showings the submission is safe to make: the gate checks the format sets before it installs the
 release, so the refused command admits nothing, no host restarts toward that artifact, and the gate's state, a
 latched halt and an installed wave included, stays as it was (`Gate::start` in `failover/rollout/gate.rs`).
 Step 2's deviation then ends the procedure for that artifact.
 Only a decision read as `Refused(Incompatible)` completes the first submission. Every other outcome ends the
 drill there, with the first artifact not sent again and the second not submitted: an `Accepted`; a refusal for
 another reason, which is no refusal of the formats (`authorization` and `rebuilding` are decided ahead of the
-format check, and `busy`, `store` and `order` behind it, so one of those three shows that every fresh report
-passed the check); and a decision that cannot be read. The drill then ends by the abort of the restoration that
+format check, `digest` at it for a set the release lacks, and `busy`, `store` and `order` behind it, so one of
+those three shows that every fresh report passed the check); and a decision that cannot be read. The drill then
+ends by the abort of the restoration that
 the game-day catalog's entry GD-13 states: the controller's dispatch for the zone and the reconciler's actuation
 are stopped, each command sent counts as queued until its decision is read, and each delivered request's outcome
 is read before anything is sent again; an installed wave is stopped and its abandoned actions accounted for by
