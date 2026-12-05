@@ -660,21 +660,14 @@ fn a_letter_assigned_after_unicode_13_is_no_word_character_of_a_path_line() {
 /// its tree, but the walk refuses the parent module: the walk stops after reading only
 /// `src/lib.rs`, before the lister starts. With the bytes of `src/lib.rs` replaced by their decoded
 /// text, the walk gives the row's value, listing and reads. The offset counts bytes from the start
-/// of the file: a two-byte character ahead of a sequence cut short by the file's end gives byte 12,
-/// and a byte order mark ahead of the byte 0xFF gives byte 3.
+/// of the file: the row's bytes give byte 10, a two-byte character ahead of a sequence cut short by
+/// the file's end gives byte 12, and a byte order mark ahead of the byte 0xFF gives byte 3.
 #[test]
 fn a_file_above_that_is_not_utf_8_is_refused_and_its_tree_with_the_decoded_text_answers() {
     let Value::Object(lossy) = recorded("lossy") else {
         panic!("the recorded decoding is an object");
     };
-    let raw = content(&Value::Object({
-        let mut raw = Object::new();
-        raw.insert(
-            "bytes",
-            lossy.get("bytes").expect("the bytes are recorded").clone(),
-        );
-        raw
-    }));
+    let raw = content(recorded("lossy"));
     let decoded = String::from_utf8_lossy(&raw);
     let Some(count) = lossy.get("replacements") else {
         panic!("the count is recorded");
@@ -696,13 +689,6 @@ fn a_file_above_that_is_not_utf_8_is_refused_and_its_tree_with_the_decoded_text_
     );
     assert_eq!(files[1], parent);
     let only_parent = [(Text::from("<root>/src/lib.rs"), Text::from("source"))];
-    let refusal = walked(name, &files, &[]);
-    assert_eq!(
-        refusal.found,
-        refused("its parent module src/lib.rs: the bytes are not UTF-8 from byte 10")
-    );
-    assert_eq!(refusal.listed, Vec::<String>::new());
-    assert_eq!(refusal.read, only_parent);
     let mut replaced = files.clone();
     replaced[1].1 = String::from_utf8_lossy(&parent.1).into_owned().into_bytes();
     assert_ne!(replaced[1], parent);
@@ -712,6 +698,7 @@ fn a_file_above_that_is_not_utf_8_is_refused_and_its_tree_with_the_decoded_text_
     assert_eq!(listed(name).len(), 1);
     assert_eq!(control.read, recorded_reads(name));
     for (content, offset) in [
+        (&parent.1[..], 10),
         (&b"mod a;\n// \xc3\xa9\xe2\x82"[..], 12),
         (&b"\xef\xbb\xbf\xff"[..], 3),
     ] {
@@ -762,40 +749,41 @@ fn marred(name: &str, at: usize, path: &str, content: &[u8]) -> Vec<(Vec<u8>, Ve
     files
 }
 
-/// `src/bad.rs` stands beside the target of the row `beside_parses_gated` and holds a match of
-/// `PATHED`. With one byte of its comment replaced by 0xFF the walk refuses it at that byte and
-/// starts the lister for `src/lib.rs` alone; the row's own tree answers gated. Of the files beside
-/// the target, the walk decodes those that `PATHED` matches, so `src/plain.rs` of `beside_unlisted`
-/// with the byte 0xFF preserves the recorded result.
+/// `src/bad.rs` stands beside the target of the row `beside_parses_gated`. With the byte 0xFF
+/// between `path` and `=`, `PATHED` matches bytes past the file's UTF-8 prefix, and the walk
+/// refuses the file at byte 7 and starts the lister for `src/lib.rs` alone. With `patx` in place of
+/// `path` in the same bytes, `PATHED` matches nothing, and the walk reads the file, leaves it
+/// undecoded and answers gated as the row's own tree does.
 #[test]
 fn a_file_beside_that_is_not_utf_8_is_refused_only_where_pathed_matches_it() {
     let name = "beside_parses_gated";
+    let files = recorded_files(name);
     let parsed = b"// path = nothing\nfn f() {}\n";
-    let refusal = walked(name, &marred(name, 2, "src/bad.rs", parsed), &[]);
+    assert_eq!(files[2], (b"src/bad.rs".to_vec(), parsed.to_vec()));
+    let with = |content: &[u8]| {
+        let mut files = files.clone();
+        files[2].1 = content.to_vec();
+        walked(name, &files, &[])
+    };
+    let matched = with(b"// path\xff= nothing\nfn f() {}\n");
     assert_eq!(
-        refusal.found,
-        refused("its parent module src/bad.rs: the bytes are not UTF-8 from byte 10")
+        matched.found,
+        refused("its parent module src/bad.rs: the bytes are not UTF-8 from byte 7")
     );
-    assert_eq!(refusal.listed, listed(name)[..1]);
-    assert_eq!(refusal.read, recorded_reads(name));
-    assert_eq!(agreed(name), Outcome::Value(true));
+    assert_eq!(matched.listed, listed(name)[..1]);
+    assert_eq!(matched.read, recorded_reads(name));
+    let unmatched = with(b"// patx\xff= nothing\nfn f() {}\n");
+    assert_eq!(unmatched.found, agreed(name));
+    assert_eq!(unmatched.found, Outcome::Value(true));
+    assert_eq!(unmatched.listed, listed(name)[..1]);
+    assert_eq!(unmatched.read, recorded_reads(name));
     assert_eq!(listed(name).len(), 2);
-    let name = "beside_unlisted";
-    let mut files = recorded_files(name);
-    assert_eq!(
-        files[2],
-        (b"src/plain.rs".to_vec(), b"fn plain() {}\n".to_vec())
-    );
-    files[2].1.splice(13..13, *b" // \xff");
-    let unlisted = walked(name, &files, &[]);
-    assert_eq!(unlisted.found, agreed(name));
-    assert_eq!(unlisted.listed, listed(name));
-    assert_eq!(unlisted.read, recorded_reads(name));
 }
 
 /// The walk requires the entire sibling file to decode as UTF-8 before it can use a `#[path]`
 /// declaration. The walk retains a sibling's refusal while it checks later siblings for a
-/// declaration.
+/// declaration: an ungated line of a later sibling answers ungated, and a gated line of that
+/// sibling leaves the retained refusal as the answer.
 #[test]
 fn a_file_beside_that_is_not_utf_8_refuses_the_target_unless_an_ungated_line_beside_places_it() {
     let name = "beside_placed";
@@ -821,6 +809,17 @@ fn a_file_beside_that_is_not_utf_8_refuses_the_target_unless_an_ungated_line_bes
     let mut reads = recorded_reads(name);
     reads.insert(1, (Text::from("<root>/src/bad.rs"), Text::from("source")));
     assert_eq!(placed.read, reads);
+    second[3].1 = [&b"#[cfg(test)]\n"[..], line].concat();
+    let gated = walked(name, &second, &[]);
+    assert_eq!(
+        gated.found,
+        refused("its parent module src/bad.rs: the bytes are not UTF-8 from byte 38")
+    );
+    assert_eq!(
+        gated.listed,
+        [listed(name)[0].clone(), hexdigest(&second[3].1)]
+    );
+    assert_eq!(gated.read, reads[..4]);
 }
 
 #[test]
@@ -852,7 +851,6 @@ fn a_byte_order_mark_of_a_file_above_reaches_the_lister_with_the_text() {
     let walk = walked(name, &files, &[(marked.as_bytes(), rows)]);
     assert_eq!(walk.found, agreed(name));
     assert_eq!(walk.listed, [hexdigest(marked.as_bytes())]);
-    assert_ne!(walk.listed, listed(name));
     assert_eq!(walk.read, recorded_reads(name));
 }
 

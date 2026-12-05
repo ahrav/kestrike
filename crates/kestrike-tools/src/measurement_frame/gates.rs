@@ -337,8 +337,8 @@ impl Walk<'_> {
     /// `declarations` refuses `data` that is not UTF-8 with `its parent module <path>: the bytes are
     /// not UTF-8 from byte <offset>`, where `<path>` is the file's path below the walk's root and
     /// the offset is the length of the longest UTF-8 prefix of `data`. `gates` returns that refusal
-    /// for a file above the target at once, and `beside` keeps it for a file beside the target
-    /// while it reads the other files beside. `declarations` prefixes a
+    /// for a file above the file it walks at once, and `beside` keeps the first refusal among the
+    /// files beside while it reads the others. `declarations` prefixes a
     /// refusal of the lister with `its parent module <path>: `, and a fault of the lister passes
     /// through.
     fn declarations(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {
@@ -526,11 +526,15 @@ impl Walk<'_> {
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
 /// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
-/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` when that is the
-/// walk's first refusal: for a file above `target` that is not UTF-8, and for a file beside a
-/// `target` other than `mod.rs` that [`PATHED`] matches and that is not UTF-8 while no line above
-/// or beside answers ungated. `<path>` is the file's path below `sources.root()`, and `<offset>`
-/// is the length of its longest UTF-8 prefix.
+/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a file that
+/// is not UTF-8 among the files the walk decodes. For `target` and each declaring file it recurses
+/// into, the walk decodes every tracked candidate above that file, declaring or not, and each file
+/// beside it that [`PATHED`] matches; the walk reads the files beside a file other than `mod.rs`
+/// while every declaring line above it is gated. A refusal of a file above ends that file's walk
+/// at once. A scan of the files beside keeps the first refusal it meets and returns it if the scan
+/// finishes with every placement gated. If the scan encounters a fault first, it returns the
+/// fault. `<path>` is the file's path below `sources.root()`, and `<offset>` is the length of its
+/// longest UTF-8 prefix.
 /// It returns a fault when `target` is outside the root, when the walk is deeper than [`DEPTH`]
 /// modules, when `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a
 /// NUL byte in the path, when the lister or the runner of Git's listing faults, and when the walk's
