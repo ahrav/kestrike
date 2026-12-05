@@ -8060,7 +8060,7 @@ fn mounts_that_share_an_omitted_parent_shadow_each_other() {
     let fixture = Fixture::new(4096);
     fixture.file("sys/kernel/debug/state", "1\n");
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
-    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let root = "20 5 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
     let read = |rows: [&str; 2]| {
         let [first, second] = rows;
         fixture.file(
@@ -8079,11 +8079,13 @@ fn mounts_that_share_an_omitted_parent_shadow_each_other() {
         );
     }
     let apart = "22 6 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
-    assert_eq!(
-        read([sysfs, apart]),
-        Err(IdentityError::Unverifiable("controllers")),
-        "a listing mount on another omitted parent"
-    );
+    for rows in [[sysfs, apart], [apart, sysfs]] {
+        assert_eq!(
+            read(rows),
+            Err(IdentityError::Unverifiable("mounts")),
+            "a listing mount on another omitted parent: {rows:?}"
+        );
+    }
     let state = fixture.host.sys.join("kernel/debug/state");
     let kernel = "22 5 0:41 / /sys/kernel rw - tmpfs tmpfs rw\n";
     let debugfs = "23 5 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n";

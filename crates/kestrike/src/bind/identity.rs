@@ -2626,8 +2626,9 @@ impl<'a> Mounts<'a> {
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` if a record fails to parse,
-    /// two records share an ID, a parent cycle spans multiple records, or a
-    /// mount point lies outside the mount point of its listed parent.
+    /// two records share an ID, a parent cycle spans multiple records, a
+    /// mount point lies outside the mount point of its listed parent, or the
+    /// records name more than one distinct parent ID that the table omits.
     pub(super) fn of(mounts: &'a str) -> io::Result<Self> {
         let malformed = || io::Error::other("the mount table is malformed");
         let table: Vec<Mount<'a>> =
@@ -2657,7 +2658,7 @@ impl<'a> Mounts<'a> {
             }
             path.drain(..).for_each(|index| done[index] = true);
         }
-        let mut root_holders = Vec::new();
+        let (mut root_holders, mut omitted_parents) = (Vec::new(), Vec::new());
         for index in 0..count {
             let mount = mounts.table[index];
             match mounts.parent(index) {
@@ -2670,13 +2671,19 @@ impl<'a> Mounts<'a> {
                     }
                 }
                 None => {
-                    if let Some(omitted) = mount.attached()
-                        && mount.point() != Path::new("/")
-                    {
-                        root_holders.push(omitted);
+                    if let Some(omitted) = mount.attached() {
+                        omitted_parents.push(omitted);
+                        if mount.point() != Path::new("/") {
+                            root_holders.push(omitted);
+                        }
                     }
                 }
             }
+        }
+        omitted_parents.sort_unstable();
+        omitted_parents.dedup();
+        if omitted_parents.len() > 1 {
+            return Err(malformed());
         }
         root_holders.sort_unstable();
         root_holders.dedup();
