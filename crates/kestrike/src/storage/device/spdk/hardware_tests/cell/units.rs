@@ -794,6 +794,15 @@ pub(crate) fn stop_exit_by(
     ended_now: bool,
     opening: Opens<'_>,
 ) -> Result<i32, String> {
+    let (source, mut read) = (opening, Vec::new());
+    let mut opening = |dir: &Path, ordinal: u64, base: &Base| {
+        if let Some((_, open)) = read.iter().find(|(seen, _)| *seen == ordinal) {
+            return Ok::<Option<(Opening, String)>, String>(Clone::clone(open));
+        }
+        let open = source(dir, ordinal, base)?;
+        read.push((ordinal, open.clone()));
+        Ok(open)
+    };
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
@@ -823,7 +832,10 @@ pub(crate) fn stop_exit_by(
         return Ok(1);
     }
     for ordinal in ordinals(dir, "open").map_err(unread)? {
-        opened |= opening(dir, ordinal, base)?.is_some();
+        if opening(dir, ordinal, base)?.is_none() {
+            return Err(record_name("open", ordinal) + " was listed and its read found no record");
+        }
+        opened = true;
     }
     Ok(i32::from(opened))
 }

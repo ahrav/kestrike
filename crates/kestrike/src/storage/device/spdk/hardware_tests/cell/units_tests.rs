@@ -1028,6 +1028,8 @@ impl Units for Listed {
 /// `stop_exit` answers a clean claim from the open record it validated, and counts each ready record's open record
 /// toward exit 1. The validated status determines the claim's result; `opened` keeps the ready loop's observation
 /// across the later scan.
+/// If a listed open record is removed before the last scan reads it, `stop_exit_by` returns an error that names the
+/// record.
 #[test]
 fn stop_exit_answers_from_the_open_records_it_read() {
     let scratch = Scratch::new();
@@ -1035,28 +1037,95 @@ fn stop_exit_answers_from_the_open_records_it_read() {
     let start = start_record(&base, 1, "boot", (5, None, None), true);
     publish(dir, "start", 1, &start);
     let open = open_record(&base, 1, &record(Opened::Cold));
-    for (kind, text, exit) in [
-        ("end", pending_end_record(&base, 1), 1),
-        ("end", end_record(&base, 1, Ended::Clean), 0),
-        ("ready", ready_record(&base, 1, &"ab".repeat(32)), 1),
+    let (pending, clean) = (
+        pending_end_record(&base, 1),
+        end_record(&base, 1, Ended::Clean),
+    );
+    let ready = ready_record(&base, 1, &"ab".repeat(32));
+    for (records, exit) in [
+        (vec![("end", &pending)], 1),
+        (vec![("end", &clean)], 0),
+        (vec![("ready", &ready)], 1),
+        (vec![("ready", &ready), ("end", &clean)], 0),
     ] {
-        publish(dir, "open", 1, &open);
-        publish(dir, kind, 1, &text);
-        let mut reads = 0;
-        let mut once = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
-            reads += 1;
-            let read = opening(dir, ordinal, base);
-            let _ = std::fs::remove_file(dir.join(record_name("open", ordinal)));
-            read
-        };
-        let read = stop_exit_by(dir, &base, false, &mut once);
-        assert_eq!(
-            (read, reads),
-            (Ok(exit), 1),
-            "the open record removed behind its first read, beside {kind}: {text}"
-        );
-        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+        for remove in [false, true] {
+            publish(dir, "open", 1, &open);
+            for (kind, text) in &records {
+                publish(dir, kind, 1, text);
+            }
+            let mut reads = 0;
+            let mut once = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+                reads += 1;
+                let read = opening(dir, ordinal, base);
+                if remove {
+                    let _ = std::fs::remove_file(dir.join(record_name("open", ordinal)));
+                }
+                read
+            };
+            let read = stop_exit_by(dir, &base, false, &mut once);
+            assert_eq!(
+                (read, reads),
+                (Ok(exit), 1),
+                "one read of the open record, removed behind it: {remove}, beside {records:?}"
+            );
+            for (kind, _) in &records {
+                std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+            }
+        }
     }
+
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (5, None, None), true),
+    );
+    for ordinal in [1, 2] {
+        let open = open_record(&base, ordinal, &record(Opened::Cold));
+        publish(dir, "open", ordinal, &open);
+    }
+    let mut reads = 0;
+    let mut scripted = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+        reads += 1;
+        match reads {
+            1 => opening(dir, ordinal, base),
+            _ => Err("the second open record".to_owned()),
+        }
+    };
+    let read = stop_exit_by(dir, &base, false, &mut scripted);
+    assert_eq!(
+        (read, reads),
+        (Err("the second open record".to_owned()), 2),
+        "the last scan reads the open record behind one that parses"
+    );
+
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for listed in [1, 2] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        for ordinal in 1..=listed {
+            let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+            publish(dir, "start", ordinal, &start);
+            let open = open_record(&base, ordinal, &record(Opened::Cold));
+            publish(dir, "open", ordinal, &open);
+        }
+        let (mut reads, mut gone) = (0, 0);
+        let mut last_gone = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+            reads += 1;
+            if reads == listed {
+                gone = ordinal;
+                std::fs::remove_file(dir.join(record_name("open", ordinal))).unwrap();
+            }
+            opening(dir, ordinal, base)
+        };
+        got.push((stop_exit_by(dir, &base, false, &mut last_gone), reads));
+        let named = format!("cell-open.{gone} was listed and its read found no record");
+        want.push((Err(named), listed));
+    }
+    assert_eq!(
+        got, want,
+        "of one and of two listed open records, the last is removed ahead of its read"
+    );
 
     for (valid, torn) in [(1, 2), (2, 1)] {
         for valid_first in [true, false] {

@@ -82,7 +82,9 @@ and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
-or cold open with no pattern record, which it reads ahead of the end record. stop exits 0 in three cases, each with the device released before the limit:
+or cold open with no pattern record, which it reads ahead of the end record. fill and check exit 2 too where the
+pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
+stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
@@ -100,6 +102,9 @@ and waits one limit for that start's end; where the start still runs then, stop 
 nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
+A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
+stop ended no unit now and the last start's end record claims no clean stop, stop reads every listed open record
+and refuses one that its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
@@ -113,8 +118,10 @@ pattern's; a check with no event, of a cut or of a replace finds its open under 
 line's; a check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
-Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with
-the ledger as it stood.
+fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
+those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1
+behind an unreadable end record, an ended owner or a clean end record beside a refused open. A ledger that the
+reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
