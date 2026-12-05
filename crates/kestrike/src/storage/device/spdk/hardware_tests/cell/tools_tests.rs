@@ -1804,14 +1804,24 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
     found
 }
 
+fn cast(tokens: &[&str], at: usize) -> bool {
+    let named = |first: char| first.is_alphanumeric() || first == '_';
+    let path = |token: &&str| *token == "::" || token.starts_with(named);
+    let ahead = tokens[..at]
+        .iter()
+        .rposition(|token| *token == "as" || !path(token));
+    ahead.is_some_and(|ahead| tokens[ahead] == "as")
+}
+
 fn closure_end(tokens: &[&str], body: usize) -> usize {
     let typed = tokens[body..].starts_with(&["-", ">"]);
     let (mut nested, mut angles, mut block) = (0_usize, 0_usize, false);
     for at in body..tokens.len() {
         let before = tokens[at - 1];
         let returned = typed && !block;
+        let opens = || before == "::" || !(operand(before) || before == "<") || cast(tokens, at);
         match tokens[at] {
-            "<" if returned || angles > 0 || before == "::" || !operand(before) => angles += 1,
+            "<" if returned || angles > 0 || opens() => angles += 1,
             ">" if angles > 0 && before != "-" => angles -= 1,
             "{" if returned && angles == 0 && nested == 0 => {
                 block = true;
@@ -1938,7 +1948,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 50] = [
+    let planted: [(&str, Read); 53] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2161,6 +2171,22 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
                 (6, "Command as", false),
                 (6, "status", false),
                 (7, ".output()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || make() as Pair<A, B> == command.status();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || x as <T as Tr<A, B>>::Out == command.status();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || 1 << n;\n    command.output();\n    consume(|| 1 << n, command.status());\n    consume(|| a < b, c > command.spawn());\n}\n",
+            &[
+                (4, ".output()", true),
+                (5, ".status()", true),
+                (6, ".spawn()", true),
             ],
         ),
     ];
