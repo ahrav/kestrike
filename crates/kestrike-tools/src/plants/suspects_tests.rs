@@ -330,25 +330,64 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// `body` returns the first brace group after the name of the unique function named
-    /// `function`. It refuses the function when `expands` holds for that group or for a group
-    /// that contains the `fn`.
+    /// `body` reads the siblings behind the name of `function` up to the first brace group or `;`
+    /// and returns that sibling when it is a brace group. It requires that the words `fn` and
+    /// `function` stand in sequence once in the file, a macro's input included, with the name
+    /// directly in a group at file scope whose item starts with `impl` for `ending` and at file
+    /// scope for every other name. It refuses the function when `expands` holds for that sibling
+    /// or for a group that contains the name.
     fn body(&self, function: &str) -> Result<usize, String> {
         let entries = self.tokens.entries();
         let mut bodies = Vec::new();
         let named = |name: &usize| self.word(name - 1) == "fn" && self.word(*name) == function;
-        for name in (1..entries.len()).filter(named) {
+        let names: Vec<usize> = (1..entries.len()).filter(named).collect();
+        let refused = |name: usize, fault: String| {
+            let line = entries[name].line();
+            format!(
+                "line {line} of {SEEDS}: {fault}, another form than the one in which {SUSPECTS} \
+                 reads its class words; {ROW}"
+            )
+        };
+        if let [_, second, ..] = names[..] {
+            let fault = format!(
+                "the words fn {function} stand {} times in the file",
+                names.len()
+            );
+            return Err(refused(second, fault));
+        }
+        for name in names {
             let siblings = self.inside(entries[name].group());
             let after = siblings.iter().skip_while(|&&at| at <= name);
             let closed = after
                 .copied()
                 .find(|&at| self.braced(at) || self.word(at) == ";");
-            if std::iter::successors(closed, |&at| entries[at].group()).any(|at| self.expands(at)) {
-                return Err(format!(
-                    "line {} of {SEEDS}: the first brace group behind the name of fn {function}, \
-                     or a group around that fn, holds the input of a macro, another form than the \
-                     one in which {SUSPECTS} reads its class words; {ROW}",
-                    entries[name].line()
+            let around = std::iter::successors(entries[name].group(), |&at| entries[at].group());
+            if closed.into_iter().chain(around).any(|at| self.expands(at)) {
+                let fault = format!(
+                    "the first brace group behind the name of fn {function}, or a group around \
+                     that fn, holds the input of a macro"
+                );
+                return Err(refused(name, fault));
+            }
+            let (method, place) = match function {
+                "ending" => (true, "directly in an impl block at file scope"),
+                _ => (false, "at file scope"),
+            };
+            let scoped = match entries[name].group() {
+                None => !method,
+                Some(block) if method && entries[block].group().is_none() => {
+                    let items = self.inside(None);
+                    let cut = |&at: &usize| self.braced(at) || self.word(at) == ";";
+                    let ahead = &items[..entries[block].place()];
+                    let start = ahead.iter().rposition(cut).map_or(0, |cut| cut + 1);
+                    self.word(items[start]) == "impl"
+                }
+                Some(_) => false,
+            };
+            if !scoped {
+                return Err(refused(
+                    name,
+                    format!("fn {function} stands elsewhere than {place}"),
                 ));
             }
             bodies.extend(closed.filter(|&at| self.braced(at)));
@@ -1393,6 +1432,12 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     const TAIL: &str = "the arm Some(replayed) of fn compared stands in a match";
     const OTHERS: &str = "whose value is not the function's";
     const INNER_END: &str = "..Block::default()\n            }),\n        )),\n    }\n    }";
+    const AROUND: &str =
+        "the first brace group behind the name of fn compared, or a group around that fn";
+    const TWICE: &str = "the words fn compared stand 2 times in the file";
+    const NESTED: &str = "fn compared stands elsewhere than at file scope";
+    const OUTSIDE: &str = "fn ending stands elsewhere than directly in an impl block at file scope";
+    const FORM: &str = "another form than the one in which";
     let live = seeds();
     let held = |plants: &[(&str, &str)]| {
         class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
@@ -1419,7 +1464,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 6] = [
+    let refused: [(&str, &[Plant], &str, &str); 16] = [
         (
             "a braced macro's input in the return type is read as no body",
             &[
@@ -1459,6 +1504,128 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
             ],
             "the first brace group behind the name of fn compared, or a group around that fn",
             EXPANDED,
+        ),
+        (
+            "a macro above the group that holds the watched fn is read",
+            &[
+                ("\nfn compared(", "\nmap_class! {\n{\nfn compared("),
+                (
+                    COMPARED_END,
+                    "..Block::default()\n            }),\n        )),\n    }\n}\n}",
+                ),
+            ],
+            AROUND,
+            EXPANDED,
+        ),
+        (
+            "a macro's input that ends at the watched name is read from the name's own group",
+            &[("\nfn compared(", "\nreplace!(fn compared);\nfn contrasted(")],
+            AROUND,
+            EXPANDED,
+        ),
+        (
+            "a macro's input that ends at the watched name beside a disabled fn is a second fn",
+            &[(
+                "\nfn compared(",
+                "\nreplace!(fn compared);\n#[cfg(any())]\nfn compared(",
+            )],
+            TWICE,
+            FORM,
+        ),
+        (
+            "a header in a macro's parentheses beside a fn of a nested module is a second fn",
+            &[
+                (
+                    "\nfn compared(",
+                    "\nreplace!(fn compared(block: &Block) -> Option<Block>);\nmod inner {\nfn compared(",
+                ),
+                (
+                    COMPARED_END,
+                    "..Block::default()\n            }),\n        )),\n    }\n}",
+                ),
+            ],
+            TWICE,
+            FORM,
+        ),
+        (
+            "a trait's header without a body beside the method is a second fn",
+            &[(
+                "\nimpl Block {",
+                "\ntrait Ends {\n    fn ending(&self, profile: &Text) -> Ending;\n}\nimpl Block {",
+            )],
+            "the words fn ending stand 2 times in the file",
+            FORM,
+        ),
+        (
+            "a watched fn inside a wrapper that the module names by an alias stands at no file scope",
+            &[
+                (
+                    "\nfn compared(",
+                    "\nuse self::compare_with_class as compared;\nfn compare_with_class(\n    \
+                     block: &Block,\n    seed: u64,\n    code: Option<i32>,\n    printed: &str,\n    \
+                     died: &'static str,\n    left: bool,\n    listing: &Listing,\n\
+                     ) -> Option<(&'static str, Option<Block>)> {\nfn compared(",
+                ),
+                (
+                    COMPARED_END,
+                    "..Block::default()\n            }),\n        )),\n    }\n    }\n    \
+                     compared(block, seed, code, printed, died, left, listing)\n        \
+                     .map(|(_, block)| (\"other class\", block))",
+                ),
+            ],
+            NESTED,
+            FORM,
+        ),
+        (
+            "a local fn of the watched name inside a renamed fn stands at no file scope",
+            &[
+                ("\nfn compared(", "\nfn contrasted("),
+                (
+                    MATCHED,
+                    "fn compared(rest: &mut &[u8]) -> Option<(&'static str, Option<Block>)> {\n    \
+                     match self::block(rest, seed, listing) {",
+                ),
+                (
+                    COMPARED_END,
+                    "..Block::default()\n            }),\n        )),\n    }\n    }\n    \
+                     compared(&mut rest).map(|(_, block)| (\"other class\", block))",
+                ),
+            ],
+            NESTED,
+            FORM,
+        ),
+        (
+            "a method of an impl block inside a module stands in no impl block at file scope",
+            &[
+                ("\nimpl Block {", "\nmod inner {\nimpl Block {"),
+                (
+                    ENDING_END,
+                    "Ending::Suspect(terminal.to_string()),\n        }\n    }\n}",
+                ),
+            ],
+            OUTSIDE,
+            FORM,
+        ),
+        (
+            "a fn directly in a module's braces stands in no impl block",
+            &[("\nimpl Block {", "\nmod block {")],
+            OUTSIDE,
+            FORM,
+        ),
+        (
+            "a method's name on a fn at file scope stands in no impl block",
+            &[
+                (
+                    "    fn ending(&self, profile: &Text) -> Ending {",
+                    "}\nfn ending(block: &Block, profile: &Text) -> Ending {",
+                ),
+                (
+                    ENDING_END,
+                    "Ending::Suspect(terminal.to_string()),\n        }\n    }\nimpl Block {",
+                ),
+            ],
+            OUTSIDE,
+            FORM,
         ),
         (
             "a nested fn whose return type is a braced macro holds no tail of its outer fn",
