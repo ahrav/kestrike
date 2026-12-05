@@ -14,7 +14,8 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - READ-ONLY-PREFIX: the warm bootstrap's device commands are the two root probes, of slot A and then slot B, and
+//! - READ-ONLY-PREFIX: under `Labeled::Shared` the warm bootstrap's commands to the medium are reads: the two root
+//!   probes, of slot A and then slot B, and
 //!   then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write
 //!   and reads no other unit of the root area and not the activation unit, so the prefix and the predecessor's
 //!   recovery evidence stay as they were through every outcome of the attempt. The probes are the root gate
