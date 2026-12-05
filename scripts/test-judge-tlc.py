@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2161,6 +2162,17 @@ class LogReaders(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(CHECK.steps(log), actions)
+
+    def test_an_unterminated_string_masks_in_linear_time(self):
+        """A step line and a value line that open a string, hold 16,000 escaped quotes and never close it are each
+        read within one second, and the step line is refused for its open string."""
+        location = " line 1, col 1 to line 1, col 2 of module M>"
+        for label, line in (("a step line", 'State 2: <Exclude("' + '\\"' * 16000 + ")" + location),
+                            ("a value line", '/\\ x = "' + '\\"' * 16000)):
+            with self.subTest(label):
+                started = time.perf_counter()
+                self.assertFalse(CHECK.ends_with(f"State 1: <Initial predicate>\n{line}\n", ("Exclude",)))
+                self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
         """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
