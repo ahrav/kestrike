@@ -256,7 +256,8 @@ def subject_faults(text, harness_files, tracked):
     declares its test module at `rust_text_tests.rs`, that harness file is read as text at its own path, and its row
     stands. The refusals, each read from the code: a path that a read with blanks around `::` finds and the text's
     read lacks; a `mod` item whose name it does not take or with no file at its place; an include it does not
-    place, one whose first argument is a raw string or holds a backslash among them; in a harness file with no
+    place, one whose first argument is a raw string or holds a backslash among them, that argument read from the
+    text itself, since the code holds a literal blanked; in a harness file with no
     `src/` directory, a path that begins with `crate`, `super`, `self` or a declared module, or a `mod x;`; a path
     that begins with the name of a package or a target, which a line of a tracked `Cargo.toml` that begins
     `name =` gives (`-` read as `_`), a module the harness file declares excepted; and, inside a `.rs` file that the
