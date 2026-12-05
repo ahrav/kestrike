@@ -482,6 +482,118 @@ asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
+## The research-artifact scan
+
+```sh
+bash scripts/tool.sh scan-research-artifacts [--head REV]
+```
+
+The tool judges the tree of one commit, `HEAD` by default, through Git. Git finds the repository from
+the caller's working directory and Git environment (`GIT_DIR` and `GIT_WORK_TREE` among it), so a
+subdirectory of a checkout scans that checkout. The rules judge the committed tree, and the state of the
+local checkout can keep Git from giving a verdict: an entry at the work tree's top named as the
+commit's full id makes the revision of `git grep` ambiguous, and with `submodule.recurse` set to a
+value Git reads as true (`true`, `yes`, `on` or a number other than 0), an
+active submodule whose local repository lacks the commit its gitlink records makes `git grep` fail;
+both end the scan with exit 2 and no refusal line. The tool's reference is the script
+scan-research-artifacts.py of the repository's history at commit
+`bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
+[Rules held twice](#rules-held-twice). It refuses four classes, each with one line
+`refuses CLASS:PATH DETAIL` on standard output:
+
+- `benches-path`: a directory of the path is named `benches`.
+- `bench-path`: a component of the path, a directory or the file itself, is named `bench` or `benchmarks`.
+- `bench-line`: a file whose name ends in `.rs` holds a line that opens, behind white space alone, with
+  `#[bench]` or with `#![feature(..)]` whose list holds `test`. The detail names the file's first such
+  line. Where `git grep` exits 0 or 1 beside an error for a blob Git cannot read, such as one a partial
+  clone has not fetched, that file is judged by its path alone, as the script judges it.
+- `profile-output`: the file's base name is one a profiler writes, a row of `PROFILE_OUTPUT` in
+  `crates/kestrike-tools/src/research_artifacts/rules.rs`.
+
+Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
+one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
+or a refused command line. Exit 1 with one line on standard error is also Git that cannot start or
+whose wait fails, a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
+top that cannot be entered, or a `git grep` record of no form Git writes, where a counted line's number
+is ASCII digits behind an optional `-`, as Git's `%d` writes a line past `i32::MAX`. Exit 120 is a write that
+failed: after a failed write to standard output the tool tries one line on standard error, and after a
+failed write to standard error it writes nothing more. A path that holds a
+character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate
+escape.
+
+The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
+`scan` judges one commit and writes its lines to two descriptors it is given; its caller catches or
+ignores SIGXFSZ, ignores SIGPIPE and leaves SIGCHLD at a disposition that keeps a child's status. The
+root `crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
+command; a caller of the root ignores SIGPIPE for each of its writes, the line it writes where SIGXFSZ
+cannot be caught among them. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
+`scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
+head to the four classes in each run of the tools test executable that selects it, as the workspace
+lane's `cargo test` does.
+
+At this head the tool reads no manifest and no admissions file: bench targets, benchmark harness crates
+and the admissions of `verification/end-to-end-benchmarks.json` come with the next change of the scan,
+and until then the tool refuses a path an admission would admit, and passes a tree whose manifest or
+admissions file the script finds of no form it reads (exit 2 there). The tool holds the tree's listing and
+the lines `git grep` selects whole, with no bound on their size.
+
+`git grep` runs with `LC_ALL=C` in its own copy of the environment and the pattern
+`^[^[:graph:]]*#.*(bench|feature)`, which selects a line whose bytes ahead of its first `#` are ASCII
+spaces, ASCII control bytes or bytes from 0x80 up. Every character of Python's `\s` encodes in UTF-8
+to such bytes, so the selection follows no locale and holds every line the tool's attribute patterns
+can refuse; those patterns then judge each selected line from its first byte, with Python's `\s` as
+their white space. The `^` restricts a match to start at a line's first byte, so the pattern is not
+tried again at each later byte of a line; on one worker with Git 2.50.1, one line of 2^20, 2^21 and
+2^22 signs took 0.02, 0.04 and 0.08 s, so the time grows with the line's length. The other Git
+children take the environment as the caller hands it. Where the tool differs from the script:
+
+- The usage and the help name the tool without `.py` and are written at a fixed width; the help's
+  description names the four classes the tool reads. `--head=--` is the value `--`, and `-h=` is a usage
+  fault with exit 2.
+- Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
+- The bytes of `--head` and of the work tree's top reach Git as the caller gives them. Under a locale
+  whose codeset is no UTF-8, where the C library's decoder and Python's codec disagree on a byte
+  sequence, the script hands Git the other spelling: under `zh_TW.big5` it turns `a2 cc` into
+  `a4 51`. Where a second ref stands under that spelling, the script judges that ref's commit and the
+  tool the commit the caller named. The script enters the work tree's top by another spelling where
+  `rev-parse --show-cdup` gives an absolute top, the top holds bytes outside ASCII and the codeset is
+  no UTF-8: under `en_US.iso88591` it enters the top `work-` and `c2 a3` as `work-` and `a3`, ends in a
+  traceback with exit 1 where no entry stands under that name, and the tool scans the tree; where a
+  link of that name to a subtree stands beside the top, the script searches that subtree and passes a
+  line outside it that the tool refuses, on the strict side. The pre-push tool's scan runs inside the
+  work tree, where `--show-cdup` gives a relative top that no codec changes.
+- A line opened by a character that Python's `\s` holds and that `[[:space:]]` of the script's
+  `git grep` locale does not: U+001C to U+001F under every locale; in glibc's UTF-8 locales, U+0085,
+  U+00A0, U+2007 and U+202F among others; and every space outside ASCII, such as U+3000, under
+  `LC_ALL=C`, a C locale on a host with no UTF-8 character type, or a single-byte locale. The tool
+  refuses the file at that line, where the script passes the file or refuses it at a later line or for
+  another attribute. A line that opens with an ASCII `#` and holds a space outside ASCII inside the
+  attribute, such as `#[`, U+0085 in UTF-8 and `bench]`, is a second input of that kind: under
+  `zh_TW.big5` the script passes the file and the tool refuses it, since under a legacy multibyte
+  locale the script's pattern does not cross bytes that are no character of that locale, and the
+  tool's selection reads bytes. A `git grep` that fails prints its message untranslated, and the
+  command in that line names the tool's pattern.
+- Where `LC_ALL` is unset or empty, the character type resolves to C and `LC_MESSAGES` names a
+  translation, the script's Git children run with a UTF-8 character type where the interpreter
+  coerces the C locale, which it does only where its coercion is enabled and a target locale exists
+  on the host, and the tool's with the caller's, so a failed `rev-parse` or `ls-tree` can write its
+  translated message in other bytes, with the same exit.
+- Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
+  found through `PATH` from the caller's directory, where the script's `git grep` child searches a
+  relative `PATH` entry from the work tree's top. Where the caller's `PATH` differs from the tool's
+  own, the tool starts the first candidate it may execute, and a start that fails there, such as a
+  script whose interpreter is missing, ends the scan with exit 1 where the script tries the next
+  entry.
+- Where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or another thread reaps a Git child, the wait
+  for Git fails and the tool exits 1, where the script reads the wait as status 0 and judges.
+- A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python
+  3.9 quotes the path.
+- A stream closed at the start is the null device. Where the script ends in a traceback, the tool writes
+  one line and exits 1: `scan-research-artifacts: git: <system error>` for Git that cannot start, a line
+  for a name of the commit that is no UTF-8, a line that names a work tree's top that cannot be
+  entered, and a line that names the byte of a `git grep` record of no form Git writes. A write that
+  fails exits 120, as the exits above say.
+
 ## The readiness word tables
 
 The case directory `crates/kestrike-tools/tests/readiness_words/` of the test executable `tools`
