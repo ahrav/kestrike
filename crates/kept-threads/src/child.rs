@@ -499,6 +499,19 @@ fn setup_error(step: &str, pid: u32, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{step} child {pid}: {error}"))
 }
 
+type Word = libc::c_long;
+
+/// # Safety
+///
+/// The caller must satisfy the argument requirements for system call
+/// `number`.
+unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
+    let [first, second, third, fourth, fifth, sixth] = words;
+    // SAFETY: the caller's contract covers the words the call uses, and
+    // the kernel ignores each word past the call's own arguments.
+    unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
+}
+
 /// Opens a process descriptor for the process that holds `child`'s process
 /// ID at the call, and owns the value `pidfd_open` returns once
 /// [`names_process`] has read it as a process descriptor of that process
@@ -516,7 +529,7 @@ fn open_descriptor(child: &Child, root: &File, numbered: u64) -> io::Result<Owne
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
     // no memory.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -552,8 +565,9 @@ fn open_descriptor(child: &Child, root: &File, numbered: u64) -> io::Result<Owne
 ///
 /// # Errors
 ///
-/// The `waitid` error, `ECHILD` where `descriptor` names a process outside
-/// the caller's children or one the kernel has already reaped.
+/// `waitid` reports `ECHILD` when `descriptor` names a process outside the
+/// caller's set of children and tracees or a process the kernel has
+/// already reaped.
 fn waits(descriptor: RawFd) -> io::Result<()> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
@@ -655,7 +669,6 @@ const CONFINED: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc
 /// lets a FIFO open without a writer. `openat2` needs Linux 5.6 or later
 /// and fails with `ENOSYS` on an earlier kernel.
 fn opened(root: &File, name: &Path) -> io::Result<File> {
-    type Word = libc::c_long;
     let name = CString::new(name.as_os_str().as_bytes())?;
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY;
     // SAFETY: All-zero bytes form a valid `open_how` because every field
@@ -665,18 +678,18 @@ fn opened(root: &File, name: &Path) -> io::Result<File> {
     how.resolve = CONFINED;
     // SAFETY: `openat2` reads the NUL-terminated `name` and `how`, whose
     // size the fourth word gives; both live through the call. `root` keeps
-    // its descriptor open across the call. The arguments are long words
-    // for the C library's `syscall`; the kernel's `openat2` reads four of
-    // the six.
+    // its descriptor open across the call.
     let fd = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_openat2,
-            Word::from(root.as_raw_fd()),
-            name.as_ptr() as usize as Word,
-            (&raw const how) as usize as Word,
-            Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
-            0 as Word,
-            0 as Word,
+            [
+                Word::from(root.as_raw_fd()),
+                name.as_ptr() as usize as Word,
+                (&raw const how) as usize as Word,
+                Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
+                0,
+                0,
+            ],
         )
     };
     if fd < 0 {
@@ -800,22 +813,14 @@ fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
     if signal == libc::SIGKILL {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
     }
-    type Word = libc::c_long;
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
     // absent. The kernel validates the descriptor and answers `EBADF` for
-    // a number that names no open file. The arguments are long words for
-    // the C library's `syscall`; the kernel's `pidfd_send_signal` reads
-    // four of the six.
+    // a number that names no open file.
     let sent = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_pidfd_send_signal,
-            Word::from(descriptor),
-            Word::from(signal),
-            0 as Word,
-            0 as Word,
-            0 as Word,
-            0 as Word,
+            [Word::from(descriptor), Word::from(signal), 0, 0, 0, 0],
         )
     };
     if sent < 0 {
