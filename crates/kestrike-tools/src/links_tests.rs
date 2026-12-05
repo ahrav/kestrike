@@ -1088,13 +1088,14 @@ fn a_holder_that_lets_the_answers_go_inside_the_wait_leaves_a_clean_close() {
     );
     let holder = Holder::new(&stand);
     let (links, pid, started) = stand.loaded();
+    let (pid, started) = (&pid, &started);
     let (closed, behind) = beside(
         || links.close(),
-        |asking| {
+        move |asking| {
             let behind = polls_behind(
                 asking,
                 polls,
-                || gone(&pid, &started),
+                || gone(pid, started),
                 "the module reaps the child and waits for the answers' end",
             );
             if behind {
@@ -1106,7 +1107,7 @@ fn a_holder_that_lets_the_answers_go_inside_the_wait_leaves_a_clean_close() {
     );
     assert!(behind, "the case sees the module wait behind the exit");
     assert_eq!(closed, Ok(()));
-    assert!(gone(&pid, &started), "the child is reaped");
+    assert!(gone(pid, started), "the child is reaped");
     assert!(holder_ends(&stand), "the holder ends at its release");
 }
 
