@@ -265,7 +265,57 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
         .is_some_and(|groups| normalize(groups[1].as_bytes()) == name)
 }
 
+/// A walk's ending without an answer, as [`stopped_gates`] returns it.
+///
+/// `Absent` holds the refusal of the walk's own target at one of its two absence ends: the files
+/// above it hold no `mod` line that declares it, or no file stands above it and it is no crate
+/// root. `gates` builds `Absent` at those two ends alone and only for the target that no trail
+/// stands below, after `gates` has listed the tracked regular files above that target, scanned
+/// the tracked regular `.rs` files beside a target other than `mod.rs`, and kept no refusal.
+/// `Undecoded` holds the
+/// refusal `decoded` wraps when a file above a walked file, or beside one where [`PATHED`] matches,
+/// is not UTF-8. The walk propagates `Undecoded` immediately from any depth: the scan of the
+/// files beside, which retains a sibling's parent-walk refusal, returns `Undecoded` instead.
+/// `Other` holds every other refusal and every fault. Either absence end yields `Other` when the
+/// walk is recursive.
+///
+/// A target whose only ungated declaring line stands in a file for which the walk above found no
+/// placement ends as `Other`: the walk of the target refuses, and a build can compile the target.
+/// A compiled target can end as `Absent` when the walk skips its declaration and retains no
+/// refusal. Among those targets are one that an inline module declares, one that a `#[path]` line
+/// of a file in another directory declares, a `mod.rs` that a `#[path]` line of a file in its own
+/// directory declares, and one whose declaring file is a tracked symbolic link, which `held`
+/// passes over.
+#[derive(Debug)]
+pub(super) enum Stopped {
+    Absent(Refusal),
+    Undecoded(Refusal),
+    Other(Refusal),
+}
+
+impl Stopped {
+    fn refusal(self) -> Refusal {
+        match self {
+            Self::Absent(refusal) | Self::Undecoded(refusal) | Self::Other(refusal) => refusal,
+        }
+    }
+}
+
+impl From<Refusal> for Stopped {
+    fn from(refusal: Refusal) -> Self {
+        Self::Other(refusal)
+    }
+}
+
 impl Walk<'_> {
+    /// `roots` returns the crate roots selected by the tracked `Cargo.toml` in `directory`, or
+    /// `Roots::none()` when `held` returns `Ok(None)`. It decodes the manifest's bytes as UTF-8 with
+    /// U+FFFD for each ill-formed sequence.
+    ///
+    /// # Errors
+    ///
+    /// `roots` prefixes a refusal of the manifest's read with `its manifest <path>: `, where `<path>`
+    /// is the manifest's path below the walk's root. A fault of `held` or of the read passes through.
     fn roots(&self, directory: &Place) -> Result<Roots, Refusal> {
         let manifest = directory.joined(&Text::from("Cargo.toml"));
         let Some(file) = self.held(&manifest)? else {
@@ -321,12 +371,32 @@ impl Walk<'_> {
         Ok(false)
     }
 
-    fn declarations(&mut self, path: &Place, data: &[u8]) -> Result<Arc<[Declaration]>, Refusal> {
-        rust_declarations(self.sources, &String::from_utf8_lossy(data))
+    /// `decoded` returns `data`, the bytes the walk read from `path`, a file above or beside the
+    /// file it walks, as UTF-8 text.
+    ///
+    /// # Errors
+    ///
+    /// `decoded` refuses `data` that is not UTF-8 with `its parent module <path>: the bytes are
+    /// not UTF-8 from byte <offset>`, where `<path>` is the file's path below the walk's root and
+    /// the offset is the length of the longest UTF-8 prefix of `data`. The refusal is a
+    /// [`Stopped::Undecoded`], which `gates` and `beside` each return at once.
+    fn decoded<'d>(&self, path: &Place, data: &'d [u8]) -> Result<&'d str, Stopped> {
+        std::str::from_utf8(data).map_err(|error| {
+            let offset = error.valid_up_to();
+            let undecoded = Refusal::refused(text!("the bytes are not UTF-8 from byte ", offset));
+            Stopped::Undecoded(self.wrapped("its parent module ", path, undecoded))
+        })
+    }
+
+    /// `declarations` lists the declarations of `path` from `content`, its decoded text. It
+    /// prefixes a refusal of the lister with `its parent module <path>: `, and a fault of the
+    /// lister passes through.
+    fn declarations(&mut self, path: &Place, content: &str) -> Result<Arc<[Declaration]>, Refusal> {
+        rust_declarations(self.sources, content)
             .map_err(|error| self.wrapped("its parent module ", path, error))
     }
 
-    fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Refusal> {
+    fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Stopped> {
         self.entered(below)?;
         if self.rooted(target)? {
             return Ok(false);
@@ -365,7 +435,8 @@ impl Walk<'_> {
                 let data = self
                     .read(file, "source")
                     .map_err(|error| self.wrapped("its parent module ", parent, error))?;
-                self.declarations(parent, &data)?
+                let content = self.decoded(parent, &data)?;
+                self.declarations(parent, content)?
             };
             for row in rows.iter() {
                 if *row.kind() != "module"
@@ -386,34 +457,38 @@ impl Walk<'_> {
         {
             return Ok(false);
         }
+        let absent = |refusal| match below {
+            None => Stopped::Absent(refusal),
+            Some(_) => Stopped::Other(refusal),
+        };
         if !parents.is_empty() && gates.is_empty() {
             let mut places = Vec::new();
             for (parent, _) in &parents {
                 places.push(self.relative(parent)?);
             }
-            return Err(Refusal::refused(text!(
+            return Err(absent(Refusal::refused(text!(
                 "no `mod ",
                 name,
                 ";` line in ",
                 Text::join(" or ", &places),
                 " declares ",
                 self.relative(target)?
-            )));
+            ))));
         }
         let manifest = directory.joined(&Text::from("Cargo.toml"));
         if parents.is_empty() && self.held(&manifest)?.is_none() {
-            return Err(Refusal::refused(text!(
+            return Err(absent(Refusal::refused(text!(
                 "no file above ",
                 self.relative(target)?,
                 " declares it, and it is no crate root"
-            )));
+            ))));
         }
         Ok(!gates.is_empty() && gates.iter().all(|gate| *gate))
     }
 }
 
 impl Walk<'_> {
-    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Refusal> {
+    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Stopped> {
         let target = walked.file;
         let folder = target.parent();
         let listed = Arc::clone(&self.listed);
@@ -439,7 +514,10 @@ impl Walk<'_> {
                 .read(&file, "source")
                 .map_err(|error| self.wrapped("its parent module ", &beside, error));
             let rows = match read {
-                Ok(data) if PATHED.search(&data) => self.declarations(&beside, &data),
+                Ok(data) if PATHED.search(&data) => {
+                    let content = self.decoded(&beside, &data)?;
+                    self.declarations(&beside, content)
+                }
                 Ok(_) => Ok(Arc::from([])),
                 Err(error) => Err(error),
             };
@@ -449,7 +527,7 @@ impl Walk<'_> {
                     unplaced.get_or_insert(error);
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             let mut found = Vec::new();
             let mut refused = None;
@@ -463,11 +541,11 @@ impl Walk<'_> {
                 }
                 match self.gates(&beside, Some(walked)) {
                     Ok(gate) => found.push(gate),
-                    Err(error) if error.kind() == Kind::Refused => {
+                    Err(Stopped::Other(error)) if error.kind() == Kind::Refused => {
                         refused = Some(error);
                         break;
                     }
-                    Err(error) => return Err(error),
+                    Err(stopped) => return Err(stopped),
                 }
             }
             match refused {
@@ -480,7 +558,7 @@ impl Walk<'_> {
                 return Ok(false);
             }
         }
-        unplaced.map_or(Ok(true), Err)
+        unplaced.map_or(Ok(true), |error| Err(error.into()))
     }
 }
 
@@ -499,11 +577,23 @@ impl Walk<'_> {
 /// # Errors
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
-/// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns a
-/// fault when `target` is outside the root, when the walk is deeper than [`DEPTH`] modules, when
-/// `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a NUL byte in
-/// the path, when the lister or the runner of Git's listing faults, and when the walk's thread
-/// fails to start.
+/// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
+/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a file that
+/// is not UTF-8 among the files the walk decodes. For `target` and each declaring file it recurses
+/// into, the walk decodes every tracked candidate above that file, declaring or not, and each file
+/// beside it that [`PATHED`] matches; the walk reads the files beside a file other than `mod.rs`
+/// while every declaring line above it is gated. A refusal of a file above ends that file's walk
+/// at once. A file that is not UTF-8 ends the whole walk at once, whether the target's own walk
+/// decodes it or the walk above a file beside does, ahead of any refusal a scan kept. A scan of
+/// the files beside keeps the first other refusal it meets of a read, of the lister or of the
+/// walk above a file beside, and returns that refusal if the scan
+/// finishes with every placement gated. If the scan encounters a fault first, it returns the
+/// fault. `<path>` is the file's path below `sources.root()`, and `<offset>` is the length of its
+/// longest UTF-8 prefix.
+/// It returns a fault when `target` is outside the root, when the walk is deeper than [`DEPTH`]
+/// modules, when `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a
+/// NUL byte in the path, when the lister or the runner of Git's listing faults, and when the walk's
+/// thread fails to start.
 pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
     spelled_gates(sources, &Text::from_os(target.as_os_str()))
 }
@@ -516,6 +606,13 @@ pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusa
 ///
 /// `spelled_gates` returns the refusals and the faults of [`parent_gates`].
 pub(super) fn spelled_gates(sources: &mut Sources, target: &Text) -> Result<bool, Refusal> {
+    stopped_gates(sources, target).map_err(Stopped::refusal)
+}
+
+/// `stopped_gates` is [`spelled_gates`] with each refusal and each fault in a [`Stopped`], which
+/// says whether the walk completed its search and found no placement for `target` among the
+/// declarations and crate roots it checks.
+pub(super) fn stopped_gates(sources: &mut Sources, target: &Text) -> Result<bool, Stopped> {
     on_stack(WALK_STACK + STACK, "the walk's thread", || {
         walked(sources, target)
     })?
@@ -527,7 +624,7 @@ const WALK_STACK: usize = 16 << 20;
 static READS: std::sync::Mutex<Vec<(PathBuf, PathBuf, &'static str)>> =
     std::sync::Mutex::new(Vec::new());
 
-fn walked(sources: &mut Sources, target: &Text) -> Result<bool, Refusal> {
+fn walked(sources: &mut Sources, target: &Text) -> Result<bool, Stopped> {
     let listed = tracked(sources)?;
     let root = Place::new(&Text::from_os(sources.root().as_os_str()));
     let mut walk = Walk {
