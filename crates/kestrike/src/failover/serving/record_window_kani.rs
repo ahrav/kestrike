@@ -12,6 +12,8 @@
 //! After a close at `t`, admission at or after `t` requires a refresh sent after the latest close to renew the
 //! window.
 //! Every admission lies inside the half-open window `[start, end)`, less than `delta` after its start.
+//! From a renewing refresh until the next close, every observation from the window's start to before that
+//! refresh's send time plus `delta` admits; the sum saturates at `u64::MAX`.
 //!
 //! Bounds: four events and five observations.
 //! `delta` ranges over all `u64` values starting at 3, the minimum that `Bounds::new(1, 1, delta, 1, 1, 0)`
@@ -116,11 +118,14 @@ mod verification {
     /// A refresh renews when `latest` is unset or its send time exceeds `latest`, the greatest close so far.
     /// `sealed` holds the earliest close since the last renewing refresh and bars observations at or after that time.
     /// `start` holds the latest send time of a renewing refresh; a failed read sent after it closes the window.
+    /// `renewed` holds the latest send time of a renewing refresh since the last close; observations from `start`
+    /// to before that time plus `delta` admit.
     #[derive(Clone, Copy)]
     struct Closes {
         latest: Option<u64>,
         sealed: Option<u64>,
         start: Option<u64>,
+        renewed: Option<u64>,
     }
 
     impl Closes {
@@ -130,6 +135,7 @@ mod verification {
                     if self.latest.is_none_or(|close| at > close) {
                         self.sealed = None;
                         self.start = Some(later(self.start, at));
+                        self.renewed = Some(later(self.renewed, at));
                     }
                     None
                 }
@@ -140,12 +146,20 @@ mod verification {
             if let Some(at) = close {
                 self.latest = Some(later(self.latest, at));
                 self.sealed = Some(self.sealed.map_or(at, |sealed| sealed.min(at)));
+                self.renewed = None;
             }
             close
         }
 
         fn bars(self, now: u64) -> bool {
             self.sealed.is_some_and(|close| now >= close)
+        }
+
+        fn holds(self, now: u64, delta: u64) -> bool {
+            self.start.is_some_and(|start| start <= now)
+                && self
+                    .renewed
+                    .is_some_and(|sent| now < sent.saturating_add(delta))
         }
     }
 
@@ -231,6 +245,12 @@ mod verification {
                 "an observation at or after a close admits only after a renewal sent after the latest close"
             );
         }
+        if closes.holds(now, delta) {
+            assert!(
+                admitted,
+                "an observation from the start to before a renewal's send time plus delta admits until a close"
+            );
+        }
         if admitted {
             assert!(
                 machine.window_start().is_some_and(|start| start <= now)
@@ -288,6 +308,7 @@ mod verification {
             latest: closed,
             sealed: closed,
             start: None,
+            renewed: None,
         };
         let (now, answer) = observe(&machine, token);
         kani::cover!(
@@ -421,6 +442,26 @@ mod verification {
             kani::cover!(
                 earlier_expiry,
                 "an expiry earlier than a close of the trace"
+            );
+            kani::cover!(
+                matches!(step, Step::Refresh(at) if before.closed.is_some_and(|closed| closed.checked_add(1) == Some(at)))
+                    && matches!(outcome, Outcome::Moved { .. }),
+                "a refresh sent one after the close renews"
+            );
+            kani::cover!(
+                admitted
+                    && closes
+                        .renewed
+                        .is_some_and(|sent| sent.checked_add(delta - 1) == Some(now)),
+                "an admission at a renewal's send time plus delta less one"
+            );
+            kani::cover!(
+                admitted && state == State::Recovering,
+                "an admission in Recovering"
+            );
+            kani::cover!(
+                admitted && state == State::Serving,
+                "an admission in Serving"
             );
         }
         kani::cover!(
