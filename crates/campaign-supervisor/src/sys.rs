@@ -1134,9 +1134,26 @@ mod tests {
         quiet("/nonexistent/program")
     }
 
+    fn ended(mut child: Child) -> std::process::Output {
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        while child.try_wait().expect("the child is polled").is_none() {
+            if Instant::now() >= deadline {
+                let (killed, reaped) = (child.kill(), child.wait());
+                panic!(
+                    "child {} outlived its deadline: kill {killed:?}, reap {reaped:?}",
+                    child.id()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        child
+            .wait_with_output()
+            .expect("the child's output is read")
+    }
+
     fn code(spawned: io::Result<Child>) -> Option<i32> {
-        let mut child = spawned.expect("the hook returns no error to its parent");
-        child.wait().expect("the child is reaped").code()
+        let child = spawned.expect("the hook returns no error to its parent");
+        ended(child).status.code()
     }
 
     #[test]
@@ -1148,7 +1165,7 @@ mod tests {
             .args(["-c", "ulimit -t; ulimit -H -t"])
             .stdout(Stdio::piped());
         let child = super::spawn_gate(command, &case.root, 1 << 20, 5).unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = ended(child);
         assert!(output.status.success());
         assert_eq!(output.stdout, b"5\n6\n");
     }
