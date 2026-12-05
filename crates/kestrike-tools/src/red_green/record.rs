@@ -68,8 +68,34 @@ fn digest(data: &[u8]) -> Value {
     Value::String(Text::from(python::hexdigest(data)))
 }
 
+/// The variable whose value a leg's `artifact.json` records as the codegen-unit count of the leg's
+/// release build.
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+
+/// The codegen-unit count that `artifact`, the bytes of a leg's `artifact.json`, records for the leg's
+/// build: the text of [`UNITS`] in the document's `environment` object. It is `None` where the bytes
+/// are no UTF-8 JSON document, the document or its `environment` is no object, or the member is absent
+/// or no text.
+fn recorded_units(artifact: &[u8]) -> Option<Text> {
+    let document = json::parse(std::str::from_utf8(artifact).ok()?).ok()?;
+    let Value::Object(document) = document else {
+        return None;
+    };
+    let Some(Value::Object(environment)) = document.get("environment") else {
+        return None;
+    };
+    match environment.get(UNITS) {
+        Some(Value::String(units)) => Some(units.clone()),
+        _ => None,
+    }
+}
+
 fn leg(name: &str, leg: &Leg) -> Value {
     let seconds = python::round(&Value::Float(leg.seconds), 3).expect("a float rounds");
+    let units = match &leg.evidence {
+        Evidence::Read(readings) => recorded_units(&readings.data),
+        Evidence::Absent | Evidence::Unreadable(_) => None,
+    };
     let (artifact, sha256, outputs, error) = match &leg.evidence {
         Evidence::Absent => (Value::Null, Value::Null, object([]), None),
         Evidence::Unreadable(text) => (Value::Null, Value::Null, object([]), Some(string(text))),
@@ -86,6 +112,7 @@ fn leg(name: &str, leg: &Leg) -> Value {
         ("seconds", seconds),
         ("artifact", artifact),
         ("sha256", sha256),
+        ("codegen_units", units.map_or(Value::Null, Value::String)),
         ("attempt_sha256", outputs),
     ];
     entry.extend(error.map(|error| ("evidence_error", error)));

@@ -6,7 +6,7 @@
 //!
 //! The negative control weakens the departure to `Relaxed` and is matched on its own assertion: the pass then observes a departed record whose disposal flag it cannot yet see.
 //! Loom does not model the cross-location `SeqCst` total order, so the cutoff reads are checked only through the model's own state: a refusal leaves no slot claimed.
-//! Run with `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release writable_model`.
+//! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release writable_model`.
 
 use std::sync::atomic::Ordering;
 

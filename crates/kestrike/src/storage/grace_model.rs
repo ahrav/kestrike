@@ -154,7 +154,7 @@
 //! controls, 2 for the maintenance, terminal and handoff kernels above;
 //! each property holds on every schedule the bounded search reached. Run
 //! with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release grace_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release grace_model`.
 
 use std::rc::Rc;
 use std::sync::Arc as StdArc;

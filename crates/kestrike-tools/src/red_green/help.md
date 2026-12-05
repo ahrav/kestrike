@@ -100,7 +100,10 @@ tool's executable under `tool`, or null where `/proc/self/exe` cannot be read,
 each leg's `artifact.json` path and the SHA-256 of it and of each attempt
 output file taken after the leg ends, the leg's exit, verdict and wall time on
 the monotonic clock, read at the first pause of at most 20 ms that finds the
-runner exited and both its streams ended, the base streams that held the text, the result, and the
+runner exited and both its streams ended, the codegen-unit count the leg's
+`artifact.json` records for its build (`codegen_units`: 16 for a `--release`
+leg, which the runner builds at the loom lane's count, and null for a leg
+whose environment named none), the base streams that held the text, the result, and the
 command that repeats the run from the repository root with both revisions as
 full commit IDs. The base verdict reads the same attempt bytes that the
 receipt hashes. A refused run writes its receipt with the legs that ran; the
