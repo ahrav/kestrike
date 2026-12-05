@@ -37,8 +37,11 @@ pub(super) struct Held {
 
 impl Held {
     /// `spawn` starts `command` with the lock's descriptor open in the child: the child clears the
-    /// descriptor's close-on-exec flag before its `exec`.
-    pub(super) fn spawn(&self, mut command: Command) -> io::Result<Child> {
+    /// descriptor's close-on-exec flag before its `exec`. On Linux the child then runs the program
+    /// through the hook of `process::exec_last`: `cleared` tells whether
+    /// `command`'s environment was cleared, and `command` holds its program, arguments and
+    /// environment with its `arg0` unset. On other systems the standard library starts the program.
+    pub(super) fn spawn(&self, mut command: Command, cleared: bool) -> io::Result<Child> {
         let descriptor = self.file.as_raw_fd();
         // SAFETY: the closure runs in the forked child before its `exec`. Another thread of the parent
         // may have held a lock at the fork, so the child may call async-signal-safe functions alone and
@@ -54,6 +57,18 @@ impl Held {
                 Ok(())
             });
         }
+        #[cfg(target_os = "linux")]
+        {
+            use crate::process::{Environment, exec_last};
+            let environment = if cleared {
+                Environment::Cleared
+            } else {
+                Environment::Inherited
+            };
+            exec_last(&mut command, environment)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cleared;
         command.spawn()
     }
 
