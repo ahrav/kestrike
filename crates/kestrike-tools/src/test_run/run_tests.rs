@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
+use std::path::Path;
 
 use super::{Request, Run};
 use crate::environ::Environ;
@@ -30,9 +31,12 @@ fn rendered(run: &Run<'_>) -> String {
 
 /// `admitted` panics where the soft file size limit forbids a file of `len` bytes, whose write
 /// would end the test process by SIGXFSZ.
-fn admitted(len: usize) {
+fn admitted(path: &Path, len: usize) {
     if let Err(error) = crate::fixtures::fits(len) {
-        panic!("a record of {len} bytes needs a higher soft file size limit: {error}");
+        panic!(
+            "{}: a record of {len} bytes needs a higher soft file size limit: {error}",
+            path.display()
+        );
     }
 }
 
@@ -51,7 +55,7 @@ fn a_record_whose_text_finds_no_room_is_a_fault_and_the_saved_record_stays() {
     let read = || fs::read(&path).expect("the record reads");
     let mut unpadded = rendered(&run);
     unpadded.push('\n');
-    admitted(unpadded.len() + 6 * wide.chars().count());
+    admitted(&path, unpadded.len() + 6 * wide.chars().count());
     let first = limited(limit, || run.save());
     let small = read();
     run.record_mut().insert("revision", member(&plain));
@@ -104,7 +108,7 @@ fn a_line_feed_that_finds_no_room_is_a_fault_and_one_byte_more_saves_the_record(
     run.record_mut()
         .insert("pad", Value::String(Text::from(pad)));
     let body = rendered(&run);
-    admitted(body.len() + 1);
+    admitted(&path, body.len() + 1);
     fs::write(&path, b"earlier\n").expect("the earlier record is written");
     let record = Value::Object(run.record().clone());
     let fitting = limited(limit, || {

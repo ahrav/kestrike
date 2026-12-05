@@ -3580,8 +3580,9 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
 }
 
 /// `admits` panics where a case under `limit` could not reach its writer: the fixture reads the
-/// committed catalog in place, a read of the catalog's length and one byte, and a file of `longest`
-/// bytes past the soft file size limit would end the test process by SIGXFSZ.
+/// committed catalog in place, a read of the catalog's length and one byte, and a write of the
+/// fixture's copy of the catalog or of a file of `longest` bytes past the soft file size limit
+/// would end the test process by SIGXFSZ.
 fn admits(limit: usize, longest: usize) {
     let catalog = fs::metadata(top().join(OBLIGATIONS))
         .expect("the committed catalog stands")
@@ -3591,6 +3592,7 @@ fn admits(limit: usize, longest: usize) {
         "the committed catalog holds {catalog} bytes, which no longer fit under the limit of \
          {limit} bytes: raise the limit and the texts of the case together"
     );
+    let longest = longest.max(usize::try_from(catalog).expect("the catalog's length fits"));
     if let Err(error) = crate::fixtures::fits(longest) {
         panic!("a file of {longest} bytes needs a higher soft file size limit: {error}");
     }

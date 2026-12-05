@@ -6,7 +6,7 @@ use super::{build, named};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::heap::limited;
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -14,8 +14,9 @@ use crate::test_run::{Host, Request, Run, Stop};
 use crate::text::Text;
 
 fn artifact(executable: &str) -> String {
+    let quoted = json::text(&Value::String(Text::from(executable)));
     format!(
-        r#"{{"reason": "compiler-artifact", "executable": "{executable}", "profile": {{"test": true}}, "target": {{"kind": ["lib"]}}}}"#
+        r#"{{"reason": "compiler-artifact", "executable": {quoted}, "profile": {{"test": true}}, "target": {{"kind": ["lib"]}}}}"#
     )
 }
 
@@ -52,6 +53,13 @@ fn opened<'a>(
     environ: &'a Environ,
 ) -> Run<'a> {
     let printed = scratch.join(format!("{name}.out"));
+    if let Err(error) = crate::fixtures::fits(output.len()) {
+        panic!(
+            "{}: an output of {} bytes needs a higher soft file size limit: {error}",
+            printed.display(),
+            output.len()
+        );
+    }
     fs::write(&printed, output).expect("the stand-in's output is written");
     let cargo = scratch.join(format!("{name}-cargo"));
     script(
