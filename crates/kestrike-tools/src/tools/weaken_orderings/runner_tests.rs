@@ -15,6 +15,7 @@ use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::process::tests::{Held, open_record, pid_of, released, waitable};
+use crate::process_support::Pinned;
 
 thread_local! {
     static DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1245,7 +1246,8 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
 /// status identifies SIGKILL as the terminating signal. That the wait reaped a child is read from the
 /// child's own process record, opened while the child ran, which reads as released once the child is
 /// reaped; in the control a child killed with no wait behind it has ended, is held unreaped and its
-/// record still reads.
+/// record still reads. Each pin keeps cleanup signals targeted at the original child if its PID is
+/// reused.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     use std::os::unix::process::ExitStatusExt;
@@ -1255,25 +1257,31 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
             .spawn()
             .expect("the child starts")
     };
-    let mut control = Held(spawn());
+    let mut control = Held::new(spawn());
     let kept = open_record(pid_of(&control));
     control.kill().expect("killed");
     assert_eq!(waitable(pid_of(&control), true), Some(true));
     assert!(!released(&kept), "the control is unreaped");
     drop(control);
     let mut children = [spawn(), spawn()];
+    let pins = children.each_ref().map(Pinned::child);
     let records = children.each_ref().map(|child| open_record(pid_of(child)));
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let waited = super::waited(&mut children, &interrupt);
-    let children = children.map(Held);
+    let reaped = records.each_ref().map(released);
+    for (child, pin) in children.iter_mut().zip(&pins) {
+        if matches!(pin.signal(libc::SIGKILL), Ok(true)) {
+            let _ = child.wait();
+        }
+    }
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    for (mut child, kept) in children.into_iter().zip(records) {
+    for (mut child, reaped) in children.into_iter().zip(reaped) {
         let pid = pid_of(&child);
-        assert!(released(&kept), "the wait reaped the child {pid}");
+        assert!(reaped, "the wait reaped the child {pid}");
         let ended = child.try_wait().expect("the kept status reads");
         assert_eq!(
             ended.and_then(|status| status.signal()),
