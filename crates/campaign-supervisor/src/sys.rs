@@ -944,9 +944,9 @@ enum Hook {
 }
 
 impl Hook {
-    /// Arms the death signal of `parent` as [`parent_death`] does and ends
-    /// the hook for [`Parent::Gone`] in this hook's form. It runs between
-    /// fork and exec, so it makes async-signal-safe calls alone.
+    /// Arms the death signal of `parent` as [`parent_death`] does. For
+    /// [`Parent::Gone`], [`Hook::Forked`] exits with [`ORPHANED`] and
+    /// [`Hook::InPlace`] returns `ESRCH`.
     ///
     /// # Errors
     ///
