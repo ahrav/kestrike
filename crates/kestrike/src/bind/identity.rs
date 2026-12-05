@@ -682,7 +682,7 @@ impl Host {
             .map(|device| Self::node(&self.dev.join(device)))
             .collect::<Option<_>>()
             .ok_or(IdentityError::Unverifiable("devices"))?;
-        self.configfs_reached(&mounts)?;
+        let configfs = self.configfs_reached(&mounts)?;
         let swaps = shown(&self.proc.join("swaps")).ok_or(IdentityError::Unverifiable("swaps"))?;
         // A use handed between a descriptor and a loop device while the walk
         // runs is in one of the two loop readings: a loop device configured
@@ -732,11 +732,11 @@ impl Host {
             // files, an RNBD session and a holder change with no such
             // report, so their two readings are the whole guard.
             let changes = Changes::new().map_err(|_| IdentityError::Unverifiable("configfs"))?;
-            let (mut luns, lun_watch) = self.gadget_lun_files(&mounts, &changes)?;
+            let (mut luns, lun_watch) = self.gadget_lun_files(&mounts, &configfs, &changes)?;
             let mut rnbd = self.rnbd_exports(&mounts)?;
-            let (mut heartbeats, heartbeat_watch) = self.heartbeat_devices(&mounts, &changes)?;
+            let (mut heartbeats, heartbeat_watch) = self.heartbeat_devices(&configfs, &changes)?;
             let mut xen = self.xen_block_backends(&mounts)?;
-            let (mut exported, export_watch) = self.target_device_paths(&mounts, &changes)?;
+            let (mut exported, export_watch) = self.target_device_paths(&configfs, &changes)?;
             // The file backstore opens its path following links, so a backstore
             // over a link or another node of a device serves that device. A path
             // that resolves to no node, such as an unlinked node the backstore
@@ -744,7 +744,7 @@ impl Host {
             // one that resolves to another file, since the backstore opened it
             // in its enabler's mount namespace.
             let backstores = || -> Result<(Vec<String>, Vec<Node>, Pass<'_>), IdentityError> {
-                let (targets, watch) = self.target_backing_files(&mounts, &changes)?;
+                let (targets, watch) = self.target_backing_files(&configfs, &changes)?;
                 let served = targets
                     .iter()
                     .map(|path| Self::node(&self.under_root(Path::new(path))))
@@ -786,7 +786,7 @@ impl Host {
             let held_before = holders()?;
             let characters = self.character_nodes(namespace, &mounts)?;
             let (passed_through, passthrough_watch) =
-                self.passed_through(namespace, &mounts, &changes)?;
+                self.passed_through(namespace, &configfs, &changes)?;
             // The ring pass judges a count without slot lines by the
             // kernel's release, the walk judges the tasks it may have missed
             // by the host's last task ID and its uptime, and both judge them
@@ -832,13 +832,13 @@ impl Host {
             let (later, later_served, _) = backstores()?;
             targets.extend(later);
             served.extend(later_served);
-            luns.extend(self.gadget_lun_files(&mounts, &changes)?.0);
+            luns.extend(self.gadget_lun_files(&mounts, &configfs, &changes)?.0);
             rnbd.extend(self.rnbd_exports(&mounts)?);
-            heartbeats.extend(self.heartbeat_devices(&mounts, &changes)?.0);
+            heartbeats.extend(self.heartbeat_devices(&configfs, &changes)?.0);
             xen.extend(self.xen_block_backends(&mounts)?);
-            exported.extend(self.target_device_paths(&mounts, &changes)?.0);
+            exported.extend(self.target_device_paths(&configfs, &changes)?.0);
             let passed_through =
-                passed_through || self.passed_through(namespace, &mounts, &changes)?.0;
+                passed_through || self.passed_through(namespace, &configfs, &changes)?.0;
             // The second loop reading follows every second configfs
             // reading, so the uevent counter spans them all: a module that
             // registered a configfs listing and was unloaded again between
@@ -1235,13 +1235,13 @@ impl Host {
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
-        mounts: &str,
+        dirs: &[PathBuf],
         changes: &'a Changes,
     ) -> Result<(Vec<String>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         for _pass in 0..BACKSTORE_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
-            let backing = self.target_backing_pass(mounts, &pass)?;
+            let backing = self.target_backing_pass(dirs, &pass)?;
             if pass.still().map_err(unverifiable)? {
                 return Ok((backing, pass));
             }
@@ -1261,14 +1261,11 @@ impl Host {
     /// and is unreadable.
     fn target_backing_pass(
         &self,
-        mounts: &str,
+        dirs: &[PathBuf],
         changes: &Pass<'_>,
     ) -> Result<Vec<String>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         let mut backing = Vec::new();
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("targets"))?;
         for configfs in dirs {
             let core = configfs.join("target/core");
             let adapters = match changes.watch(&core).and_then(|()| fs::read_dir(&core)) {
@@ -1373,12 +1370,13 @@ impl Host {
     fn gadget_lun_files<'a>(
         &self,
         mounts: &str,
+        dirs: &[PathBuf],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("gadgets");
         for _pass in 0..LUN_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
-            let backing = self.gadget_lun_pass(mounts, &pass)?;
+            let backing = self.gadget_lun_pass(mounts, dirs, &pass)?;
             if pass.still().map_err(unverifiable)? {
                 return Ok((backing, pass));
             }
@@ -1405,6 +1403,7 @@ impl Host {
     fn gadget_lun_pass(
         &self,
         mounts: &str,
+        dirs: &[PathBuf],
         changes: &Pass<'_>,
     ) -> Result<Vec<Node>, IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("gadgets");
@@ -1423,9 +1422,6 @@ impl Host {
             (path.file_name()).is_some_and(|name| name.to_string_lossy().starts_with(prefix))
         };
         let mut luns = Vec::new();
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("gadgets"))?;
         for configfs in dirs {
             for gadget in listing(configfs.join("usb_gadget"))? {
                 let functions = listing(gadget.join("functions"))?;
@@ -1511,13 +1507,13 @@ impl Host {
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
-        mounts: &str,
+        dirs: &[PathBuf],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         for _pass in 0..TARGET_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
-            let exported = self.target_pass(mounts, &pass)?;
+            let exported = self.target_pass(dirs, &pass)?;
             if pass.still().map_err(unverifiable)? {
                 return Ok((exported, pass));
             }
@@ -1537,7 +1533,7 @@ impl Host {
     /// namespace cannot be watched or its `enable` or an enabled namespace's
     /// `device_path` is unreadable, or an enabled namespace's `device_path`
     /// resolves to no node.
-    fn target_pass(&self, mounts: &str, changes: &Pass<'_>) -> Result<Vec<Node>, IdentityError> {
+    fn target_pass(&self, at: &[PathBuf], changes: &Pass<'_>) -> Result<Vec<Node>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         let listing = |path: &Path| match changes.watch(path).and_then(|()| fs::read_dir(path)) {
             Ok(entries) => entries
@@ -1553,10 +1549,7 @@ impl Host {
             Err(error) => Err(unverifiable(error)),
         };
         let mut exported = Vec::new();
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("targets"))?;
-        for configfs in dirs {
+        for configfs in at {
             for subsystem in listing(&configfs.join("nvmet/subsystems"))? {
                 for namespace in listing(&subsystem.join("namespaces"))? {
                     match changes.watch(&namespace) {
@@ -1625,7 +1618,13 @@ impl Host {
     /// `configfs` mount's directory field contains a malformed escape, or
     /// decodes to a relative path or one with a `..` component or a NUL byte.
     fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
-        let mut dirs = vec![self.sys.join("kernel/config")];
+        let conventional = self.sys.join("kernel/config");
+        let points = records(mounts).map(|record| Some(self.under_root(&unescaped(record?.at)?)));
+        let listed = points.collect::<Option<Vec<_>>>()?.contains(&conventional);
+        let mut dirs = Vec::new();
+        if !listed && !self.sysfs_covered(mounts, &conventional) {
+            dirs.push(conventional);
+        }
         for (_, at, covered) in configfs_mounts(mounts)? {
             if !covered {
                 let at = unescaped(at)?;
@@ -1651,7 +1650,7 @@ impl Host {
     /// its file systems in `proc/filesystems`, so such a table refuses when
     /// that list names configfs, cannot be read, or sits under a mount that
     /// [covers](Self::shown) it.
-    fn configfs_reached(&self, mounts: &str) -> Result<(), IdentityError> {
+    fn configfs_reached(&self, mounts: &str) -> Result<Vec<PathBuf>, IdentityError> {
         let listed = configfs_mounts(mounts).ok_or(IdentityError::Unverifiable("configfs"))?;
         let leaves_root = |at: &str| unescaped(at).is_some_and(|at| beneath_root(&at).is_none());
         if (listed.iter()).any(|&(_, at, covered)| !covered && leaves_root(at)) {
@@ -1687,10 +1686,13 @@ impl Host {
                     })
             })
         };
+        let dirs = self
+            .configfs_dirs(mounts)
+            .ok_or(IdentityError::Unverifiable("configfs"))?;
         let conventional = self.sys.join("kernel/config");
-        let hidden = conventional
-            .strip_prefix(&self.root)
-            .is_ok_and(|inside| mounted_inside(None, inside))
+        let inside = conventional.strip_prefix(&self.root);
+        let hidden = (dirs.contains(&conventional)
+            && inside.is_ok_and(|at| mounted_inside(None, at)))
             || listed
                 .iter()
                 .filter(|&&(_, _, covered)| !covered)
@@ -1700,7 +1702,7 @@ impl Host {
                     })
                 });
         if shown && !hidden {
-            Ok(())
+            Ok(dirs)
         } else {
             Err(IdentityError::Unverifiable("configfs"))
         }
@@ -2019,7 +2021,7 @@ impl Host {
     fn passed_through<'a>(
         &self,
         namespace: &str,
-        mounts: &str,
+        dirs: &[PathBuf],
         changes: &'a Changes,
     ) -> Result<(bool, Pass<'a>), IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("targets");
@@ -2035,9 +2037,6 @@ impl Host {
                 !controller.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
             })
             .map(|(controller, _)| controller);
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("targets"))?;
         for configfs in dirs {
             let listing = configfs.join("nvmet/subsystems");
             let subsystems = match changes.watch(&listing).and_then(|()| fs::read_dir(listing)) {
@@ -2257,17 +2256,14 @@ impl Host {
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,
-        mounts: &str,
+        dirs: &[PathBuf],
         changes: &'a Changes,
     ) -> Result<(Vec<String>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("heartbeats");
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("heartbeats"))?;
         for _pass in 0..HEARTBEAT_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
             let mut devices = Vec::new();
-            for configfs in &dirs {
+            for configfs in dirs {
                 Self::heartbeat_devices_under(configfs, &pass, &mut devices)?;
             }
             if pass.still().map_err(unverifiable)? {

@@ -8157,3 +8157,40 @@ fn a_parent_link_to_a_mount_point_below_the_child_makes_the_table_unreadable() {
         "two whole sysfs mounts stacked at /sys"
     );
 }
+
+#[test]
+fn the_conventional_configfs_directory_is_scanned_only_where_the_table_lists_no_mount_there() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+    const WHOLE: &str = "configfs /config configfs rw,relatime 0 0\n";
+    const FOREIGN: &str = "tmpfs /sys/kernel/config tmpfs rw 0 0\n";
+    let check = |under: &str, table: &str| {
+        let fixture = Fixture::new(4096);
+        let namespace = format!("{under}/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1");
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+        fixture.mounts(&format!("{ROOT}{table}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let in_use = Err(IdentityError::InUse("nvme1n1".into()));
+    assert_eq!(
+        check("sys/kernel/config", &format!("{FOREIGN}{WHOLE}")),
+        Ok(()),
+        "entries under a foreign mount at the conventional path, beside a whole configfs"
+    );
+    assert_eq!(
+        check("config", &format!("{FOREIGN}{WHOLE}")),
+        in_use,
+        "the same entries under the whole configfs"
+    );
+    assert_eq!(
+        check("sys/kernel/config", ""),
+        in_use,
+        "entries at the conventional path with no record there"
+    );
+    let stacked = "configfs /sys/kernel/config configfs rw 0 0\n".repeat(2);
+    assert_eq!(
+        check("sys/kernel/config", &stacked),
+        in_use,
+        "entries under a whole configfs on top of a covered one at the conventional path"
+    );
+}
