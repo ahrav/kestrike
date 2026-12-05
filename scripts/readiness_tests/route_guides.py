@@ -1655,6 +1655,127 @@ class RouteGuides(unittest.TestCase):
             with self.subTest(mark=mark):
                 self.assertIn(mark, section)
 
+    def test_the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait(self):
+        # An unanswered report read stamps its host, and so does a tick behind a gap of more than
+        # `LISTING_GAP_TICKS` tick periods, which `complete.reports` does not show. The loop keeps a host that is not
+        # retired unknown while the time since that stamp is at or below the silent window. So a host whose instance
+        # is down or impaired reads lost only behind one silent window of answered reads, and beside a stamp in each
+        # window no later document reads it lost: the cell ends that wait with a record and an escalation. A report
+        # that marks a recorded earlier boot as returning stamps its host too, on a tick that shows neither sign, so
+        # the cell also ends the wait for a host that stays unknown behind a window with no sign. `status.json` holds
+        # one tick, so the cell reads both signs in the journal, which keeps a status line and a gap line a tick.
+        cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-standby-capacity.md"), "fresh-held-zone-host")
+        assert cells is not None
+        parts = sentences(cells[4])
+        lost = [part for part in parts if "reads lost once its windows have passed" in part]
+        with self.subTest("Procedure, one sentence says when a host beside such an instance reads lost"):
+            self.assertEqual(len(lost), 1)
+        for mark in ("every read of its report was answered through one silent window",
+                     "while the time since its last unanswered read is at or below the silent window",
+                     "`tick_evidence` and `ReportMemory::answered_us` in `failover/zone_loop/evidence.rs`",
+                     "a tick whose `observed_us` is more than `LISTING_GAP_TICKS` (2) tick periods above that of the "
+                     "tick before it counts as an unanswered read of every host"):
+            with self.subTest("Procedure, the lost reading rests on answered report reads", mark=mark):
+                self.assertIn(mark, "".join(lost))
+        returning = [part for part in parts if "marks a recorded earlier boot of the host as returning" in part]
+        with self.subTest("Procedure, one sentence names the returning boot's report"):
+            self.assertEqual(len(returning), 1)
+        for mark in ("restarts that time as well", "`ReportMemory::advance` in the same file",
+                     "on a tick that reads `complete.reports` true and shows no gap"):
+            with self.subTest("Procedure, a returning boot's report restarts the time and shows no sign", mark=mark):
+                self.assertIn(mark, "".join(returning))
+        journal = [part for part in parts if part.startswith("Read the two signs in the journal")]
+        with self.subTest("Procedure, one sentence reads the two signs in the journal"):
+            self.assertEqual(len(journal), 1)
+        for mark in ("which keeps every tick where `status.json` holds the latest alone",
+                     "the status line of a tick with an unanswered read leaves `reports` out of `complete=`",
+                     "the service names each gap on standard error as `tick started <n> us after the previous one, "
+                     "more than 2 tick periods`"):
+            with self.subTest("Procedure, the journal keeps each tick's two signs", mark=mark):
+                self.assertIn(mark, "".join(journal))
+        waits = [part for part in parts if "read `verdicts` on later documents until" in part]
+        with self.subTest("Procedure, the wait for a lost reading holds while the last silent window shows a sign"):
+            self.assertEqual([part.partition(", read `verdicts` on later documents until")[0] for part in waits],
+                             ["While a status line of the last silent window leaves `reports` out, or a gap line "
+                              "stands in that window"])
+        with self.subTest("Procedure, no exit reads a sign on a sampled document"):
+            self.assertNotIn("on a document in each silent window", cells[4])
+        opener = "Such a line in each silent window"
+        found, rest = cells[4].partition(opener)[1:]
+        exit_of = sentences(found + rest.partition("Unknown verdicts that outlast the windows")[0])
+        with self.subTest("Procedure, the exit opens at a silent window that holds an unanswered read or a gap"):
+            self.assertTrue(found)
+        with self.subTest("Procedure, the exit opens once, behind the wait"):
+            self.assertEqual((cells[4].count(opener), parts.index(waits[0]) + 1 if len(waits) == 1 else None),
+                             (1, next((at for at, part in enumerate(parts) if part.startswith(opener)), None)))
+        for state in ("stopping", "stopped", "ended", "impaired", "absent"):
+            with self.subTest("Procedure, the exit names each instance reading it stands beside", state=state):
+                self.assertRegex("".join(exit_of[:1]), rf"beside an instance that reads [a-z, ]*\b{state}\b")
+        for mark in ("stays unknown on every later document", "the status names no host whose read went unanswered"):
+            with self.subTest("Procedure, the exit says why no later document ends the wait", mark=mark):
+                self.assertIn(mark, "".join(exit_of[:1]))
+        with self.subTest("Procedure, the exit says which ticks of this tree's service read so"):
+            self.assertIn("On the reconciler service of this tree every tick whose directory lists a host in the zone "
+                          "reads `complete.reports` false", "".join(exit_of[1:-1]))
+        unsigned = [part for part in exit_of[1:-1] if part.startswith("A silent window whose every status line "
+                                                                      "lists `reports` and that holds no gap line")]
+        with self.subTest("Procedure, the exit has one branch for a window with no sign"):
+            self.assertEqual(len(unsigned), 1)
+        for mark in ("beside such an instance and a host that still reads unknown",
+                     "neither sign bounds that wait", "a returning boot's report shows as neither"):
+            with self.subTest("Procedure, a host unknown behind a window with no sign ends the wait", mark=mark):
+                self.assertIn(mark, "".join(unsigned))
+        for mark in ("In each of the two the reading stays undecided",
+                     "record the journal's lines of the window, the instance listing and `verdicts`",
+                     "escalate to `{escalation_owner}`"):
+            with self.subTest("Procedure, the exit ends at a record and an escalation", mark=mark):
+                self.assertIn(mark, "".join(exit_of[-1:]))
+        with self.subTest("Procedure, the wait is not on the stopped dwell for every instance"):
+            self.assertNotIn("the silent window and the stopped dwell have passed", cells[4])
+        with self.subTest("Procedure, the wait is on the dwell or absence count of each host's own instance"):
+            self.assertIn("once the silent window and the dwell or absence count that applies to each host's instance "
+                          "have passed", cells[4])
+        zone_loop = ROOT / "crates/kestrike/src/failover/zone_loop"
+        for path, code in (("evidence.rs", "        HostEvidence::Lost if state != DirectoryState::Retired && "
+                            "answered_us <= rule.silent_us => {\n            HostEvidence::Unknown\n        }"),
+                           ("evidence.rs", "        now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))"),
+                           ("evidence.rs", "pub const LISTING_GAP_TICKS: u64 = 2;"),
+                           ("observe.rs", "        let gap_us = (self.bounds.config().tick_us).saturating_mul("
+                            "LISTING_GAP_TICKS);\n        let gapped = (self.observed_us)\n            "
+                            ".is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);"),
+                           ("observe.rs", "        if gapped {\n            for entry in directory.zone_hosts() {\n"
+                            "                self.reports.unanswered(entry.host, now_us);"),
+                           ("observe.rs", "        for &host in &unanswered {\n            "
+                            "self.reports.unanswered(host, now_us);\n        }"),
+                           ("observe.rs", "            reports: unanswered.is_empty(),"),
+                           ("evidence.rs", "        } else {\n            seen.boots[slot] = Some(Boot {\n"
+                            "                rose: true,\n                ..arrived\n            });\n"
+                            "            seen.unanswered_us = Some(now_us);\n        }\n        promoted"),
+                           ("observe.rs", "                Ok((report, admission)) => {\n"
+                            "                    if let Some(tag) = tag {\n"
+                            "                        self.tags.insert(host, tag);\n                    }\n"
+                            "                    self.telemetry.forget(host);\n"
+                            "                    self.reports.accepted(report, admission, now_us);\n"
+                            "                }")):
+            with self.subTest("the code the rule is written from", path=path, code=code):
+                self.assertEqual((zone_loop / path).read_text(encoding="utf-8").count(code), 1)
+        service = ROOT / "crates/kestrike-reconciler/src"
+        for path, code in (("sources.rs", "impl ReportSource for NoReports {\n    fn latest(&mut self, _: Host) -> "
+                            "Result<Option<Vec<u8>>, Unreachable> {\n        Err(Unreachable)\n    }\n}"),
+                           ("run.rs", "        reports: NoReports,")):
+            with self.subTest("the code the reading on this tree's service is written from", path=path, code=code):
+                self.assertEqual((service / path).read_text(encoding="utf-8").count(code), 1)
+        for path, code in (("status.rs", "        set(&[\n            (\"reports\", complete.reports),"),
+                           ("status.rs", "cap={} inflight={} holds={} complete={} client={store_client}\","),
+                           ("run.rs", "                let _ = writeln!(std::io::stdout(), \"{}\", "
+                            "status::line(status, &context));"),
+                           ("run.rs", "    let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);"),
+                           ("run.rs", "            && now_us.saturating_sub(previous) > gap_us\n        {\n"
+                            "            cli::report(format_args!(\n                \"tick started {} us after the "
+                            "previous one, more than {LISTING_GAP_TICKS} tick periods ({gap_us} us), \\")):
+            with self.subTest("the code the journal's two signs are written from", path=path, code=code):
+                self.assertEqual((service / path).read_text(encoding="utf-8").count(code), 1)
+
     def test_each_committed_guide_declares_in_its_escalation_row_each_escalation_parameter_its_text_names(self):
         # README: the Escalation row says where to go when a step deviates, for every runbook. So the rule holds
         # each file of the index, the procedures beside the investigation guides.
