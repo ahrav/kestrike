@@ -485,12 +485,12 @@ writes metadata alone, so the record of either is refused, as is the
 record of another crate. The record's sources are the paths behind
 those rules. FILE may stand anywhere, read against the working
 directory `check` starts in: `check` trusts the file its caller names,
-opens it once, requires a regular file and reads at most 16777216
-bytes. A listed path is read from the checkout's top, where Cargo
+opens it once, requires a regular file of at most 16777216 bytes and
+reads it through that one descriptor. A listed path is read from the checkout's top, where Cargo
 starts the compiler, with `\ ` as a space, and is taken by the place
 it leads to, each link followed; `check` opens no listed file. A path
-that leads outside `crates/kestrike/src` is skipped, an absolute one
-included; one whose text starts with `crates/kestrike/src/` and that
+whose place is outside `crates/kestrike/src` is skipped, a relative one
+and an absolute one alike; one whose text starts with `crates/kestrike/src/` and that
 leaves the checkout, by `..` or through a link, ends the check with
 exit 2. A record is stale where a source it lists under
 `crates/kestrike/src` has a later modification time than the record
@@ -716,7 +716,7 @@ checkout or a GenMC case name of
 another shape than a case name has,
 reported as `{"error": ...}` on standard output. A build record is
 refused, before any other input is read, where FILE names no regular
-file, cannot be read, is larger than the bound, is no UTF-8 text
+file, cannot be read, is larger than the bound, is empty, is no UTF-8 text
 without a NUL, holds a line that is neither empty, a `#` line nor a
 rule (a target, `: ` and its paths, or a target and `:` at the line's
 end), holds no rule whose target is `libkestrike-<hex>.rlib`, or lists

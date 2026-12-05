@@ -283,3 +283,11 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
     assert_eq!(read.line().to_string(), stale(&gone));
     assert!(!read.lists(&a));
 }
+
+#[test]
+fn the_help_gives_the_bound_on_a_record_its_constant() {
+    let help = include_str!("../tools/weaken_orderings/help.md");
+    let folded = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bound = format!("requires a regular file of at most {BOUND} bytes");
+    assert!(folded.contains(&bound), "{bound}");
+}
