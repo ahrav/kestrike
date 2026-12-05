@@ -159,8 +159,10 @@ module mint {
   val witnessThreeCrossingsFresh = st.start == 0 and st.crossings.map(c => c._2) == Set(2, 4, 6)
   /// From `E = 1` all three incarnations crossed: the crossings hold the record's three sessions, in any order.
   val witnessThreeCrossingsRestarts = st.start == 1 and st.crossings.map(c => c._2) == Set(4, 6, 8)
-  /// The outside write alone refuses a bump where none committed: a fresh run's from `E = 0`, a restart's from `E = 1`.
-  val writeRefuses = st.wrote and st.commits == Set() and SLOTS.exists(a => st.incs.get(a).bump == "refused")
+  /// The outside write alone refuses a bump that its sender read at a version below the record's, with no commit:
+  /// a fresh run's from `E = 0`, a restart's from `E = 1`.
+  val writeRefuses = st.wrote and st.commits == Set() and
+    SLOTS.exists(a => st.incs.get(a).bump == "refused" and st.incs.get(a).ver < st.rec.ver)
   val witnessWriteRefuses = st.start == 0 and writeRefuses
   val witnessWriteRefusesRestart = st.start == 1 and writeRefuses
   /// Both deliveries of a committed reply are spent and its sender's bump is still in flight: the first reached

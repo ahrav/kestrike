@@ -8294,7 +8294,7 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessFreshThenRestart` | from `E = 0` a fresh crossing under epoch 2 beside a restart's under epoch 4, the ticket's two genuine crossings |
 | `witnessThreeCrossingsFresh` | from `E = 0` three crossings whose sessions are the record's three, in any order; it implies the first |
 | `witnessThreeCrossingsRestarts` | the same from `E = 1` |
-| `witnessWriteRefuses` | from `E = 0` a fresh run's bump that the outside write alone refuses |
+| `witnessWriteRefuses` | from `E = 0` a fresh run's bump, read at a version below the record's, that the outside write alone refuses |
 | `witnessWriteRefusesRestart` | the same for a restart's bump from `E = 1` |
 | `witnessDeliveriesSpent` | both deliveries of a committed reply spent with its sender's bump still in flight |
 | `witnessStopOutsideIssue` | two slots in `quit`: one stopped ahead of its issue beside one stopped behind its accepted reply, both of whose deliveries are spent |
