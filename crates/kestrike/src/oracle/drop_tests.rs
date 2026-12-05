@@ -1560,6 +1560,52 @@ fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
     );
 }
 
+fn captured_around_a_restore(later: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.restore(K, A, OTHER_CUT);
+    if later {
+        s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    }
+    s.activate(RECOVERED, Some(T1_FOURTH), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn of_two_captures_in_one_tenure_around_a_restore_the_later_one_carries_the_member() {
+    let (served, hit) = captured_around_a_restore(true);
+    let rows = served.rows();
+    let captures: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Captured && row.cut == Some(THIRD_CUT))
+        .collect();
+    let restore = (rows.iter())
+        .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .expect("the restore between the captures");
+    let [earlier, later] = captures[..] else {
+        panic!("two captures of the third cut: {captures:?}");
+    };
+    let (first, between, second) = (earlier.interval(), restore.interval(), later.interval());
+    assert!(first.1 < between.0 && between.1 < second.0);
+    assert_eq!((earlier.key(), earlier.label), (later.key(), later.label));
+    let passed = check(&served);
+    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    let (alone, hit_alone) = captured_around_a_restore(false);
+    assert!(revived_at(&alone, hit_alone), "{:?}", check(&alone));
+    assert!(!revived_at(&served, hit));
+}
+
 const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };
