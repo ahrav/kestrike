@@ -44,6 +44,7 @@ REFUSAL = ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)",
            "deliver(2, 2)", "mint(2)"]
 LATE = ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
         'val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown") and i.sent == 0')
+BINDS = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}")
 # `after` is the number of steps in the shortest history that ends in a free-scheduler mutant's violation.
 MUTANTS = {
     "mint-mutant-mint-from-the-read-phase": {
@@ -88,9 +89,8 @@ MUTANTS = {
     "mint-mutant-write-skips-a-version": {
         "invariant": "InDomain", "after": 1,
         "mutation": ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}")},
-    "mint-mutant-write-moves-the-binding": {
-        "invariant": "InDomain", "recipe": ["write"], "start": 1,
-        "mutation": ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}")},
+    "mint-mutant-write-moves-the-binding": {"invariant": "InDomain", "recipe": ["write"], "start": 1, "mutation": BINDS},
+    "mint-mutant-write-moves-the-fresh-binding": {"invariant": "InDomain", "recipe": ["write"], "start": 0, "mutation": BINDS},
     "mint-mutant-epoch-off-the-rule": {
         "invariant": "InDomain", "after": 6,
         "mutation": ("pure def epoch(n: int): int = 2 * n + 2", "pure def epoch(n: int): int = 2 * n + 3")},
