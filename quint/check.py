@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay.
+"""Check session, detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, join, binder, creation, standbys and loss types, reachability, safety, controls and Rust replay, and search the overlap hunt's targets.
 
 Session cases import `session.qnt`; detector, route, tenure, prefix, coverage, capture, preserve, suffix, saturation, key-operation, fill, watchdog, burst, binder and standbys cases import
 their model, apply their mutations and may restrict the scheduler to a legal
@@ -153,6 +153,12 @@ if _spec is None or _spec.loader is None:
     raise RuntimeError("cannot load binder_check.py")
 binder_checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(binder_checks)
+
+_spec = importlib.util.spec_from_file_location("overlap_checks", Path(__file__).resolve().parent / "overlap_check.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load overlap_check.py")
+overlap_checks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(overlap_checks)
 
 
 _spec = importlib.util.spec_from_file_location("board_checks", Path(__file__).resolve().parent / "board_check.py")
@@ -511,6 +517,7 @@ def cases():
     for name, projection in join_checks.PROJECTIONS.items():
         yield from projection_cases("join", name, projection)
     yield from binder_checks.cases(Case)
+    yield from overlap_checks.cases(Case)
 
 
 def projection_cases(family, name, projection):
@@ -988,6 +995,8 @@ def family_checks(case):
         return join_checks
     if case.family == "binder":
         return binder_checks
+    if case.family == "overlap":
+        return overlap_checks
     if case.family in ("detect", "route"):
         return detect_route_checks
     if case.family == "session":
