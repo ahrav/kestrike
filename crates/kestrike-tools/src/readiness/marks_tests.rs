@@ -4,8 +4,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{
-    ADDRESS, CLOSED, DESTINATION, FOOTNOTE, UNSHOWN, bare, inset, kept_lines, outside, spans,
-    tagged, unled, unlinked, unspanned, unspanned_beside,
+    ADDRESS, CLOSED, DESTINATION, FOOTNOTE, UNSHOWN, bare, inset, outside, spans, tagged, unled,
+    unlinked, unspanned, unspanned_beside,
 };
 use crate::classes;
 use crate::json::{Object, Value};
@@ -330,12 +330,25 @@ fn a_span_walk_over_many_runs_keeps_each_length_s_runs_in_order() {
     assert_eq!(found[149_999], 799_994..799_999);
 }
 
-/// The page shows a code span as code between the texts on its two sides. With the letter in the
-/// span's place an anchor behind a span that leads its line leads nothing, and a bracket ahead of a
-/// span forms no link and ends no label with what stands behind the span.
+/// A line is read with the letter in each span's place where that text and the text with the span's
+/// two sides joined agree in plain form. Where they differ, the entry is the stricter text: the one
+/// that fails `tagged`, else the one that fails `bare`, else the one that holds `]:`. So an anchor
+/// that leads the line only once a leading span is taken out keeps the letter ahead of it, and two
+/// brackets, or a bracket and a colon, that meet only once a span is taken out stay joined.
 #[test]
-fn the_letter_keeps_the_texts_on_the_two_sides_of_a_span_apart() {
-    for (line, read) in [
+fn a_line_whose_two_readings_differ_takes_the_stricter_text() {
+    let read = |line: &str| {
+        unspanned([(0, line)])
+            .remove(&0)
+            .flatten()
+            .map(|text| text.into_owned())
+    };
+    for (line, text) in [
+        ("a `b` c", "a x c"),
+        ("<a id=\"x\"></a> t `c`", "<a id=\"x\"></a> t x"),
+        ("[t](uxv) `c` [u](w)", "[t](uxv) x [u](w)"),
+        ("[r]: a `b` c", "[r]: a x c"),
+        ("[a]`x`(b)", "[a]x(b)"),
         (
             "`IRRE`<a id=\"x\"></a>VERSIBLE",
             "x<a id=\"x\"></a>VERSIBLE",
@@ -346,18 +359,18 @@ fn the_letter_keeps_the_texts_on_the_two_sides_of_a_span_apart() {
         ),
         (
             "Read [the note]`<dir>`[again] now.",
-            "Read [the note]x[again] now.",
+            "Read [the note][again] now.",
         ),
-        ("Step [2]`x`: run.", "Step [2]x: run."),
+        ("Step [2]`x`: run.", "Step [2]: run."),
+        ("<a id=\"x\"></a> [a]`x`[b]", "<a id=\"x\"></a> [a][b]"),
     ] {
-        let rest = unspanned([(0, line)]);
-        assert_eq!(rest[&0].as_deref(), Some(read), "{line:?}");
+        assert_eq!(read(line).as_deref(), Some(text), "{line:?}");
     }
-    assert!(tagged("<a id=\"x\"></a>VERSIBLE"));
-    assert!(!tagged("x<a id=\"x\"></a>VERSIBLE"));
-    assert!(bare("Read [the note]x[again] now."));
-    assert!(!bare("Read [the note][again] now."));
-    assert!(!"Step [2]x: run.".contains("]:"));
+    assert!(tagged("<a id=\"x\"></a>VERSIBLE") && !tagged("x<a id=\"x\"></a>VERSIBLE"));
+    assert!(bare("Read [the note]x[again] now.") && !bare("Read [the note][again] now."));
+    // The last line's two texts agree in `tagged` and differ in `bare`: a user that asks `tagged`
+    // alone reads it, and one that asks `bare` refuses it.
+    assert!(tagged("<a id=\"x\"></a> [a][b]") && !bare("<a id=\"x\"></a> [a][b]"));
 }
 
 /// A line that a fence run leads gets no entry and continues the run of lines it stands in: the line
@@ -384,49 +397,4 @@ fn a_line_led_by_a_fence_run_continues_its_run_of_lines_and_makes_it_read_again(
     assert_eq!(rest[&2].as_deref(), Some("c x"));
     let above = unspanned(loose.iter().copied().enumerate());
     assert_eq!(above[&2], None);
-}
-
-/// The three contexts in which a span of the scan may be no code on the page, each beside a text
-/// that differs in the one thing the context names. A definition's paragraph runs from the line
-/// that opens the definition through the line ahead of the next blank line. A pipe counts inside a
-/// span and with no backslash directly ahead of it. A raw HTML block runs from the line of its opener
-/// through the line of its end, across blank lines, and to the last line where no end follows.
-#[test]
-fn the_older_reading_is_kept_in_a_definition_a_table_cell_and_a_raw_block() {
-    let kept = |text: &str| -> Vec<usize> {
-        kept_lines(text.split('\n').enumerate())
-            .into_iter()
-            .collect()
-    };
-    assert_eq!(kept("a\n[r]: x\ny\n\nz"), [1, 2]);
-    assert_eq!(kept("a\n> 1. [r]: x\n \t\nz"), [1]);
-    assert_eq!(kept("a\nr: x\ny\n\nz"), Vec::<usize>::new());
-    assert_eq!(kept("| `a|b` |\n| `a\\|b` |\n| `a` | `b` |"), [0]);
-    assert_eq!(kept("a\n<pre>\n\nb\n</pre>\nc"), [1, 2, 3, 4]);
-    assert_eq!(kept("a\n<div>\n\nb\n</div>\nc"), Vec::<usize>::new());
-    assert_eq!(kept("<PRE>x</pre><ScRiPt>\n\ny</SCRIPT> z\nw"), [0, 1, 2]);
-    assert_eq!(kept("a <!-- b\n\nc --> d <? e\nf ?>\ng"), [0, 1, 2, 3]);
-    assert_eq!(kept("<!d\n\n>\na\n<![CDATA[ > \n]]>\nb"), [0, 1, 2, 4, 5]);
-    assert_eq!(kept("<! x\n<!-\n<style\n\nx"), [2, 3, 4]);
-}
-
-/// On a kept line the span's two sides are joined with nothing between them, and the line is unread
-/// where that text is in plain form and the text with the letter is not.
-#[test]
-fn a_kept_line_joins_the_sides_of_a_span_and_is_unread_where_the_letter_alone_refuses() {
-    let read = |line: &str| {
-        unspanned([(0, line)])
-            .remove(&0)
-            .flatten()
-            .map(|text| text.into_owned())
-    };
-    assert_eq!(read("[r]: a `b` c").as_deref(), Some("[r]: a  c"));
-    assert_eq!(read("r: a `b` c").as_deref(), Some("r: a x c"));
-    assert_eq!(read("| ]` | `[ |").as_deref(), Some("| ][ |"));
-    assert_eq!(read("| ]` `[ |").as_deref(), Some("| ]x[ |"));
-    assert_eq!(read("`a`<a id=\"x\"></a> b `c|d`"), None);
-    assert_eq!(
-        read("`a`<a id=\"x\"></a> b `c`").as_deref(),
-        Some("x<a id=\"x\"></a> b x")
-    );
 }
