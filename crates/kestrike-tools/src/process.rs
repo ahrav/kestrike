@@ -1236,22 +1236,23 @@ enum Asked {
 /// from its start through the open can rely on the descriptor naming that child. Reaping the leader
 /// permits the kernel to give its id to another process even while the descriptor is open.
 ///
-/// [`Identity::of`] returns `Self(None)` when `pidfd_open` reports `ESRCH` or its first question
-/// returns [`Held::Gone`]. An empty identity answers locally: [`Identity::state`] returns
+/// [`Identity::of`] returns `Self(None)` when `pidfd_open` reports `ESRCH` or `EINVAL`, or its first
+/// question returns [`Held::Gone`]. An empty identity answers locally: [`Identity::state`] returns
 /// [`Held::Gone`] and [`Identity::kill`] returns `ESRCH`.
 struct Identity(Option<OwnedFd>);
 
 impl Identity {
     /// `of` opens a close-on-exec descriptor with `pidfd_open` and checks the leader's state once
-    /// with [`Asked::Now`]. `ESRCH` from the open and [`Held::Gone`] from that check both give the
-    /// empty identity.
+    /// with [`Asked::Now`]. `pidfd_open` reports `ESRCH` for an unused id and `EINVAL` for a
+    /// nonleader thread's id or the id of a reaped leader while a member of its process group keeps
+    /// the id in use. Both, and [`Held::Gone`] from the first check, give the empty identity.
     ///
     /// # Errors
     ///
-    /// `pidfd_open` fails other than with `ESRCH`, or the first check fails. The error keeps its
-    /// kind and says that the group of the leader `pid` was not stopped. For `ENOSYS` from the open
-    /// and for `EINVAL` from `waitid` on the descriptor, the error names the minimum kernel of the
-    /// stop, Linux 5.4.
+    /// `pidfd_open` fails other than with `ESRCH` or `EINVAL`, or the first check fails. The error
+    /// keeps its kind and says that the group of the leader `pid` was not stopped. For `ENOSYS` from
+    /// the open and for `EINVAL` from `waitid` on the descriptor, the error names the minimum kernel
+    /// of the stop, Linux 5.4.
     fn of(pid: u32) -> io::Result<Self> {
         let unstopped = |call: &str, lacking: i32, error: &io::Error| {
             let floor = if error.raw_os_error() == Some(lacking) {
@@ -1270,7 +1271,7 @@ impl Identity {
         if opened < 0 {
             let error = io::Error::last_os_error();
             return match error.raw_os_error() {
-                Some(libc::ESRCH) => Ok(Self(None)),
+                Some(libc::ESRCH | libc::EINVAL) => Ok(Self(None)),
                 _ => Err(unstopped("pidfd_open", libc::ENOSYS, &error)),
             };
         }
@@ -1465,8 +1466,9 @@ enum Signalled {
 /// the `try_wait`.
 ///
 /// A wait that reaps `child` before the call violates the caller's contract before the stop opens
-/// the identity. An id that then names no process, or a process that is no unreaped child of this
-/// one, gives an empty identity and [`GroupStopped::ReapedElsewhere`] with zero signals; a caller
+/// the identity. An id that then names no process, a task that leads no thread group, or a process
+/// that is no unreaped child of this one, gives an empty identity and
+/// [`GroupStopped::ReapedElsewhere`] with zero signals; a caller
 /// that reaped `child` through its own handle gets that result while the id is vacant, with the
 /// status in its handle. Another child of this process that holds the id at the open passes as the
 /// leader. If that child's readable record names another group, the group check fails. If
@@ -1498,8 +1500,9 @@ enum Signalled {
 ///
 /// `stop_group` returns immediately on each of these errors, with its cleanup skipped:
 ///
-/// - the identity cannot be made: `pidfd_open` fails other than with `ESRCH`, as with `EMFILE` at
-///   the descriptor limit of the process, or the first question to the descriptor fails. A caller
+/// - the identity cannot be made: `pidfd_open` fails other than with `ESRCH` or `EINVAL`, as with
+///   `EMFILE` at the descriptor limit of the process, or the first question to the descriptor
+///   fails. A caller
 ///   that keeps the contract gets this error too. The stop has then sent zero signals and `child`
 ///   remains with its caller in its prior state. The error keeps the kind of the failed call, says
 ///   that the group was not stopped, and names the leader's id and, for `ENOSYS` from the open or
