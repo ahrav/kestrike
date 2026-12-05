@@ -1773,6 +1773,12 @@ const UNENDED: [&str; 10] = [
     "move", "mut", "return", "in", "else", "match", "if", "while", "break", "async",
 ];
 
+fn operand(before: &str) -> bool {
+    let value = |first: char| first.is_alphanumeric() || matches!(first, '_' | '"' | '\'');
+    matches!(before, ")" | "]" | "}" | "?")
+        || (before.starts_with(value) && !UNENDED.contains(&before))
+}
+
 fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -1781,14 +1787,9 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
             at += 1;
             continue;
         }
-        let value = |first: char| first.is_alphanumeric() || matches!(first, '_' | '"' | '\'');
         let operand = at
             .checked_sub(1)
-            .map(|before| tokens[before])
-            .is_some_and(|before| {
-                matches!(before, ")" | "]" | "}" | "?")
-                    || (before.starts_with(value) && !UNENDED.contains(&before))
-            });
+            .is_some_and(|before| operand(tokens[before]));
         let closed = tokens[at + 1..].iter().position(|token| *token == "|");
         match (operand, closed) {
             (false, Some(closed)) => {
@@ -1804,21 +1805,27 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
 }
 
 fn closure_end(tokens: &[&str], body: usize) -> usize {
-    let block = matches!(tokens[body..], ["{", ..] | ["-", ">", ..]);
-    let (mut nested, mut angles) = (0_usize, 0_usize);
+    let typed = tokens[body..].starts_with(&["-", ">"]);
+    let (mut nested, mut angles, mut block) = (0_usize, 0_usize, None::<usize>);
     for at in body..tokens.len() {
+        let before = tokens[at - 1];
+        let returned = typed && block.is_none();
         match tokens[at] {
+            "<" if returned || angles > 0 || before == "::" || !operand(before) => angles += 1,
+            ">" if angles > 0 && before != "-" => angles -= 1,
+            "{" if returned && angles == 0 => {
+                block = Some(nested);
+                nested += 1;
+            }
             "(" | "[" | "{" => nested += 1,
             ")" | "]" | "}" if nested == 0 => return at,
             ")" | "]" | "}" => {
                 nested -= 1;
-                if nested == 0 && block && tokens[at] == "}" {
+                if block == Some(nested) {
                     return at + 1;
                 }
             }
-            "<" if tokens[at - 1] == "::" => angles += 1,
-            ">" if angles > 0 => angles -= 1,
-            "," | ";" if nested == 0 && angles == 0 && !block => return at,
+            "," | ";" if nested == 0 && angles == 0 && !typed => return at,
             _ => {}
         }
     }
@@ -1931,7 +1938,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 44] = [
+    let planted: [(&str, Read); 49] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2124,6 +2131,33 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let _quiet = spawn_quiet();\n    let both = first || second;\n    let mut bits = left | right;\n    bits |= 1;\n    let named = matches!(word, \"a\" | \"b\") || matches!(mode, Mode::A { .. } | Mode::B { .. });\n    command.spawn();\n}\n",
             &[(7, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let ran = ready || command.status().is_ok();\n    let done = first || second;\n    let bits = left | command.output().is_ok() as u8;\n}\n",
+            &[(3, ".status()", true), (5, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = || {\n        command.spawn();\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let run = || { Command::new(\"true\") }.status();\n    drop(quiet);\n    run();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> Buf<{ 4 }> {\n        command.spawn();\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let one = || cast::<Vec<A>, B>(command.status());\n    let two = || cast::<fn() -> A, B>(command.status());\n    let three = || Ok::<Option<_>, std::io::Error>(Some(command.status()?));\n    let four = || <Command as Runs<A, B>>::status(&mut command);\n    command.output();\n}\n",
+            &[
+                (3, ".status()", false),
+                (4, ".status()", false),
+                (5, ".status()", false),
+                (6, "Command as", false),
+                (6, "status", false),
+                (7, ".output()", true),
+            ],
         ),
     ];
     for (text, expected) in planted {
