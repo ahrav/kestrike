@@ -11,8 +11,9 @@
 /// - `U`: the lock left unchecked: N connects whatever F holds.
 ///
 /// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, a read leaves F's
-/// outstanding set once its reply stepped F or landed after F's end, and N's machine holds no bound once it
-/// acknowledged. `turn` counts the steps, and each state the search takes is the pair of `s` and `turn`.
+/// outstanding set once its reply stepped F, landed after F's end or went with F's process, and N's machine holds
+/// no bound once it acknowledged. `turn` counts the steps, and each state the search takes is the pair of `s` and
+/// `turn`.
 module overlap {
   const BOUND: int
   const CONFIG: str
@@ -83,8 +84,8 @@ module overlap {
       not(CONFIG == "L" and st.driver == "detached")
   /// N connects only once F's lock is free, except in `U`.
   pure def lockBars(st: S): bool = CONFIG != "U" and st.lock == "held"
-  /// A reply that crossed N's commit: its read was sent while the record named F, and the commit came before the
-  /// reply reached F or landed.
+  /// A reply to a read sent while the record named F, at a step after N's commit: the store's answer, or the
+  /// reply reaching F.
   pure def crossed(st: S, r: Read): bool = r.pre and st.recE == NE
   /// The reply reaches a live F, which steps its machine at the read's `sent_at` (RECORD-WINDOW); a naming reply
   /// records its send in the ghost field `naming`. The caller took `r` out of the outstanding set.
@@ -99,13 +100,8 @@ module overlap {
         else st.g.naming,
       closedByFailed: st.g.closedByFailed or (rec("witnessClosedByFailedRead") and closes),
       renewedAfterCommit: st.g.renewedAfterCommit or
-        (rec("witnessNamingAfterCommit") and crossed(st, r) and r.result == "naming" and stepped != m),
-      afterCommit: st.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(st, r))}}
+        (rec("witnessNamingAfterCommit") and crossed(st, r) and r.result == "naming" and stepped != m)}}
   }
-  /// A reply that comes after F's process ended lands and steps nothing.
-  pure def landed(st: S, r: Read): S =
-    {...st, g: {...st.g, landed: st.g.landed or rec("witnessLandedAfterEnd"),
-      afterCommit: st.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(st, r))}}
   /// The fields no later step reads take one value: a start below every outstanding send and the clock reads as 0,
   /// an end at or below the clock as 0, a last close below every outstanding send and the clock as none, and a last
   /// send below the clock as none. The machine of a detached F in `L` reads as gone: `canAdmit` already keeps it
@@ -141,21 +137,24 @@ module overlap {
       out: s.out.union(Set({sentAt: s.clock, pre: s.recE == FE, result: "pending"}))})}
   /// The store's reply to a read of F: the record as it stood at one point between the send and this step, or no
   /// value. A naming reply needs a send while the record named F, and another record a commit before this step. A
-  /// running F takes the reply at once, a stalled F holds it until it resumes, and after F's end it lands.
+  /// running F takes the reply at once, a stalled F holds it until it resumes, and after F's end it lands and steps
+  /// nothing. The oracle records the answer's arrival here, apart from its delivery to F.
   action answer(r: Read, res: str): bool = {
-    val rest = {...s, out: s.out.exclude(Set(r))}
     val replied = {...r, result: res}
+    val rest = {...s, out: s.out.exclude(Set(r)), g: {...s.g,
+      landed: s.g.landed or (rec("witnessLandedAfterEnd") and s.ended),
+      afterCommit: s.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(s, replied))}}
     all {s.out.contains(r), r.result == "pending", res != "naming" or r.pre, res != "other" or s.recE == NE,
-      moved(if (s.ended) landed(rest, replied) else if (s.stalled) {...rest, out: rest.out.union(Set(replied))}
+      moved(if (s.ended) rest else if (s.stalled) {...rest, out: rest.out.union(Set(replied))}
         else delivered(rest, replied))}
   }
-  /// A reply that came while F stalled reaches it once it resumes, or lands once its process ended.
+  /// A reply that came while F stalled reaches it once it resumes, or goes with F's process once it ended.
   action deliver(r: Read): bool = {
     val rest = {...s, out: s.out.exclude(Set(r))}
     val late = {...rest, g: {...rest.g,
       late: rest.g.late or (rec("witnessLateDelivery") and s.m.state == "Serving" and s.clock >= r.sentAt + DELTA)}}
     all {s.out.contains(r), r.result != "pending", s.ended or not(s.stalled),
-      moved(if (s.ended) landed(rest, r) else delivered(late, r))}
+      moved(if (s.ended) rest else delivered(late, r))}
   }
   /// `admit` at the machine's standing: the oracle judges the hit against F's last genuine naming send, N's commit
   /// and N's acknowledgment. A hit that records nothing new leaves the state as it was, so the search takes only

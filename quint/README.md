@@ -8167,7 +8167,8 @@ step is one act of F, of N, of the store or of the shared tick counter:
   `OwnerView::observe` in `net/owner_view.rs`); a failed read sent after the window's start closes
   it at its send. No step closes a lapsed window: its end alone stops
   admission. A stalled F holds the reply until it resumes (`deliver`); after
-  F's end the reply lands and steps nothing.
+  F's end the reply lands and steps nothing, and a reply F held goes with its
+  process. The oracle records the store's answer apart from its delivery.
 - `fHit`: one admission by `admit`, which gates `Get`, `Read`, `Fill` and
   `Reply` on one token-and-window check, so the hit stands for any of the four.
   Its guard is `canAdmit`, which H3's oracle also reads, beside the stall: F's
@@ -8270,8 +8271,8 @@ negation as an invariant (`noH1` to `noH4`): a completed check reads "not
 reached", a violation "reached", whose trace must hold more states than the
 shortest trace less one, and at most `BOUND + 1`. A control
 case must reach its witness: in every configuration a hit at or past `DELTA`
-(`witnessHitInWindow`), an open window closed by a failed read, a reply to a
-read sent before N's commit that reaches F or lands after it, a landing after
+(`witnessHitInWindow`), an open window closed by a failed read, the store's
+answer after N's commit to a read sent before it, its answer to a read after
 F's end, a reply a stall held handed late to a serving F, and a live F past
 its last naming send after tick 0, or past N's commit, plus `DELTA`; in `L`
 and `D` N's acknowledgment after F's release and the held lock refusing N
