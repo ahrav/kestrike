@@ -2359,8 +2359,8 @@ fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_t
                 assert!(events(&mut table, 4).is_empty(), "{site:?}");
                 assert_eq!(
                     table.report().admission,
-                    Admission::Open,
-                    "{site:?}: a pick that returned nothing relays nothing"
+                    Admission::Lost,
+                    "{site:?}: a pick that returned nothing relays the loss"
                 );
             }
             Relay::ClosedPick => {

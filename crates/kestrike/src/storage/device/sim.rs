@@ -2588,6 +2588,15 @@ impl SimControl {
         self.0.borrow_mut().reach = Reach::Withheld(own, reach);
     }
 
+    /// Ending the single-reach statement preserves device presence.
+    pub(crate) fn end_single_reach(&self) {
+        let mut core = self.0.borrow_mut();
+        core.reach = match core.reach {
+            Reach::Withheld(..) | Reach::Lapsed => Reach::Lapsed,
+            Reach::Unstated | Reach::Admitted(..) => Reach::Unstated,
+        };
+    }
+
     pub(crate) fn statement_reads(&self) -> usize {
         self.0.borrow().statement_reads
     }

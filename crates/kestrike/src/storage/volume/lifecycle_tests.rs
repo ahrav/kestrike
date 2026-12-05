@@ -419,7 +419,10 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         // The device goes away just before the volume's two polls, so a
         // poll's submit meets the gone device.
         let mut poll = || {
-            control.set_gone();
+            let _ = control.try_refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
             let _ = volume.poll_storage(0, &mut out);
             let _ = volume.poll_storage(0, &mut out);
         };

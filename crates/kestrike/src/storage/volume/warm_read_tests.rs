@@ -3123,48 +3123,52 @@ fn the_cold_answer_permits_only_behind_the_confirming_reads_whole_completion() {
 
 #[test]
 fn a_device_loss_seen_behind_a_stored_cold_answer_clears_the_answer() {
-    use super::super::super::device::BlockWrite;
+    use super::super::super::device::{BlockWrite, RefusalReason, SubmitRefusal};
     use super::super::super::volume_fixture::OneBlock;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let (store, _, named, layout, session, _) = checkpointed(3);
-    let damaged = damaged_suffix(&store, &layout, session);
-    let source = naming(named, layout, vec![damaged]);
-    relaunch_sourced(&store, 1, source, |_, volume, control| {
-        let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
-        for _ in 0..512 {
-            if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
-                break;
+    for at_submit in [false, true] {
+        let (store, _, named, layout, session, _) = checkpointed(3);
+        let damaged = damaged_suffix(&store, &layout, session);
+        let source = naming(named, layout, vec![damaged]);
+        relaunch_sourced(&store, 1, source, |_, volume, control| {
+            let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+            for _ in 0..512 {
+                if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                    break;
+                }
+                super::tests::tick(volume, control);
+            }
+            assert_eq!(volume.metadata_outcome(), refused);
+            assert!(
+                volume.recovery_report().warm.cold_root,
+                "premise: the answer"
+            );
+            assert_eq!(root_reads(control).len(), 8, "premise");
+            if at_submit {
+                control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+                let buffer = (volume.arena)
+                    .acquire(crate::storage::PoolKind::Maintenance)
+                    .expect("a maintenance buffer");
+                let block = crate::storage::DeviceRange::new(0, 4096).unwrap();
+                assert!(volume.table.submit_read(buffer, block).is_err());
+            } else {
+                control.set_gone();
             }
             super::tests::tick(volume, control);
-        }
-        assert_eq!(volume.metadata_outcome(), refused);
-        assert!(
-            volume.recovery_report().warm.cold_root,
-            "premise: the answer"
-        );
-        assert_eq!(root_reads(control).len(), 8, "premise");
-        control.set_gone();
-        super::tests::tick(volume, control);
-        assert!(
-            volume.recovery_report().warm.cold_root,
-            "a loss no command met leaves the answer"
-        );
-        let buffer = (volume.arena)
-            .acquire(crate::storage::PoolKind::Maintenance)
-            .expect("a maintenance buffer");
-        let block = crate::storage::DeviceRange::new(0, 4096).unwrap();
-        assert!(volume.table.submit_read(buffer, block).is_err());
-        super::tests::tick(volume, control);
-        assert!(
-            volume.is_lost(),
-            "premise: the refused submit shows the loss"
-        );
-        assert_eq!(volume.metadata_outcome(), refused);
-        assert!(
-            !volume.recovery_report().warm.cold_root,
-            "the lost volume's report holds no cold answer"
-        );
-    });
+            assert!(
+                volume.is_lost(),
+                "at a submit {at_submit}: the next poll reads the loss"
+            );
+            assert_eq!(volume.metadata_outcome(), refused);
+            assert!(
+                !volume.recovery_report().warm.cold_root,
+                "at a submit {at_submit}: the lost volume's report holds no cold answer"
+            );
+        });
+    }
 }
 
 /// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach whose two nominal slots

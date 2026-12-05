@@ -254,7 +254,14 @@ struct Run<'f> {
     link: Option<&'f crate::host::link::Link>,
     cut: Option<(u32, usize, Cut)>,
     root_reads: Option<&'f std::cell::Cell<usize>>,
-    gone_behind: Option<bool>,
+    gone_behind: Option<Behind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    Met,
+    Polled,
+    Unpolled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,9 +413,8 @@ fn incarnation_through<S: Store, R>(
         };
         root_reads.set(events.iter().filter(|event| read(event)).count());
     }
-    if let Some(observed) = gone_behind {
+    if let Some(behind) = gone_behind {
         control.set_gone();
-        registry.borrow_mut().refuse = Some(crate::storage::RefusalReason::DeviceGone);
         let Err(unbrought) = &mut brought else {
             panic!("the load reached Live");
         };
@@ -416,11 +422,30 @@ fn incarnation_through<S: Store, R>(
             panic!("the bring-up returns its owner");
         };
         let mut at = 400_000;
-        while observed && !owner.lost() {
+        if behind == Behind::Met {
+            registry.borrow_mut().refuse = Some(crate::storage::RefusalReason::DeviceGone);
+        }
+        while behind == Behind::Met && !owner.lost() {
             assert!(at < 900_000, "no command of the owner met the loss");
             control.tick(64);
             at += 100;
             owner.poll(at);
+        }
+        if behind == Behind::Polled {
+            let submits = |control: &crate::storage::device::sim::SimControl| {
+                let data = control.accepted(crate::storage::device::Operation::Read)
+                    + control.accepted(crate::storage::device::Operation::Write);
+                let refused = control.refused(crate::storage::device::sim::Origin::Model);
+                (data, refused, registry.borrow().log.len())
+            };
+            let before = submits(&control);
+            control.tick(64);
+            owner.poll(at);
+            assert_eq!(
+                submits(&control),
+                before,
+                "premise: the poll submits nothing"
+            );
         }
     }
     let result = then(&mut brought, named.as_ref(), &volume_storage, client);
@@ -1770,15 +1795,16 @@ fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoin
     use crate::storage::volume_fixture::OneBlock;
     let gate = HostGate::qualified();
     for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for observed in [true, false] {
-            let row = format!("{area:?}, the loss observed {observed}");
+        for behind in [Behind::Met, Behind::Polled, Behind::Unpolled] {
+            let observed = behind != Behind::Unpolled;
+            let row = format!("{area:?}, the device gone and {behind:?}");
             let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
             let (store, media, _) = warm_volume_with(true);
             let registry = own_holds();
             let before = shard_now(&store);
             let world = (&store, &registry, &media);
             let run = Run {
-                gone_behind: Some(observed),
+                gone_behind: Some(behind),
                 ..Run::owner()
             };
             let fallen =

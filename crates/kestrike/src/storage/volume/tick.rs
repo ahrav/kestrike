@@ -20,8 +20,8 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, Disk, Failure, PollReport, PoolKind, Refusal,
-    RefusalReason, SubmitRefusal, Terminal, slot_of,
+    Admission, CommandTable, CommandToken, Disk, Failure, PoolKind, Refusal, RefusalReason,
+    SubmitRefusal, Terminal, slot_of,
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
@@ -88,7 +88,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
-            self.relay_loss(picked);
+            self.relay_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
                 self.authority_deadlines();
@@ -145,11 +145,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     #[inline]
-    fn relay_loss(&mut self, picked: PollReport) {
-        if picked.delivered + picked.stale != 0
-            && !self.lost
-            && self.table.report().admission == Admission::Lost
-        {
+    fn relay_loss(&mut self) {
+        if !self.lost && self.table.report().admission == Admission::Lost {
             self.lost = true;
             self.halt_metadata();
         }
@@ -179,7 +176,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
-            self.relay_loss(picked);
+            self.relay_loss();
         }
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
