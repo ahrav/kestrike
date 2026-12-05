@@ -3637,9 +3637,9 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
         at("wide.json", &wide),
     ];
     let [small, plain_path, wide_path] = paths.each_ref().map(|path| ["check", "--record", path]);
-    let fitting = crate::heap::limited(limit, || ran(&small, &mut twin.sources));
-    let narrow = crate::heap::limited(limit, || ran(&plain_path, &mut twin.sources));
-    let refused = crate::heap::limited(limit, || ran(&wide_path, &mut twin.sources));
+    let fitting = ran_within(limit, &small, &mut twin.sources);
+    let narrow = ran_within(limit, &plain_path, &mut twin.sources);
+    let refused = ran_within(limit, &wide_path, &mut twin.sources);
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
@@ -3676,7 +3676,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
     let mut judge = |limit: usize, inputs: &str, output: &str| {
         let output = case.path(output);
         let args = ["judge", "--inputs", inputs, "--output", &output];
-        let ran = crate::heap::limited(limit, || ran(&args, &mut judging.sources));
+        let ran = ran_within(limit, &args, &mut judging.sources);
         (ran, fs::read(&output).ok())
     };
     let fitting = judge(limit, &small, "small-receipt.json");
