@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::record;
 use super::{
     Context, INPUT_LIMIT, LIVE, PINS, README, SEVERITIES, SHARED, Sections, Seen, bound_sources,
     casefold, check_entry, check_sections, cited_anchors, cited_sections, filled, live_rungs, need,
@@ -18,7 +19,7 @@ use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::python;
 use crate::recovery_packages;
-use crate::text::{Piece, Text, text};
+use crate::text::{Text, text};
 
 const CATALOG: &str = "alarm catalog";
 
@@ -45,15 +46,6 @@ fn pinned_bytes<'c>(ctx: &'c Context, key: &str) -> Result<Option<&'c [u8]>, Ref
             " twice"
         ))),
     }
-}
-
-fn texts<P: Piece>(items: impl IntoIterator<Item = P>) -> Text {
-    python::str_of(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
 }
 
 fn listed(row: &Value) -> Option<&Text> {
@@ -174,10 +166,18 @@ pub fn monitors(alarms: Option<&Object>) -> Result<Vec<Text>, Refusal> {
     }
     let mut reasons = Vec::new();
     if !assumed.is_empty() {
-        reasons.push(text!("alarm rows ", texts(assumed), " carry basis assumed"));
+        reasons.push(text!(
+            "alarm rows ",
+            record::listed(assumed),
+            " carry basis assumed"
+        ));
     }
     if !unstated.is_empty() {
-        reasons.push(text!("alarm rows ", texts(unstated), " state no basis"));
+        reasons.push(text!(
+            "alarm rows ",
+            record::listed(unstated),
+            " state no basis"
+        ));
     }
     if alarms.is_empty() {
         reasons.push(Text::from(NO_ROW));
@@ -409,7 +409,7 @@ fn shared(entries: &[Value]) -> Result<(), Refusal> {
                 " of ",
                 file,
                 " differ in ",
-                texts(SHARED),
+                record::listed(SHARED),
                 ": one file has one list of actions, one verification and one rehearsal"
             )
         })?;
@@ -571,7 +571,7 @@ pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<S
             " links ",
             README,
             " sections ",
-            texts(&missing),
+            record::listed(&missing),
             ", which ",
             unresolved(readme.as_deref(), "the README does not hold")
         )));
