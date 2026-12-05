@@ -549,13 +549,20 @@ fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
     for dir in chain {
         let read = fs::symlink_metadata(dir)
             .map_err(|error| format!("premise: {} is unread: {error}", dir.display()))?;
-        if !read.is_dir() || !keeps_entries(read.uid(), caller, read.mode()) {
+        let owner = read.uid();
+        if !read.is_dir() || !keeps_entries(owner, caller, read.mode()) {
+            let owner = if owner == caller {
+                "the case's user"
+            } else if owner == 0 {
+                "root"
+            } else {
+                "another user"
+            };
             return Err(format!(
                 "premise: {} stands on the way to the scratch root with mode {:o}, owned by \
-                 user {}, and the case runs as user {caller}",
+                 {owner}",
                 dir.display(),
-                read.mode(),
-                read.uid()
+                read.mode()
             ));
         }
     }
@@ -653,7 +660,7 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
         kept_chain(&open.join("below"), caller),
         Err(format!(
             "premise: {} stands on the way to the scratch root with mode 40777, owned by \
-             user {caller}, and the case runs as user {caller}",
+             the case's user",
             open.display()
         ))
     );
@@ -689,7 +696,8 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
         panic!("{outcome:?}");
     };
     let premise = format!(
-        "premise: {} stands on the way to the scratch root with mode 40777, owned by user ",
+        "premise: {} stands on the way to the scratch root with mode 40777, owned by the case's \
+         user",
         open.display()
     );
     assert!(
