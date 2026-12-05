@@ -545,8 +545,7 @@ class JudgeTlc(unittest.TestCase):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
-        line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, a CRLF
-        ending on its line alone, and a lasso's `Back to state` line
+        line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, and a lasso's `Back to state` line
         after it. The trace keeps its
         earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
         name = "exclude-keeps-binding"
@@ -558,7 +557,6 @@ class JudgeTlc(unittest.TestCase):
                                ("a header joined to the step's line", exclude[:-1] + ack),
                                ("a value line with a header behind a CR inside a string", exclude + f'/\\ x = "a\r{ack[:-1]}"\n'),
                                ("a header behind a letter", exclude + "x" + ack),
-                               ("a CRLF ending on the last header alone", exclude[:-1] + "\r\n"),
                                ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
             with self.subTest(label):
                 original = self.logs[name]["tlc.log"]
@@ -813,14 +811,15 @@ class JudgeTlc(unittest.TestCase):
         for name, trace in (("the initial state alone", initial), ("a step after the named one", (*initial, lose, decide)),
                             ("a header without its location after the named one", (*initial, lose, "State 3: <Decide(2)>")),
                             ("a step joined to the named one's line", (*initial, lose + decide)),
-                            ("a CRLF ending on the named step alone", (*initial, lose + "\r")),
                             ("a lasso's back edge after the named one", (*initial, lose, decide.replace("State 3", "Back to state 1")))):
             with self.subTest(name):
                 with self.assertRaisesRegex(RuntimeError, r"DevNoRaceLoss: the counterexample does not end with a step of \['Lose'\]"):
                     run(trace, declared)
-        with self.subTest("a trace that ends with the named step"):
-            result = run((*initial, lose), declared)
-            self.assertEqual((result["case"], result["returncode"]), ("DevNoRaceLoss", declared))
+        for name, trace in (("a trace that ends with the named step", (*initial, lose)),
+                            ("a CR LF ending on the named step", (*initial, lose + "\r"))):
+            with self.subTest(name):
+                result = run(trace, declared)
+                self.assertEqual((result["case"], result["returncode"]), ("DevNoRaceLoss", declared))
         with self.subTest("a log that is not UTF-8"):
             with self.assertRaisesRegex(RuntimeError, "DevNoRaceLoss: tlc.log is not UTF-8"):
                 run((*initial, lose.replace("Lose(2)", "Lose(2$(printf '\\377'))")), declared)
@@ -2191,8 +2190,9 @@ class LogReaders(unittest.TestCase):
 
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
-        state, a line with text before or after the step, a step line without its location, a step cut at a
-        carriage return and two headers joined on one line name no action; an action whose name ends in `State`
+        state, a line with text before or after the step, a step line without its location, a step behind a
+        carriage return and two headers joined on one line name no action; a two-state trace with CR LF line ends
+        reads both steps; an action whose name ends in `State`
         is read whole; a step behind the state-count summary, outside the counterexample's block, and a `State 1`
         line that reads as a step name no action."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
@@ -2202,7 +2202,8 @@ class LogReaders(unittest.TestCase):
             ("text before a step", f"> {step}\n", []),
             ("text after a step", f"{step} x\n", []),
             ("a step without its location", "State 2: <OData>\n", []),
-            ("a step cut at a carriage return", f"{step}\r\n", []),
+            ("a step behind a carriage return", f"{step}\r{call}\n", []),
+            ("a two-state trace with CR LF line ends", f"State 1: <Initial predicate>\r\n{step}\r\n{call}\r\n", ["OData", "Admit"]),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
             ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
@@ -2226,7 +2227,7 @@ class LogReaders(unittest.TestCase):
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
         """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
         with plain, record or quoted arguments, including a quoted string that reads as a header, a field or an
-        action whose name ends in `State`, and a state value `State = 1` after it. Behind a
+        action whose name ends in `State`, a state value `State = 1` after it, and CR LF line ends. Behind a
         well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
         counts and no header, a later header without its location, cut after its colon, after its number or before
         its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
@@ -2237,7 +2238,7 @@ class LogReaders(unittest.TestCase):
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
         joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
-        CRLF line endings, and an empty action list. A bare string for the actions raises TypeError; a case whose
+        and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` or `coverage` is a bare string or a list or holds a name other than a run of word characters, and a
         liveness case or a case of a temporal
         outcome that declares `ends`, are refused at construction. The models of every case that declares `ends`
@@ -2255,6 +2256,7 @@ class LogReaders(unittest.TestCase):
             ("a field that ends in State", initial + exclude.replace("(1)", "([oldState |-> 1])"), ("Exclude",)),
             ("an action that ends in State", initial + exclude.replace("Exclude(", "UpdateState("), ("UpdateState",)),
             ("a state value named State after the step", initial + exclude + "/\\ State = 1\n", ("Exclude",)),
+            ("CR LF line ends", (initial + exclude).replace("\n", "\r\n"), ("Exclude",)),
         ):
             with self.subTest(label):
                 self.assertTrue(CHECK.ends_with(log, actions))
@@ -2307,8 +2309,7 @@ class LogReaders(unittest.TestCase):
                            ("a lasso's back edge with its action", initial + exclude + ack.replace("State 3", "Back to state 1")),
                            ("a lasso's back edge alone", initial + exclude + "Back to state 1\n"),
                            ("a stuttering state", initial + exclude + "State 3: Stuttering\n"),
-                           ("an indented stuttering state", initial + exclude + " State 3: Stuttering\n"),
-                           ("CRLF line endings", (initial + exclude).replace("\n", "\r\n"))):
+                           ("an indented stuttering state", initial + exclude + " State 3: Stuttering\n")):
             with self.subTest(label):
                 self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
         with self.subTest("an empty action list"):

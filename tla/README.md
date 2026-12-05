@@ -54,6 +54,8 @@ than a field's, or the line's end, or TLC's `Back to state` marker, to be one
 well-formed step of one of them; the runner and the judge refuse a trace whose
 last candidate is another action's step, a lasso's back edge, a header they
 cannot read, a line with an open string, or a line that holds two headers.
+A carriage return before a line's end comes off the line, so a trace with
+CR LF line ends reads as its LF form.
 The reader takes the last candidate of the counterexample's block, the lines
 behind the log's last trace heading up to the state-count summary, refuses a
 log with a candidate behind that block, and cuts lines at LF alone, so a
