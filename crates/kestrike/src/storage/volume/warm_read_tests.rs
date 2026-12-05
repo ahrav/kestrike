@@ -2543,6 +2543,7 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
         (8192, 4096),
         (12_288, 4096),
         (16_384, 4096),
+        (0, 4096),
     ];
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
         let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
@@ -2849,7 +2850,7 @@ fn cold_root_read_ticks(ignore_share: bool) -> Result<Vec<u64>, String> {
 fn behind_a_refusal_each_cold_root_read_waits_for_its_charge_of_the_recovery_io_share() {
     const DRAIN: u64 = 5;
     let ticks = cold_root_read_ticks(false).expect("the refused load ends with its cold answer");
-    assert_eq!(ticks.len(), 7, "the gate's two root reads and five behind");
+    assert_eq!(ticks.len(), 8, "the gate's two root reads and six behind");
     let spaced = |ticks: &[u64]| ticks.windows(2).all(|pair| pair[1] - pair[0] >= DRAIN);
     assert!(
         spaced(&ticks[2..]),
@@ -2860,7 +2861,7 @@ fn behind_a_refusal_each_cold_root_read_waits_for_its_charge_of_the_recovery_io_
         "the first cold root read is charged behind the load's reads: {ticks:?}"
     );
     let ignored = cold_root_read_ticks(true).expect("the same load with the share ignored");
-    assert_eq!(ignored.len(), 7);
+    assert_eq!(ignored.len(), 8);
     assert!(
         !spaced(&ignored[2..]),
         "with the share ignored the cold root reads follow each other at once: {ignored:?}"
@@ -2928,9 +2929,14 @@ enum Cut {
     Close,
     Gone,
     Withdraw,
+    Health,
 }
 
-fn cut_behind_a_refusal(cut: Cut, cold_reads: usize) -> (MetadataOutcome, bool, usize, usize) {
+fn cut_behind_a_refusal(
+    cut: Cut,
+    cold_reads: usize,
+    failing: bool,
+) -> (MetadataOutcome, bool, usize, usize) {
     use super::super::super::device::BlockWrite;
     use super::super::super::volume_fixture::OneBlock;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
@@ -2960,6 +2966,14 @@ fn cut_behind_a_refusal(cut: Cut, cold_reads: usize) -> (MetadataOutcome, bool, 
                 use crate::failover::serving::{Cause, Event};
                 let _ = volume.authority_event(Event::Withdraw(Cause::Planned));
             }
+            Cut::Health => _ = volume.storage.withdraw(),
+        }
+        if failing {
+            use super::super::super::device::DeviceStatus;
+            use super::super::super::device::sim::Fault;
+            let reads = submitted(control, Operation::Read);
+            let &(token, _) = reads.last().expect("the read in flight");
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
         }
         for _ in 0..32 {
             super::tests::tick(volume, control);
@@ -2978,19 +2992,18 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
     use crate::failover::serving::State as Serving;
     use crate::host::fallback::{Account, Held, Verdict, decide};
     let rows = [
-        (Cut::Close, &[1, 2, 5][..]),
-        (Cut::Gone, &[1, 2, 4][..]),
-        (Cut::Withdraw, &[1, 2, 4][..]),
+        (Cut::Close, false, &[1, 2, 5][..]),
+        (Cut::Gone, false, &[1, 2, 4, 5][..]),
+        (Cut::Withdraw, false, &[1, 2, 4, 5][..]),
+        (Cut::Health, false, &[1, 2, 4, 5][..]),
+        (Cut::Health, true, &[1, 3, 5][..]),
     ];
-    for (cut, in_flight) in rows {
+    let mut answered = Vec::new();
+    for (cut, failing, in_flight) in rows {
         for &cold_reads in in_flight {
-            let case = format!("{cut:?} with cold root read {cold_reads} in flight");
-            let (outcome, cold_root, reads, wrote) = cut_behind_a_refusal(cut, cold_reads);
-            assert!(
-                !matches!(outcome, MetadataOutcome::Unloadable(_)),
-                "{case}: the load's refusal is no outcome: {outcome:?}"
-            );
-            assert!(!cold_root, "{case}: no cold answer is stored");
+            let case =
+                format!("{cut:?} with cold root read {cold_reads} in flight, failing {failing}");
+            let (outcome, cold_root, reads, wrote) = cut_behind_a_refusal(cut, cold_reads, failing);
             assert_eq!((reads, wrote), (2 + cold_reads, 0), "{case}");
             let account = Account {
                 outcome,
@@ -3002,9 +3015,65 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
                 covered: true,
                 cold_root,
             };
-            assert_eq!(decide(&account), Verdict::Hold(Held::Outcome), "{case}");
+            if matches!(outcome, MetadataOutcome::Unloadable(_))
+                || cold_root
+                || decide(&account) != Verdict::Hold(Held::Outcome)
+            {
+                answered.push((case, outcome, cold_root));
+            }
         }
     }
+    assert_eq!(
+        answered,
+        Vec::new(),
+        "each cut ends with no refusal as its outcome and no cold answer"
+    );
+}
+
+#[test]
+fn a_device_loss_seen_behind_a_stored_cold_answer_clears_the_answer() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, session, _) = checkpointed(3);
+    let damaged = damaged_suffix(&store, &layout, session);
+    let source = naming(named, layout, vec![damaged]);
+    relaunch_sourced(&store, 1, source, |_, volume, control| {
+        let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+        for _ in 0..512 {
+            if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                break;
+            }
+            super::tests::tick(volume, control);
+        }
+        assert_eq!(volume.metadata_outcome(), refused);
+        assert!(
+            volume.recovery_report().warm.cold_root,
+            "premise: the answer"
+        );
+        assert_eq!(root_reads(control).len(), 8, "premise");
+        control.set_gone();
+        super::tests::tick(volume, control);
+        assert!(
+            volume.recovery_report().warm.cold_root,
+            "a loss no command met leaves the answer"
+        );
+        let buffer = (volume.arena)
+            .acquire(crate::storage::PoolKind::Maintenance)
+            .expect("a maintenance buffer");
+        let block = crate::storage::DeviceRange::new(0, 4096).unwrap();
+        assert!(volume.table.submit_read(buffer, block).is_err());
+        super::tests::tick(volume, control);
+        assert!(
+            volume.is_lost(),
+            "premise: the refused submit shows the loss"
+        );
+        assert_eq!(volume.metadata_outcome(), refused);
+        assert!(
+            !volume.recovery_report().warm.cold_root,
+            "the lost volume's report holds no cold answer"
+        );
+    });
 }
 
 /// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach whose two nominal slots

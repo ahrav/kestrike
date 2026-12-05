@@ -58,6 +58,7 @@ pub(super) struct Metadata<'a> {
     pub(super) cold_reads: bool,
     pub(super) cold_owed: bool,
     pub(super) refused: Option<LoadRefusal>,
+    pub(super) confirming: bool,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
     /// `held` stores the longer slot A read deferred by a warm probe.
@@ -248,6 +249,7 @@ impl<'a> Metadata<'a> {
             cold_reads: false,
             cold_owed: false,
             refused: None,
+            confirming: false,
             wide_gate: false,
             held: None,
             gate_since: 0,
@@ -534,6 +536,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 #[cfg(test)]
                 self.record_bound(token, super::attach::Bound::Metadata { block });
                 self.report.metadata_submitted += 1;
+                if self.metadata.confirming {
+                    self.metadata.commands[cell] = None;
+                    self.rooted(true);
+                }
                 1
             }
             Err(Rejected { buffer, refusal }) => {
@@ -845,11 +851,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.wider = None;
         self.metadata.wide_a = None;
         self.metadata.held = None;
-        self.recovery.warm_rooted(cold_root);
-        match self.metadata.refused.take() {
-            Some(refusal) => self.end(MetadataOutcome::Unloadable(refusal)),
-            None => self.metadata.phase = Phase::Rooted,
+        self.metadata.confirming = false;
+        let Some(refusal) = self.metadata.refused.take() else {
+            self.recovery.warm_rooted(cold_root);
+            self.metadata.phase = Phase::Rooted;
+            return;
+        };
+        if !self.storage.readiness.withhold_loading() {
+            return self.stop();
         }
+        self.recovery.warm_rooted(cold_root);
+        self.end(MetadataOutcome::Unloadable(refusal));
+    }
+
+    fn confirm(&mut self) {
+        self.metadata.confirming = true;
+        self.metadata.phase = Phase::ProbeA;
     }
 
     pub(super) fn await_cold_root(&mut self, refusal: LoadRefusal) {
@@ -864,7 +881,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.cold_owed && self.recovery.warm_droppable()
     }
 
-    /// `scan` stages a read of the next slot B candidate above area block `after`. When candidates run out, `cold_reads` takes precedence over `warm`: `scan` calls `rooted(true)`. Otherwise, `scan` ends with the pending `warm` outcome or decides `pair` if `warm` is `None`. Slot A's wider read identifies the last candidate only when its crc32c check fails and `pair.0` is invalid.
+    /// `scan` stages a read of the next slot B candidate above area block `after`. When candidates run out, `cold_reads` takes precedence over `warm`: `scan` calls `confirm`. Otherwise, `scan` ends with the pending `warm` outcome or decides `pair` if `warm` is `None`. Slot A's wider read identifies the last candidate only when its crc32c check fails and `pair.0` is invalid.
     fn scan(&mut self, pair: (Probed, Probed), after: u64, warm: Option<MetadataOutcome>) {
         let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
         let next = candidates(&self.metadata.area, torn).find(|&block| block > after);
@@ -873,7 +890,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
                 self.metadata.phase = Phase::Scan { pair, block, warm };
             }
-            (None, _) if self.metadata.cold_reads => self.rooted(true),
+            (None, _) if self.metadata.cold_reads => self.confirm(),
             (None, Some(outcome)) => self.end(outcome),
             (None, None) => self.decided(&pair.0, &pair.1),
         }
@@ -986,6 +1003,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A lost volume can serve nothing more, so its loss withdraws recovered service and fill admission.
         if self.lost {
             let _ = self.storage.readiness.apply(Event::Withdraw);
+            self.recovery.warm_rooted(false);
         }
         if self.metadata.running() {
             self.stop();

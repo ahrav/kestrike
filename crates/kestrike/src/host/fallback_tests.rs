@@ -252,6 +252,13 @@ struct Run<'f> {
     physical: Box<dyn PhysicalClock>,
     /// The link whose status cell the bring-up hands over to; `None` for a link of the incarnation's own.
     link: Option<&'f crate::host::link::Link>,
+    cut: Option<(u32, usize, Cut)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    Gone,
+    Health,
 }
 
 impl Run<'_> {
@@ -261,6 +268,7 @@ impl Run<'_> {
             faults: &[],
             physical: ScriptedClock::trusted(),
             link: None,
+            cut: None,
         }
     }
 }
@@ -298,6 +306,7 @@ fn incarnation_through<S: Store, R>(
         faults,
         physical,
         link,
+        cut,
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
@@ -316,12 +325,24 @@ fn incarnation_through<S: Store, R>(
     let mut budget = EngineBudget::new(1 << 26);
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
+    let seen = std::cell::Cell::new(0_usize);
     let now_us = || {
         let ready = control.ready(Stage::Execute);
         let candidates = control.candidates(Stage::Execute);
         for (token, candidate) in ready.into_iter().zip(candidates) {
             let [.., op, long, short, high, mid, low] = candidate.0;
             let start = u32::from_be_bytes([0, high, mid, low]);
+            if let Some((unit, nth, cut)) = cut
+                && op == 0
+                && unit == start
+            {
+                seen.set(seen.get() + 1);
+                match cut {
+                    Cut::Gone if seen.get() == nth => control.set_gone(),
+                    Cut::Health if seen.get() == nth => _ = volume_storage.withdraw(),
+                    Cut::Gone | Cut::Health => {}
+                }
+            }
             let planned = (faults.iter()).position(|(unit, _)| op == 0 && *unit == start);
             let Some(at) = planned else { continue };
             let sectors = usize::from(u16::from_be_bytes([long, short]));
@@ -357,6 +378,9 @@ fn incarnation_through<S: Store, R>(
     });
     for ((unit, fault), applied) in faults.iter().zip(applied.into_inner()) {
         assert!(applied > 0, "no read at unit {unit} took {fault:?}");
+    }
+    if let Some((unit, nth, cut)) = cut {
+        assert!(seen.get() >= nth, "{cut:?}: no read {nth} at unit {unit}");
     }
     let result = then(&mut brought, named.as_ref(), &volume_storage, client);
     let custody = match brought {
@@ -1632,6 +1656,68 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
         }
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
         the_next_incarnation_opens_cold(world, "a damaged suffix on a sealed area");
+    }
+}
+
+#[test]
+fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps_the_checkpoint_named()
+ {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let last = (2 * CANDIDATE / IO_UNIT) as u32;
+    for (cut, unit, nth) in [
+        (Cut::Gone, last, 1),
+        (Cut::Health, last, 1),
+        (Cut::Gone, 0, 2),
+        (Cut::Health, 0, 2),
+    ] {
+        let row = format!("{cut:?} with read {nth} of unit {unit} in flight");
+        let (store, media) = sealed_damaged_volume(false);
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let run = Run {
+            cut: Some((unit, nth, cut)),
+            ..Run::owner()
+        };
+        let (fallen, state) =
+            incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                let Err(unbrought) = brought else {
+                    panic!("{row}: the load reached Live");
+                };
+                let owner = owner(unbrought);
+                let (outcome, warm) = (
+                    owner.volume_metadata_outcome(),
+                    owner.recovery_report().warm,
+                );
+                assert!(
+                    !matches!(outcome, MetadataOutcome::Unloadable(_)) && !warm.cold_root,
+                    "{row}: no refusal as the outcome and no cold answer: {outcome:?} {warm:?}"
+                );
+                let state = owner.readiness();
+                let at = commits(&store);
+                let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                });
+                assert_eq!(commits(&store), at, "{row}: no store commit");
+                (fallen, state)
+            });
+        assert_eq!(fallen, Fallback::Held(Held::Outcome), "{row}");
+        assert!(
+            matches!(state, Readiness::Withheld | Readiness::Closed),
+            "{row}: {state:?}"
+        );
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "{row}: the checkpoint stays named"
+        );
     }
 }
 
