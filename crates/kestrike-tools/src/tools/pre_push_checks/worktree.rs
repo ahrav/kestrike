@@ -87,7 +87,6 @@ use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
-use crate::process::Environment;
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
@@ -554,7 +553,7 @@ fn checks_in(
                     .env("CARGO_CACHE_RUSTC_INFO", "0");
                 cancel::check().map_err(Ended::Cancelled)?;
                 let leader = held
-                    .spawn(started, Environment::Cleared)
+                    .spawn(started, true)
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 let locked = place.build().join(LOCK);
                 tracked(&mut unit.groups, leader, locked, cancel::kept)

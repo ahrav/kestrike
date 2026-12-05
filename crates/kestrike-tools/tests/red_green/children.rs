@@ -560,8 +560,8 @@ fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
 
 /// A `python3` first on `PATH` without an interpreter line fails the runner's start with the
 /// kernel's `ENOEXEC` (os error 8), and its text never runs. The same text under an interpreter line
-/// runs, writes the marker and lets the run prove the fix; the runner it starts holds no pathspec
-/// mode of the tool's environment.
+/// runs, writes the marker and lets the run prove the fix; the runner it starts leads its session
+/// and holds no pathspec mode of the tool's environment.
 #[test]
 fn a_python3_without_an_interpreter_line_fails_the_runner_s_start_and_no_shell_runs_it() {
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
@@ -570,8 +570,11 @@ fn a_python3_without_an_interpreter_line_fails_the_runner_s_start_and_no_shell_r
         let fx = Fixture::new();
         let first = fx.root.join("first");
         private_dir(&first);
-        let record =
-            format!("{MARK}\necho \"${{GIT_NOGLOB_PATHSPECS-unset}}\" > \"${{0%/*}}/mode\"");
+        let record = format!(
+            "{MARK}\necho \"${{GIT_NOGLOB_PATHSPECS-unset}}\" > \"${{0%/*}}/mode\"\n\
+             read -r _ _ _ _ _ session _ < /proc/$$/stat\n\
+             [ \"$session\" = \"$$\" ] && echo leads > \"${{0%/*}}/session\""
+        );
         executable(
             &first.join("python3"),
             &delegating(interpreter, &record, "REAL_PYTHON3"),
@@ -592,6 +595,8 @@ fn a_python3_without_an_interpreter_line_fails_the_runner_s_start_and_no_shell_r
             assert_eq!(done.code, 0, "{}", done.shown());
             let mode = std::fs::read_to_string(first.join("mode")).expect("the record reads");
             assert_eq!(mode, "unset\n", "{}", done.shown());
+            let session = std::fs::read_to_string(first.join("session")).expect("the record reads");
+            assert_eq!(session, "leads\n", "{}", done.shown());
         } else {
             assert_eq!(done.code, 1, "{}", done.shown());
             assert!(
