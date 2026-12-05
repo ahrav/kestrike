@@ -470,7 +470,6 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
         let before = (open_descriptors(), signals_sent());
         let started = ExactChild::spawn_through(noted, CONTROL, &[(SCENARIO, "pass")]);
         let spawned = SPAWNED.take();
-        let after = (open_descriptors(), signals_sent());
         let Err(error) = started else {
             panic!("a start owns a descriptor that takes no signal 0");
         };
@@ -483,6 +482,7 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             pid,
             status: None,
         };
+        let after = (open_descriptors(), signals_sent());
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
         let text = error.to_string();
         let returned: RawFd = text
@@ -505,6 +505,7 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             !(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL),
             "a `SIGKILL` ended the child of the refused start: wait status {status:#x}"
         );
+        drop(unreaped);
         let mut again = 0;
         // SAFETY: `again` provides writable storage for one `c_int`
         // throughout the `waitpid` call.
@@ -515,7 +516,6 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             (-1, Some(libc::ECHILD)),
             "a second wait for child {pid} finds a child"
         );
-        drop(unreaped);
 
         let outcome = stalled.kill();
         assert!(
