@@ -77,9 +77,9 @@ release and its escalation.
     under either label stands inside the bound, and the two part there. For a `foreign-registrant` request
     step 4's Action names the tenure that removes the registrant, once the volume record classes it as an ended
     attach's, the Report shows a type-2 reservation with this owner's pair the one holder, and no key stands
-    under two host IDs. Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs,
-    that tenure does not start: this owner's restart refuses such a Report at its Report #1, ahead of its bump
-    (step 5's Precondition), and the request stands at step 3's escalation. A `foreign-holder` request names a
+    under two host IDs. Where Report #1 refuses for type 1 or 3 to 6, one key under two host IDs, or an identity
+    outside the codec, the restart stops ahead of its bump and the current request stands at step 3's escalation
+    unless its loss rule applies. A `foreign-holder` request names a
     pair other than this
     owner's that holds the reservation, and that route does not open for it: step 4's first case starts from
     this owner's pair as the one holder, and the removal it rests on refuses a key under which a registrant
@@ -480,10 +480,9 @@ release and its escalation.
     step F1 classes every registrant under the key as a registration under an ended key, the serving owner's
     pair is the sole holder, and the volume record ties the key to ended entries only. Remove nothing here and
     go to step 5 on that classification (step 5's Precondition). Its restart leaves the record at the next `E`,
-    so step 1 then reads the request stale, and the removal is step F2's, under that step's own proof. A
-    Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, is outside this case: this
-    owner's restart refuses it at its Report #1, ahead of its bump (step 5's Precondition), and the request
-    takes the rule for every other case below.
+    so step 1 then reads the request stale, and the removal is step F2's, under that step's own proof. Where
+    Report #1 refuses for type 1 or 3 to 6, one key under two host IDs, or an identity outside the codec, the
+    restart stops before its bump, and inside the bound the request takes the rule for every other case below.
   - Above `owner.registrant_max`, the `excess` request of step 2: no issuer exists under any tenure. The
     removal takes a Report whose count is above the bound as no observation of the holder and refuses it,
     whoever serves (`EndedPreempt`). This owner's restart refuses before its bump (step 5's Deviation), and a
@@ -522,13 +521,10 @@ release and its escalation.
   `Report::verdict`, `failover/evidence.rs`; `Restart::run` in `failover/restart.rs`). The serving owner's
   removal refuses such a table as well (`EndedRefusal::OwnRecord`). With that row the request stands at step
   3's escalation, under that step's rule for a `duplicate-own-record` cause.
-  A Report of reservation type 1 or 3 to 6 puts the table outside this case, and so does one key under two host
-  IDs, also where the volume record lists one of the two pairs and test 4 classes the other
-  `Registration::Ended`: the restart's parse refuses such a Report at its Report #1, ahead of its bump, and the
-  restart asks for the retirement again as `not-holding` (`ReportError::ReservationType` and
-  `ReportError::DuplicateKey` in `storage/device/reservation.rs`; `parse_first` in `failover/restart.rs`). With
-  either, the request stands at step 3's escalation: no operator act changes a device's reservation or its
-  registrants (step 4's Action).
+  Where Report #1 refuses for type 1 or 3 to 6, an identity outside the codec, or one key under two host IDs,
+  even if the record lists one pair and test 4 would class the other `Registration::Ended`, the restart stops
+  before its bump and asks for retirement again as `not-holding`. Leave the current request at step 3's
+  escalation unless its loss rule applies: step 4 removes nothing for this cause.
   That Report's read is `TBD - BLOCKS EXECUTION` (step F1): until it exists the second
   case does not start, and the request stands at step 3's escalation. `{approver}`, who approved step 4 or
   checked those two reads, agrees to the restart.

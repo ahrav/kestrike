@@ -249,9 +249,8 @@ the Report shows a type-2 reservation that its pair still holds, its host ID sta
 stands under two host IDs, and every other registrant is a recorded pair or a
 registration under an ended key and holds nothing, that owner's own next tenure is the issuer, and RB-retirement
 step 5 starts it on step F1's
-classification. Over a Report of reservation type 1 or 3 to 6, or one with a key under two host IDs, that
-owner's restart refuses at its Report #1, ahead of its bump, and asks for the retirement again (RB-retirement
-step 5's Precondition).
+classification. Where Report #1 refuses for type 1 or 3 to 6, one key under two host IDs, or an identity outside
+the codec, the restart stops before its bump and asks for retirement again.
 Above `N_reg`, the request on `Excess`, that owner's restart joins the `unobserved` path where
 its checks admit every row, and asks for the retirement again on every other such table. So the removal has an
 issuer only where a serving owner past its fencing boundary holds alone at `N_reg` or below, and no ruling or
@@ -397,18 +396,16 @@ request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip
   no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then stands until the standby
   takes over, which a table one above the bound refuses at the takeover's Report #1 (step F0), or the volume is
   lost. The record-named owner's entry reads a retirement request, `entries.flip` on a withdrawn owner or
-  `entries.recovery.next` `flip` on a parked restart: that owner issues nothing, and the count decides. Where
-  the Report shows a type-2 reservation and counts at most `N_reg`, the owner's pair holds, no other row carries
-  the owner's host ID, no key stands under two host IDs, and step
-  F1 reads every other registrant as a pair the record lists or as `Registration::Ended`, none of them holding,
-  the owner's own next tenure is the issuer:
-  go to [RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner-unit), whose restart serves, and
-  the polls of that tenure remove the registrations under each key that qualifies. Where the Report counts above
+  `entries.recovery.next` `flip` on a parked restart: that owner issues nothing, and the count decides. Where a
+  type-2 Report at or below `N_reg` shows only the owner's pair holding, no second own host ID, no key under two
+  host IDs, and only listed or `Registration::Ended` pairs beside it (step F1), go to
+  [RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner-unit): the new tenure, if it serves,
+  can remove qualifying registrations on its polls. Where the Report counts above
   `N_reg`, the request on `excess`, no tenure issues the removal: stop, and the request stands at the escalation
-  of [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit). Where the Report shows a reservation of
-  type 1 or 3 to 6, or a key under two host IDs, the owner's restart refuses it at its Report #1, ahead of its
-  bump, and asks for the retirement again (RB-retirement step 5's Precondition): stop, and the request stands at
-  that escalation as well. The restart still refuses after a removal:
+  of [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit). Where Report #1 refuses for type 1 or 3 to
+  6, one key under two host IDs, or an identity outside the codec, the restart stops before its bump and asks
+  again: leave the current request at step 3's escalation unless its loss rule applies.
+  The restart still refuses after a removal:
   return to step F1.
 - **Retry or reconcile:** before any second removal, read the shard record, the issuer's entry and the registrants
   again; a record that names another owner or a later tenure ends this step.
