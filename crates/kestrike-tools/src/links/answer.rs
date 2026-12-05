@@ -10,20 +10,23 @@ use crate::json::{Integer, Object, Value};
 use crate::text::Text;
 
 /// A call of the runner or the judge that gave no value the check reads.
+///
+/// The text of a raised error is `format(error)`, as the question renders it, which equals
+/// `str(error)` when the error's class uses `object.__format__`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failed {
-    /// The call raised an `Exception`: its class name and `str(error)`.
+    /// The call raised an `Exception`: its class name and its text, rendered as [`Failed`] states.
     Exception { class: Text, text: Text },
     /// The call raised a `SystemExit`, a class that `except Exception` does not catch: its class name
-    /// and `str(error)`.
+    /// and its text, rendered as [`Failed`] states.
     Exit { class: Text, text: Text },
-    /// The call raised an error whose `str()` raised in turn: the class name and `str()` of that
-    /// second error.
+    /// The call raised an error whose rendering raised in turn: the class name and the text of that
+    /// second error, rendered as [`Failed`] states.
     Rendering { class: Text, text: Text },
     /// The call returned a value of another type than the check reads; `class` names that type.
     Type { class: Text },
     /// When the question raises an exception while reading a `definitions` result, `class` holds the
-    /// exception's class name and `text` holds `str(error)`.
+    /// exception's class name and `text` holds its text, rendered as [`Failed`] states.
     Reading { class: Text, text: Text },
 }
 

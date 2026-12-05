@@ -124,6 +124,19 @@ impl Stand {
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.scratch.0.join(name)).expect("the stand-in's file reads")
     }
+
+    /// `answers` opens the answers' pipe of the running stand-in `pid` for writing, through the
+    /// stand-in's descriptor 1, so the case holds a write end of its own.
+    fn answers(&self, pid: &str) -> fs::File {
+        use std::os::unix::fs::FileTypeExt;
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/{pid}/fd/1"))
+            .expect("the stand-in's descriptor 1 opens");
+        let kind = held.metadata().expect("the opened file has a status");
+        assert!(kind.file_type().is_fifo(), "descriptor 1 is a pipe");
+        held
+    }
 }
 
 /// `single_path` panics if `dir` contains `:` because `PATH` treats `:` as an entry separator.
@@ -167,6 +180,51 @@ fn start_time(pid: &str) -> Option<String> {
 /// both.
 fn gone(pid: &str, started: &str) -> bool {
     start_time(pid).as_deref() != Some(started)
+}
+
+/// `exits_unreaped` returns once the child `pid` has exited and stands unreaped, state `Z`.
+fn exits_unreaped(pid: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state(pid) != Some('Z') {
+        assert!(Instant::now() < deadline, "the child exits unreaped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The numbers of the system calls under which `libc::poll` waits.
+#[cfg(target_arch = "x86_64")]
+const POLLS: &[libc::c_long] = &[libc::SYS_poll, libc::SYS_ppoll];
+#[cfg(not(target_arch = "x86_64"))]
+const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
+
+/// `beside` runs `call` on a thread of its own and `watch`, with that thread's id, on the caller's,
+/// and returns what `call` returned. The thread stays until `watch` has returned, so `watch` can
+/// read the thread's records under `/proc/self/task`.
+fn beside<T: Send>(call: impl FnOnce() -> T + Send, watch: impl FnOnce(libc::pid_t)) -> T {
+    let (named, name) = std::sync::mpsc::channel();
+    let (leave, stays) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let leave = leave;
+        let asking = scope.spawn(move || {
+            // SAFETY: `gettid` takes no argument and touches no memory of the caller.
+            let _ = named.send(unsafe { libc::gettid() });
+            let outcome = call();
+            let _ = stays.recv();
+            outcome
+        });
+        watch(name.recv().expect("the asking thread names itself"));
+        drop(leave);
+        asking.join().expect("the asking thread returns")
+    })
+}
+
+/// `polls_behind` returns once `ready` holds and the thread `id` is then found asleep in a poll.
+fn polls_behind(id: libc::pid_t, ready: impl Fn() -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(ready() && waits_in(id, POLLS)) {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn text(text: &str) -> Text {
@@ -495,6 +553,9 @@ const UNCLAIMED: &str = "KESTRIKE_LINKS_ALONE_UNCLAIMED";
 
 const FAILED_LOAD: &str = "a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start";
 const HOST_LOAD: &str = "the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load";
+const HANGUP: &str = "a_hangup_with_nothing_queued_behind_the_exit_ends_the_answers";
+const INTERRUPTED: &str = "a_poll_interrupted_behind_the_exit_keeps_the_deadline_of_the_wait";
+const UNWAITED: &str = "an_exit_that_another_wait_took_is_reported_as_unread";
 
 /// `alone` runs the case `name` of this file again in a process of its own with one test thread and
 /// requires that the child ran that one case and it passed. A forked child holds a copy of each
@@ -594,7 +655,7 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
 /// shows that one start claimed, and a start it reached would panic in [`claimed`].
 #[test]
 fn the_cases_run_alone_make_their_starts_only_with_the_token_of_their_start() {
-    for name in [FAILED_LOAD, HOST_LOAD] {
+    for name in [FAILED_LOAD, HOST_LOAD, HANGUP, INTERRUPTED, UNWAITED] {
         crate::restart::runs_its_own_rows(module_path!(), name, ALONE, &[UNCLAIMED], 1);
     }
 }
@@ -833,6 +894,30 @@ fn bytes_queued_behind_an_answer_at_the_exit_are_past_it() {
     assert!(!past(4, 5, None), "the exit is not yet read");
 }
 
+/// Once the bytes counted at the exit are read, an event is the answers' end only where the pipe
+/// holds zero bytes and reports `POLLHUP`, regardless of `POLLIN`.
+#[test]
+fn a_hangup_with_nothing_queued_is_the_end_and_bytes_behind_the_count_are_not() {
+    use super::child::over;
+    assert!(over(libc::POLLHUP, 0), "a hangup alone");
+    assert!(over(libc::POLLIN | libc::POLLHUP, 0), "readable and empty");
+    assert!(
+        !over(libc::POLLIN | libc::POLLHUP, 19),
+        "bytes and a hangup"
+    );
+    assert!(!over(libc::POLLIN, 19), "bytes from a holder");
+    assert!(!over(libc::POLLIN, 0), "a holder keeps the write end");
+}
+
+#[test]
+fn a_count_of_queued_bytes_with_the_sign_bit_set_keeps_its_value() {
+    use super::child::counted;
+    assert_eq!(counted(libc::c_int::MIN), 1 << 31);
+    assert_eq!(counted(-1), (1 << 32) - 1);
+    assert_eq!(counted(libc::c_int::MAX), (1 << 31) - 1);
+    assert_eq!(counted(0), 0);
+}
+
 #[test]
 fn the_close_reports_answers_another_process_holds_open() {
     let stand = Stand::new(
@@ -853,6 +938,255 @@ fn the_close_reports_answers_another_process_holds_open() {
     assert!(gone(&pid, &started), "the child is reaped");
     holder.release();
     assert!(holder_ends(&stand), "the holder ends at its release");
+}
+
+#[test]
+fn a_failed_load_under_a_holder_gives_the_file_the_error_and_the_held_exit() {
+    let answer =
+        "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"text\": \"invalid syntax\"}}\n";
+    let body = format!("{HOLD}/bin/cat \"$d/0\"\nexit 0\n");
+    let stand = Stand::new("links-load-held", &body, &[answer]);
+    let holder = Holder::new(&stand);
+    let asked = Instant::now();
+    assert_eq!(
+        stand.start().map(drop),
+        Err(Failure(text(
+            "the load of tla/check.py raised: invalid syntax; `python3` exited 0 once its input \
+             closed while another process held its answers open"
+        )))
+    );
+    assert!(asked.elapsed() < ENDING, "the start reads the exit");
+    assert!(stand.left(), "the child is reaped");
+    holder.release();
+    assert!(holder_ends(&stand), "the holder ends at its release");
+}
+
+/// The time for which the holder of [`BRIEF`] keeps the answers open.
+const BRIEFLY: Duration = Duration::from_millis(300);
+
+/// The holder inherits the stand-in's answer pipe and keeps it open for [`BRIEFLY`].
+const BRIEF: &str = "( exec /bin/sleep 0.3 ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\n";
+
+#[test]
+fn a_holder_that_lets_the_answers_go_inside_the_wait_leaves_a_clean_close() {
+    let stand = Stand::new(
+        "links-close-brief",
+        &format!("{ANSWERS}{BRIEF}exit 0\n"),
+        &[LOADED],
+    );
+    let (links, pid, started) = stand.loaded();
+    let asked = Instant::now();
+    assert_eq!(links.close(), Ok(()));
+    assert!(asked.elapsed() >= BRIEFLY, "the close waits for the holder");
+    assert!(gone(&pid, &started), "the child is reaped");
+    assert!(holder_ends(&stand), "the holder ends on its own");
+}
+
+#[test]
+fn a_line_queued_at_an_exit_found_before_the_close_is_read_and_refused() {
+    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\nprintf 'late\\n'\nexit 0\n";
+    let stand = Stand::new("links-queued-exit", body, &[LOADED]);
+    let (links, pid, started) = stand.loaded();
+    fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+    exits_unreaped(&pid);
+    assert_eq!(
+        links.close(),
+        Err(Failure(text("`python3` wrote past its last answer")))
+    );
+    assert!(gone(&pid, &started), "the child is reaped");
+}
+
+/// The module counts the queued bytes between its wait for the child and its next poll, so a sleep
+/// in a poll seen after the reap places the case's write behind that count.
+#[test]
+fn an_answer_written_behind_the_exit_gives_the_held_sentence() {
+    let body = "/bin/cat \"$d/0\"\nIFS= read -r request\nexit 7\n";
+    let stand = Stand::new("links-behind", body, &[LOADED]);
+    let (mut links, pid, started) = stand.loaded();
+    let mut held = stand.answers(&pid);
+    let outcome = beside(
+        || links.cases(&text("x")),
+        |id| {
+            polls_behind(
+                id,
+                || gone(&pid, &started),
+                "the module reaps the child and waits for the answers' end",
+            );
+            std::io::Write::write_all(&mut held, b"{\"n\": 1, \"ok\": []}\n")
+                .expect("the case writes the answer");
+        },
+    );
+    assert_eq!(outcome, Err(Failure(text(&format!("{HELD} exited 7")))));
+}
+
+/// A write from an address outside the case's memory fails and can leave the pipe readable with no
+/// byte queued. If `poll` reports no `POLLIN` after the failed write, the test skips that iteration.
+///
+/// The case runs under [`alone`]: a child that another test thread forks holds a copy of the case's
+/// write end until its `execve`, which keeps the hangup back.
+#[test]
+fn a_hangup_with_nothing_queued_behind_the_exit_ends_the_answers() {
+    if started_again(ALONE).is_none() {
+        return alone(HANGUP);
+    }
+    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\nexit 0\n";
+    for readable in [true, false] {
+        let stand = Stand::new("links-hangup", body, &[LOADED]);
+        let (links, pid, started) = claimed(&stand).loaded();
+        let held = stand.answers(&pid);
+        if readable {
+            // SAFETY: `held` keeps the descriptor open, and the kernel refuses the address 1 with
+            // `EFAULT` and reads no memory there.
+            let wrote =
+                unsafe { libc::write(held.as_raw_fd(), std::ptr::without_provenance(1), 4096) };
+            let refused = std::io::Error::last_os_error().raw_os_error();
+            assert_eq!((wrote, refused), (-1, Some(libc::EFAULT)));
+        }
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/{pid}/fd/1"))
+            .expect("the answers' pipe opens for reading");
+        let mut seen = libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut queued: libc::c_int = -1;
+        // SAFETY: `seen` is one initialized `pollfd` and `queued` one `c_int`, both locals that
+        // outlive their call, and `reader` keeps the descriptor open.
+        let asked = unsafe {
+            [
+                libc::poll(&raw mut seen, 1, 0),
+                libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &raw mut queued),
+            ]
+        };
+        assert!(
+            asked[0] >= 0 && asked[1] == 0,
+            "the pipe is polled and counted"
+        );
+        assert_eq!(queued, 0, "{readable}: the pipe holds no byte");
+        if readable && seen.revents & libc::POLLIN == 0 {
+            eprintln!("this kernel leaves the pipe unreadable, so the property is not exercised");
+            continue;
+        }
+        assert_eq!(seen.revents & libc::POLLIN != 0, readable, "{readable}");
+        drop(reader);
+        fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+        exits_unreaped(&pid);
+        drop(held);
+        assert_eq!(links.close(), Ok(()), "{readable}");
+        assert!(gone(&pid, &started), "{readable}: the child is reaped");
+    }
+}
+
+static INTERRUPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn interrupt(_signal: libc::c_int) {
+    INTERRUPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The case runs under [`alone`]: the handler it installs is the whole process's.
+#[test]
+fn a_poll_interrupted_behind_the_exit_keeps_the_deadline_of_the_wait() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if started_again(ALONE).is_none() {
+        return alone(INTERRUPTED);
+    }
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The
+    // handler adds to an atomic, which is async-signal-safe. `sigaction` reads the action, which
+    // outlives the call, and accepts a null old action.
+    let installed = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut())
+    };
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+    let body = format!("/bin/cat \"$d/0\"\nIFS= read -r request\n{HOLD}exit 7\n");
+    let stand = Stand::new("links-interrupted", &body, &[LOADED]);
+    let holder = Holder::new(&stand);
+    let (mut links, pid, started) = claimed(&stand).loaded();
+    let returned = AtomicBool::new(false);
+    let (outcome, elapsed) = beside(
+        || {
+            let asked = Instant::now();
+            let outcome = links.cases(&text("x"));
+            let elapsed = asked.elapsed();
+            returned.store(true, Ordering::SeqCst);
+            (outcome, elapsed)
+        },
+        |id| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !returned.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "the call returns");
+                if gone(&pid, &started) {
+                    // SAFETY: `tgkill` takes three integers; `beside` keeps the thread `id` of this
+                    // process until this closure returns, so the signal reaches that thread.
+                    let sent = unsafe {
+                        libc::syscall(libc::SYS_tgkill, libc::getpid(), id, libc::SIGUSR1)
+                    };
+                    assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        },
+    );
+    assert_eq!(outcome, Err(Failure(text(&format!("{HELD} exited 7")))));
+    assert!(
+        elapsed >= super::child::SETTLE && elapsed < ENDING,
+        "{elapsed:?}"
+    );
+    assert!(
+        INTERRUPTS.load(Ordering::SeqCst) > 0,
+        "a signal reached the asking thread behind the exit"
+    );
+    holder.release();
+    assert!(holder_ends(&stand), "the holder ends at its release");
+}
+
+/// A wait of the case's own takes the exit of the child the handle holds, so each wait of the
+/// module fails with `ECHILD`. The request and the close meet it at the first read of the exit,
+/// and a refused request meets it where the module stops the child.
+///
+/// The case runs under [`alone`] and starts one stand-in per arm, so the id of the reaped
+/// stand-in names no child of the process when the module waits on it.
+#[test]
+fn an_exit_that_another_wait_took_is_reported_as_unread() {
+    if started_again(ALONE).is_none() {
+        return alone(UNWAITED);
+    }
+    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\nexit 0\n";
+    let unread = "the exit of `python3` cannot be read, so the module did not signal it: No child \
+                  processes (os error 10)";
+    let unwritten = "a request to `python3` holds a surrogate pair, which its JSON would read as \
+                     one character, so nothing was written; ";
+    let pair = Text::from_code_points([0xd83d, 0xde00]).expect("code points");
+    for arm in ["request", "close", "refusal"] {
+        let stand = Stand::new("links-unwaited", body, &[LOADED]);
+        let (mut links, pid, started) = claimed(&stand).loaded();
+        fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+        exits_unreaped(&pid);
+        let id: libc::pid_t = pid.parse().expect("the stand-in's id is a number");
+        let mut status = -1;
+        // SAFETY: `waitpid` writes the status into a local that outlives the call.
+        let reaped = unsafe { libc::waitpid(id, &raw mut status, libc::WNOHANG) };
+        assert_eq!(
+            (reaped, status),
+            (id, 0),
+            "{arm}: the case's wait takes the exit"
+        );
+        assert!(gone(&pid, &started), "{arm}: the child is reaped");
+        let failure = |lead: &str| Failure(text(&format!("{lead}{unread}")));
+        match arm {
+            "request" => {
+                assert_eq!(links.cases(&text("x")), Err(failure("")));
+                assert_eq!(links.definitions(&text("x")), Err(failure("")));
+            }
+            "close" => assert_eq!(links.close(), Err(failure(""))),
+            _ => assert_eq!(links.cases(&pair), Err(failure(unwritten))),
+        }
+    }
 }
 
 /// Once the answers end, the module closes the child's input: a child that closed its answers and
@@ -1099,30 +1433,53 @@ fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
     );
 }
 
+const TAKES_A_BYTE: &str = "/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n: > \"$d/closed\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\n";
+
+/// `write_failed` returns once the stand-in has marked its closed input and the thread `id` then
+/// sleeps in a poll. A poll that still holds the request pipe returns at once with the pipe's error,
+/// so the sleep shows that the module's write has failed.
+fn write_failed(stand: &Stand, id: libc::pid_t) {
+    let closed = stand.scratch.0.join("closed");
+    polls_behind(
+        id,
+        || closed.exists(),
+        "the module's write fails once the child closed its input",
+    );
+}
+
 /// A request the child does not read whole ends the child by the module's SIGKILL: at once where the
 /// child answers after taking one byte of it, [`ENDING`] after the failed write where the child
-/// closed its input and stays, and at the answer where the child closed its input and answers a
-/// second later, which keeps the write's error first in the sentence.
+/// closed its input and stays, and at the answer where the child closed its input and answers once
+/// the module's write has failed, which keeps the write's error first in the sentence.
 #[test]
 fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
     let closed = "/bin/cat \"$d/0\"\nexec 0<&-\nexec /bin/sleep 60\n";
     let early = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
-    let late = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n/bin/sleep 1\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
+    let late = format!("/bin/cat \"$d/0\"\n{TAKES_A_BYTE}/bin/cat \"$d/1\"\nexec /bin/sleep 60\n");
     let before = "`python3` answered before its request was whole";
     let long = text(&varied(1 << 20));
-    for (body, refusal, waits) in [
-        (closed, UNWRITTEN.to_owned(), true),
-        (early, before.to_owned(), false),
-        (late, format!("{UNWRITTEN}; {before}"), false),
+    for (body, refusal, waits, answers_on_go) in [
+        (closed, UNWRITTEN.to_owned(), true, false),
+        (early, before.to_owned(), false, false),
+        (late.as_str(), format!("{UNWRITTEN}; {before}"), false, true),
     ] {
         let stand = Stand::new("links-untaken", body, &[LOADED, "{\"n\": 1, \"ok\": []}\n"]);
         let (mut links, pid, started) = stand.loaded();
-        let asked = Instant::now();
-        assert_eq!(
-            links.cases(&long),
-            Err(Failure(text(&format!("{refusal}{KILLED}"))))
+        let (outcome, elapsed) = beside(
+            || {
+                let asked = Instant::now();
+                let outcome = links.cases(&long);
+                (outcome, asked.elapsed())
+            },
+            |id| {
+                if answers_on_go {
+                    write_failed(&stand, id);
+                    fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+                }
+            },
         );
-        assert_eq!(asked.elapsed() >= ENDING, waits, "{refusal}");
+        assert_eq!(outcome, Err(Failure(text(&format!("{refusal}{KILLED}")))));
+        assert_eq!(elapsed >= ENDING, waits, "{refusal}");
         assert!(gone(&pid, &started), "the child is reaped");
     }
 }
@@ -1145,24 +1502,37 @@ fn a_child_that_closes_its_answers_and_stays_is_stopped_by_the_module() {
     assert!(gone(&pid, &started), "the child is reaped");
 }
 
-/// After a failed write, the grace counts from that write and not from the later end of the answers:
-/// a child that closed its input, closes its answers 3 s later and stays is stopped by the module's
-/// SIGKILL near [`ENDING`] after the write, where a grace from the answers' end would take 8 s.
+/// The time between the module's failed write and the end of the answers.
+const GAP: Duration = Duration::from_secs(3);
+
+/// The failed write starts the grace period even when the answers end later. Delaying the end of
+/// the answers by [`GAP`] separates the two candidate deadlines.
 #[test]
 fn the_grace_after_a_failed_write_counts_from_the_write() {
-    let body = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n/bin/sleep 3\nexec 1>&-\nexec /bin/sleep 60\n";
-    let stand = Stand::new("links-grace", body, &[LOADED]);
+    let body = format!("/bin/cat \"$d/0\"\n{TAKES_A_BYTE}exec 1>&-\nexec /bin/sleep 60\n");
+    let stand = Stand::new("links-grace", &body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
-    let asked = Instant::now();
+    let long = text(&varied(1 << 20));
+    let (outcome, elapsed) = beside(
+        || {
+            let asked = Instant::now();
+            let outcome = links.cases(&long);
+            (outcome, asked.elapsed())
+        },
+        |id| {
+            write_failed(&stand, id);
+            std::thread::sleep(GAP);
+            fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+        },
+    );
     assert_eq!(
-        links.cases(&text(&varied(1 << 20))),
+        outcome,
         Err(Failure(text(&format!(
             "{UNWRITTEN}; {CLOSED} and still ran 5 s after that write{KILLED}"
         ))))
     );
-    let elapsed = asked.elapsed();
     assert!(
-        elapsed >= ENDING && elapsed < ENDING + std::time::Duration::from_secs(2),
+        elapsed >= ENDING && elapsed < ENDING + GAP - Duration::from_secs(1),
         "{elapsed:?}"
     );
     assert!(gone(&pid, &started), "the child is reaped");
@@ -1309,11 +1679,7 @@ fn a_refusal_after_the_child_exited_sends_no_signal() {
     let stand = Stand::new("links-exited", body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
     fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    while state(&pid) != Some('Z') {
-        assert!(Instant::now() < deadline, "the child exits unreaped");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    exits_unreaped(&pid);
     let pair = Text::from_code_points([0xd83d, 0xde00]).expect("code points");
     assert_eq!(
         links.cases(&pair),
@@ -1852,31 +2218,38 @@ fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
     );
 }
 
-/// The caller must keep the thread identified by `id` alive while `waits_in_its_open` reads its
-/// `/proc/self/task/{id}` records. The thread calls `openat` once, so observing `SYS_openat` both
-/// before and after the `stat` read places the sampled state within that call.
+/// The caller must keep the thread identified by `id` alive while `waits_in` reads its
+/// `/proc/self/task/{id}` records. `waits_in` holds where the thread sleeps and both reads of its
+/// system call, one before the `stat` read and one after, each yield a syscall number in `calls`.
 ///
 /// # Panics
 ///
-/// `waits_in_its_open` panics at the first read of a record that fails.
-fn waits_in_its_open(id: libc::pid_t) -> bool {
+/// `waits_in` panics at the first read of a record that fails.
+fn waits_in(id: libc::pid_t, calls: &[libc::c_long]) -> bool {
     let [before, stat, after] = ["syscall", "stat", "syscall"].map(|record| {
         let path = format!("/proc/self/task/{id}/{record}");
         fs::read_to_string(&path).unwrap_or_else(|error| {
             panic!(
-                "the writer's wait is read from /proc/self/task/{id}/syscall and \
+                "the thread's wait is read from /proc/self/task/{id}/syscall and \
                  /proc/self/task/{id}/stat, and {path} cannot be read: {error}"
             )
         })
     });
-    let opening = |call: &str| {
+    let waiting = |call: &str| {
         let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
-        number == Some(libc::SYS_openat)
+        number.is_some_and(|number| calls.contains(&number))
     };
     let asleep = stat
         .rsplit_once(") ")
         .is_some_and(|(_, state)| state.starts_with('S'));
-    opening(&before) && asleep && opening(&after)
+    waiting(&before) && asleep && waiting(&after)
+}
+
+/// The thread calls `openat` once, so observing `SYS_openat` both before and after the `stat` read
+/// places the sampled state within that call. The caller must keep the thread alive during
+/// sampling. A failed record read causes `waits_in_its_open` to panic.
+fn waits_in_its_open(id: libc::pid_t) -> bool {
+    waits_in(id, &[libc::SYS_openat])
 }
 
 /// A thread waits in its blocking open of a FIFO for writing, and any open of that FIFO for
