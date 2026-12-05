@@ -14,7 +14,7 @@ use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, HANDOFF, Host, Manifest, OwnerLock, Record, RecordStep, Recorded, held, mappings_path,
-    moved, spawn_quiet,
+    moved, serial_admitted, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
@@ -1975,4 +1975,22 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         ],
     );
     assert_eq!(between(kinds, "\n    fn held(", "\n    }\n"), held);
+}
+
+#[test]
+fn a_stated_serial_of_1_to_20_printable_characters_is_admitted_beside_a_volume_id() {
+    let longest = "serial-of-20-letters";
+    assert_eq!(longest.len(), 20);
+    for serial in [
+        longest,
+        "!~",
+        SPARE_SERIAL,
+        VOLUME_SERIAL,
+        "vol0123456789abcdef01",
+    ] {
+        assert!(serial_admitted(serial), "{serial}");
+    }
+    for serial in ["", "serial-of-21-letters-", "sp ace", "a=b", "s\u{e9}rial"] {
+        assert!(!serial_admitted(serial), "{serial:?}");
+    }
 }

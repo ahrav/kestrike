@@ -474,6 +474,11 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
+pub(crate) fn serial_admitted(serial: &str) -> bool {
+    bind::is_volume_id(serial)
+}
+
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
 /// the way to it. The error names an entry that breaks the rule.
 pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {

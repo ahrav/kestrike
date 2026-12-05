@@ -580,6 +580,11 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// The measure command's kinds accept a stated serial or a volume ID as a device serial.
+pub(crate) fn serial_admitted(serial: &str) -> bool {
+    bind::is_serial(serial) || bind::is_volume_id(serial)
+}
+
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
 /// the way to it. The error names an entry that breaks the rule.
 pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {

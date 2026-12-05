@@ -19,7 +19,7 @@ pub(crate) struct Header {
 }
 
 impl Header {
-    fn formed(&self) -> bool {
+    pub(crate) fn formed(&self) -> bool {
         let named = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
         let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
         (1..=KIND_LIMIT).contains(&self.kind.len())
