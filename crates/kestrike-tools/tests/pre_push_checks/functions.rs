@@ -409,6 +409,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/tests/host_stop_checks/run.rs",
         "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
         "crates/kestrike-tools/tests/host_stop_support/mod.rs",
+        "crates/kestrike-tools/tests/process_support/mod.rs",
+        "crates/kestrike-tools/tests/fis_support/window.rs",
         "crates/kestrike-tools/tests/restart/mod.rs",
         "crates/kestrike-tools/tests/restart/run.rs",
     ];
@@ -434,7 +436,9 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
-        } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/")
+            || path.starts_with("crates/kestrike-tools/tests/process_support/")
+        {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]
@@ -459,6 +463,10 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/json.rs",
         "crates/kestrike-tools/src/tools/host_stop_controllers.rs",
         "crates/kestrike-tools/tests/host_stop_x/mod.rs",
+        "crates/kestrike-tools/tests/process_supports/mod.rs",
+        "crates/kestrike-tools/tests/fis_controller/mod.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
         "docs/agents/ci.md",
     ] {
         assert!(
@@ -511,6 +519,177 @@ fn each_host_stop_case_directory_has_its_filter_in_the_row() {
         };
         assert_eq!(selected(&path, unheld), [Check::HostStop], "{path}");
     }
+}
+
+/// `paths` returns each path that `rest`, the text behind one `crate::`, spells: one path of names
+/// joined by `::`, or each path of a braced group, a group inside a path and a group inside a group
+/// included. A group with no closing brace fails the case.
+fn paths(rest: &str) -> Vec<Vec<String>> {
+    let rest = rest.trim_start();
+    if let Some(inner) = rest.strip_prefix('{') {
+        let (mut depth, mut start, mut found) = (0usize, 0, Vec::new());
+        for (at, letter) in inner.char_indices() {
+            match letter {
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    found.extend(paths(&inner[start..at]));
+                    return found;
+                }
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    found.extend(paths(&inner[start..at]));
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        panic!("the braced group has no end: {rest:.80}");
+    }
+    let first: String = rest
+        .chars()
+        .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
+        .collect();
+    if first.is_empty() {
+        return Vec::new();
+    }
+    let below = match rest[first.len()..].strip_prefix("::") {
+        Some(behind) => paths(behind),
+        None => Vec::new(),
+    };
+    if below.is_empty() {
+        return vec![vec![first]];
+    }
+    below
+        .into_iter()
+        .map(|path| std::iter::once(first.clone()).chain(path).collect())
+        .collect()
+}
+
+/// `placed` scans `text` for `crate::` and takes up to two leading names from each path behind it, the
+/// paths of a braced group included, where the first name is none of `cases`. It returns the file
+/// each names under `crates/kestrike-tools/tests/`: `<module>/<name>.rs`
+/// where that file exists, else `<module>/mod.rs`, else `<module>.rs`. A reference that names no such
+/// file contributes no path. The text scan matches references inside comments and string literals.
+fn placed(text: &str, cases: &[&str]) -> std::collections::BTreeSet<String> {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut taken = std::collections::BTreeSet::new();
+    for (at, _) in text.match_indices("crate::") {
+        for path in paths(&text[at + "crate::".len()..]) {
+            let module = &path[0];
+            if cases.contains(&module.as_str()) {
+                continue;
+            }
+            let named = path.get(1).map(|name| format!("{module}/{name}.rs"));
+            let candidates = [
+                named,
+                Some(format!("{module}/mod.rs")),
+                Some(format!("{module}.rs")),
+            ];
+            let held = candidates
+                .into_iter()
+                .flatten()
+                .find(|candidate| tests.join(candidate).is_file());
+            if let Some(held) = held {
+                taken.insert(format!("crates/kestrike-tools/tests/{held}"));
+            }
+        }
+    }
+    taken
+}
+
+/// `taken_from` is [`placed`] over each `.rs` file under the case directories `cases` of the `tools`
+/// test executable.
+fn taken_from(cases: &[&str]) -> std::collections::BTreeSet<String> {
+    fn sources(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory).expect("the case directory lists") {
+            let path = entry.expect("the case directory lists").path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    for case in cases {
+        sources(&tests.join(case), &mut files);
+    }
+    let mut taken = std::collections::BTreeSet::new();
+    for file in files {
+        let text = fs::read_to_string(&file).expect("the case file reads");
+        taken.extend(placed(&text, cases));
+    }
+    taken
+}
+
+#[test]
+fn the_scan_places_each_name_of_a_grouped_import() {
+    let grouped = "use crate::{\n    chaos_receipt_replay::streams::{polling, watchable},\n    \
+                   pre_push_checks::{file_size::started, push::{Run, Tool}},\n};\n\
+                   use crate::pre_push_checks::{exits, row_unit::start};\n";
+    let single = "use crate::chaos_receipt_replay::streams::polling;\n\
+                  use crate::pre_push_checks::file_size::started;\n\
+                  use crate::pre_push_checks::push::Run;\n\
+                  use crate::pre_push_checks::exits;\n\
+                  use crate::pre_push_checks::row_unit::start;\n";
+    let expected: Vec<String> = [
+        "chaos_receipt_replay/streams.rs",
+        "pre_push_checks/exits.rs",
+        "pre_push_checks/file_size.rs",
+        "pre_push_checks/push.rs",
+        "pre_push_checks/row_unit.rs",
+    ]
+    .iter()
+    .map(|file| format!("crates/kestrike-tools/tests/{file}"))
+    .collect();
+    for text in [grouped, single] {
+        let found: Vec<String> = placed(text, &["links"]).into_iter().collect();
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
+/// Each file of another case module that the links cases name selects the links cases' row. Each
+/// such file that the host stop cases name selects the host stop row, apart from the three the guide
+/// lists as exempt from `Check::HostStop`. One of those files, `pre_push_checks/push.rs`, selects
+/// `Check::LinksSelfTest`. The scan reads `crate::` paths, grouped imports included, as [`placed`]
+/// states.
+#[test]
+fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
+    let unheld = Held {
+        host_stop: false,
+        gameday: false,
+        ..Held::default()
+    };
+    let links = taken_from(&["links", "model_links"]);
+    assert!(
+        links.contains("crates/kestrike-tools/tests/pre_push_checks/push.rs"),
+        "the scan finds the files the links cases name: {links:?}"
+    );
+    for path in &links {
+        assert!(
+            selected(path, unheld).contains(&Check::LinksSelfTest),
+            "{path}"
+        );
+    }
+    let cases = [
+        "host_stop",
+        "host_stop_checks",
+        "host_stop_controller",
+        "host_stop_support",
+    ];
+    let unselected: Vec<String> = taken_from(&cases)
+        .into_iter()
+        .filter(|path| !selected(path, unheld).contains(&Check::HostStop))
+        .collect();
+    assert_eq!(
+        unselected,
+        [
+            "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+            "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+            "crates/kestrike-tools/tests/scratch_support.rs",
+        ]
+    );
 }
 
 /// `matched` holds when a decoded value of the record `text` holds what may be an account number, and
