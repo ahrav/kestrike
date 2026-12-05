@@ -723,8 +723,8 @@ pub use adapters::{FIS_ENVELOPE, Hardware, OwningJudges, Registry, fis_episode};
 pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
-    Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
-    source_files, untagged,
+    Citations, cited_readings, cited_sources, linked_source, named, named_sources, production,
+    source_citations, source_files, source_readings, untagged,
 };
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
