@@ -374,11 +374,14 @@ clears a latched halt, or `Refused` for another reason, in the order the gate ch
 `authorization`, `digest`, `busy`, `store` or `order` (`Gate::start`).
 So the first artifact is submitted only behind three showings, each a readback this guide marks
 `TBD - BLOCKS EXECUTION`; without any one of them, the first artifact is not submitted and the drill ends at
-step 1. The first: at the tick that takes the command the gate reads the incompatible digest for that host. The
-host's fact is fresh there, through the last tick the queued command can wait for: the loop has accepted an advance of
-the host's reports, the host's silence on the loop's clock lies within `fresh_periods` times `report_period_us`
-([RB-wave](RB-wave.md)), and its evidence reads no conflict. The report the gate reads there names that digest:
-no later report of the host names another, and a fresh report that names no digest is skipped and not compared.
+step 1. The first: at every tick from the submission through the last tick that can take the command, the fact of
+that host, the drill's witness, is fresh and its report names the incompatible digest, so that the gate reads
+that digest for that host at whichever tick takes the command. A fact is fresh where the loop has accepted an
+advance of the host's
+reports, the host's silence on the loop's clock lies within `fresh_periods` times `report_period_us`
+([RB-wave](RB-wave.md)), and its evidence reads no conflict. A witness that is stale at an earlier tick, which
+can take the command, and fresh again at the last one does not meet the showing; a fresh report that names no
+digest is skipped and not compared.
 The second: the format set the release lists for that digest equals the set the build of that digest declares.
 The third: the format set the release lists for the target's digest equals the set the target's build declares.
 The gate compares the release's sets and reads no artifact, so its decision follows the release's entry where an
