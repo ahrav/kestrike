@@ -329,6 +329,16 @@ fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_show
     assert_eq!(wrapping.wrapping_mul(1_000_000), 160_000_000);
     let unread = super::units::Runner::deadline(&Systemd::new(wrapping));
     assert_eq!(unread, Err("the clock".to_owned()), "a product that wraps");
+    let summed = u64::MAX / 1_000_000;
+    let window = summed.checked_mul(1_000_000).unwrap();
+    let now = super::measure::clock_us().unwrap();
+    assert!(
+        now.checked_add(window).is_none(),
+        "the row needs a clock past {}: {now}",
+        u64::MAX - window
+    );
+    let unread = super::units::Runner::deadline(&Systemd::new(summed));
+    assert_eq!(unread, Err("the clock".to_owned()), "a sum that wraps");
 }
 
 #[test]

@@ -2571,37 +2571,37 @@ impl Drop for Unlinked {
 const NOT_ROOT_WHY: &str = "the command runs as root";
 const NOT_HOST_PID_WHY: &str = "the command runs in the host's PID namespace";
 
+pub(crate) fn identity_premise() -> Result<(), String> {
+    match euid() {
+        0 => Err("the test process runs as root, so the caller rule admits it".to_owned()),
+        _ => Ok(()),
+    }
+}
+
 #[test]
 fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
-    if euid() == 0 {
-        eprintln!("skipped: the test process runs as root, so the caller rule admits it");
+    if let Err(premise) = identity_premise() {
+        eprintln!("skipped: {premise}");
         return;
     }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let vars = vars(&state);
     let before = tree(scratch.path());
-    let _quiet = super::binding::spawn_quiet();
-    let executable = std::env::current_exe().unwrap();
+    let told = Scratch::new();
     for name in ["start", "owner", "fill", "check", "stop"] {
         let case = format!("storage::device::spdk::hardware_tests::cell::commands::{name}");
-        let ran = std::process::Command::new(&executable)
-            .args([
-                "--exact",
-                &case,
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .envs(&vars)
-            .env("KESTRIKE_CELL_ORDINAL", "1")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&ran.stderr);
-        assert_eq!(ran.status.code(), Some(2), "{name}: {said}");
+        let written = told.path().join(name);
+        let ended = child_of(&case, |child| {
+            child.arg("--ignored").envs(&vars);
+            child.env("KESTRIKE_CELL_ORDINAL", "1");
+            child.stderr(std::fs::File::create_new(&written).unwrap());
+        });
+        let said = std::fs::read_to_string(&written).unwrap();
+        assert_eq!(ended.code(), Some(2), "{name}: {said}");
         assert!(
             said.contains(&format!("cell: {NOT_ROOT_WHY}\n")),
             "{name}: {said}"
