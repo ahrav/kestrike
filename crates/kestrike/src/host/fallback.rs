@@ -278,6 +278,7 @@ where
         Some(Verdict::Hold(held)) => Fallback::Held(held),
         Some(Verdict::Drop) if withdrawn => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
+        Some(Verdict::Drop) if owner.lost() => Fallback::Held(Held::Root),
         Some(Verdict::Drop) => {
             let dropped = client.drop_checkpoint(read, target, named);
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.

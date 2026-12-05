@@ -254,6 +254,7 @@ struct Run<'f> {
     link: Option<&'f crate::host::link::Link>,
     cut: Option<(u32, usize, Cut)>,
     root_reads: Option<&'f std::cell::Cell<usize>>,
+    gone_behind: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +272,7 @@ impl Run<'_> {
             link: None,
             cut: None,
             root_reads: None,
+            gone_behind: None,
         }
     }
 }
@@ -310,6 +312,7 @@ fn incarnation_through<S: Store, R>(
         link,
         cut,
         root_reads,
+        gone_behind,
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
@@ -318,7 +321,10 @@ fn incarnation_through<S: Store, R>(
         identity,
         (&mut *client, reached_over(store)),
         (disk, &arena, &clock),
-        Box::new(ZeroClock),
+        match gone_behind {
+            Some(_) => Box::new(Ticking::default()),
+            None => Box::new(ZeroClock),
+        },
         &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
     ));
     let named = tenure.named().cloned();
@@ -399,6 +405,23 @@ fn incarnation_through<S: Store, R>(
             _ => false,
         };
         root_reads.set(events.iter().filter(|event| read(event)).count());
+    }
+    if let Some(observed) = gone_behind {
+        control.set_gone();
+        registry.borrow_mut().refuse = Some(crate::storage::RefusalReason::DeviceGone);
+        let Err(unbrought) = &mut brought else {
+            panic!("the load reached Live");
+        };
+        let Custody::Owner(owner) = &mut unbrought.custody else {
+            panic!("the bring-up returns its owner");
+        };
+        let mut at = 400_000;
+        while observed && !owner.lost() {
+            assert!(at < 900_000, "no command of the owner met the loss");
+            control.tick(64);
+            at += 100;
+            owner.poll(at);
+        }
     }
     let result = then(&mut brought, named.as_ref(), &volume_storage, client);
     let custody = match brought {
@@ -1736,6 +1759,58 @@ fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps
             bumped,
             "{row}: the checkpoint stays named"
         );
+    }
+}
+
+#[test]
+fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for observed in [true, false] {
+            let row = format!("{area:?}, the loss observed {observed}");
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let (store, media, _) = warm_volume_with(true);
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let world = (&store, &registry, &media);
+            let run = Run {
+                gone_behind: Some(observed),
+                ..Run::owner()
+            };
+            let fallen =
+                incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                    let Err(unbrought) = brought else {
+                        panic!("{row}: the load reached Live");
+                    };
+                    assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
+                    let at = commits(&store);
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                    });
+                    assert_eq!(
+                        commits(&store),
+                        at + usize::from(!observed),
+                        "{row}: the store's commits"
+                    );
+                    fallen
+                });
+            if !observed {
+                assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+                continue;
+            }
+            assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(
+                shard_now(&store),
+                bumped,
+                "{row}: the checkpoint stays named"
+            );
+        }
     }
 }
 
