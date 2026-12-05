@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1 cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or step 2's read of the two lists ahead of a send cannot read a list or meets one of step 1's stops, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -207,8 +207,12 @@ generations only rise across it.
   accounted for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the earlier artifact's set declares, and on
   attaches by builds that declare
-  writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out. An
-  `Accepted` decision does not end the hold. Where the procedure ends on a refusal with no wave of this rollback
+  writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out. The
+  hold names the earlier artifact's digest, `{store_table}` and each device the zone retains, and it stops only a
+  run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
+  zone that was admitted before the hold can complete behind the read. That read counts for a send only where
+  each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
+  of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold. Where the procedure ends on a refusal with no wave of this rollback
   installed, the hold ends with that refusal: no wave is left to finish or stop.
   The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
@@ -251,7 +255,11 @@ generations only rise across it.
   the rollback again behind the action's read of the two lists. The abandon's target proof is that step's. For a live host it holds a proof for a resumed
   action under a `moved` hold, for an unreleased canary whose shard record moved and for a retry that halted the
   gate `resumed-twice`; for a live host that none of its proofs covers, the target proof reads
-  `TBD - BLOCKS EXECUTION`: do not abandon, and escalate to `{escalation_owner}`. `Refused` with `authorization`,
+  `TBD - BLOCKS EXECUTION`: do not abandon, and escalate to `{escalation_owner}`. Example: the rollback reads
+  `Refused` with `busy`, and before it goes out again a build that declares writes of volume format 4 runs
+  against `{store_table}` and its host leaves the fresh reports. The read ahead of that send shows the build in
+  the first list: where volume format 4 lies outside the earlier artifact's volume read range the rollback is not
+  sent again, though the set of every fresh report passes the comparison. `Refused` with `authorization`,
   `rebuilding`, `store` or `order`: the gate and any latched halt are unchanged; correct the named input and send
   again behind the action's read of the two lists.
   `authorization` also reads for a release id bound to another target or descriptor (the target proof), where the

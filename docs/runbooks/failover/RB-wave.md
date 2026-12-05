@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or step 1 cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or step 2's read of the two lists ahead of a send cannot read a list or meets one of those stops, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -192,7 +192,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   with every unreleased restart toward the target accounted for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the target's set declares, and on attaches
   by builds that declare writes of `0x8005`, where the target's declared recovery block read range leaves `0x8005`
-  out. An `Accepted` decision does not end the hold. Where the wave ends on a refusal with no wave of the release
+  out. The hold names the target's digest, `{store_table}` and each device the zone retains, and it stops only a
+  run or an attach that begins while it stands: a run against `{store_table}` or an attach of a device of the
+  zone that was admitted before the hold can complete behind the read. That read counts for a send only where
+  each such run and each such attach had ended before it or stands, by its build, in the list as read. The proof
+  of that is `TBD - BLOCKS EXECUTION`; without it, do not send. An `Accepted` decision does not end the hold. Where the wave ends on a refusal with no wave of the release
   installed, the hold ends with that refusal: no wave is left to finish or stop. The send:
   `TBD - BLOCKS EXECUTION`. The start is
   `Command::Start { release, authorization }` through
@@ -204,7 +208,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   before any restart; stop. `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
   restart of another release or a handoff, which belongs to no release (`Action::release` in
   `failover/rollout/gate.rs`); release it on its evidence or by step 7, then send again behind the action's read of
-  the two lists. `halted`: a `Start` is
+  the two lists. Example: the `Start` reads `Refused` with `busy`, and before it goes out again a build that
+  declares writes of volume format 4 runs against `{store_table}` and its host leaves the fresh reports. The read
+  ahead of that send shows the build in the first list: where volume format 4 lies outside the target's volume
+  read range the `Start` is not sent again, though the release's set for every fresh report's digest passes the
+  gate's check. `halted`: a `Start` is
   refused while a halt is latched; clear it by step 6, or send the `Start` of another release id, behind the
   action's read of the two lists, in the same batch
   of commands as the `Resume`, the `Resume` first and the `Start` after it, and read both decisions: the gate
