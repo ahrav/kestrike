@@ -335,9 +335,9 @@ impl<'a> Source<'a> {
     /// `function` stand in sequence once in the file, a macro's input included, with the name
     /// directly in a group at file scope whose item starts with `impl` for `ending` and at file
     /// scope for every other name. It refuses the function when `expands` holds for that sibling
-    /// or for a group that contains the name, and when a square group whose first word is `cfg`
-    /// or `cfg_attr` stands between the first token of the function's item and the end of that
-    /// brace group.
+    /// or for a group that contains the name, and when a square group whose first word, less a
+    /// leading `r#`, is `cfg` or `cfg_attr` stands between the first token of the function's item
+    /// and the end of that brace group.
     fn body(&self, function: &str) -> Result<usize, String> {
         let entries = self.tokens.entries();
         let mut bodies = Vec::new();
@@ -396,7 +396,11 @@ impl<'a> Source<'a> {
             let words = closed.filter(|&at| self.braced(at)).map(|body| {
                 self.words(&siblings[item.map_or(0, |cut| cut + 1)..=entries[body].place()])
             });
-            let conditional = |part: &[&str]| matches!(part, ["[", "cfg" | "cfg_attr"]);
+            let conditional = |part: &[&str]| {
+                let [open, word] = part else { return false };
+                let named = word.strip_prefix("r#").unwrap_or(word);
+                *open == "[" && matches!(named, "cfg" | "cfg_attr")
+            };
             if words.is_some_and(|words| words.windows(2).any(conditional)) {
                 let fault = format!(
                     "a square group that starts with cfg or cfg_attr, as an attribute of either \
@@ -1480,7 +1484,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 20] = [
+    let refused: [(&str, &[Plant], &str, &str); 21] = [
         (
             "a braced macro's input in the return type is read as no body",
             &[
@@ -1661,6 +1665,23 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
                 (
                     MATCHED,
                     "match left {\n        #[cfg(any())]\n        \
+                     true => match self::block(&mut rest, seed, listing) {",
+                ),
+                (
+                    COMPARED_END,
+                    "..Block::default()\n            }),\n        )),\n    },\n        \
+                     true => Some((\"other class\", None)),\n        false => None,\n    }",
+                ),
+            ],
+            CONDITIONAL,
+            "stands on fn compared or inside its body",
+        ),
+        (
+            "a cfg spelled as a raw identifier on a disabled outer arm is refused as a cfg",
+            &[
+                (
+                    MATCHED,
+                    "match left {\n        #[r#cfg(any())]\n        \
                      true => match self::block(&mut rest, seed, listing) {",
                 ),
                 (
