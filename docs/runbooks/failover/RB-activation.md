@@ -412,9 +412,9 @@ and approvals.
   still report is the one its report carries and that of each build its deployment can start there. A report's
   digest is the SHA-256 of the executable of the process that sealed it, so confirm too that every process of the
   host that reads or writes a format family, each owner process its supervisor starts after a restart or after a
-  replacement of the executable on disk among them, runs the build whose digest the report carries or a listed
-  build whose declared set equals that build's in every family, and, on a host that has run no reporting build, a
-  build of the deployment's record. An entry is one
+  replacement of the executable on disk among them, runs the build whose digest the report carries, or, on a host
+  that has run no reporting build, the build its deployment starts there to seal its first report, or a listed
+  build whose declared set equals that build's in every family. An entry is one
   32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current` compiled into
   the build with that digest, not the set of the checkout the person reads. The read of a release's listed sets
   and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a release's listed sets
