@@ -2236,6 +2236,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert!(cut.writes[1] < whole.writes[1], "{:?}", cut.writes);
     assert_eq!((cut.starts, cut.stops, cut.attached), (2, 2, false));
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    assert_eq!(state::read(scratch.path(), state::SCOPE).unwrap(), None);
 
     let zeroing = reading_of(&whole, phases[3].end_us.unwrap()) + 1;
     let scratch = Scratch::new();

@@ -2028,6 +2028,7 @@ fn a_close_that_does_not_quiesce_reports_the_stop_unproven() {
         assert_eq!(rig.contained, u32::from(unproven));
         let owner = state::read(scratch.path(), state::OWNER).unwrap();
         assert_eq!(owner, None, "the owner file follows the last unit");
+        assert_eq!(state::read(scratch.path(), state::SCOPE).unwrap(), None);
     }
 }
 
@@ -2423,6 +2424,7 @@ fn a_clean_stop_refuses_to_publish_an_owner_line_past_the_bound() {
         state::read_bounded(scratch.path(), state::OWNER, 1).unwrap(),
         None
     );
+    assert_eq!(state::read(scratch.path(), state::SCOPE).unwrap(), None);
 }
 
 #[test]
@@ -4644,6 +4646,7 @@ fn a_checkpoint_unit_that_waits_for_its_submit_reads_the_gate_ahead_of_each_furt
         for _ in 0..deferred {
             rig.control().unwrap().refuse_next(full);
         }
+        let scoped = state::read(dir, state::SCOPE).unwrap();
         let mut calls = 0;
         let mut gate = || {
             calls += 1;
@@ -4675,6 +4678,7 @@ fn a_checkpoint_unit_that_waits_for_its_submit_reads_the_gate_ahead_of_each_furt
                     "refused while the unit waited"
                 );
                 assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+                assert_eq!(state::read(dir, state::SCOPE).unwrap(), scoped);
             }
         }
     }
@@ -6945,9 +6949,11 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
     clean_stop(&mut rig, tenure).unwrap();
 
     state::remove(dir, state::OWNER).unwrap();
-    assert!(state::read(dir, state::SCOPE).unwrap().is_some());
+    let alone = state::read(dir, state::SCOPE).unwrap();
+    assert!(alone.is_some());
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), alone);
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
         (Opened::Cold, "Open", false)
