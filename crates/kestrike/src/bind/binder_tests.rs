@@ -3451,6 +3451,22 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
         println!("entered {id}");
         return body(Path::new(&base));
     }
+    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
+    // one in `current`.
+    let current = unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
+            0
+        );
+        current
+    };
+    let ignored = current.sa_sigaction == libc::SIG_IGN;
+    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
+    assert!(
+        !ignored && !unwaited,
+        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+    );
     let base = crate::scratch::own_dir(&std::env::temp_dir(), "release-case", 0o700);
     let verdict = one_test_child(id, &base, deadline);
     let removed = fs::remove_dir_all(&base);

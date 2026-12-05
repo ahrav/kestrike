@@ -229,17 +229,21 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let two = "2 memberships live after 50ms: a fixture or a lock-holding test stays live";
         assert_eq!(early.unwrap().as_deref(), Some(two));
         let (calling, called) = mpsc::channel();
-        let wait = move || {
-            let expired = AtomicBool::new(false);
-            let count = *quiet_noting(QUIET, &expired, || {
-                let _ = calling.send(());
-            });
-            (count, expired.into_inner())
+        let wait = move |waiter: usize| {
+            move || {
+                let expired = AtomicBool::new(false);
+                let count = *quiet_noting(QUIET, &expired, || {
+                    let _ = calling.send(waiter);
+                });
+                (count, expired.into_inner())
+            }
         };
-        let (other, waiter) = (thread::spawn(wait.clone()), thread::spawn(wait));
+        let (other, waiter) = (thread::spawn(wait.clone()(0)), thread::spawn(wait(1)));
         let both = |missing| {
-            for _ in 0..2 {
-                called.recv_timeout(LET_IN).expect(missing);
+            let (mut seen, until) = ([false; 2], Instant::now() + LET_IN);
+            while seen != [true; 2] {
+                let left = until.saturating_duration_since(Instant::now());
+                seen[called.recv_timeout(left).expect(missing)] = true;
             }
         };
         both("a waiter entered no wait within its limit");
