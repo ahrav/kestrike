@@ -6230,9 +6230,9 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 /// and the run meets it: each of its captures landed below the version that publishes it. Capture 2's row with
 /// its landing at its Publish, one store version above the run's, fails both rules, and so do capture 3's row
 /// with its landing one version behind its Publish, below the restart's version that names it too, and that row
-/// with no landing; the run's record with no store version from capture 3's Publish on fails the checkpoint rule,
-/// and with no store version of the restart's version alone, which names capture 3 behind its Publish, it passes
-/// both rules: the bound reads the store version of the Publish and of no later version. The
+/// with no landing. The run's record with no store version from capture 3's Publish on fails the checkpoint rule.
+/// A version list one shorter than the history fails both rules: pairing history entries with store versions
+/// requires equal list lengths. The
 /// recorded capture of capture 3 under another slot or other units fails both rules, and capture 3 in a slot past
 /// the layout's fails the duty-exit rule. One copy passes: the exit's turn at the first version that names
 /// capture 3.
