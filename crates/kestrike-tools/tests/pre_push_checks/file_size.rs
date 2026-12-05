@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::hook::Check;
 
 use super::push::{BINARY, Fixture, Run, STUB, Tool, finished, spawn_with_input};
+use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
 const TOO_LARGE: &str = "scan-weakened-tests: step summary: File too large (os error 27)\n";
@@ -361,9 +362,9 @@ pub(crate) fn behind(path: &Path, kept: usize) -> String {
 /// scan's report write fails first. The recorded tip also changes a chaos record, which selects two checks.
 /// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
 /// the guard invokes after the scans return, and the stand-in's log holds each check's start. The row
-/// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip, so it sends no commit
-/// to the research-artifact scan, and the row `(None, recorded, true)` pushes to `origin` with
-/// `origin/main` at the fixture's base.
+/// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip from a clone whose
+/// `origin` has the project's URL, so it sends no commit to the research-artifact scan, and the row
+/// `(None, recorded, true)` pushes to `origin` with `origin/main` at the fixture's base.
 #[test]
 fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();
@@ -414,6 +415,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
         let mut command = if emptied {
             let main = if unsent { head } else { &fx.base };
             fx.git(&["update-ref", "refs/remotes/origin/main", main]);
+            fx.git(&["config", "remote.origin.url", PROJECT]);
             let mut command = fx.command(BINARY);
             let destination = if unsent { "fork" } else { "origin" };
             command

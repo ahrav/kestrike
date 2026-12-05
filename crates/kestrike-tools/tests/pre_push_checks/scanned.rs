@@ -5,6 +5,7 @@
 use std::fs;
 
 use super::push::{BINARY, Fixture, finished, spawn_with_input, top};
+use super::sent::tracks_an_unrelated_root;
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 
@@ -189,6 +190,7 @@ fn an_acknowledged_ignore_of_an_existing_test_passes_the_push() {
 fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let (_, head) = ignore_an_existing_test(&fx, "change");
     let run = fx.push(&[(&head, super::push::ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);

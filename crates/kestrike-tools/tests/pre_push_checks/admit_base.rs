@@ -6,6 +6,7 @@ use kestrike_tools::text::Text;
 use super::lines::{fixture, line};
 use super::push::{Fixture, STUB, ZERO, executable, fresh, top, which};
 use super::repository::{child, id};
+use super::sent::tracks_an_unrelated_root;
 
 pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
@@ -166,6 +167,7 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), SELECTION);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&first, &untaught)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -196,7 +198,7 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
     let rows = [
         (Some("cat-file --batch"), "git cat-file --batch: "),
         (
-            Some("for-each-ref --format=%(refname)"),
+            Some("for-each-ref"),
             "git for-each-ref --format=%(refname) refs/remotes/origin/main: ",
         ),
         (None, "git merge-base refs/remotes/origin/main "),
@@ -251,7 +253,7 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
 }
 
 #[test]
-fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_the_merge_base_of_origin_main() {
+fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_origin_main() {
     let fx = Fixture::new();
     let untaught = fx.commit(&[("verification/obligations.json", "{}")]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
@@ -259,20 +261,18 @@ fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_the_merge_bas
     let later = fx.commit(&[("notes.txt", "n\n")]);
     fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
     let listed = "for-each-ref --format=%(refname) refs/remotes/origin/main";
-    let bounded = "for-each-ref --format=%(objectname) refs/remotes/origin/main";
     let rows = [
-        (vec![(untaught.as_str(), fx.base.as_str())], None, 1),
-        (vec![(t.as_str(), fx.base.as_str())], Some(&t), 1),
+        (vec![(untaught.as_str(), fx.base.as_str())], None),
+        (vec![(t.as_str(), fx.base.as_str())], Some(&t)),
         (
             vec![
                 (later.as_str(), fx.base.as_str()),
                 (later.as_str(), t.as_str()),
             ],
             Some(&later),
-            2,
         ),
     ];
-    for (pairs, read, lines) in rows {
+    for (pairs, read) in rows {
         fx.clear();
         let run = fx.push(&pairs);
         assert_eq!(run.code, Some(0), "{pairs:?}: {}", run.stderr);
@@ -290,13 +290,12 @@ fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_the_merge_bas
                     || command.starts_with("merge-base ") && command.contains("origin/main")
             })
             .collect();
-        let mut expected = read.map_or_else(Vec::new, |tip| {
+        let expected = read.map_or_else(Vec::new, |tip| {
             vec![
                 listed.to_owned(),
                 format!("merge-base refs/remotes/origin/main {tip}"),
             ]
         });
-        expected.extend(std::iter::repeat_n(bounded.to_owned(), lines));
         assert_eq!(reads, expected, "{pairs:?}");
     }
 }

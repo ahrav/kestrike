@@ -1,13 +1,16 @@
 //! The hook announces each sent commit before scanning it once. A scan that refuses a tree or cannot judge
 //! it fails the push with the scan's command, and the checks still run. The scan covers the commits
-//! reachable from the pushed tips, minus those reachable from the push's bounds. Like the ref-line tests,
+//! reachable from the pushed tips, minus those reachable from the push's bounds: the line's remote commit
+//! where the clone holds it, the destination's remote-tracking refs, and `refs/remotes/origin/main` in a
+//! clone whose `origin` has the project's URL. A tip with a parent that no bound reaches, and a range of
+//! more than [`SENT_LIMIT`] commits, end the push with exit 2 before any scan. Like the ref-line tests,
 //! the plan rows read the push plan's sent commits in a child process.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
-use kestrike_tools::hook::{Check, Failure, Plan};
+use kestrike_tools::hook::{Check, Failure, Plan, SENT_LIMIT};
 
 use super::chaos_checks::contract;
 use super::file_size::{ROOM, appending, behind, started};
@@ -23,6 +26,64 @@ const EVERY: [&str; 3] = [
     "verify-receipts.py admit",
     "judge-verus.py reconcile",
 ];
+
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// The project's repository, as the crate's manifest declares it.
+pub(crate) const PROJECT: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The second half of the refusal of a tip whose history no bound reaches, for a destination that the
+/// clone lists as a remote and for every other destination.
+const FETCH: &str = "fetch the destination and push again";
+const BY_NAME: &str = "the destination's name selects no remote-tracking ref of this clone, so push to it \
+                       by the name of a remote whose refs this clone has fetched";
+
+/// `unscanned` is the line that refuses `tip` where no bound names a commit, ending in `remedy`.
+fn unscanned(tip: &str, remedy: &str) -> String {
+    format!(
+        "pre-push: {tip}: its history was not scanned: this clone knows no commit that the destination \
+         holds; {remedy}\n"
+    )
+}
+
+/// `spellings` returns URLs that name the project's host and path, then URLs that name another place: a
+/// longer path, another owner, another host, a host with a port, a local path and a bare word.
+fn spellings() -> (Vec<String>, Vec<String>) {
+    let place = PROJECT
+        .strip_prefix("https://")
+        .expect("the manifest declares an https URL");
+    let (host, path) = place.split_once('/').expect("the URL has a path");
+    let name = path.rsplit('/').next().expect("the path has a last part");
+    let project = vec![
+        PROJECT.to_owned(),
+        format!("{PROJECT}.git"),
+        format!("{PROJECT}/"),
+        format!("{PROJECT}.git/"),
+        format!("https://someone@{place}.git"),
+        format!("ssh://git@{place}.git"),
+        format!("git://{place}"),
+        format!("git@{host}:{path}.git"),
+        format!("{host}:{path}"),
+    ];
+    let other = vec![
+        format!("{PROJECT}-fork"),
+        format!("https://{host}/someone/{name}"),
+        format!("https://mirror.example/{path}"),
+        format!("ssh://git@{host}:22/{path}"),
+        format!("/srv/git/{path}"),
+        "elsewhere".to_owned(),
+    ];
+    (project, other)
+}
+
+/// `tracks_an_unrelated_root` gives the clone that `git` runs in one remote-tracking ref of `origin`, at
+/// a root commit of its own. A push to `origin` then has a bound that names a commit and reaches none
+/// of a tip's history, so a line with the null remote id keeps no comparison base and sends every commit
+/// its tip reaches.
+pub(crate) fn tracks_an_unrelated_root(git: impl Fn(&[&str]) -> String) {
+    let root = git(&["commit-tree", EMPTY_TREE, "-m", "an unrelated root"]);
+    git(&["update-ref", "refs/remotes/origin/unrelated", &root]);
+}
 
 fn announced(commit: &str) -> String {
     format!(
@@ -114,6 +175,7 @@ fn a_tip_the_artifact_rule_allows_passes_the_push() {
 fn a_tip_without_a_comparison_base_is_scanned_for_research_artifacts() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let head = fx.commit(&[("crates/demo/benches/hot.rs", "fn main() {}\n")]);
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -191,77 +253,194 @@ fn a_pushed_commit_with_a_research_artifact_fails_a_push_whose_tip_removed_it() 
 }
 
 #[test]
-fn a_commit_the_destination_or_main_holds_is_not_scanned_again() {
+fn a_commit_the_destination_holds_is_not_scanned_again() {
     let fx = Fixture::new();
     let planted = fx.commit(&[("perf.data", "\n")]);
     fx.git(&["rm", "-q", "--", "perf.data"]);
     let removed = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let head = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
-    for held in ["the pushed ref", "a remote-tracking ref", "origin/main"] {
+    for held in ["the pushed ref", "a remote-tracking ref"] {
         if held == "a remote-tracking ref" {
             fx.git(&["update-ref", "refs/remotes/origin/other", &removed]);
-        }
-        if held == "origin/main" {
-            fx.git(&["update-ref", "-d", "refs/remotes/origin/other"]);
-            fx.git(&["update-ref", "refs/remotes/origin/main", &removed]);
-            fx.git(&["update-ref", "refs/remotes/fork/old", &fx.base]);
         }
         let remote = if held == "the pushed ref" {
             removed.as_str()
         } else {
             ZERO
         };
-        let to = if held == "origin/main" {
-            "fork"
-        } else {
-            "origin"
-        };
-        let run = pushed_to(&fx, to, &[(&head, remote)]);
+        let run = fx.push(&[(&head, remote)]);
         assert_eq!(run.code, Some(0), "{held}: {}", run.stderr);
-        assert!(
-            run.stderr.contains(&announced(&head)),
+        assert_eq!(
+            swept(&run),
+            [head[..12].to_owned()],
             "{held}: {}",
             run.stderr
         );
-        assert!(
-            !run.stderr.contains(&planted[..12]),
-            "{held}: {}",
+    }
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/other"]);
+    let control = fx.push(&[(&head, ZERO)]);
+    assert_eq!(control.code, Some(1), "{}", control.stderr);
+    assert!(
+        control.stderr.contains(&failed(&planted)),
+        "{}",
+        control.stderr
+    );
+}
+
+/// The clone has the project's URL for `origin` in the first arm and another repository's in the second
+/// and the third has none. A push to `origin` is bounded by the refs of `origin` in each, so the branch's
+/// own commit is the one scanned and the commit of `main` that holds `perf.data` is not.
+#[test]
+fn a_topic_branch_to_origin_scans_the_branch_s_own_commits() {
+    let fx = Fixture::new();
+    fx.commit(&[("perf.data", "\n")]);
+    fx.git(&["rm", "-q", "--", "perf.data"]);
+    let main = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    let topic = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
+    let (project, other) = spellings();
+    for url in [Some(&project[0]), Some(&other[1]), None] {
+        match url {
+            Some(url) => fx.git(&["config", "remote.origin.url", url]),
+            None => fx.git(&["config", "--unset", "remote.origin.url"]),
+        };
+        let run = fx.push(&[(&topic, ZERO)]);
+        assert_eq!(run.code, Some(0), "{url:?}: {}", run.stderr);
+        assert_eq!(
+            swept(&run),
+            [topic[..12].to_owned()],
+            "{url:?}: {}",
             run.stderr
         );
-        let unbased = run
-            .stderr
-            .replace(&format!("--base {}", &removed[..12]), "");
-        assert!(!unbased.contains(&removed[..12]), "{held}: {}", run.stderr);
     }
 }
 
+/// The fork's remote-tracking ref stands at the fixture's base, behind `origin/main`, whose history
+/// holds `perf.data` in one commit. With each spelling of the project's URL for `origin`, the commits
+/// of `origin/main` are not sent to the scan and the branch's own commit is. With each URL of another
+/// place, and with no URL, the fork's refs bound the range alone and the commit that holds `perf.data`
+/// fails the push.
 #[test]
-fn a_push_to_a_destination_whose_name_selects_no_ref_scans_the_tip_alone_without_main() {
+fn a_topic_branch_to_a_lagging_fork_from_a_clone_of_the_project_scans_no_commit_of_main() {
     let fx = Fixture::new();
-    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
-    fx.git(&["config", "remote.team.url", "elsewhere"]);
-    fx.git(&["config", "remote.team/fork.url", "elsewhere"]);
     let planted = fx.commit(&[("perf.data", "\n")]);
     fx.git(&["rm", "-q", "--", "perf.data"]);
+    let main = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    fx.git(&["config", "remote.fork.url", "elsewhere"]);
+    fx.git(&["update-ref", "refs/remotes/fork/main", &fx.base]);
+    let topic = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
+    let (project, other) = spellings();
+    for url in &project {
+        fx.git(&["config", "remote.origin.url", url]);
+        let run = pushed_to(&fx, "fork", &[(&topic, ZERO)]);
+        assert_eq!(run.code, Some(0), "{url}: {}", run.stderr);
+        assert_eq!(
+            swept(&run),
+            [topic[..12].to_owned()],
+            "{url}: {}",
+            run.stderr
+        );
+    }
+    let sent = [&topic, &main, &planted].map(|commit| commit[..12].to_owned());
+    for url in other.iter().map(Some).chain([None]) {
+        match url {
+            Some(url) => fx.git(&["config", "remote.origin.url", url]),
+            None => fx.git(&["config", "--unset", "remote.origin.url"]),
+        };
+        let run = pushed_to(&fx, "fork", &[(&topic, ZERO)]);
+        assert_eq!(run.code, Some(1), "{url:?}: {}", run.stderr);
+        assert_eq!(swept(&run), sent, "{url:?}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&failed(&planted)),
+            "{url:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+/// The remote `mirror` has a URL and no ref in the clone. In a clone of the project, `origin/main` at
+/// the pushed tip bounds the range, so the push sends nothing to the scan. The control arm differs in
+/// the URL of `origin` alone: no bound names a commit, and the push is refused before any scan.
+#[test]
+fn main_to_a_new_empty_remote_from_a_clone_of_the_project_sends_nothing_to_the_scan() {
+    let fx = Fixture::new();
+    fx.commit(&[("perf.data", "\n")]);
+    fx.git(&["rm", "-q", "--", "perf.data"]);
+    let main = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    fx.git(&["config", "remote.mirror.url", "elsewhere"]);
+    let (project, other) = spellings();
+    fx.git(&["config", "remote.origin.url", &project[0]]);
+    let run = pushed_to(&fx, "mirror", &[(&main, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(swept(&run).is_empty(), "{}", run.stderr);
+    fx.git(&["config", "remote.origin.url", &other[1]]);
+    let control = pushed_to(&fx, "mirror", &[(&main, ZERO)]);
+    assert_eq!(control.code, Some(2), "{}", control.stderr);
+    assert_eq!(control.stderr, unscanned(&main, FETCH));
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
+/// The clone's `origin` is a fork whose `main` holds `perf.data` in one commit, and `upstream` stands at
+/// the fixture's base. The refs of `upstream` bound the range alone, so the fork's commit that holds
+/// `perf.data` is scanned and fails the push. The control arm differs in the URL of `origin` alone: with
+/// the project's URL, `origin/main` bounds the range and the branch's own commit is the one scanned.
+#[test]
+fn a_topic_branch_to_upstream_from_a_clone_of_a_fork_scans_what_upstream_does_not_hold() {
+    let fx = Fixture::new();
+    let planted = fx.commit(&[("perf.data", "\n")]);
+    fx.git(&["rm", "-q", "--", "perf.data"]);
+    let forked = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &forked]);
+    let (project, other) = spellings();
+    fx.git(&["config", "remote.upstream.url", &project[0]]);
+    fx.git(&["update-ref", "refs/remotes/upstream/main", &fx.base]);
+    let topic = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
+    fx.git(&["config", "remote.origin.url", &other[1]]);
+    let run = pushed_to(&fx, "upstream", &[(&topic, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        swept(&run),
+        [&topic, &forked, &planted].map(|commit| commit[..12].to_owned()),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(&failed(&planted)), "{}", run.stderr);
+    fx.git(&["config", "remote.origin.url", &project[0]]);
+    let control = pushed_to(&fx, "upstream", &[(&topic, ZERO)]);
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    assert_eq!(
+        swept(&control),
+        [topic[..12].to_owned()],
+        "{}",
+        control.stderr
+    );
+}
+
+/// A destination given by a URL, or by a name under another remote's name, selects no remote-tracking
+/// ref. In a clone of the project, `origin/main` bounds a new branch pushed to it, and the branch's own
+/// commit is scanned. The second arm differs in the URL of `origin` alone: no bound names a commit, and
+/// the push is refused before any scan with the sentence that says to push by a remote's name.
+#[test]
+fn a_new_branch_pushed_by_a_url_is_bounded_by_main_in_a_clone_of_the_project_and_refused_elsewhere()
+{
+    let fx = Fixture::new();
+    fx.git(&["config", "remote.team.url", "elsewhere"]);
+    fx.git(&["config", "remote.team/fork.url", "elsewhere"]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let (project, other) = spellings();
     for to in ["team/fork", "https://[2001:db8::1]/blotter.git"] {
+        fx.git(&["config", "remote.origin.url", &project[0]]);
         let run = pushed_to(&fx, to, &[(&head, ZERO)]);
         assert_eq!(run.code, Some(0), "{to}: {}", run.stderr);
-        assert_eq!(
-            run.stderr
-                .matches("tool.sh scan-research-artifacts")
-                .count(),
-            1,
-            "{to}: {}",
-            run.stderr
-        );
-        assert!(
-            run.stderr.contains(&announced(&head)),
-            "{to}: {}",
-            run.stderr
-        );
-        assert!(!run.stderr.contains(&planted[..12]), "{to}: {}", run.stderr);
+        assert_eq!(swept(&run), [head[..12].to_owned()], "{to}: {}", run.stderr);
         fx.clear();
+        fx.git(&["config", "remote.origin.url", &other[1]]);
+        let refused = pushed_to(&fx, to, &[(&head, ZERO)]);
+        assert_eq!(refused.code, Some(2), "{to}: {}", refused.stderr);
+        assert_eq!(refused.stderr, unscanned(&head, BY_NAME), "{to}");
+        assert!(fx.ran().is_empty(), "{to}: {:?}", fx.ran());
     }
 }
 
@@ -318,25 +497,151 @@ fn a_merged_side_branch_with_a_research_artifact_fails_the_push() {
     assert!(run.stderr.contains(&failed(&planted)), "{}", run.stderr);
 }
 
+/// The clone holds no ref of `origin`, so no bound names a commit, and the pushed tip has a parent: the
+/// push ends with exit 2 behind the note of the skipped weakened-test scan, and no scan and no check
+/// starts. The sentence says to fetch where the clone lists `origin` as a remote and to push by a
+/// remote's name where it lists none. The control arm differs in one remote-tracking ref of `origin` at
+/// an unrelated root: the tip's whole history is then scanned, and the commit that holds `perf.data`
+/// fails the push.
 #[test]
-fn a_clone_that_knows_no_commit_of_the_destination_or_of_main_scans_the_tip_alone() {
+fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     let planted = fx.commit(&[("perf.data", "\n")]);
     fx.git(&["rm", "-q", "--", "perf.data"]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    let run = fx.push(&[(&head, ZERO)]);
+    let skipped = format!(
+        "pre-push: {}: no comparison base; weakened-test scan skipped\n",
+        &head[..12]
+    );
+    for (listed, remedy) in [(false, BY_NAME), (true, FETCH)] {
+        if listed {
+            fx.git(&["config", "remote.origin.url", "elsewhere"]);
+        }
+        let run = fx.push(&[(&head, ZERO)]);
+        assert_eq!(run.code, Some(2), "{listed}: {}", run.stderr);
+        assert_eq!(
+            run.stderr,
+            format!("{skipped}{}", unscanned(&head, remedy)),
+            "{listed}"
+        );
+        assert!(fx.ran().is_empty(), "{listed}: {:?}", fx.ran());
+    }
+    tracks_an_unrelated_root(|args| fx.git(args));
+    let control = fx.push(&[(&head, ZERO)]);
+    assert_eq!(control.code, Some(1), "{}", control.stderr);
+    assert_eq!(
+        swept(&control),
+        [&head, &planted, &fx.base].map(|commit| commit[..12].to_owned()),
+        "{}",
+        control.stderr
+    );
+    assert!(
+        control.stderr.contains(&failed(&planted)),
+        "{}",
+        control.stderr
+    );
+    assert_eq!(fx.ran(), EVERY);
+}
+
+/// A root commit that no bound reaches is scanned alone, by the id the line gives. The first arm's
+/// stand-in for Git refuses the read of the tip's parents, and the push ends with exit 2 and Git's words
+/// in place of a scan.
+#[test]
+fn a_root_tip_that_no_bound_reaches_is_scanned_alone() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let planted = fx.commit(&[("perf.data", "\n")]);
+    let tree = format!("{planted}^{{tree}}");
+    let root = fx.git(&["commit-tree", &tree, "-m", "a root"]);
+    fx.wrap_git_around(
+        r#"if [ "$1 $2 $3" = 'rev-list --max-count=1 --parents' ] && [ -e "$STUB_LOG.refuse" ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi"#,
+    );
+    fs::write(fx.logged(".refuse"), "").expect("the stand-in is told to refuse");
+    let refused = fx.push(&[(&root, ZERO)]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    let last = refused.stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with(&format!(
+            "pre-push: git rev-list --max-count=1 --parents {root} --: "
+        )),
+        "{}",
+        refused.stderr
+    );
+    assert!(swept(&refused).is_empty(), "{}", refused.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    fs::remove_file(fx.logged(".refuse")).expect("the stand-in is told to go on");
+    let run = fx.push(&[(&root, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(swept(&run), [root[..12].to_owned()], "{}", run.stderr);
+    assert!(run.stderr.contains(&failed(&root)), "{}", run.stderr);
+}
+
+/// The clone holds no ref of `origin`. Where it holds the remote commit of the line, that commit bounds
+/// the range and the commits above it are scanned. The second arm differs in the remote id alone, a
+/// commit the clone lacks: no bound names a commit, and the push is refused before any scan.
+#[test]
+fn the_remote_commit_of_a_line_bounds_the_range_where_the_clone_holds_it() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let middle = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
+    let head = fx.commit(&[("crates/plain.rs", "edited three times\n")]);
+    let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(
-        run.stderr
-            .matches("tool.sh scan-research-artifacts")
-            .count(),
-        1,
+        swept(&run),
+        [&head, &middle].map(|commit| commit[..12].to_owned()),
         "{}",
         run.stderr
     );
-    assert!(run.stderr.contains(&announced(&head)), "{}", run.stderr);
-    assert!(!run.stderr.contains(&planted[..12]), "{}", run.stderr);
+    fx.clear();
+    let lacked = "1".repeat(held.len());
+    let refused = fx.push(&[(&head, &lacked)]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert!(
+        refused.stderr.ends_with(&unscanned(&head, BY_NAME)),
+        "{}",
+        refused.stderr
+    );
+    assert!(swept(&refused).is_empty(), "{}", refused.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
+/// A line whose range holds [`SENT_LIMIT`] commits has each of them scanned, and a line with one commit
+/// more is refused before any scan with the count it found and the bound.
+#[test]
+fn a_range_of_the_bound_s_count_is_scanned_and_one_commit_more_is_refused_before_any_scan() {
+    let fx = Fixture::new();
+    let tree = format!("{}^{{tree}}", fx.base);
+    let mut commits = vec![fx.base.clone()];
+    for at in 0..=SENT_LIMIT {
+        let parent = commits.last().expect("the list starts at the base");
+        let message = format!("commit {at}");
+        commits.push(fx.git(&["commit-tree", &tree, "-p", parent, "-m", &message]));
+    }
+    let (most, over) = (&commits[SENT_LIMIT], &commits[SENT_LIMIT + 1]);
+    let run = fx.push(&[(most, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let sent: Vec<String> = commits[1..=SENT_LIMIT]
+        .iter()
+        .rev()
+        .map(|commit| commit[..12].to_owned())
+        .collect();
+    assert_eq!(swept(&run), sent, "{}", run.stderr);
+    fx.clear();
+    let refused = fx.push(&[(over, &fx.base)]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert_eq!(
+        refused.stderr,
+        format!(
+            "pre-push: {over}: the push sends {} commits that the destination is not known to hold, \
+             above the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the destination \
+             so that its remote-tracking refs bound the range\n",
+            SENT_LIMIT + 1
+        )
+    );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
 #[test]
@@ -460,6 +765,7 @@ fn an_entry_named_for_a_bound_s_id_at_the_work_tree_s_top_ends_the_push_with_exi
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    fx.git(&["config", "remote.origin.url", PROJECT]);
     let control = fx.push(&[(&head, &fx.base)]);
     assert_eq!(control.code, Some(0), "{}", control.stderr);
     fs::write(fx.repo.join(&main), "").expect("the entry is written");
@@ -510,6 +816,7 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
     let reference = fx.repo.join(".git/refs/remotes/origin/main");
     super::push::directory(reference.parent().expect("the ref has a parent"), 0o755);
     fs::write(&reference, format!("{}\n", "1".repeat(40))).expect("the ref is written");
+    fx.git(&["config", "remote.origin.url", PROJECT]);
     for (to, read) in [
         ("fork", "pre-push: git rev-list --max-count=1 "),
         ("origin", "pre-push: git rev-list --full-history "),
@@ -643,8 +950,9 @@ fn a_signal_during_a_scan_ends_the_push_once_the_scan_returns_and_starts_no_guar
     assert_eq!(fx.worktrees(), 1);
 }
 
-/// Each refused prefix fails one read of the sent commits with every earlier read passing: the listing
-/// of `refs/remotes/origin/main`, the test that a bound names a commit, and the list itself. The
+/// Each refused prefix fails one read of the sent commits with every earlier read passing, in a clone
+/// whose `origin` has the project's URL: the listing of `refs/remotes/origin/main`, the test that a
+/// bound names a commit, the count of the range, and the list itself. The
 /// stand-in rejects commands that begin with `ROW_REFUSED` while `ROW_FLAG` exists and runs `REAL_GIT`
 /// for every other command. The commit below `head` holds a malformed JSON receipt that `head` removes.
 #[test]
@@ -699,9 +1007,11 @@ fn a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was() {
     let mut path = bin.clone().into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap_or_default());
+    repository.git(&["config", "remote.origin.url", PROJECT]);
     for refused in [
         "for-each-ref --format=%(objectname) refs/remotes/origin/main".to_owned(),
         "rev-list --max-count=1 ".to_owned(),
+        format!("rev-list --count {head} --not "),
         format!("rev-list {head} --not "),
     ] {
         repository.in_child_with(

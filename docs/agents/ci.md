@@ -3157,15 +3157,53 @@ commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment
 and the tool's standard error for its refusal lines and its summary. A ref
 line that pushes a commit sends each commit its tip reaches that no bound
-reaches. The bounds are the remote commit where it is the line's comparison
-base, the destination's remote-tracking refs, and each object that
-`git for-each-ref` lists under `refs/remotes/origin/main`. With no bound, or
-with bounds that `git rev-list --max-count=1` answers with no commit, the tool
-scans the line's tip alone, by the id the line gives, which can name an
-annotated tag or an object that is no commit; a tip a bound reaches sends
-nothing. `refs/remotes/origin/main` bounds the list as this clone's record of
-the main branch, for every destination. The list is Git's range output: the
-reads name the tip's id and each bound's id with no `--` behind them, so an
+reaches. The bounds are of two kinds. The destination's own: the remote
+commit where it is the line's comparison base, which is the old tip Git gives
+on the line where this clone holds it as a commit, and the destination's
+remote-tracking refs. And the project's main branch: each object that
+`git for-each-ref` lists under `refs/remotes/origin/main`, only in a clone
+where `git remote get-url origin` prints a URL of this repository. The tool
+compares that URL by host and path with the `repository` value of the tools
+crate's manifest, with the scheme, a user part, one trailing slash and a
+trailing `.git` set aside; a port is part of the host. In such a clone
+`refs/remotes/origin/main` bounds the list for every destination, since the
+project's main branch holds what that ref reaches. In a clone whose `origin`
+names another repository or has no URL, the destination's own bounds stand
+alone. The test reads this clone's configuration and makes no network read, so
+it shows where this clone records `origin` to point and nothing of what that
+remote holds. A tip a bound reaches sends nothing.
+
+Where no bound names a commit, with none or with bounds that
+`git rev-list --max-count=1` answers with no commit, the tool reads the tip's
+parents with `git rev-list --max-count=1 --parents`. A tip with a parent is
+refused before any scan, with exit 2 and the line
+`pre-push: TIP: its history was not scanned: this clone knows no commit that the destination holds; REMEDY`,
+the tip's id in full. REMEDY is `fetch the destination and push again` where
+this clone lists the destination as a remote whose name selects refs, and
+otherwise says to push by the name of a remote whose refs this clone has
+fetched. A destination given by a URL, or by a name that selects no ref, has
+no remote-tracking refs: a new branch pushed to it is bounded by
+`refs/remotes/origin/main` in a clone of this repository, and in a clone whose
+`origin` is another repository it is refused whatever is fetched. A first push
+to a remote that holds no ref is refused the same way unless the project's
+main branch bounds it. A tip without a parent is scanned alone, by the id the
+line gives: a root commit, an annotated tag at one, or an object that is no
+commit. Where the bounds name a commit, `git rev-list --count` counts the
+range before it is listed, and a range of more than 200 commits is refused
+before any scan, with exit 2 and the line
+`pre-push: TIP: the push sends COUNT commits that the destination is not known to hold, above the bound of 200 commits; push the range in parts, or fetch the destination so that its remote-tracking refs bound the range`.
+A range of 200 commits is scanned: 200 scans take about 50 s at the 0.251 s
+that one scan of this repository's `main` took on an aarch64 worker. Each
+refusal ends the push as a failed read of the plan does: the later ref lines
+of the same push are not planned, and no scan and no check starts. The
+reference hook, the script pre-push-checks.py of the repository's history at
+commit `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, is less strict in these
+three places: it took `refs/remotes/origin/main` as a bound in every clone, it
+scanned the tip alone where no bound named a commit, and it set no bound on
+the count of commits.
+
+The list is Git's range output: the reads of the bounds, of the count and of
+the list name the tip's id and each bound's id with no `--` behind them, so an
 entry at the work tree's top named for one of those full ids fails the read,
 and Git can list a
 commit that a bound reaches only through commits of older committer dates,
@@ -3180,7 +3218,8 @@ and the later scans, the guard and the worktree checks still run behind it;
 failed write of the tool's own announcement ends the push with 120, as for
 the weakened-test scan. A Git read of the sent commits that exits nonzero ends
 the push with exit 2 and Git's words, as every read of the plan does; with
-`refs/remotes/origin/main` at an object the clone lacks, that read fails. A
+`refs/remotes/origin/main` at an object the clone lacks, that read fails
+where the ref is a bound. A
 scan in flight runs to its end before a recorded signal ends the push with
 `128 + n`. The scan reads commits through Git alone and no
 file's content by its path; Git tests one name at the work tree's top, the
@@ -3192,8 +3231,8 @@ as true with an active submodule whose repository lacks the commit its gitlink
 records gives exit 2; and in a partial clone the tree's listing with sizes and
 the reads of manifests can fetch objects the clone lacks, so there the scan can
 add objects to the clone's store, and it writes nothing else. No deadline
-stands over a scan and no cap over the
-count of commits: a push costs one scan for each commit it sends.
+stands over a scan: a push costs one scan for each commit it sends, at most
+200 for a ref line.
 
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the

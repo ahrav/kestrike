@@ -45,6 +45,7 @@ pub struct Plan {
     environ: Environ,
     probe: Probe,
     tracked: Vec<OsString>,
+    remote: bool,
     planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
     guarded: Vec<Text>,
@@ -58,6 +59,7 @@ impl fmt::Debug for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Plan")
             .field("tracked", &self.tracked)
+            .field("remote", &self.remote)
             .field("planned", &self.planned)
             .field("scans", &self.scans)
             .field("guarded", &self.guarded)
@@ -88,14 +90,16 @@ impl Plan {
         } else {
             words(&git(reads, &["remote"])?).map(Text::from).collect()
         };
-        let tracked = destination_refs(&name, &remotes)
+        let tracked: Vec<OsString> = destination_refs(&name, &remotes)
             .iter()
             .map(argument)
             .collect();
+        let remote = !tracked.is_empty() && remotes.contains(&name);
         Ok(Self {
             environ,
             probe,
             tracked,
+            remote,
             planned: Vec::new(),
             scans: Vec::new(),
             guarded: Vec::new(),
@@ -126,8 +130,8 @@ impl Plan {
 
     /// `sent` is each full object id the research-artifact scan reads, once by its text, in first-seen
     /// order over the push's lines: a commit that `git rev-list` lists for a line, or a line's tip as the
-    /// line gives it where no bound names a commit, which can be an annotated tag or an object that is no
-    /// commit.
+    /// line gives it where no bound names a commit and the tip has no parent, which can be a root commit,
+    /// an annotated tag at one or an object that is no commit.
     pub fn sent(&self) -> &[Text] {
         &self.sent
     }
@@ -189,7 +193,8 @@ impl Plan {
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
     /// in up to three Git reads, before its pushed commits. `line` reads the commits it sends last, in
-    /// up to three Git reads. If any of these reads fails, `line` leaves the plan unchanged.
+    /// up to five Git reads. If any of these reads fails or refuses the line, `line` leaves the plan
+    /// unchanged.
     ///
     /// # Errors
     ///
@@ -197,7 +202,8 @@ impl Plan {
     /// starts, a failed read is its error, and a probe that reports `Err` once a read returns is
     /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
     /// no shared history, where the listing of refs under that name held no line equal to it, is
-    /// [`Failure::Form`].
+    /// [`Failure::Form`]. A line whose tip has a parent while no bound of its sent commits names a
+    /// commit, and a line that sends more than [`super::SENT_LIMIT`] commits, is [`Failure::Refused`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());
@@ -229,7 +235,7 @@ impl Plan {
         let known = base.as_ref() == Some(&remote);
         let held = known.then_some(&remote);
         let commits = self.record_commits(&local, held)?;
-        let sent = sent_commits(reads, &local, held, &self.tracked)?;
+        let sent = sent_commits(reads, &local, held, &self.tracked, self.remote)?;
         if let Some(base) = base {
             let pair = (base, local.clone());
             if !self.scans.contains(&pair) {

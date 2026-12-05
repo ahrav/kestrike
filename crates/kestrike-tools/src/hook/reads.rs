@@ -147,39 +147,120 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     Ok(base.map(Text::from))
 }
 
+/// The most commits one ref line may send for the research-artifact scan. One scan of this repository's
+/// `main` at `95bd8e0cdda1` took 0.251 s on an aarch64 worker of 32 processors (the median of three runs,
+/// the tool started directly), so the scans of a line at this bound take about 50 s.
+pub const SENT_LIMIT: usize = 200;
+
+/// The project's repository, as the crate's manifest declares it.
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// `place` is the host and the path a remote's URL names, with its scheme, a user part, one trailing
+/// slash and a trailing `.git` set aside. A URL with a scheme parts host and path at the first `/`
+/// behind `://`, and one without at its first `:`, as `user@host:path`; a text with neither names no place.
+fn place(url: &str) -> Option<(&str, &str)> {
+    let (rest, separator) = match url.split_once("://") {
+        Some((_, rest)) => (rest, '/'),
+        None => (url, ':'),
+    };
+    let (host, path) = rest.split_once(separator)?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    Some((host, path.strip_suffix(".git").unwrap_or(path)))
+}
+
+/// `project_origin` holds where `git remote get-url origin` prints a URL of [`REPOSITORY`]'s host and
+/// path. A clone with no remote of that name, where Git exits nonzero, has no such URL. The answer is
+/// this clone's own record of where `origin` points.
+fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
+    let shown = output(reads, &["remote", "get-url", "origin"])?;
+    let url = String::from_utf8_lossy(&shown.stdout);
+    Ok(shown.status.success()
+        && place(strip_str(&url)).is_some_and(|at| Some(at) == place(REPOSITORY)))
+}
+
 /// `sent_commits` returns the commits the push of `local` sends, in the order `git rev-list` lists them:
-/// those `local` reaches and no bound reaches. The bounds are `held`, the words of `tracked`, then each
-/// object id that `git for-each-ref` lists for `refs/remotes/origin/main`, which matches by prefix. With no
-/// bound, or with bounds that `git rev-list --max-count=1` answers with no commit, the result is `local`
-/// alone, since `git rev-list <local> --not` over such bounds lists every commit of `local`'s history.
+/// those `local` reaches and no bound reaches. The bounds are `held`, the line's remote commit where this
+/// clone holds it, the words of `tracked`, the destination's remote-tracking refs, and, where
+/// [`project_origin`] holds, each object id that `git for-each-ref` lists for `refs/remotes/origin/main`,
+/// which matches by prefix: the project's main branch holds what that ref reaches. Where the bounds name
+/// a commit, `git rev-list --count` counts the range before it is listed. With no bound, or with bounds
+/// that `git rev-list --max-count=1` answers with no commit, the result is `local` alone where
+/// `git rev-list --max-count=1 --parents` gives it no parent: a root commit, a tag at one, or an object
+/// that is no commit.
+///
+/// # Errors
+///
+/// A failed Git read and a probe that reports `Err` are the plan's failures. [`Failure::Refused`] names
+/// `local` where no bound names a commit and `local` has a parent, since its history is then unscanned,
+/// and where the range holds more than [`SENT_LIMIT`] commits. The first sentence says to fetch the
+/// destination where `remote` holds, which is a destination that this clone lists as a remote and whose
+/// name selects refs, and otherwise to push by such a remote's name. A reply of `git rev-list --count`
+/// that is no number is [`Failure::Form`].
 pub(super) fn sent_commits(
     reads: Reads<'_>,
     local: &Text,
     held: Option<&Text>,
     tracked: &[OsString],
+    remote: bool,
 ) -> Result<Vec<Text>, Failure> {
-    let listed = git(
-        reads,
-        &[
-            "for-each-ref",
-            "--format=%(objectname)",
-            "refs/remotes/origin/main",
-        ],
-    )?;
     let mut bounds: Vec<OsString> = held.map(argument).into_iter().collect();
     bounds.extend(tracked.iter().cloned());
-    bounds.extend(words(&listed).map(OsString::from));
-    if bounds.is_empty() {
-        return Ok(vec![local.clone()]);
+    if project_origin(reads)? {
+        let listed = git(
+            reads,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/remotes/origin/main",
+            ],
+        )?;
+        bounds.extend(words(&listed).map(OsString::from));
     }
     let mut named = vec![OsString::from("rev-list"), "--max-count=1".into()];
     named.extend(bounds.iter().cloned());
-    if strip_str(&git(reads, &named)?).is_empty() {
+    if bounds.is_empty() || strip_str(&git(reads, &named)?).is_empty() {
+        let tip = [
+            OsString::from("rev-list"),
+            "--max-count=1".into(),
+            "--parents".into(),
+            argument(local),
+            "--".into(),
+        ];
+        if words(&git(reads, &tip)?).count() > 1 {
+            let remedy = if remote {
+                "fetch the destination and push again"
+            } else {
+                "the destination's name selects no remote-tracking ref of this clone, so push to \
+                 it by the name of a remote whose refs this clone has fetched"
+            };
+            return Err(Failure::Refused(format!(
+                "{local}: its history was not scanned: this clone knows no commit that the \
+                 destination holds; {remedy}"
+            )));
+        }
         return Ok(vec![local.clone()]);
     }
-    let mut sent = vec![OsString::from("rev-list"), argument(local), "--not".into()];
-    sent.extend(bounds);
-    Ok(words(&git(reads, &sent)?).map(Text::from).collect())
+    let mut range = vec![argument(local), OsString::from("--not")];
+    range.extend(bounds);
+    let mut counted = vec![OsString::from("rev-list"), "--count".into()];
+    counted.extend(range.iter().cloned());
+    let reply = git(reads, &counted)?;
+    let count: usize = strip_str(&reply).parse().map_err(|_| {
+        Failure::Form(format!(
+            "git rev-list --count answered {reply:?}, which is no count of commits"
+        ))
+    })?;
+    if count > SENT_LIMIT {
+        return Err(Failure::Refused(format!(
+            "{local}: the push sends {count} commits that the destination is not known to hold, \
+             above the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the \
+             destination so that its remote-tracking refs bound the range"
+        )));
+    }
+    let mut listed = vec![OsString::from("rev-list")];
+    listed.extend(range);
+    Ok(words(&git(reads, &listed)?).map(Text::from).collect())
 }
 
 /// The admission's script, whose text at a tip decides whether its `admit` takes a base.

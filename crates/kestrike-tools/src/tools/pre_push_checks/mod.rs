@@ -18,11 +18,22 @@
 //!
 //! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The bounds
 //! are the line's remote commit where it is the comparison base, the destination's remote-tracking refs,
-//! and each object that `git for-each-ref` lists under `refs/remotes/origin/main`; with no bound, or with
-//! bounds that `git rev-list --max-count=1` answers with no commit, the tool scans the line's tip alone,
-//! by the id the line gives. Each id gets one scan, in first-seen order across ref lines. Before each
-//! scan, the tool prints `pre-push: <id, 12>: tool.sh scan-research-artifacts`, and any nonzero scan
-//! exit code is the failure `scripts/tool.sh scan-research-artifacts --head <id>`.
+//! and, in a clone where `git remote get-url origin` prints a URL of this repository's host and path,
+//! each object that `git for-each-ref` lists under `refs/remotes/origin/main`. The tool compares the URL
+//! with the `repository` value of the crate's manifest, the scheme, a user part, one trailing slash and
+//! a trailing `.git` set aside. That test reads the clone's configuration and no network, so it shows
+//! where the clone records `origin` to point. Where no bound names a commit, none given or none that
+//! `git rev-list --max-count=1` answers with a commit, a tip with a parent is refused with exit 2 and
+//! `pre-push: <tip>: its history was not scanned: this clone knows no commit that the destination holds;
+//! <remedy>`, and a tip without one is scanned alone, by the id the line gives. The remedy is to fetch
+//! the destination where the clone lists it as a remote whose name selects refs, and otherwise to push
+//! by such a remote's name. A range of more than [`crate::hook::SENT_LIMIT`] commits is refused with exit 2 and
+//! `pre-push: <tip>: the push sends <count> commits that the destination is not known to hold, above
+//! the bound of 200 commits; push the range in parts, or fetch the destination so that its
+//! remote-tracking refs bound the range`. Either refusal ends the push before any scan or check, and
+//! the later ref lines are not planned. Each id gets one scan, in first-seen order across ref lines.
+//! Before each scan, the tool prints `pre-push: <id, 12>: tool.sh scan-research-artifacts`, and any
+//! nonzero scan exit code is the failure `scripts/tool.sh scan-research-artifacts --head <id>`.
 //!
 //! Exit 0 passes; 1 is a failed check or a failed step of the tool's own, a scratch directory whose
 //! status cannot be read, a Git start error with a raw OS error code and a
@@ -31,7 +42,7 @@
 //! <tree>: git: <error>`; a guarded chaos record that is missing or not JSON is a failure listed at the
 //! end with the failed checks. 2 is every other refusal before the checks, named by a `pre-push: ` line:
 //! a scratch directory that another user can reach by ownership, a write bit or a link, a malformed ref
-//! line, a
+//! line, a ref line whose sent commits no bound limits or that sends more than that count of commits, a
 //! Git read that exits nonzero where the read is not a presence test, Git output
 //! that is not UTF-8, a tree entry or a raw diff record of a form Git's manual does not give,
 //! and a `git worktree add` that exits nonzero, which exits 1

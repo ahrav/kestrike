@@ -689,7 +689,7 @@ fn a_signal_during_the_first_of_two_scans_starts_no_second_scan() {
     logging_git(
         &fx,
         &format!(
-            "if [ \"$1 $2\" = 'rev-list --count' ] && [ ! -e \"$STUB_LOG.sent\" ]; then : > \"$STUB_LOG.sent\"; {}; fi",
+            "if [ \"$1 $2 $#\" = 'rev-list --count 3' ] && [ ! -e \"$STUB_LOG.sent\" ]; then : > \"$STUB_LOG.sent\"; {}; fi",
             signal_tool()
         ),
     );
@@ -697,14 +697,21 @@ fn a_signal_during_the_first_of_two_scans_starts_no_second_scan() {
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     assert_eq!(run.stderr, scanned(&first, &fx.base));
     let logged = invoked(&fx);
-    let counted = logged
+    let counts: Vec<usize> = logged
         .iter()
-        .position(|command| command == "rev-list --count")
-        .expect("the first scan counts its commits");
-    let after = &logged[counted + 1..];
+        .enumerate()
+        .filter(|(_, command)| *command == "rev-list --count")
+        .map(|(at, _)| at)
+        .collect();
+    // The plan counts the range of each of the two lines, and the first scan then counts its own.
+    assert_eq!(
+        counts.len(),
+        3,
+        "the first scan counts its commits and no second scan starts: {logged:?}"
+    );
     assert!(
-        !after.is_empty() && !after.iter().any(|command| command == "rev-list --count"),
-        "the first scan reads on after its count and no second scan starts: {logged:?}"
+        logged.len() > counts[2] + 1,
+        "the first scan reads on after its count: {logged:?}"
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);

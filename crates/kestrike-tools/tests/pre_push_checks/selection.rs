@@ -8,6 +8,7 @@ use super::guard::contract;
 use super::lines::{assert_plan, fixture, plan_row};
 use super::push::LINKS_REGISTRY;
 use super::repository::{Repository, STUB, ZERO, child, id};
+use super::sent::tracks_an_unrelated_root;
 
 const SELECTION: [Check; 2] = [Check::SelectTests, Check::Admit];
 
@@ -254,6 +255,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     repository.git(&["checkout", "-q", "--detach", &base]);
     let linked = links(&repository);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let every = [Check::SelectTests, Check::Admit, Check::Reconcile];
     let with = |more: &[Check]| every.iter().chain(more).copied().collect::<Vec<_>>();
     let all = with(&[
@@ -509,6 +511,7 @@ fn an_unreadable_links_registry_runs_the_links_check() {
     let broken = repository.commit(&[("verification/models/links.json", "not json")]);
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let every = [
         Check::SelectTests,
         Check::Admit,
@@ -543,6 +546,7 @@ fn a_new_branch_without_origin_main_runs_each_links_row_by_the_file_its_tip_hold
     let registry = links(&repository);
     let both = repository.commit(&[cases]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let every = [Check::SelectTests, Check::Admit, Check::Reconcile];
     let with = |more: &[Check]| every.iter().chain(more).copied().collect::<Vec<_>>();
     let (linked, unit) = (with(&[Check::Links]), with(&[Check::LinksSelfTest]));
