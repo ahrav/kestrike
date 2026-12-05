@@ -524,9 +524,11 @@ impl Walk<'_> {
 ///
 /// `parent_gates` returns a refusal when neither a line nor a crate root places `target`, and when
 /// the tracked files, a manifest or a source on the walk cannot be read or listed. It returns the
-/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` for a file above
-/// `target` that is not UTF-8, and for a file beside `target` that [`PATHED`] matches and that is
-/// not UTF-8 where no line of a file beside answers ungated.
+/// refusal `its parent module <path>: the bytes are not UTF-8 from byte <offset>` when that is the
+/// walk's first refusal: for a file above `target` that is not UTF-8, and for a file beside a
+/// `target` other than `mod.rs` that [`PATHED`] matches and that is not UTF-8 while no line above
+/// or beside answers ungated. `<path>` is the file's path below `sources.root()`, and `<offset>`
+/// is the length of its longest UTF-8 prefix.
 /// It returns a fault when `target` is outside the root, when the walk is deeper than [`DEPTH`]
 /// modules, when `lstat` fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or a
 /// NUL byte in the path, when the lister or the runner of Git's listing faults, and when the walk's

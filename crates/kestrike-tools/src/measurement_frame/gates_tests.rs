@@ -708,7 +708,7 @@ fn a_file_above_that_is_not_utf_8_is_refused_and_its_tree_with_the_decoded_text_
     assert_ne!(replaced[1], parent);
     let control = walked(name, &replaced, &[]);
     assert_eq!(control.found, Outcome::Value(false));
-    assert_eq!(first(control.listed), listed(name));
+    assert_eq!(control.listed, listed(name));
     assert_eq!(listed(name).len(), 1);
     assert_eq!(control.read, recorded_reads(name));
     for (content, offset) in [
@@ -825,8 +825,6 @@ fn a_file_beside_that_is_not_utf_8_keeps_its_refusal_as_one_the_lister_refuses_d
 }
 
 /// The stand-in matches the full marked input and returns the rows recorded for the unmarked input.
-/// The recorded digest distinguishes the marked input from the unmarked input even though both
-/// produce the same rows.
 #[test]
 fn a_byte_order_mark_of_a_file_above_reaches_the_lister_with_the_text() {
     let name = "plain_line";
