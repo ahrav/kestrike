@@ -1,5 +1,7 @@
 //! The cases start their children through `supervised`; those that check a child's state pin it
-//! through the `held` hook first. The standing cases run host commands from `/usr/bin` and `/bin`
+//! through the `held` hook first. The reaped row of the reaped-leader case starts its child through
+//! `supervised_with` and pins it in the stop it hands in. The standing cases run host commands from
+//! `/usr/bin` and `/bin`
 //! with `out` and `err` in each case's scratch directory. The cases of a program with no interpreter
 //! line, of the `PATH` search and of the script operand write or link their own program under the
 //! scratch directory and start it there, so they need a temporary directory that permits execution;
@@ -13,11 +15,12 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Supervised, supervised};
+use super::{Supervised, supervised, supervised_with};
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::process::Interrupt;
+use crate::process::tests::pin_of;
+use crate::process::{GroupStopped, Interrupt};
 use crate::process_support::{Pinned, marker};
 use crate::restart::{Start, started_again};
 use crate::test_run::run::made;
@@ -265,25 +268,57 @@ fn the_child_leads_a_session_with_the_three_signals_unblocked() {
     }
 }
 
+/// `reaped_in` runs `/bin/true` through `supervised_with` with a custom stop. The stop pins
+/// the unreaped leader, waits up to [`LIMIT`] for the pin to show the leader's end, reaps the
+/// leader through its handle, releases the pin and returns [`GroupStopped::ReapedElsewhere`]. If
+/// the limit passes, the stop attempts to send SIGKILL through the pin before reaping. The reap
+/// stands in the stop, so the wait for the leader's exit, which reads the leader's state by its id
+/// ahead of the stop, runs while the case holds the leader unreaped. `reaped_in` returns the
+/// outcome and, for each call of the stop, four flags: the leader ended within the limit, the pin
+/// read the leader as unreaped before the wait, `child.wait()` returned a successful exit status,
+/// and the pin read the leader as reaped after the wait.
+fn reaped_in(scratch: &Scratch) -> (Result<Supervised, Stop>, Vec<[bool; 4]>) {
+    let mut stops = Vec::new();
+    let outcome = supervised_with(
+        &Interrupt::new(),
+        &words(&["/bin/true"]),
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        &mut |_| (),
+        &mut |child, _| {
+            let pinned = pin_of(child);
+            let ended = ends(&pinned);
+            if !ended {
+                let _ = pinned.signal(libc::SIGKILL);
+            }
+            let held = pinned.signal(0).is_ok_and(|unreaped| unreaped);
+            let exited = child.wait().is_ok_and(|status| status.success());
+            let reaped = pinned.signal(0).is_ok_and(|unreaped| !unreaped);
+            pinned.released();
+            stops.push([ended, held, exited, reaped]);
+            Ok(GroupStopped::ReapedElsewhere)
+        },
+    );
+    (outcome, stops)
+}
+
+/// A stop that returns [`GroupStopped::ReapedElsewhere`] ends `supervised_with` with the fault
+/// that names the program. `supervised_with` calls the stop of [`reaped_in`] once, and that stop
+/// reaps the leader the case holds. The other row runs the same command through `supervised`,
+/// whose own stop reaps the leader. The command exits 0.
 #[test]
 fn a_leader_that_another_waiter_reaped_is_a_fault() {
     for reaped in [false, true] {
         let scratch = Scratch::new("test-run-reaped");
-        let outcome = supervise_in(
-            &scratch,
-            &Interrupt::new(),
-            &words(&["/bin/true"]),
-            &mut |child| {
-                if reaped {
-                    let pid = libc::pid_t::try_from(child.id()).expect("an id fits pid_t");
-                    let mut status = 0;
-                    // SAFETY: `waitpid` writes the one `c_int` that `status` names, which outlives
-                    // the call.
-                    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
-                }
-            },
-        );
         if reaped {
+            let (outcome, stops) = reaped_in(&scratch);
+            assert_eq!(
+                stops,
+                [[true; 4]],
+                "one stop: the leader ended, held unreaped, exited 0 and is reaped"
+            );
             assert_eq!(
                 outcome.map(drop),
                 Err(Stop::Fault(Text::from(
@@ -292,6 +327,12 @@ fn a_leader_that_another_waiter_reaped_is_a_fault() {
                 )))
             );
         } else {
+            let outcome = supervise_in(
+                &scratch,
+                &Interrupt::new(),
+                &words(&["/bin/true"]),
+                &mut |_| (),
+            );
             assert_eq!(exited(outcome), 0);
         }
     }

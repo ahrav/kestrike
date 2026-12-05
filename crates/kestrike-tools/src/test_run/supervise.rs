@@ -70,6 +70,28 @@ pub(crate) fn supervised(
     environ: &Environ,
     held: &mut dyn FnMut(&Child),
 ) -> Result<Supervised, Stop> {
+    let stop = &mut process::stop_group;
+    supervised_with(interrupt, argv, stdout, stderr, cwd, environ, held, stop)
+}
+
+/// [`supervised`] calls `supervised_with` with [`process::stop_group`]. For a started child,
+/// `supervised_with` calls `stop_group` once, after the wait for the leader's exit returns, and
+/// drops the `Child` handle after `stop_group` returns. `stop_group` must stop the child's group,
+/// reap the child and return its status as [`GroupStopped::Reaped`]; every other result is a fault.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of `supervised` and its stop"
+)]
+fn supervised_with(
+    interrupt: &Interrupt,
+    argv: &[OsString],
+    stdout: &Path,
+    stderr: &Path,
+    cwd: Option<&Path>,
+    environ: &Environ,
+    held: &mut dyn FnMut(&Child),
+    stop_group: &mut dyn FnMut(&mut Child, &GroupStop<'_>) -> io::Result<GroupStopped>,
+) -> Result<Supervised, Stop> {
     let mut child = match start_leader(argv, stdout, stderr, cwd, environ)? {
         Ok(child) => child,
         Err(error) => return Ok(Supervised::Unstarted(error)),
@@ -88,7 +110,7 @@ pub(crate) fn supervised(
             error.to_string()
         ))
     };
-    let status = match process::stop_group(&mut child, &stop) {
+    let status = match stop_group(&mut child, &stop) {
         Ok(GroupStopped::Reaped(status)) => status,
         Ok(GroupStopped::ReapedElsewhere) => {
             return Err(failed(&"another waiter reaped its leader"));
