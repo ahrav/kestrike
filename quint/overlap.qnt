@@ -100,7 +100,8 @@ module overlap {
         else st.g.naming,
       closedByFailed: st.g.closedByFailed or (rec("witnessClosedByFailedRead") and closes),
       renewedAfterCommit: st.g.renewedAfterCommit or
-        (rec("witnessNamingAfterCommit") and crossed(st, r) and r.result == "naming" and stepped != m)}}
+        (rec("witnessNamingAfterCommit") and crossed(st, r) and r.result == "naming" and
+          stepped.end > later(m.end, st.clock))}}
   }
   /// The fields no later step reads take one value: a start below every outstanding send and the clock reads as 0,
   /// an end at or below the clock as 0, a last close below every outstanding send and the clock as none, and a last
@@ -228,8 +229,9 @@ module overlap {
   val noH4 = not(s.g.h4)
   /// In `L` and `D` N commits only while F holds no lock.
   val lockExcludes = s.nPhase != "idle" implies s.lock != "held"
-  /// A serving F's window ends at or below its last genuine naming send plus `DELTA`.
-  val endBounded = s.m.state == "Serving" implies s.m.end <= s.g.naming + DELTA
+  /// A serving F's window that ends past the clock ends at or below its last genuine naming send plus `DELTA`; an
+  /// end at or below the clock reads as 0 (`settled`).
+  val endBounded = (s.m.state == "Serving" and s.m.end > s.clock) implies s.m.end <= s.g.naming + DELTA
 
   /// The controls, each a state the search must reach.
   val witnessHitInWindow = s.g.hit

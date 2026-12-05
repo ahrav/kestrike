@@ -8277,12 +8277,14 @@ F's end, a reply a stall held handed late to a serving F, and a live F past
 its last naming send after tick 0, or past N's commit, plus `DELTA`; in `L`
 and `D` N's acknowledgment after F's release and the held lock refusing N
 while a live F stalls with a read in flight; in `D` and `U` a naming reply
-sent before N's commit that renews a serving F after it, the history the H2
+sent before N's commit that, after it, raises a serving F's window end past
+both its old end and the clock, the history the H2
 searches turn on; in `U` N's acknowledgment and the live stall.
 
 Each configuration's `lock` case checks that N commits only while F holds no
 lock (`lockExcludes`), which holds in `L` and `D` and `U` breaks. Its `end`
-case checks that a serving F's window ends at or below its last genuine naming
+case checks that a serving F's window that ends past the clock ends at or
+below its last genuine naming
 send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
 send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
 guard of `answer`), and the two facts hold H1 and H2 unreached.

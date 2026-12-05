@@ -5,7 +5,8 @@ violation "reached". Each control case must reach its witness. Each mutant case 
 must reach the target it names, or break `endBounded` where its `end` case says so, or, where a premise of the
 configuration excludes the target, leave it unreached.
 The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break; its
-`end` case checks that a serving F's window ends at or below its last naming send plus `DELTA`; and its `bound`
+`end` case checks that a serving F's window that ends past the clock ends at or below its last naming send plus
+`DELTA`; and its `bound`
 case searches one step past `BOUND` under `WATCH` `every`, which takes every step a case takes, so no history of a
 case is longer than the longest of `every`. Each target and control case sets `WATCH` to the one target or control
 it searches; each `end` case, the mutant ones included, sets it to `H1`, whose oracle records F's genuine naming
