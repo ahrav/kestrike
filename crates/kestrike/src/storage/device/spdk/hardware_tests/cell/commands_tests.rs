@@ -3811,6 +3811,17 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
                 "{what}"
             );
             assert_eq!(tree(cell.dir()), before, "{what}");
+            let end = end_record(&cell.exercise.base, 1, super::exercise::Ended::Failed);
+            state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+            let ended = tree(cell.dir());
+            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            assert_eq!(
+                (exit, out.as_slice(), dialled.get()),
+                (2, &b""[..], 0),
+                "{what}: an ended owner"
+            );
+            assert_eq!(tree(cell.dir()), ended, "{what}: an ended owner");
+            state::remove(cell.dir(), &record_name("end", 1)).unwrap();
             cell.pattern_published();
             let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
             assert_eq!(
