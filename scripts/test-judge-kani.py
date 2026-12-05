@@ -255,7 +255,8 @@ def subject_faults(text, harness_files, tracked):
     exactly one segment is left over and the part holds two or more, so is every tracked `.rs` file below the
     directory `<src>/a/b/`, at every depth.
     R5, left out: the harness file, and each file of R4 whose module path ends in `_tests`, holds a segment ending
-    in `_tests` ahead of a further one, or is `tests` or ends in `::tests`. A file of R2 (d) stays.
+    in `_tests` ahead of a further one, or is `tests` or ends in `::tests`. A file of R2 (d) stays whatever its
+    module path, unless it is the harness file itself.
     R6, a nested root: where a directory at or above the harness file and below `<src>` holds a `lib.rs` or
     `main.rs`, each path is also read from the nearest such directory, M being the path below it, and the row
     holds what either reading names.
