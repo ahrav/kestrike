@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
@@ -80,12 +80,29 @@ fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     found
 }
 
+fn agreed(run: &Output, root: &Path, label: &str) -> u8 {
+    let read = |path: &str| read_decoded(root, path);
+    let (expected, code) = check(&read, root, root, EXTERNAL, &package_sources);
+    assert_eq!(run.status.code(), Some(i32::from(code)), "{label}: {run:?}");
+    let printed = std::str::from_utf8(&run.stdout).expect("UTF-8");
+    assert_eq!(
+        json::parse(printed).expect("one JSON report"),
+        expected,
+        "{label}"
+    );
+    let report = format!("{}\n", json::indented_in_order(&expected));
+    assert_eq!(printed, report, "{label}");
+    code
+}
+
 /// `check` on the checkout exits 0, prints the report the library's check gives for the same tree and
 /// preserves the listing of its working directory. Other processes write in the checkout, so the case
-/// compares listings around a second run, on a tree exported from `HEAD` under [`READ`]: `check` exits
-/// 0 there and preserves the listing of the scratch directory, which holds the exported tree and the
-/// command's working directory. In the control the case makes one empty file in the tree, and the
-/// listing gains that file.
+/// compares listings around a second run, on a tree exported from `HEAD` under [`READ`]: `check`
+/// preserves the listing of the scratch directory, which holds the exported tree and the command's
+/// working directory, and gives the code and the report of the library's check for that tree. The
+/// working tree's binary can refuse the data of `HEAD` with code 1; code 2 fails the case, since the
+/// tree then lacks an input. In the control the case makes one empty file in the tree, and the listing
+/// gains that file.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
@@ -94,23 +111,17 @@ fn the_command_prints_the_report_and_writes_nothing() {
     fs::create_dir(&start).expect("made");
     let empty = listing(&scratch.0);
     let run = tool(&top, &["check"], &start);
-    assert_eq!(run.status.code(), Some(0), "on the checkout: {run:?}");
-    let read = |path: &str| read_decoded(&top, path);
-    let (expected, code) = check(&read, &top, &top, EXTERNAL, &package_sources);
-    assert_eq!(code, 0);
-    let printed = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(json::parse(&printed).expect("one JSON report"), expected);
-    assert_eq!(printed, format!("{}\n", json::indented_in_order(&expected)));
+    assert_eq!(agreed(&run, &top, "on the checkout"), 0, "{run:?}");
     assert_eq!(listing(&scratch.0), empty);
 
     let tree = exported(&top, &scratch.0);
     let ahead = listing(&scratch.0);
     let run = tool(&tree, &["check"], &start);
-    let code = run.status.code();
-    assert_eq!(code, Some(0), "on `HEAD` under {READ:?}: {run:?}");
     let behind = listing(&scratch.0);
     let changed: Vec<_> = ahead.symmetric_difference(&behind).collect();
     assert!(changed.is_empty(), "the run changed {changed:?}");
+    let label = format!("on `HEAD` under {READ:?}");
+    assert_ne!(agreed(&run, &tree, &label), 2, "{label}: {run:?}");
     let made = tree.join("made");
     fs::File::create_new(&made).expect("made");
     let planted = listing(&scratch.0);
