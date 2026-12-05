@@ -1424,7 +1424,12 @@ impl History {
 
     fn read(mut self) -> Observed {
         assert!(stored(&self.store).checkpoint.is_some(), "a named record");
+        let before = self.observer.watermark().clone();
         let read = self.observer.read::<ShardRecord>(key()).map(drop);
+        assert!(
+            read.is_ok() || *self.observer.watermark() == before,
+            "a refused read leaves the mark as it was"
+        );
         (read, self.observer.alarm())
     }
 }
@@ -1587,6 +1592,55 @@ fn a_flip_that_names_a_checkpoint_one_version_above_an_observed_unnamed_record_w
 }
 
 #[test]
+fn a_bump_that_names_another_checkpoint_one_version_above_an_observed_name_withdraws_the_client() {
+    let mut history = History::behind_an_observed_name();
+    history.raw(|named| {
+        let bumped = bumped(&named).unwrap();
+        naming(History::own_capture(&bumped))(bumped)
+    });
+    assert_eq!(
+        history.gain(),
+        1,
+        "one commit raises E and names a checkpoint"
+    );
+    let named = stored(&history.store).checkpoint.expect("a name");
+    assert!(
+        (named.session, named.capture) > (NAMED.session, NAMED.capture),
+        "a later capture than the observed one, which the floors admit"
+    );
+    assert_eq!(
+        history.read(),
+        withdrawn(),
+        "a capture of the bumped session, one version above the observed name"
+    );
+}
+
+#[test]
+fn a_flip_that_names_a_checkpoint_one_version_above_an_observed_name_withdraws_the_client() {
+    let mut history = History::behind_an_observed_name();
+    history.raw(|named| {
+        let flipped = flipped(&named).unwrap();
+        naming(History::own_capture(&flipped))(flipped)
+    });
+    assert_eq!(
+        history.gain(),
+        1,
+        "one commit raises g and names a checkpoint"
+    );
+    let stored = stored(&history.store);
+    assert_eq!(
+        stored.checkpoint.map(|named| named.session >> 32),
+        Some(stored.generation.get()),
+        "a session of the new generation, which the floors admit"
+    );
+    assert_eq!(
+        history.read(),
+        withdrawn(),
+        "a session of generation g + 1, one version above the observed name of g"
+    );
+}
+
+#[test]
 fn control_each_first_name_a_writer_commits_above_an_observed_record_is_admitted() {
     type Steps = fn(&mut History);
     let rows: [(&str, Steps); 9] = [
@@ -1661,6 +1715,28 @@ fn control_each_first_name_a_writer_commits_above_an_observed_record_is_admitted
         history.read(),
         ADMITTED,
         "behind an observed name: a flip, a bump and a publication"
+    );
+    let mut history = History::behind_an_observed_name();
+    history.bump();
+    history.publish();
+    assert_eq!(
+        history.gain(),
+        2,
+        "the bump's commit, then the publication's"
+    );
+    assert_eq!(
+        history.read(),
+        ADMITTED,
+        "behind an observed name: a bump and its publication"
+    );
+    let mut history = History::behind_an_observed_name();
+    history.flip();
+    history.publish();
+    assert_eq!(history.gain(), 2, "the flip's commit, then the name's");
+    assert_eq!(
+        history.read(),
+        ADMITTED,
+        "behind an observed name: a flip and a first name of its generation"
     );
     let mut history = History::behind_an_observed_name();
     history.bump();

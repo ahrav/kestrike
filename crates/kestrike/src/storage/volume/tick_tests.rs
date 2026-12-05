@@ -353,3 +353,25 @@ fn later_command_granted(refused: Refused) {
 fn negative_control_a_later_command_the_device_refuses_fails_the_quiesced_end() {
     later_command_granted(Refused::InvalidRange);
 }
+
+#[test]
+fn a_queue_full_refusal_in_the_call_that_latched_the_loss_loses_the_volume_and_is_not_busy() {
+    use super::super::device::Refusal;
+    use super::tick::{busy, lost};
+    let refusal = |reason| {
+        Refusal::Device(SubmitRefusal {
+            reason,
+            code: Some(libc::ENOMEM),
+        })
+    };
+    let full = refusal(RefusalReason::QueueFull);
+    let gone = refusal(RefusalReason::DeviceGone);
+    assert!(
+        busy(full) && !lost(full),
+        "a full queue keeps the command staged"
+    );
+    assert!(
+        lost(gone) && !busy(gone),
+        "the loss ends the command and loses the volume"
+    );
+}

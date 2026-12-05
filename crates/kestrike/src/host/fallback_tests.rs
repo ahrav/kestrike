@@ -252,6 +252,37 @@ struct Run<'f> {
     physical: Box<dyn PhysicalClock>,
     /// The link whose status cell the bring-up hands over to; `None` for a link of the incarnation's own.
     link: Option<&'f crate::host::link::Link>,
+    cut: Option<(u32, usize, Cut)>,
+    root_reads: Option<&'f std::cell::Cell<usize>>,
+    gone_behind: Option<Behind>,
+    latch: Option<(usize, &'f std::rc::Rc<std::cell::Cell<usize>>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    Met,
+    Polled,
+    Serviced,
+    Unpolled,
+    ClosedDelivers,
+    ClosedFails,
+    Closed,
+    ClosedUnwinds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    Gone,
+    Health,
+    Clock,
+}
+
+struct Stalling(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl crate::storage::ServingClock for Stalling {
+    fn now_us(&self) -> Option<u64> {
+        (!self.0.get()).then_some(0)
+    }
 }
 
 impl Run<'_> {
@@ -261,6 +292,10 @@ impl Run<'_> {
             faults: &[],
             physical: ScriptedClock::trusted(),
             link: None,
+            cut: None,
+            root_reads: None,
+            gone_behind: None,
+            latch: None,
         }
     }
 }
@@ -298,17 +333,34 @@ fn incarnation_through<S: Store, R>(
         faults,
         physical,
         link,
+        cut,
+        root_reads,
+        gone_behind,
+        latch,
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
+    let stalled = std::rc::Rc::new(std::cell::Cell::new(false));
+    let armed = std::rc::Rc::new(std::cell::Cell::new(None));
     let (disk, control) = host_over(registry, media, identity.pair);
     let tenure = tenure(restarted_through(
         identity,
         (&mut *client, reached_over(store)),
         (disk, &arena, &clock),
-        Box::new(ZeroClock),
+        match (gone_behind, cut, latch) {
+            (Some(_), _, _) => Box::new(Ticking::default()),
+            (None, Some((_, _, Cut::Clock)), _) => Box::new(Stalling(std::rc::Rc::clone(&stalled))),
+            (None, _, Some((_, readings))) => Box::new(crate::storage::gate_fixture::Latching {
+                inner: Box::new(ZeroClock),
+                control: control.clone(),
+                armed: std::rc::Rc::clone(&armed),
+                readings: std::rc::Rc::clone(readings),
+            }),
+            (None, _, None) => Box::new(ZeroClock),
+        },
         &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
     ));
+    armed.set(latch.map(|(at, _)| (0, at)));
     let named = tenure.named().cloned();
     let volume_storage = storage(1);
     let wire = Wire::new();
@@ -316,12 +368,25 @@ fn incarnation_through<S: Store, R>(
     let mut budget = EngineBudget::new(1 << 26);
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
+    let seen = std::cell::Cell::new(0_usize);
     let now_us = || {
         let ready = control.ready(Stage::Execute);
         let candidates = control.candidates(Stage::Execute);
         for (token, candidate) in ready.into_iter().zip(candidates) {
             let [.., op, long, short, high, mid, low] = candidate.0;
             let start = u32::from_be_bytes([0, high, mid, low]);
+            if let Some((unit, nth, cut)) = cut
+                && op == 0
+                && unit == start
+            {
+                seen.set(seen.get() + 1);
+                match cut {
+                    Cut::Gone if seen.get() == nth => control.set_gone(),
+                    Cut::Health if seen.get() == nth => _ = volume_storage.withdraw(),
+                    Cut::Clock if seen.get() == nth => stalled.set(true),
+                    Cut::Gone | Cut::Health | Cut::Clock => {}
+                }
+            }
             let planned = (faults.iter()).position(|(unit, _)| op == 0 && *unit == start);
             let Some(at) = planned else { continue };
             let sectors = usize::from(u16::from_be_bytes([long, short]));
@@ -357,6 +422,136 @@ fn incarnation_through<S: Store, R>(
     });
     for ((unit, fault), applied) in faults.iter().zip(applied.into_inner()) {
         assert!(applied > 0, "no read at unit {unit} took {fault:?}");
+    }
+    if let Some((unit, nth, cut)) = cut {
+        assert!(seen.get() >= nth, "{cut:?}: no read {nth} at unit {unit}");
+    }
+    if let Some(root_reads) = root_reads {
+        use crate::storage::device::Operation;
+        use crate::storage::device::sim::Captured;
+        let root = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
+        let events = control.capture().events;
+        let read = |event: &Captured| match event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => device.start() < root,
+            _ => false,
+        };
+        root_reads.set(events.iter().filter(|event| read(event)).count());
+    }
+    if let Some(behind) = gone_behind {
+        let Err(unbrought) = &mut brought else {
+            panic!("the load reached Live");
+        };
+        let Custody::Owner(owner) = &mut unbrought.custody else {
+            panic!("the bring-up returns its owner");
+        };
+        let mut at = 400_000;
+        assert!(!owner.lost(), "premise: {behind:?}: no loss before the arm");
+        let reports = registry.borrow().log.len();
+        match behind {
+            Behind::Met => {
+                registry.borrow_mut().refuse = Some(crate::storage::RefusalReason::DeviceGone);
+                while !owner.lost() {
+                    assert!(at < 900_000, "no command of the owner met the loss");
+                    control.tick(64);
+                    at += 100;
+                    owner.poll(at);
+                }
+                assert!(
+                    at > 400_000 && registry.borrow().log.len() == reports,
+                    "premise: a submit of the owner was refused for the loss"
+                );
+            }
+            Behind::Polled => {
+                control.set_gone();
+                let submits = |control: &crate::storage::device::sim::SimControl| {
+                    let data = control.accepted(crate::storage::device::Operation::Read)
+                        + control.accepted(crate::storage::device::Operation::Write);
+                    let refused = control.refused(crate::storage::device::sim::Origin::Model);
+                    (data, refused, registry.borrow().log.len())
+                };
+                let before = submits(&control);
+                control.tick(64);
+                owner.poll(at);
+                assert_eq!(
+                    submits(&control),
+                    before,
+                    "premise: the poll submits nothing"
+                );
+            }
+            Behind::Serviced => {
+                let services = registry.borrow().services;
+                registry.borrow_mut().gone_at_service = Some(control.clone());
+                owner.service_disk();
+                let registry = registry.borrow();
+                assert!(
+                    registry.services == services + 1 && registry.gone_at_service.is_none(),
+                    "premise: the driver's service ran once and latched the loss"
+                );
+                assert!(
+                    !owner.recovery_report().warm.cold_root,
+                    "the loss read behind the driver's service clears the stored answer"
+                );
+            }
+            Behind::Unpolled => control.set_gone(),
+            Behind::ClosedDelivers | Behind::ClosedFails => {
+                while registry.borrow().log.len() == reports {
+                    assert!(at < 900_000, "no Report came due");
+                    control.tick(64);
+                    at += 100;
+                    owner.poll(at);
+                }
+                assert!(
+                    !owner.lost(),
+                    "premise: the Report is pending on a live device"
+                );
+                let fails = behind == Behind::ClosedFails;
+                registry.borrow_mut().gone_at_pick = Some((control.clone(), fails));
+                let progress = owner.close(at);
+                assert!(
+                    registry.borrow().gone_at_pick.is_none(),
+                    "premise: the teardown's pick latched the loss"
+                );
+                use crate::storage::{QuiesceProgress, Quiesced};
+                let returned = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned);
+                assert_eq!(
+                    (returned, registry.borrow().held),
+                    (!fails, usize::from(fails)),
+                    "premise: {behind:?}: a pick that delivers the Report returns every command, and a pick that fails leaves the driver holding it: {progress:?}"
+                );
+                assert!(
+                    owner.lost(),
+                    "{behind:?}: the loss read at the teardown's pick outlives the closed table"
+                );
+                assert!(
+                    !owner.recovery_report().warm.cold_root,
+                    "{behind:?}: the close clears the stored answer"
+                );
+            }
+            Behind::Closed => {
+                let _ = owner.close(at);
+                assert!(
+                    !owner.lost() && owner.recovery_report().warm.cold_root,
+                    "premise: {behind:?}: a close with no loss keeps the stored answer"
+                );
+            }
+            Behind::ClosedUnwinds => {
+                registry.borrow_mut().lost_unwinds = true;
+                let close = std::panic::AssertUnwindSafe(|| owner.close(at));
+                let unwound = std::panic::catch_unwind(close).is_err();
+                assert!(
+                    unwound && !registry.borrow().lost_unwinds,
+                    "premise: {behind:?}: the close unwound in its driver's loss query"
+                );
+                assert!(
+                    !owner.lost() && owner.recovery_report().warm.cold_root,
+                    "premise: {behind:?}: the device is live and the answer stands"
+                );
+            }
+        }
     }
     let result = then(&mut brought, named.as_ref(), &volume_storage, client);
     let custody = match brought {
@@ -1632,6 +1827,373 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
         }
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
         the_next_incarnation_opens_cold(world, "a damaged suffix on a sealed area");
+    }
+}
+
+#[test]
+fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps_the_checkpoint_named()
+ {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let last = (2 * CANDIDATE / IO_UNIT) as u32;
+    for (cut, unit, nth) in [
+        (Cut::Gone, last, 1),
+        (Cut::Health, last, 1),
+        (Cut::Gone, 0, 2),
+        (Cut::Health, 0, 2),
+        (Cut::Gone, 0, 3),
+        (Cut::Health, 0, 3),
+        (Cut::Clock, 0, 3),
+    ] {
+        let row = format!("{cut:?} with read {nth} of unit {unit} in flight");
+        let (store, media) = sealed_damaged_volume(false);
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let run = Run {
+            cut: Some((unit, nth, cut)),
+            ..Run::owner()
+        };
+        let (fallen, state) =
+            incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                let Err(unbrought) = brought else {
+                    panic!("{row}: the load reached Live");
+                };
+                let owner = owner(unbrought);
+                let (outcome, warm) = (
+                    owner.volume_metadata_outcome(),
+                    owner.recovery_report().warm,
+                );
+                assert!(
+                    !matches!(outcome, MetadataOutcome::Unloadable(_)) && !warm.cold_root,
+                    "{row}: no refusal as the outcome and no cold answer: {outcome:?} {warm:?}"
+                );
+                let state = owner.readiness();
+                let at = commits(&store);
+                let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                });
+                assert_eq!(commits(&store), at, "{row}: no store commit");
+                (fallen, state)
+            });
+        assert_eq!(fallen, Fallback::Held(Held::Outcome), "{row}");
+        assert!(
+            matches!(state, Readiness::Withheld | Readiness::Closed),
+            "{row}: {state:?}"
+        );
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "{row}: the checkpoint stays named"
+        );
+    }
+}
+
+#[test]
+fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for behind in [
+            Behind::Met,
+            Behind::Polled,
+            Behind::Serviced,
+            Behind::Unpolled,
+            Behind::ClosedDelivers,
+            Behind::ClosedFails,
+        ] {
+            let row = format!("{area:?}, the device gone and {behind:?}");
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let (store, media, _) = warm_volume_with(true);
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let world = (&store, &registry, &media);
+            let run = Run {
+                gone_behind: Some(behind),
+                ..Run::owner()
+            };
+            let fallen =
+                incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                    let Err(unbrought) = brought else {
+                        panic!("{row}: the load reached Live");
+                    };
+                    assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
+                    let at = commits(&store);
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                    });
+                    assert_eq!(commits(&store), at, "{row}: the store's commits");
+                    assert!(
+                        !owner(unbrought).recovery_report().warm.cold_root,
+                        "{row}: the veto clears the stored answer"
+                    );
+                    fallen
+                });
+            let closed = matches!(behind, Behind::ClosedDelivers | Behind::ClosedFails);
+            let held = if closed { Held::Authority } else { Held::Root };
+            assert_eq!(fallen, Fallback::Held(held), "{row}");
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(
+                shard_now(&store),
+                bumped,
+                "{row}: the checkpoint stays named"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_close_with_no_loss_behind_a_verdict_of_drop_keeps_the_checkpoint_named_also_where_it_unwound()
+{
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for behind in [Behind::Closed, Behind::ClosedUnwinds] {
+            let row = format!("{area:?}, a live device and {behind:?}");
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let (store, media, _) = warm_volume_with(true);
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let world = (&store, &registry, &media);
+            let run = Run {
+                gone_behind: Some(behind),
+                ..Run::owner()
+            };
+            let fallen =
+                incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                    let Err(unbrought) = brought else {
+                        panic!("{row}: the load reached Live");
+                    };
+                    assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
+                    let at = commits(&store);
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                    });
+                    assert_eq!(commits(&store), at, "{row}: the store's commits");
+                    assert!(!owner(unbrought).lost(), "{row}: no loss");
+                    fallen
+                });
+            assert_eq!(fallen, Fallback::Held(Held::Authority), "{row}");
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(
+                shard_now(&store),
+                bumped,
+                "{row}: the checkpoint stays named"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_loss_the_serving_clock_latches_at_any_reading_of_a_bring_up_keeps_the_checkpoint_named() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let gate = HostGate::qualified();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let latched_at = |at: usize| {
+            let (store, media, _) = warm_volume_with(true);
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let world = (&store, &registry, &media);
+            let readings = Rc::new(Cell::new(0));
+            let link = crate::host::link::Link::default();
+            let run = Run {
+                latch: Some((at, &readings)),
+                link: Some(&link),
+                ..Run::owner()
+            };
+            let ended = incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                let Err(unbrought) = brought else {
+                    panic!("{area:?}, reading {at}: the load reached Live");
+                };
+                let taken = readings.get();
+                let verdict = unbrought.verdict();
+                let handed = (
+                    unbrought.refused_load().is_some(),
+                    link.status.take().is_some(),
+                );
+                let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                });
+                let owner = owner(unbrought);
+                let answer = owner.recovery_report().warm.cold_root;
+                (taken, verdict, fallen, answer, handed)
+            });
+            (ended, before, shard_now(&store))
+        };
+        let ((total, verdict, fallen, _, handed), _, _) = latched_at(0);
+        assert!(
+            verdict == Some(Verdict::Drop) && matches!(fallen, Fallback::Dropped(_)),
+            "control: {area:?}: a clock that latches nothing drops: {verdict:?} {fallen:?}"
+        );
+        assert_eq!(
+            handed,
+            (true, false),
+            "control: {area:?}: a verdict of drop keeps the refused load's held status out of the cell"
+        );
+        assert!(total > 8, "premise: {area:?}: {total} readings");
+        for at in 1..=total {
+            let row = format!("{area:?}, the loss latched at reading {at} of {total}");
+            let ((taken, verdict, fallen, answer, (refused, handed)), before, now) = latched_at(at);
+            assert!(taken >= at, "premise: {row}: {taken} readings");
+            assert!(
+                matches!(fallen, Fallback::Held(_)) && !answer,
+                "{row}: the fallback holds and no answer stands: {verdict:?} {fallen:?} {answer}"
+            );
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(now, bumped, "{row}: the checkpoint stays named");
+            assert!(
+                matches!(verdict, Some(Verdict::Hold(_))),
+                "{row}: the verdict holds; it read {verdict:?} and the store call then gave {fallen:?}"
+            );
+            assert_eq!(
+                handed, refused,
+                "{row}: the held status of a refused load reaches the cell at the bring-up"
+            );
+            if at == total {
+                assert_eq!(
+                    (verdict, refused),
+                    (Some(Verdict::Hold(Held::Root)), true),
+                    "{row}: the bring-up's last reading, behind the refusal and its stored answer"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_cold_root() {
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    use crate::storage::warm_sim::{block_unit, region, row_unit};
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let lap = region();
+    let inside = [(block_unit(2), STATUS)];
+    let named = shard_now(&removal_block(BlockWrite::Sealed).0.0).checkpoint;
+    let slot_unit = [(
+        row_unit(named.expect("the record names a checkpoint"), 0),
+        STATUS,
+    )];
+    type Row<'r> = (&'r str, bool, Faults<'r>, &'r str, usize, Option<Held>);
+    let rows: [Row<'_>; 4] = [
+        (
+            "an untrusted recovery clock",
+            true,
+            &[],
+            "LoadRefusal::Unrestorable cause=Clock",
+            2,
+            Some(Held::Cause),
+        ),
+        (
+            "an overlong suffix with one block unread",
+            false,
+            &inside,
+            "LoadRefusal::Unreadable cause=Saved",
+            2,
+            Some(Held::Unread),
+        ),
+        (
+            "an overlong suffix with one checkpoint unit unread",
+            false,
+            &slot_unit,
+            "LoadRefusal::Unreadable cause=Saved",
+            2,
+            Some(Held::Unread),
+        ),
+        (
+            "an overlong suffix with every read passing",
+            false,
+            &[],
+            "LoadRefusal::Unreadable cause=Saved",
+            8,
+            None,
+        ),
+    ];
+    for (row, untrusted, faults, reason, root_reads, held) in rows {
+        let ((store, media), _) = removal_block(BlockWrite::Sealed);
+        if !untrusted {
+            crate::failover::takeover::tests::rewrite(&store, |record| {
+                let [suffix] = record.ancestry.as_slice() else {
+                    panic!("{row}: the record names one suffix");
+                };
+                let overlong = Suffix {
+                    end: suffix.start + lap + 1,
+                    ..*suffix
+                };
+                ShardRecord {
+                    ancestry: Ancestry::new(&[overlong]).expect("one suffix"),
+                    ..record
+                }
+            });
+        }
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let counted = std::cell::Cell::new(0);
+        let run = Run {
+            faults,
+            physical: match untrusted {
+                true => ScriptedClock::untrusted(),
+                false => ScriptedClock::trusted(),
+            },
+            root_reads: Some(&counted),
+            ..Run::owner()
+        };
+        let fallen = incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("{row}: the load reached Live");
+            };
+            let owner = owner(unbrought);
+            assert_eq!(owner.open_reason().to_string(), reason, "{row}");
+            let warm = owner.recovery_report().warm;
+            assert_eq!(warm.cold_root, held.is_none(), "{row}: {warm:?}");
+            let unread = match faults {
+                [(unit, _)] if *unit == slot_unit[0].0 => (1, 0),
+                faults => (0, faults.len() as u64),
+            };
+            assert_eq!((warm.unread_units, warm.suffix_missed), unread, "{row}");
+            assert_eq!(owner.readiness(), Readiness::Withheld, "{row}");
+            fall_back(&gate, unbrought, &mut client(&store), &mut {
+                crate::failover::report::RecoveryStatus::NO_ATTEMPT
+            })
+        });
+        assert_eq!(counted.get(), root_reads, "{row}: the root reads");
+        let Some(held) = held else {
+            assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+            continue;
+        };
+        assert_eq!(fallen, Fallback::Held(held), "{row}");
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "{row}: the checkpoint stays named"
+        );
     }
 }
 

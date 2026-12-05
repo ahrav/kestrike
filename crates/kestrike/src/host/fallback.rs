@@ -168,9 +168,21 @@ where
         _ => account,
     };
     Some(Decided {
-        verdict: decide(&account),
+        verdict: judged(owner, &account),
         read,
     })
+}
+
+fn judged<'a, P, D, T>(owner: &mut Owner<'_, 'a, '_, P, D, T>, account: &Account) -> Verdict
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    match decide(account) {
+        Verdict::Drop if owner.observe_loss() => Verdict::Hold(Held::Root),
+        verdict => verdict,
+    }
 }
 
 #[cfg(test)]
@@ -183,8 +195,9 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    accounted(owner, exit).map(|(account, read)| Decided {
-        verdict: decide(&account),
+    let (account, read) = accounted(owner, exit)?;
+    Some(Decided {
+        verdict: judged(owner, &account),
         read,
     })
 }
@@ -277,7 +290,9 @@ where
         None => Fallback::Kept,
         Some(Verdict::Hold(held)) => Fallback::Held(held),
         Some(Verdict::Drop) if withdrawn => Fallback::Held(Held::Authority),
+        Some(Verdict::Drop) if owner.closing() => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
+        Some(Verdict::Drop) if owner.observe_loss() => Fallback::Held(Held::Root),
         Some(Verdict::Drop) => {
             let dropped = client.drop_checkpoint(read, target, named);
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.

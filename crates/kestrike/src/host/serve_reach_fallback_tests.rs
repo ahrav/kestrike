@@ -928,3 +928,167 @@ fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds
         assert_eq!(shard_now(&world.store).1, reopened);
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverageLost {
+    Never,
+    InFlight,
+    BehindVerdict,
+}
+
+fn root_reads(control: &crate::storage::device::sim::SimControl) -> usize {
+    use crate::storage::device::sim::Captured;
+    let root = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
+    let events = control.capture().events;
+    let read = |event: &&Captured| match event {
+        Captured::Submitted {
+            operation: Operation::Read,
+            device,
+            ..
+        } => device.start() < root,
+        _ => false,
+    };
+    events.iter().filter(read).count()
+}
+
+fn a_later_fence_withdraws_the_coverage<'a>(
+    owner: &mut crate::net::Owner<
+        '_,
+        'a,
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::gate_fixture::Reserving,
+        crate::net::owner_tests::Mux<'a>,
+    >,
+    store: &Shared,
+) {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::page_coverage::{Interval, Withdraw, page_of};
+    use crate::storage::store::Key;
+    let record = shard_now(store).1;
+    let key = crate::storage::warm_sim::object_key(3);
+    let page = page_of(&key, record.pages);
+    let fence = owner.tenure().get() + 2;
+    let mut later = client(store);
+    let current = later
+        .read::<CoveragePage>(Key::Page(record.shard, page))
+        .expect("the page");
+    let fenced = CoveragePage {
+        fence,
+        ..current.value().clone()
+    };
+    later.replace(&current, fenced).expect("a later fence");
+    let version = crate::storage::CacheVersion(0);
+    let interval = Interval::new(version, version).unwrap();
+    let fencing = owner.coverage_mut().expect("the installed fencing");
+    let mut own = client(store);
+    let withdrawn = (0..4).find_map(|_| fencing.cover_page(&mut own, &[(key, interval)]).err());
+    assert_eq!(withdrawn, Some(Withdraw::NewerFence { page, fence }));
+    assert!(!owner.covered(), "a withdrawn fencing holds no coverage");
+}
+
+#[test]
+fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_keeps_the_checkpoint_named()
+ {
+    use crate::host::fallback::{Held, Verdict};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for lost in [
+        CoverageLost::Never,
+        CoverageLost::InFlight,
+        CoverageLost::BehindVerdict,
+    ] {
+        let (store, media, _) = warm_volume_with(true);
+        let registry = own_holds();
+        let gate = HostGate::qualified();
+        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+        let (tenure, control) = restarted((&store, &registry, &media), &arena, &clock);
+        let target = tenure.target();
+        let bumped = shard_now(&store).1;
+        assert!(bumped.checkpoint.is_some(), "premise: a named checkpoint");
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        assert!(owner.covered(), "premise: the start installed its coverage");
+        let mut now = turns(&control);
+        let mut in_flight = false;
+        let rising = inline(|| {
+            loop {
+                if !in_flight && root_reads(&control) == 8 {
+                    in_flight = true;
+                    let warm = owner.recovery_report().warm;
+                    assert_eq!(
+                        (control.pending(), owner.readiness(), warm.cold_root),
+                        (1, Readiness::Loading, false),
+                        "premise: {lost:?}: the device holds the confirming read and no answer is stored"
+                    );
+                    if lost == CoverageLost::InFlight {
+                        a_later_fence_withdraws_the_coverage(&mut owner, &store);
+                    }
+                }
+                match turn_up(&gate, &mut owner, None, &mut now) {
+                    Rising::Initializing => {}
+                    rising => break rising,
+                }
+            }
+        });
+        let exit = Exit::Held { recovery: target };
+        assert_eq!(rising, Rising::Short(exit.clone()), "{lost:?}");
+        assert!(in_flight, "premise: {lost:?}: a confirming read");
+        assert_eq!(root_reads(&control), 8, "{lost:?}: the root reads");
+        assert!(
+            owner.recovery_report().warm.cold_root,
+            "{lost:?}: the volume stores its answer at the whole confirming read and reads no coverage"
+        );
+        let decided = fallback::decided(&mut owner, &exit);
+        let verdict = decided.as_ref().map(fallback::Decided::verdict);
+        let expected = match lost {
+            CoverageLost::InFlight => Verdict::Hold(Held::Coverage),
+            CoverageLost::Never | CoverageLost::BehindVerdict => Verdict::Drop,
+        };
+        assert_eq!(verdict, Some(expected), "{lost:?}: the verdict");
+        if lost == CoverageLost::BehindVerdict {
+            a_later_fence_withdraws_the_coverage(&mut owner, &store);
+        }
+        let (at, asked) = (commits(&store), requests(&store));
+        let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
+        let fallen = fall_back_owner(
+            &gate,
+            &mut owner,
+            &exit,
+            decided,
+            (&mut client(&store), recovery),
+        );
+        let now = shard_now(&store).1;
+        if lost == CoverageLost::Never {
+            let cleared = ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..bumped
+            };
+            assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+            assert_eq!((commits(&store), now), (at + 1, cleared), "{lost:?}");
+        } else {
+            assert_eq!(fallen, Fallback::Held(Held::Coverage), "{lost:?}");
+            assert_eq!(
+                (commits(&store), requests(&store), now),
+                (at, asked, bumped),
+                "{lost:?}: no shard request and the checkpoint stays named"
+            );
+        }
+        drop(release(Custody::Owner(Box::new(owner)), &control));
+    }
+}

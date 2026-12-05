@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::super::device::sim::{Mode, QuiesceMode, SimConfig, SimControl, StatusForm, Unwind};
-use super::super::device::{IO_UNIT, PoolKind, SECTOR};
+use super::super::device::{IO_UNIT, PoolKind, RefusalReason, SECTOR, SubmitRefusal};
 use super::super::ledger::EngineBudget;
 use super::super::owner::Storage;
 use super::super::record::{HeaderMismatch, RecordConfig, RecordIdentity};
@@ -875,7 +875,10 @@ fn a_loss_in_a_ticks_submit_ends_the_reads_visited_after_it_lost() {
     volume
         .grant_read(granted)
         .expect("kept while its first command is outstanding");
-    control.set_gone();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
     let events = tick_until(&mut volume, &control, 0, |volume, _| volume.is_lost());
     assert!(volume.is_lost());
     let done: Vec<_> = events
@@ -892,6 +895,84 @@ fn a_loss_in_a_ticks_submit_ends_the_reads_visited_after_it_lost() {
         ended.as_slice(),
         [ReadEvent::Done { op, status: ReadStatus::Lost, .. }] if *op == granted
     ));
+}
+
+#[test]
+fn a_loss_latched_at_an_accepted_submit_ends_the_read_verified_after_it_lost() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let long = three_commands();
+    let short = record(20, 0, CHUNK, SESSION, 4);
+    place(&storage, &control, &long);
+    place(&storage, &control, &short);
+    let granted = volume.read_raw(&long.read, u64::MAX).expect("admitted");
+    let later = volume.read_raw(&short.read, u64::MAX).expect("admitted");
+    assert!(
+        granted.slot < later.slot,
+        "the scan visits the granted read first"
+    );
+    volume
+        .grant_read(granted)
+        .expect("kept while its first command is outstanding");
+    control.latch_gone_at_accept();
+    let submitted = volume.report().reads_submitted;
+    let events = tick_until(&mut volume, &control, 0, |volume, _| {
+        volume.report().reads_submitted > submitted
+    });
+    assert_eq!(
+        volume.report().reads_submitted,
+        submitted + 1,
+        "premise: the granted read's next command was accepted"
+    );
+    let done: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ReadEvent::Done { op, status, .. } => Some((*op, *status)),
+            ReadEvent::Chunk { .. } => None,
+        })
+        .collect();
+    assert_eq!(done, [(later, ReadStatus::Lost)], "{events:?}");
+    let chunked = events
+        .iter()
+        .any(|event| matches!(event, ReadEvent::Chunk { op, .. } if *op == later));
+    assert!(!chunked, "the later read delivers no chunk: {events:?}");
+}
+
+#[test]
+fn a_loss_the_pick_relays_ends_the_reads_whose_bytes_it_returned_lost() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let long = three_commands();
+    let short = record(20, 0, CHUNK, SESSION, 4);
+    place(&storage, &control, &long);
+    place(&storage, &control, &short);
+    let granted = volume.read_raw(&long.read, u64::MAX).expect("admitted");
+    let later = volume.read_raw(&short.read, u64::MAX).expect("admitted");
+    volume
+        .grant_read(granted)
+        .expect("kept while its first command is outstanding");
+    control.set_gone();
+    let events = tick_until(&mut volume, &control, 0, |volume, _| volume.is_lost());
+    assert!(volume.is_lost());
+    let done: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ReadEvent::Done { op, status, .. } => Some((*op, *status)),
+            ReadEvent::Chunk { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        done,
+        [(granted, ReadStatus::Lost), (later, ReadStatus::Lost)],
+        "{events:?}"
+    );
+    assert_eq!(
+        volume.report().reads_submitted,
+        2,
+        "no command behind the loss"
+    );
 }
 
 /// A delivered `Done` proves no drain.
