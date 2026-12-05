@@ -592,19 +592,36 @@ fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
     );
 }
 
-fn keeps_entries(owner: u32, caller: u32, mode: u32) -> bool {
-    (owner == caller || owner == 0) && (mode & 0o1000 != 0 || mode & 0o022 == 0)
+fn keeps_entries(owner: u32, caller: u32, overflow: u32, mode: u32) -> bool {
+    owner != overflow
+        && (owner == caller || owner == 0)
+        && (mode & 0o1000 != 0 || mode & 0o022 == 0)
 }
 
-fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
+const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
+
+fn overflow_user() -> Result<u32, String> {
+    let (text, _) = record(Path::new(OVERFLOW), 16)
+        .map_err(|error| format!("premise: {OVERFLOW} is unread: {error}"))?;
+    std::str::from_utf8(&text)
+        .ok()
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| format!("premise: {OVERFLOW} holds a user ID and one line feed"))
+}
+
+fn kept_chain(root: &Path, caller: u32, overflow: u32) -> Result<(), String> {
     let mut chain: Vec<&Path> = root.ancestors().collect();
     chain.reverse();
     for dir in chain {
         let read = fs::symlink_metadata(dir)
             .map_err(|error| format!("premise: {dir:?} is unread: {error}"))?;
         let owner = read.uid();
-        if !read.is_dir() || !keeps_entries(owner, caller, read.mode()) {
-            let owner = if owner == caller {
+        if !read.is_dir() || !keeps_entries(owner, caller, overflow, read.mode()) {
+            let owner = if owner == overflow {
+                "the kernel's overflow user"
+            } else if owner == caller {
                 "the case's user"
             } else if owner == 0 {
                 "root"
@@ -644,7 +661,8 @@ impl Scratch {
     fn new(case: &str, names: &'static [&'static str]) -> Self {
         let root = fs::canonicalize(std::env::temp_dir())
             .unwrap_or_else(|error| panic!("premise: the scratch root resolves: {error}"));
-        if let Err(premise) = kept_chain(&root, caller()) {
+        let kept = overflow_user().and_then(|overflow| kept_chain(&root, caller(), overflow));
+        if let Err(premise) = kept {
             panic!("{premise}");
         }
         let fresh = SystemTime::now()
@@ -700,15 +718,21 @@ fn a_scratch_file_that_already_stands_fails_its_creation() {
 #[test]
 fn a_directory_keeps_its_entries_only_from_users_who_cannot_replace_them() {
     let (caller, other) = (1000, 1001);
-    assert!(keeps_entries(0, caller, 0o1777));
-    assert!(keeps_entries(caller, caller, 0o700));
-    assert!(keeps_entries(0, caller, 0o755));
-    assert!(keeps_entries(caller, caller, 0o1777));
-    assert!(!keeps_entries(other, caller, 0o777));
-    assert!(!keeps_entries(other, caller, 0o755));
-    assert!(!keeps_entries(caller, caller, 0o777));
-    assert!(!keeps_entries(0, caller, 0o775));
-    assert!(!keeps_entries(other, caller, 0o1777));
+    let overflow = 65534;
+    assert!(keeps_entries(0, caller, overflow, 0o1777));
+    assert!(keeps_entries(caller, caller, overflow, 0o700));
+    assert!(keeps_entries(0, caller, overflow, 0o755));
+    assert!(keeps_entries(caller, caller, overflow, 0o1777));
+    assert!(!keeps_entries(other, caller, overflow, 0o777));
+    assert!(!keeps_entries(other, caller, overflow, 0o755));
+    assert!(!keeps_entries(caller, caller, overflow, 0o777));
+    assert!(!keeps_entries(0, caller, overflow, 0o775));
+    assert!(!keeps_entries(other, caller, overflow, 0o1777));
+    assert!(!keeps_entries(overflow, caller, overflow, 0o1777));
+    assert!(!keeps_entries(caller, caller, caller, 0o700));
+    assert!(!keeps_entries(caller, caller, caller, 0o1777));
+    assert!(!keeps_entries(0, caller, 0, 0o755));
+    assert!(!keeps_entries(0, caller, 0, 0o1777));
 }
 
 #[test]
@@ -717,10 +741,10 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
     let open = scratch.dir.join("open");
     fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
-    let caller = caller();
-    assert_eq!(kept_chain(&scratch.dir, caller), Ok(()));
+    let (caller, overflow) = (caller(), overflow_user().unwrap());
+    assert_eq!(kept_chain(&scratch.dir, caller, overflow), Ok(()));
     assert_eq!(
-        kept_chain(&open.join("below"), caller),
+        kept_chain(&open.join("below"), caller, overflow),
         Err(format!(
             "premise: {open:?} stands on the way to the scratch root with mode 40777, owned by \
              the case's user"
