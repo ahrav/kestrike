@@ -655,8 +655,11 @@ children take the environment as the caller hands it. Where the tool differs fro
   found through `PATH` from the caller's directory, where the script's `git grep` child searches a
   relative `PATH` entry from the work tree's top. Git's child tries each candidate along the
   caller's `PATH`: a missing or denied candidate and a script whose interpreter is missing pass
-  the search on, and a candidate the kernel refuses with `ENOEXEC` ends the scan with exit 1 where
-  the script tries the next entry.
+  the search on, and on Linux with glibc a candidate the kernel refuses with `ENOEXEC` ends the
+  scan with exit 1 where the script tries the next entry. Where the caller's `PATH` differs from
+  the tool's own or the tool holds `PATH` twice, `git::ready` refuses the start ahead of the
+  search, and the scan ends with exit 1, for a `PATH` entry of `PATH_MAX` bytes or more ahead of
+  the last (on Linux with glibc) and for an ignored SIGCHLD (on Linux).
 - Where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or another thread reaps a Git child, the wait
   for Git fails and the tool exits 1, where the script reads the wait as status 0 and judges.
 - A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python

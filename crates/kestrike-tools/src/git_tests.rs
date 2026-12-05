@@ -436,7 +436,7 @@ fn a_searched_command_is_the_hook_s_where_the_child_s_path_differs_from_the_proc
 mod starts {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, DirBuilder};
-    use std::io;
+    use std::io::{self, Read};
     use std::os::unix::fs::DirBuilderExt;
     use std::path::Path;
     use std::process::{Command, Output, Stdio};
@@ -448,6 +448,7 @@ mod starts {
     use crate::git::{command, prepared, ready};
     use crate::paths::tests::Scratch;
     use crate::process::{Interrupt, captured_within};
+    use crate::restart::{Start, started_again};
 
     const REFUSED: &str = "echo ran > \"${0%/*}/ran\"\n";
 
@@ -734,66 +735,180 @@ mod starts {
     }
 
     /// The hook's search reads an entry of `PATH_MAX` bytes or more as the program's bare name
-    /// where another entry follows it, so `ready` refuses such a `PATH` on a cleared command. The
-    /// control holds the long entry last, where the search adds no candidate for it.
+    /// where another entry follows it, so `ready` refuses such a `PATH` on a cleared command on
+    /// the targets where it registers the hook (`cfg(not(target_env = "musl"))`). The first
+    /// control holds the long entry last, where the search skips it. The second names its program
+    /// by a path with the refused `PATH`: the command is marked, `ready` passes it and the
+    /// library starts that one file.
     #[test]
     fn ready_refuses_an_overlong_path_entry_ahead_of_the_last_on_a_cleared_command() {
         let long = "x".repeat(libc::PATH_MAX as usize);
         let ahead = pairs(&[("PATH", &format!("{long}:/bin:/usr/bin"))]);
-        let mut refused = differing(&ahead, "sh");
-        refused.args(["-c", "echo started"]);
-        let error = ran(&mut refused).expect_err("ready refuses the entry");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        let words = "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last";
-        assert_eq!(error.to_string(), words);
+        #[cfg(not(target_env = "musl"))]
+        {
+            let mut refused = differing(&ahead, "sh");
+            refused.args(["-c", "echo started"]);
+            let error = ran(&mut refused).expect_err("ready refuses the entry");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            let words =
+                "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last";
+            assert_eq!(error.to_string(), words);
+        }
         let last = pairs(&[("PATH", &format!("/bin:/usr/bin:{long}"))]);
         let mut started = differing(&last, "sh");
         started.args(["-c", "echo started"]);
         let done = ran(&mut started).expect("the shell starts");
         assert_eq!(done.stdout, b"started\n");
+        let own = pairs(&[("PATH", "/kestrike-git-cases-own")]);
+        let mut named = prepared(&ahead, OsStr::new("/bin/sh"), &own);
+        let mark = ("==".to_owned(), None);
+        assert!(changes(&named).contains(&mark), "the command is marked");
+        named.args(["-c", "echo named"]);
+        let done = ran(&mut named).expect("a program named by a path starts");
+        assert_eq!(done.stdout, b"named\n");
     }
 
     const PROBE: &str = "KESTRIKE_GIT_SIGCHLD_PROBE";
 
-    /// The probe of the case below: started alone, it writes what a start of a missing program on
-    /// a cleared command returns.
+    const ARM: &str = "KESTRIKE_GIT_SIGCHLD_ARM";
+
+    /// `sigchld` installs `set` as this process's SIGCHLD action, a handler and its flags with an
+    /// empty mask, where one is given. It returns the handler of the action the process then
+    /// holds and whether that action carries `SA_NOCLDWAIT`.
+    fn sigchld(
+        set: Option<(libc::sighandler_t, libc::c_int)>,
+    ) -> io::Result<(libc::sighandler_t, bool)> {
+        // SAFETY: all-zero bytes are a valid `sigaction`, and `new` and `held` are live locals.
+        // `sigemptyset` writes the mask of `new`. The first `sigaction` reads `new`, whose handler
+        // is `SIG_DFL` or `SIG_IGN` at every caller, so the kernel calls no function of this
+        // process. The second, with a null new action, writes the installed action into `held`.
+        unsafe {
+            if let Some((handler, flags)) = set {
+                let mut new: libc::sigaction = std::mem::zeroed();
+                new.sa_sigaction = handler;
+                new.sa_flags = flags;
+                if libc::sigemptyset(&raw mut new.sa_mask) != 0
+                    || libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut()) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            let mut held: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut held) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((held.sa_sigaction, held.sa_flags & libc::SA_NOCLDWAIT != 0))
+        }
+    }
+
+    /// The probe claims the [`Start`] of its companion and writes its outcome into that start's
+    /// directory. The first line holds the SIGCHLD action the process began with. The probe then
+    /// installs the action `ARM` selects, in its own process, and checks the action it holds.
+    /// The second line records the outcome of `ready` followed by `spawn` for a cleared command:
+    /// an error from either call, or the child's standard output and the `wait` result. The
+    /// third line holds what `ready` returns for a marked command, which the probe leaves
+    /// unstarted.
     #[test]
     fn sigchld_probe() {
-        let Some(directory) = std::env::var_os(PROBE) else {
+        let Some(place) = started_again(PROBE) else {
             return;
         };
-        let environ = pairs(&[("PATH", "/nowhere")]);
-        let outcome = match ran(&mut differing(&environ, "tool")) {
-            Ok(_) => "started".to_owned(),
-            Err(error) => format!("{:?} {error}", error.raw_os_error()),
+        let began = sigchld(None).expect("the action reads");
+        let arm = std::env::var(ARM).expect("the companion names an arm");
+        let (handler, flags, program) = match arm.as_str() {
+            "default" | "inherited" => (libc::SIG_DFL, 0, "tool"),
+            "ignored" => (libc::SIG_IGN, 0, "tool"),
+            "nocldwait" => (libc::SIG_DFL, libc::SA_NOCLDWAIT, "sh"),
+            other => panic!("{other} names no arm"),
         };
-        fs::write(Path::new(&directory).join("outcome"), outcome).expect("the outcome is written");
+        let held = sigchld(Some((handler, flags))).expect("the action is set");
+        assert_eq!(held, (handler, flags != 0), "{arm}");
+        let empty = place.join("empty");
+        private_dir(&empty);
+        let environ = match program {
+            "sh" => searched(&[&empty, Path::new("/bin"), Path::new("/usr/bin")]),
+            _ => searched(&[&empty]),
+        };
+        let said = |error: io::Error| format!("{:?} {error}", error.raw_os_error());
+        let mut cleared = differing(&environ, program);
+        cleared
+            .args(["-c", "echo started"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let cleared = match ready(&mut cleared).and_then(|command| command.spawn()) {
+            Err(error) if error.raw_os_error().is_none() => format!("refused: {error}"),
+            Err(error) => format!("failed: {}", said(error)),
+            Ok(mut child) => {
+                let mut printed = String::new();
+                let mut stdout = child.stdout.take().expect("standard output is piped");
+                stdout.read_to_string(&mut printed).expect("it reads");
+                let waited = child.wait().map_or_else(said, |status| status.to_string());
+                format!("started: {printed:?}, wait: {waited}")
+            }
+        };
+        let mut marked = prepared(&environ, OsStr::new(program), &environ);
+        let mark = ("==".to_owned(), None);
+        assert!(changes(&marked).contains(&mark), "the command is marked");
+        let marked = match ready(&mut marked) {
+            Ok(_) => "passed".to_owned(),
+            Err(error) => format!("refused: {error}"),
+        };
+        let outcome = format!("began {began:?}\ncleared {cleared}\nmarked {marked}\n");
+        fs::write(place.join("outcome"), outcome).expect("the outcome is written");
     }
 
     /// With SIGCHLD ignored, the standard library's start behind a hook cannot read the child of
-    /// a failed start, so `ready` refuses the cleared command ahead of the start. The control arm
-    /// runs the same probe with SIGCHLD at its default, and the start's own error comes back.
+    /// a failed start, so `ready` refuses the cleared command ahead of the start and passes the
+    /// marked command unchanged. With SIGCHLD at its default, `ready` passes both commands and
+    /// the cleared command's start fails with `ENOENT`. Under the default handler with
+    /// `SA_NOCLDWAIT`, `ready` passes the cleared command, its start succeeds, and the wait for
+    /// the child that the kernel reaped fails with `ECHILD`. In the last arm a hook sets
+    /// `SA_NOCLDWAIT` in the forked child that then executes the probe, and the probe begins
+    /// with the flag clear, as in every arm: `execve` resets the flags of each action. Each arm
+    /// starts the test executable again by its path, with a [`Start`] of its own, and the probe
+    /// installs the arm's action itself.
     #[test]
     fn a_cleared_command_is_refused_where_sigchld_is_ignored_and_fails_its_start_otherwise() {
+        use std::os::unix::process::CommandExt;
         let executable = std::env::current_exe().expect("the test executable is named");
-        let ignored = format!("None {}", crate::process::SIGCHLD_IGNORED);
-        let missing = "Some(2) No such file or directory (os error 2)".to_owned();
-        for (setup, expected) in [(":", missing), ("trap '' CHLD", ignored)] {
-            let scratch = Scratch::new("git-sigchld");
-            let mut probe = Command::new("/bin/sh");
+        let missing = "failed: Some(2) No such file or directory (os error 2)".to_owned();
+        let ignored = format!("refused: {}", crate::process::SIGCHLD_IGNORED);
+        let reaped = "started: \"started\\n\", wait: Some(10) No child processes (os error 10)";
+        for (arm, cleared) in [
+            ("default", missing.clone()),
+            ("ignored", ignored),
+            ("nocldwait", reaped.to_owned()),
+            ("inherited", missing),
+        ] {
+            let mut probe = Command::new(&executable);
             probe
-                .args(["-c", &format!("{setup}\nexec \"$0\" \"$@\"")])
-                .arg(&executable)
                 .args(["--exact", "git::tests::starts::sigchld_probe"])
                 .arg("--test-threads=1")
-                .env(PROBE, &scratch.0)
+                .env(ARM, arm)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            if arm == "inherited" {
+                // SAFETY: between `fork` and `exec` the hook calls `sigemptyset` and `sigaction`,
+                // which are async-signal-safe, and builds its error from a number.
+                unsafe {
+                    probe.pre_exec(
+                        || match sigchld(Some((libc::SIG_DFL, libc::SA_NOCLDWAIT)))? {
+                            (libc::SIG_DFL, true) => Ok(()),
+                            _ => Err(io::Error::from_raw_os_error(libc::EDOM)),
+                        },
+                    );
+                }
+            }
+            let start = Start::of(&mut probe, PROBE);
             let done = captured(probe.spawn().expect("the probe starts")).expect("it ends");
-            assert!(done.status.success(), "{setup}: {done:?}");
-            let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
-            assert_eq!(outcome, expected, "{setup}");
+            assert!(done.status.success(), "{arm}: {done:?}");
+            start.expect_taken();
+            let outcome = fs::read_to_string(start.place().join("outcome")).expect("the probe ran");
+            let default = (libc::SIG_DFL, false);
+            let expected = format!("began {default:?}\ncleared {cleared}\nmarked passed\n");
+            assert_eq!(outcome, expected, "{arm}");
         }
     }
 }

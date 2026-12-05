@@ -21,13 +21,22 @@ fn directory(fx: &Fixture, name: &str) -> PathBuf {
     path
 }
 
-fn logging(dir: &Path, program: &str, name: &str, real: &Path) {
+/// `logging` plants in `dir` a wrapper named `program` and, beside it, a link to `real`. The
+/// wrapper appends `program name` to the log, followed by its `PATH` where `path` holds, and
+/// executes the link, which it finds by its own path.
+fn logging(dir: &Path, program: &str, name: &str, real: &Path, path: bool) {
+    let link = format!("{program}.real");
+    std::os::unix::fs::symlink(real, dir.join(&link)).expect("the link is made");
+    let line = if path {
+        format!("{program} {name} $PATH")
+    } else {
+        format!("{program} {name}")
+    };
     executable(
         &dir.join(program),
         &format!(
-            "#!/bin/sh\nprintf '%s %s %s\\n' {program} {name} \"$PATH\" >> \"$STUB_LOG.which\"\n\
-             exec \"{}\" \"$@\"\n",
-            real.display()
+            "#!/bin/sh\nprintf '%s\\n' \"{line}\" >> \"$STUB_LOG.which\"\n\
+             exec \"${{0%/*}}/{link}\" \"$@\"\n"
         ),
     );
 }
@@ -98,8 +107,8 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let git = which("git");
     let python = fx.bin.join("python3");
     for (dir, name) in [(&a, "a"), (&b, "b")] {
-        logging(dir, "git", name, &git);
-        logging(dir, "python3", name, &python);
+        logging(dir, "git", name, &git, true);
+        logging(dir, "python3", name, &python, true);
     }
     for environ in [searched(&fx, &[&a, &b]), searched(&fx, &[&a])] {
         let first = environ
@@ -146,7 +155,7 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
             git.display()
         ),
     );
-    logging(&b, "git", "b", &git);
+    logging(&b, "git", "b", &git, false);
     for environ in [searched(&fx, &[&bare, &b]), searched(&fx, &[&bare])] {
         let run = scan(&fx, &environ, &fx.base, &head);
         assert_eq!(run.code, Some(2), "{}", run.stderr);
@@ -277,9 +286,9 @@ impl Drop for Reopened {
 
 /// A script whose interpreter is missing, a file without the execute bit and a directory that
 /// denies the lookup, each ahead of Git in the first `PATH` of the tool's environment, are passed
-/// over: every Git the scan and the push start is the one of the next entry of that `PATH`, and
-/// the second `PATH` value's Git never runs. The directory of mode 0000 is left out where this
-/// process can look an entry up in it.
+/// over. For both the scan and the push, every logged start of Git ran the wrapper in the next
+/// directory of that `PATH`. The case exercises the directory of mode 0000 only where a lookup in
+/// it fails for this process.
 #[test]
 fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_passed_over() {
     use std::os::unix::fs::PermissionsExt;
@@ -287,8 +296,8 @@ fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_pa
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let (b, later) = (directory(&fx, "b"), directory(&fx, "later"));
     let git = which("git");
-    logging(&b, "git", "b", &git);
-    logging(&later, "git", "later", &git);
+    logging(&b, "git", "b", &git, false);
+    logging(&later, "git", "later", &git, false);
     let missing = directory(&fx, "missing");
     let (plain, closed) = (directory(&fx, "plain"), directory(&fx, "closed"));
     executable(&missing.join("git"), "#!/nonexistent/interpreter\n");
@@ -311,7 +320,7 @@ fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_pa
             assert_eq!(run.code, Some(0), "{}: {}", ahead.display(), run.stderr);
             let started = |fx: &Fixture| {
                 let ran = which_log(fx);
-                let all = ran.iter().all(|line| line.starts_with("git later "));
+                let all = ran.iter().all(|line| line == "git later");
                 assert!(!ran.is_empty() && all, "{}: {ran:?}", ahead.display());
                 fs::remove_file(fx.logged(".which")).expect("the log is removed");
             };
@@ -386,8 +395,9 @@ fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
 /// The tool's own environment block holds an entry with an empty name, `=NAMELESS`, and otherwise
 /// exactly the variables the tool gives a check, each name once, with `PATH` once and then twice.
 /// Each check's block holds no such entry. The stand-in counts the whole records of its own block
-/// that equal the entry. The control arm starts the same stand-in by the raw start with the same
-/// block, and it counts one.
+/// that equal the entry, with a line feed inside a record read as another byte, and logs an
+/// empty count where the block cannot be read. The control arm starts the same stand-in by the raw
+/// start with the same block, and it counts one.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_s_environment_holds_no_entry_without_a_name() {
@@ -396,8 +406,12 @@ fn a_check_s_environment_holds_no_entry_without_a_name() {
     let counts = directory(&fx, "counts");
     executable(
         &counts.join("python3"),
-        "#!/bin/sh\ncount=$(grep -zcxF -e '=NAMELESS' /proc/$$/environ)\n\
-         printf 'nameless %s\\n' \"$count\" >> \"$STUB_LOG.which\"\n",
+        r#"#!/bin/sh
+if records=$(tr '\n\000' '\001\n' < "/proc/$$/environ"); then
+  count=$(printf '%s\n' "$records" | grep -cxF -e '=NAMELESS')
+fi
+printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
+"#,
     );
     let b = directory(&fx, "b");
     let stand_in = counts.join("python3");

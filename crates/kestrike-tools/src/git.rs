@@ -123,7 +123,9 @@ const LIBRARY_START: &str = "==";
 /// of this process's own block, such as one with an empty name, reaches no child. On a command the
 /// standard library starts, the block is this process's variables at the start with the changes
 /// `command` recorded against the variables it read, so it holds the names of `environ` while this
-/// process's environment stays as `command` read it.
+/// process's environment stays as `command` read it. Such a command holds the mark. A cleared
+/// command that the standard library starts itself, as on a target other than Linux, gets a block
+/// that holds the names of `environ` alone.
 ///
 /// The caller adds arguments, streams, a working directory and `pre_exec` hooks of its own, then calls
 /// [`ready`] on the finished command and starts it. The caller hands the child's `PATH` to `command`
@@ -137,8 +139,11 @@ const LIBRARY_START: &str = "==";
 ///   environments omit `PATH`, the standard library searches and starts `program`. That start stays
 ///   eligible for `posix_spawn`, where a cleared command or a hook makes the library `fork`, and a
 ///   `fork` costs by the memory this process holds.
-/// - Otherwise the command's environment is cleared and holds the names of `environ`, and on Linux
-///   the hook [`ready`] registers makes the search along the child's own `PATH`.
+///   A `program` that is empty or holds a `/` is of this kind whatever the two `PATH`s hold: its
+///   command keeps the mark.
+/// - Otherwise, for a nonempty `program` without a `/`, `command` clears the environment and gives
+///   it the names of `environ`, and on Linux the hook [`ready`] registers searches the child's own
+///   `PATH`.
 ///
 /// On Linux with glibc, in both, a candidate that is missing, is denied or is a script whose
 /// interpreter is missing passes the search on to the next entry, and the search ends at the first
@@ -219,10 +224,16 @@ fn prepared(environ: &Environ, program: &OsStr, own: &Environ) -> Command {
 /// caller set or removed, which would move the library's start to `execvp`. On a cleared command, on
 /// Linux, it returns `InvalidInput`, except under musl, for a `PATH` that holds an entry of
 /// `PATH_MAX` bytes or more ahead of its last, for which the hook's search would try the program's
-/// bare name in the working directory;
-/// the refusal of a SIGCHLD disposition under which the kernel reaps each child, where the standard
-/// library's start behind a hook cannot read a failed start's child; and the errors of
-/// `process::exec_last`. A caller reports each as it reports a failed start.
+/// bare name in the working directory; the check reads the command's `PATH`, whatever the program;
+/// an error of kind `Other` with the sentence `process::SIGCHLD_IGNORED` where SIGCHLD is ignored,
+/// under which the kernel reaps a failed start's child before the standard library's start behind
+/// a hook reads its status; and the errors of `process::exec_last`. A caller reports each as it
+/// reports a failed start.
+///
+/// Under a SIGCHLD action with `SA_NOCLDWAIT`, and where the disposition cannot be read, `ready`
+/// calls `process::exec_last` as under the default action, and a start of the command that then
+/// fails behind the hook panics inside the standard library's `Command::spawn`. `execve` resets the
+/// flags of every action, so a tool holds `SA_NOCLDWAIT` only where its own code sets the flag.
 pub fn ready(command: &mut Command) -> io::Result<&mut Command> {
     let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
     let mut library = false;
@@ -256,7 +267,10 @@ pub fn ready(command: &mut Command) -> io::Result<&mut Command> {
                 "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last",
             ));
         }
-        crate::process::refuse_ignored_sigchld().map_err(io::Error::other)?;
+        let reading = crate::process::refuse_ignored_sigchld();
+        if reading.is_err_and(|sentence| sentence == crate::process::SIGCHLD_IGNORED) {
+            return Err(io::Error::other(crate::process::SIGCHLD_IGNORED));
+        }
         crate::process::exec_last(command, crate::process::Environment::Cleared)?;
     }
     Ok(command)

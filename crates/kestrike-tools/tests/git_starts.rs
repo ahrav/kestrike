@@ -4,9 +4,14 @@
 //! The test checks the source forms of the Rust files Git tracks under `src/` whose names end
 //! neither in `_tests.rs` nor in `/tests.rs`; it follows no data flow and reads no `cfg`. A function that calls a maker must call `git::ready`, or a function in [`READIES`],
 //! after each maker call and before the next, or around it, unless [`MAKERS`] lists
-//! the function. Between a maker call and its `ready` the function calls no `spawn`, `output` or
-//! `status` method, and after its last `ready` it calls no method that changes a command's
-//! program image. The test recognizes bare calls to either Git constructor in `src/git.rs` and
+//! the function. Between a maker call and its `ready`, and inside the arguments of a `ready` that
+//! encloses the maker call, the test rejects each call of a `spawn`, `output` or
+//! `status` method, and after the last `ready` it rejects each call of a method that changes a
+//! command's program image. The test recognizes a method call with or without explicit type
+//! arguments, as in `arg::<&str>(`, and through a path that ends in a capitalized name, as in
+//! `Command::output(`; a call through such a path counts as a method alone, even where its name
+//! is that of a function in [`MAKERS`] or [`READIES`]. The test recognizes bare calls to either Git
+//! constructor in `src/git.rs` and
 //! calls prefixed with `git::`, or with a name a `use` item gives that module, in every checked
 //! file. It rejects a `use` item that takes a constructor from `git` and a constructor named
 //! with its module and without a call. The receiver of a method is not read: a start or a change
@@ -88,11 +93,20 @@ fn punct(token: Option<&Token>, c: char) -> bool {
     token == Some(&Token::Punct(c))
 }
 
-/// `called` recognizes bare and path-qualified calls to `name` at `at`.
+/// `typed` reads the identifier and `::` directly ahead of the name at `at` as a type's path where
+/// the identifier opens with an uppercase letter, as `Command` does in `Command::output`.
+fn typed(t: &[Token], at: usize) -> bool {
+    at >= 3
+        && punct(t.get(at - 1), ':')
+        && punct(t.get(at - 2), ':')
+        && matches!(t.get(at - 3), Some(Token::Ident(name)) if name.starts_with(char::is_uppercase))
+}
+
 fn called(t: &[Token], at: usize, name: &str) -> bool {
     ident(t.get(at), name)
         && punct(t.get(at + 1), '(')
         && !(at > 0 && (punct(t.get(at - 1), '.') || ident(t.get(at - 1), "fn")))
+        && !typed(t, at)
 }
 
 fn pathed(t: &[Token], at: usize) -> bool {
@@ -181,11 +195,32 @@ const IMAGE: [&str; 8] = [
     "pre_exec",
 ];
 
-/// `method` recognizes a call of one of `names` as a method at `at`.
+/// `argued` holds where an argument list follows the name at `at`, directly or behind explicit
+/// type arguments, as in `arg::<&str>(`.
+fn argued(t: &[Token], at: usize) -> bool {
+    let mut next = at + 1;
+    if punct(t.get(next), ':') && punct(t.get(next + 1), ':') && punct(t.get(next + 2), '<') {
+        let mut depth = 0_usize;
+        next += 2;
+        while next < t.len() {
+            if punct(t.get(next), '<') {
+                depth += 1;
+            } else if punct(t.get(next), '>') && !punct(t.get(next - 1), '-') {
+                depth -= 1;
+            }
+            next += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    punct(t.get(next), '(')
+}
+
 fn method(t: &[Token], at: usize, names: &[&str]) -> bool {
     at > 0
-        && punct(t.get(at - 1), '.')
-        && punct(t.get(at + 1), '(')
+        && (punct(t.get(at - 1), '.') || typed(t, at))
+        && argued(t, at)
         && names.iter().any(|name| ident(t.get(at), name))
 }
 
@@ -239,13 +274,14 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
             for (&maker, next) in made.iter().zip(nexts) {
                 let around = readied
                     .iter()
-                    .any(|&at| at < maker && close(&t, at + 1) > maker);
+                    .copied()
+                    .find(|&at| at < maker && close(&t, at + 1) > maker);
                 let behind = readied.iter().copied().find(|&at| at > maker && at < next);
-                if !around && behind.is_none() {
+                if around.is_none() && behind.is_none() {
                     found.push(format!("{path}: {name} calls no ready behind its maker"));
                 }
-                let early = (maker..behind.unwrap_or(maker))
-                    .any(|at| method(&t, at, &["spawn", "output", "status"]));
+                let until = around.map_or(behind.unwrap_or(maker), |at| close(&t, at + 1));
+                let early = (maker..until).any(|at| method(&t, at, &["spawn", "output", "status"]));
                 if early {
                     found.push(format!("{path}: {name} starts its command ahead of ready"));
                 }
@@ -309,7 +345,8 @@ fn stale(sources: &[(String, String)]) -> Vec<String> {
 
 /// `tracked` reads each Rust file Git tracks under `src/` of the package whose name ends neither in
 /// `_tests.rs` nor in `/tests.rs`, as its path below the package and its text. The listing's Git
-/// runs under a bound of two minutes.
+/// runs under `crate::restart::bounded` with a limit of two minutes, which that function compares
+/// with the clock once `spawn` has returned.
 fn tracked() -> Vec<(String, String)> {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut git = Command::new("git");
@@ -406,6 +443,40 @@ fn each_command_of_a_maker_passes_through_ready_before_its_start() {
     let streams = "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
                    git.stdin(i).current_dir(d).process_group(0).spawn(); }";
     assert_eq!(planted("src/planted.rs", streams), Vec::<String>::new());
+    for text in [
+        "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
+         git.arg::<&str>(a).spawn(); }",
+        "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
+         git.args::<Vec<&str>, &str>(a).spawn(); }",
+        "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
+         Command::arg(&mut git, a).spawn(); }",
+    ] {
+        assert_eq!(
+            planted("src/planted.rs", text),
+            ["src/planted.rs: started changes a command behind ready"],
+            "{text}"
+        );
+    }
+    for text in [
+        "fn started() { git::ready(&mut { let mut git = git::command(&e, \"git\"); git.spawn(); \
+         git }); }",
+        "fn started() { let mut git = git::command(&e, \"git\"); Command::spawn(&mut git); \
+         git::ready(&mut git); }",
+    ] {
+        assert_eq!(
+            planted("src/planted.rs", text),
+            ["src/planted.rs: started starts its command ahead of ready"],
+            "{text}"
+        );
+    }
+    let runner = "src/tools/mutants_diff/runner.rs";
+    let wrapped = "fn removed() { let mut git = program_in(name, env); output(&mut git); }";
+    assert_eq!(planted(runner, wrapped), Vec::<String>::new());
+    let typed = "fn removed() { let mut git = program_in(name, env); Command::output(&mut git); }";
+    assert_eq!(
+        planted(runner, typed),
+        [format!("{runner}: removed calls no ready behind its maker")]
+    );
     for text in [
         "fn started() { let make = git::command; make(&e, \"git\").spawn(); }",
         "fn started() { (git::git_command)(&e).spawn(); }",
