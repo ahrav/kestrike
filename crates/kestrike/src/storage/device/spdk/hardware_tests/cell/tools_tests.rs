@@ -1784,6 +1784,22 @@ const BLOCKS: [&str; 19] = [
     "union", "trait", "extern", "pub", "async", "const", "#",
 ];
 
+fn head_of(tokens: &[&str], open: usize) -> usize {
+    let mut nested = 0_usize;
+    let ends = |token: &&str| {
+        match *token {
+            ")" | "]" => nested += 1,
+            "(" | "[" => nested = nested.saturating_sub(1),
+            _ => {}
+        }
+        nested == 0 && matches!(*token, ";" | "{" | "}")
+    };
+    tokens[..open]
+        .iter()
+        .rposition(ends)
+        .map_or(0, |end| end + 1)
+}
+
 /// `close` must index a `}`.
 fn block_statement(tokens: &[&str], close: usize) -> bool {
     let mut depth = 0_usize;
@@ -1798,7 +1814,7 @@ fn block_statement(tokens: &[&str], close: usize) -> bool {
     let Some(open) = tokens[..=close].iter().rposition(matched) else {
         return true;
     };
-    let from = statement(tokens, open);
+    let from = head_of(tokens, open);
     match tokens[from..open].first() {
         None => true,
         Some(&"else") if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
@@ -1992,7 +2008,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 83] = [
+    let planted: [(&str, Read); 86] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2373,6 +2389,18 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    let s = S { a: 1 };\n    || c.status()\n}\nfn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::A { .. } | Mode::B { .. } | Mode::C => c.output(),\n    };\n}\n",
             &[(4, ".status()", false), (9, ".output()", true)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    for x in [0; 4] { z }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner(_: [u8; 4]) {}\n    || c.status()\n}\n",
+            &[(4, ".status()", false), (9, ".status()", false)],
+        ),
+        (
+            "fn make(v: &[Step]) -> impl FnOnce() {\n    let g = spawn_quiet();\n    if v.iter().any(|x| { x.ok() }) { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case(ready: bool) {\n    let g = spawn_quiet();\n    let n = [0; 4].len() | usize::from(c.status().is_ok());\n    let both = check(if ready { a } else { b } || c.output().is_ok());\n}\n",
+            &[(3, ".status()", true), (4, ".output()", true)],
         ),
     ];
     for (text, expected) in planted {
