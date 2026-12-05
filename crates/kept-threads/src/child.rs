@@ -521,10 +521,12 @@ fn open_descriptor(child: &Child, numbered: u64) -> io::Result<OwnedFd> {
     }
     let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
     names_process(fd, pid, numbered)?;
-    send(fd, 0).map_err(|error| {
+    waits(fd).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("`pidfd_open` returned {fd}, which takes no signal for process {pid}: {error}"),
+            format!(
+                "`pidfd_open` returned {fd}, through which no wait finds process {pid}: {error}"
+            ),
         )
     })?;
     // SAFETY: `names_process` just read `fd`, in this thread's descriptor
@@ -540,6 +542,31 @@ fn open_descriptor(child: &Child, numbered: u64) -> io::Result<OwnedFd> {
     // a child whose `start` has not returned. The check does not detect
     // that case; the ownership of `fd` rests on no code doing so.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `waits` asks through `descriptor` for the state of a child of the
+/// caller, with `WNOHANG` and `WNOWAIT`: the call returns at once and
+/// preserves any available exit status for a later wait. `waitid` on a
+/// process descriptor needs Linux 5.4 or later.
+///
+/// # Errors
+///
+/// The `waitid` error, `ECHILD` where `descriptor` names a process outside
+/// the caller's children or one the kernel has already reaped.
+fn waits(descriptor: RawFd) -> io::Result<()> {
+    let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
+    // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
+    // bytes are a value of it.
+    let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `waitid` takes the ID's kind, the ID and the options by
+    // value and writes `state`, storage for one `siginfo_t`. The kernel
+    // returns `EBADF` for an unassigned descriptor number.
+    let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
+    if waited != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `names_process` checks that `fd` in the calling thread's descriptor

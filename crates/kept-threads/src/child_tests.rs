@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::{
     ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, bounded, credited, entered, enters,
     in_own_namespace, in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller,
-    record, regular, report, run, send, signals_sent,
+    record, regular, report, run, send, signals_sent, waits,
 };
 use crate::detaches::detaches;
 
@@ -269,6 +269,24 @@ fn refuses_signal_zero() {
     install(&mut filter);
 }
 
+fn opens(process: libc::pid_t) -> libc::c_long {
+    let none: Word = 0;
+    // SAFETY: `pidfd_open` takes a process ID and flags by value.
+    // The arguments are long words for the C library's `syscall`;
+    // the kernel's `pidfd_open` reads two of the six.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            Word::from(process),
+            none,
+            none,
+            none,
+            none,
+            none,
+        )
+    }
+}
+
 fn open_descriptors() -> BTreeSet<RawFd> {
     let table = Path::new("/proc/thread-self/fd");
     let listing = fs::canonicalize(table).expect("premise: `/proc` shows the thread's table");
@@ -402,24 +420,7 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
         let stalled_id = stalled.id();
 
         let own = libc::pid_t::try_from(std::process::id()).unwrap();
-        let opens = || {
-            let none: Word = 0;
-            // SAFETY: `pidfd_open` takes a process ID and flags by value.
-            // The arguments are long words for the C library's `syscall`;
-            // the kernel's `pidfd_open` reads two of the six.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_open,
-                    Word::from(own),
-                    none,
-                    none,
-                    none,
-                    none,
-                    none,
-                )
-            }
-        };
-        let opened = libc::c_int::try_from(opens()).unwrap();
+        let opened = libc::c_int::try_from(opens(own)).unwrap();
         assert!(
             opened > 0,
             "premise: this process opens a process descriptor for itself: {}",
@@ -427,7 +428,7 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
         );
 
         answered(&[libc::SYS_pidfd_open], libc::SECCOMP_RET_ERRNO);
-        let answer = opens();
+        let answer = opens(own);
         assert_eq!(answer, 0, "premise: the filter answers `pidfd_open` with 0");
         answered(
             &[
@@ -483,8 +484,8 @@ fn a_start_owns_only_a_process_descriptor_of_its_own_child() {
 }
 
 #[test]
-fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
-    let id = "child::tests::a_start_fails_where_its_descriptor_takes_no_signal_zero";
+fn a_start_succeeds_where_the_null_signal_is_refused() {
+    let id = "child::tests::a_start_succeeds_where_the_null_signal_is_refused";
     run(id, DEADLINE, || {
         let stalled = control("stall");
         refuses_signal_zero();
@@ -495,11 +496,50 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             "premise: the filter refuses signal 0"
         );
 
+        let before = open_descriptors();
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = started.unwrap_or_else(|error| {
+            panic!("a start fails where the filter refuses signal 0: {error}")
+        });
+        let outcome = started.finish(Instant::now() + DEADLINE);
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+        assert_eq!(open_descriptors(), before);
+
+        let outcome = stalled.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    });
+}
+
+#[test]
+fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
+    let id = "child::tests::a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        answered(
+            &[libc::SYS_waitid],
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        );
+        let probed = waits(stalled.descriptor.as_raw_fd()).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            probed,
+            Err(Some(libc::EPERM)),
+            "premise: the filter refuses `waitid`"
+        );
+
         let before = (open_descriptors(), signals_sent());
         let started = ExactChild::spawn_through(noted, CONTROL, &[(SCENARIO, "pass")]);
         let spawned = SPAWNED.take();
         let Err(error) = started else {
-            panic!("a start owns a descriptor that takes no signal 0");
+            panic!("a start owns a descriptor through which its wait fails");
         };
         let Some(spawned) = spawned else {
             panic!("the start spawned no child: {error}");
@@ -517,7 +557,7 @@ fn a_start_fails_where_its_descriptor_takes_no_signal_zero() {
             .strip_prefix(&format!(
                 "open a process descriptor for child {pid}: `pidfd_open` returned "
             ))
-            .and_then(|rest| rest.split_once(", which takes no signal for process "))
+            .and_then(|rest| rest.split_once(", through which no wait finds process "))
             .and_then(|(number, _)| number.parse().ok())
             .unwrap_or_else(|| panic!("{text}"));
         let mut held = before.0.clone();
@@ -923,6 +963,20 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     );
     let kept = child.descriptor.try_clone().unwrap();
     send(kept.as_raw_fd(), 0).unwrap();
+    waits(kept.as_raw_fd()).unwrap();
+    let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
+    let own = RawFd::try_from(own).unwrap();
+    assert!(
+        own > 0,
+        "premise: this process opens a process descriptor for itself: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: `own` is the new descriptor that the `pidfd_open` above
+    // returned, and this value alone owns it.
+    let own = unsafe { OwnedFd::from_raw_fd(own) };
+    send(own.as_raw_fd(), 0).unwrap();
+    let no_child = waits(own.as_raw_fd()).unwrap_err();
+    assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
     let outcome = child.kill();
     assert!(
         matches!(
@@ -936,6 +990,35 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     );
     let released = send(kept.as_raw_fd(), 0).unwrap_err();
     assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
+    let reaped = waits(kept.as_raw_fd()).unwrap_err();
+    assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
+}
+
+#[test]
+fn a_wait_through_a_descriptor_leaves_the_exit_status() {
+    let child = control("pass");
+    let fd = child.descriptor.as_raw_fd();
+    let stat = format!("/proc/{}/stat", child.id());
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let (read, _) = record(Path::new(&stat), 4096).expect("premise: `/proc` shows the child");
+        let read = String::from_utf8_lossy(&read);
+        if read
+            .rsplit_once(") ")
+            .is_some_and(|(_, state)| state.starts_with('Z'))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "premise: the child ends inside its deadline: {read}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    waits(fd).unwrap();
+    waits(fd).unwrap();
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    assert!(credited(CONTROL, &outcome), "{outcome:?}");
 }
 
 #[test]
