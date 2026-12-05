@@ -5,10 +5,12 @@
 //! A scan reads each member of a row or an entry at the step its rule needs it, so a test row needs
 //! only the members its scan reads. A member that a scan compares with a word reads as unequal where
 //! it is no text. A missing member refuses the scan with the member's name, and so does a non-string
-//! member that the scan uses as a key, a path or a text of a finding, with one exception: outside
+//! member that the scan uses as a key, a path or a text of a finding, with two exceptions. Outside
 //! [`unrouted`], a `runbook` that is a number, a boolean or null names no guide, and a `runbook` that
-//! is a list or an object refuses the scan. [`unrouted`] reads a link whose `read` gives an error as
-//! no file; every other read that gives an error refuses the scan with the path.
+//! is a list or an object refuses the scan. An entry of kind `investigation` whose `file` is null is
+//! a guide with no path: the four scans that read a guide by its path pass each row that names it by
+//! with no read, and [`unrouted`] refuses a row that names it. [`unrouted`] reads a link whose `read`
+//! gives an error as no file; every other read that gives an error refuses the scan with the path.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -26,6 +28,10 @@ use crate::readiness_words::{Region, cut, links, passages, sentences, table_line
 pub(super) type Read<'a> = dyn Fn(&str) -> Result<String, String> + 'a;
 
 pub(super) type Found = Vec<(String, String)>;
+
+/// The guides of an index by id, each with the path of its file, or `None` for an entry whose
+/// `file` is null.
+pub(super) type Guides<'a> = HashMap<&'a str, Option<&'a str>>;
 
 pub(super) const STORE_ALARM: &str = "zones.store.alarm";
 pub(super) const JOURNAL_LINE: &str = "`ClientWithdrawn`";
@@ -147,14 +153,11 @@ pub(super) fn equals(value: &Value, key: &str, word: &str) -> Result<bool, Strin
     Ok(matches!(member(value, key)?, Value::String(text) if *text == word))
 }
 
-/// `guide_of` gives the file of the guide whose id is the row's `runbook`: `Ok(None)` for a number, a
-/// boolean or null, and `Err` for a list or an object.
-pub(super) fn guide_of<'a>(
-    guides: &HashMap<&str, &'a str>,
-    row: &Value,
-) -> Result<Option<&'a str>, String> {
+/// `slug_of` returns `Ok(Some(slug))` for a UTF-8 `runbook` string, `Ok(None)` for a non-UTF-8
+/// string, a number, a boolean or null, and `Err` for a list or an object.
+fn slug_of(row: &Value) -> Result<Option<&str>, String> {
     Ok(match member(row, "runbook")? {
-        Value::String(slug) => slug.to_str().and_then(|slug| guides.get(slug).copied()),
+        Value::String(slug) => slug.to_str(),
         Value::Array(_) | Value::Object(_) => {
             return Err(format!(
                 "the member \"runbook\" of {} is a list or an object",
@@ -163,6 +166,18 @@ pub(super) fn guide_of<'a>(
         }
         _ => None,
     })
+}
+
+/// `guide_of` gives the path of the guide whose id is the row's `runbook`: `Ok(None)` for a guide
+/// with no path and wherever [`slug_of`] gives no id of a guide, and `Err` where [`slug_of`] does.
+fn guide_of<'a>(guides: &Guides<'a>, row: &Value) -> Result<Option<&'a str>, String> {
+    Ok(slug_of(row)?.and_then(|slug| guides.get(slug).copied().flatten()))
+}
+
+/// `names_guide` says whether the row's `runbook` is the id of a guide, with a path or with none,
+/// and gives `Err` where [`slug_of`] does.
+pub(super) fn names_guide(guides: &Guides, row: &Value) -> Result<bool, String> {
+    Ok(slug_of(row)?.is_some_and(|slug| guides.contains_key(slug)))
 }
 
 pub(super) fn read_or_refuse(read: &Read, path: &str) -> Result<String, String> {
@@ -187,12 +202,19 @@ pub(super) fn warm_up_guarded(row: &Value) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Where two entries of kind `investigation` share an id, the later entry's file stands.
-pub(super) fn guides(entries: &[Value]) -> Result<HashMap<&str, &str>, String> {
+/// Where two entries of kind `investigation` share an id, the later entry's file stands. An entry
+/// whose `file` is null maps to `None`. For every other `file`, `guides` requires UTF-8 text or
+/// refuses.
+pub(super) fn guides(entries: &[Value]) -> Result<Guides<'_>, String> {
     let mut guides = HashMap::new();
     for entry in entries {
         if equals(entry, "kind", "investigation")? {
-            guides.insert(word(entry, "id")?, word(entry, "file")?);
+            let id = word(entry, "id")?;
+            let file = match member(entry, "file")? {
+                Value::Null => None,
+                _ => Some(word(entry, "file")?),
+            };
+            guides.insert(id, file);
         }
     }
     Ok(guides)

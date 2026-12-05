@@ -7,7 +7,8 @@ use super::campaign::tests::numbers;
 use super::judgment::formatted_id;
 use super::safety::tests::SAFETY;
 use super::test_support::{
-    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
+    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled,
+    fitting, ids,
 };
 use super::{Counts, ObligationIds, Refusal, draw, judge, schedule};
 use crate::json::{self, Integer, Object, Value};
@@ -259,6 +260,7 @@ impl Arranged {
         observed: usize,
     ) -> Object {
         let path = self.dir().join(format!("{episode}.samples"));
+        fitting(&path, samples.len());
         fs::write(&path, samples).expect("the samples file is written");
         let detail = format!(
             "samples {count} hits {count} sha256 {}",

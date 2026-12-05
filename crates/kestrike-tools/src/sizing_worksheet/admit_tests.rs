@@ -11,7 +11,7 @@ use super::{Context, admit};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::evidence_problem;
-use crate::measurement_frame::test_support::Opens;
+use crate::measurement_frame::test_support::{Opens, counts};
 use crate::paths::tests::Scratch;
 use crate::sizing_worksheet::receipt_shape;
 use crate::text::Text;
@@ -668,12 +668,12 @@ fn a_context_opens_a_reference_s_file_once_and_a_fresh_context_opens_it_again() 
     let mut opens = Opens::own(&files.scratch.0);
     let mut context = Context::new(&documents.frame, inputs, &values, Ok(receipt), None);
     assert!(admitted(&mut context, "detection"));
-    assert_eq!(opens.opened(), ["detection"]);
+    assert_eq!(opens.counted(), counts(&[("detection", 1)]));
     assert!(admitted(&mut context, "authority"));
-    assert_eq!(opens.opened(), Vec::<String>::new());
+    assert_eq!(opens.counted(), counts(&[]));
     let mut fresh = Context::new(&documents.frame, inputs, &values, Ok(receipt), None);
     assert!(admitted(&mut fresh, "authority"));
-    assert_eq!(opens.opened(), ["detection"]);
+    assert_eq!(opens.counted(), counts(&[("detection", 1)]));
 }
 
 #[test]

@@ -171,7 +171,7 @@ fn room_refuses_each_cap_and_each_partner_in_flight() {
     for (flight, candidate, transfer, hosts, expected) in cases {
         assert_eq!(
             room(
-                pairs,
+                &pairs,
                 (&flight.hosts, flight.transfers),
                 candidate,
                 transfer,
