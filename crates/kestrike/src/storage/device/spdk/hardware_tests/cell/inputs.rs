@@ -227,11 +227,7 @@ impl Reader<'_> {
 
     pub(crate) fn run(&self) -> Result<String, String> {
         let run = self.text("RUN")?;
-        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-        Self::held(
-            "RUN",
-            (1..=64).contains(&run.len()) && run.bytes().all(word),
-        )?;
+        Self::held("RUN", super::ledger::named(&run))?;
         Ok(run)
     }
 
@@ -567,14 +563,14 @@ impl Workload {
         ]
     }
 
-    pub(crate) fn classes(&self) -> Option<Vec<Class>> {
-        (self.metadata_bytes.iter())
-            .zip(&self.object_bytes)
-            .map(|(&metadata, &body)| {
-                Some(Class {
-                    metadata: usize::try_from(metadata).ok()?,
-                    body: usize::try_from(body).ok()?,
-                })
+    pub(crate) fn classes(&self) -> Vec<Class> {
+        let sized = |bytes: u64| {
+            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
+        };
+        (self.metadata_bytes.iter().zip(&self.object_bytes))
+            .map(|(&metadata, &body)| Class {
+                metadata: sized(metadata),
+                body: sized(body),
             })
             .collect()
     }
@@ -614,20 +610,11 @@ impl Workload {
     }
 
     pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Plan {
-        let sized = |bytes: u64| {
-            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
-        };
-        let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
-            .map(|(&metadata, &body)| Class {
-                metadata: sized(metadata),
-                body: sized(body),
-            })
-            .collect();
         Plan {
             shape: Shape {
                 bytes,
                 keys: self.population_objects,
-                classes,
+                classes: self.classes(),
                 concurrency: self.concurrency,
                 record: None,
                 cpus: None,
