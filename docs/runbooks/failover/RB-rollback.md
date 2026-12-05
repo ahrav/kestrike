@@ -126,7 +126,9 @@ generations only rise across it.
   command prints a build's format set). This step takes the earlier artifact's declared set from a source marked
   `TBD - BLOCKS EXECUTION`, and step 2's target proof asks only that the release hold one format set for the
   target: no step of this runbook and no check of the gate compares the release's entry with this step's set or
-  with the artifact of that digest.
+  with the artifact of that digest. Where this step is entered on a return from step 2 with a wave of this
+  rollback installed, each end it gives, the end on a list that cannot be read included, is taken by step 2's
+  end, which stops that wave first.
 - **Expected invariant:** each build reads every version the other writes, in every family, against every
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
   against the store, and it reads recovery block version `0x8005` where a build that declares writes of it has
@@ -208,8 +210,9 @@ generations only rise across it.
   [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the earlier artifact. Only
   where both lists are read and neither stop holds, and a list changed, return to step 1 for its comparison,
   which asks no state of the gate. Where a wave of this rollback is installed and step 1 then ends the procedure,
-  on a stop or on a family that fails, this step's end applies with its stop of that wave, ahead of step 1's own
-  end, which stops no wave. That
+  on a list that cannot be read there, on a stop or on a family that fails, this step's end applies with its stop
+  of that wave, ahead of step 1's own end, which stops no wave: nothing is sent, and the installed wave is
+  stopped before the procedure counts as ended. That
   read excludes no later writer. A controller's hold, taken before the last read of the two lists ahead of a send
   and standing until the end this action states for it, is `TBD - BLOCKS EXECUTION`: on runs against
   `{store_table}` by builds that declare writes of volume
