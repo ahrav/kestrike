@@ -137,5 +137,6 @@ def write_receipt(path, text):
 if __name__ == "__main__":
     try:
         os.write(2, b"hit-gate.py: the commands run as bash scripts/tool.sh hit-gate\n")
-    finally:
-        raise SystemExit(2)
+    except OSError:
+        pass
+    raise SystemExit(2)
