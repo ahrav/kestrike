@@ -97,18 +97,37 @@ impl Refused {
     }
 }
 
+/// `led` returns `line` after its leading spaces, tabs, `>` and list markers. A list marker is
+/// `-`, `+`, `*`, or one to nine digits and `.` or `)`, with a space or a tab after it.
+fn led(line: &str) -> &str {
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '>']);
+        let number = rest.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        let marker = if (1..=9).contains(&(rest.len() - number.len())) {
+            number.strip_prefix(['.', ')'])
+        } else {
+            rest.strip_prefix(['-', '+', '*'])
+        };
+        match marker {
+            Some(item) if item.starts_with([' ', '\t']) => rest = item,
+            _ => return rest,
+        }
+    }
+}
+
 /// `kept_line` returns `line`, a line outside every block, as [`readiness::uncommented`] leaves it.
 ///
 /// # Errors
 ///
 /// `kept_line` returns the first form that `line` holds, tested in this order. `Nested`: the text
-/// after the line's leading spaces, tabs and `>` starts with three backticks or three tildes.
+/// that [`led`] returns for the line starts with three backticks or three tildes.
 /// `Spanned`: a code span of [`readiness::spans`] holds `<!--`. `Escaped`: a backslash stands
 /// directly ahead of a `<!--`. `Opener`: `<!--` remains after the removal. `Trailing`: the line
 /// starts with a removed comment after optional whitespace, and non-whitespace text remains.
 /// `Fence`: [`readiness::blocked`] reads the line as a fence line after a removal.
 fn kept_line(line: &str) -> Result<String, Refused> {
-    let lead = line.trim_start_matches([' ', '\t', '>']);
+    let lead = led(line);
     if lead.starts_with("```") || lead.starts_with("~~~") {
         return Err(Refused::Nested);
     }

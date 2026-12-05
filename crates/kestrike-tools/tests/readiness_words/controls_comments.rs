@@ -534,7 +534,8 @@ fn a_comment_that_opens_after_text_and_closes_on_a_later_line_refuses_its_docume
 /// Each row holds a text that the reader refuses, the refused line's 1-based number counting
 /// dropped lines, the words of its form, a control that differs in the refused form alone, and the
 /// text the reader returns for the control. The refused text reads as written under `doc.rs` and
-/// inside a fenced block of `doc.md`.
+/// inside a fenced block of `doc.md`. A line that starts with `-`, `+`, `*` or digits that form no
+/// list marker reads as written with the fence run after them.
 #[test]
 fn each_refused_form_names_its_line_and_its_words_and_its_control_reads() {
     let same = |text: &'static str| (text, text);
@@ -613,6 +614,39 @@ fn each_refused_form_names_its_line_and_its_words_and_its_control_reads() {
             NESTED,
             same("- item\n\n   ~~~\n   <!-- kept -->\n   ~~~\n"),
         ),
+        (
+            "- ```\n  <!-- kept -->\n  ```\n",
+            1,
+            NESTED,
+            same("- item\n  ```\n  <!-- kept -->\n  ```\n"),
+        ),
+        (
+            "- ~~~\n  <!-- kept -->\n",
+            1,
+            NESTED,
+            same("- item\n  ~~~\n  <!-- kept -->\n"),
+        ),
+        (
+            "a\n1. ```\n   <!-- kept -->\n   ```\n",
+            2,
+            NESTED,
+            same("a\n1. item\n   ```\n   <!-- kept -->\n   ```\n"),
+        ),
+        (
+            "1. ~~~\n   <!-- kept -->\n",
+            1,
+            NESTED,
+            same("1. item\n   ~~~\n   <!-- kept -->\n"),
+        ),
+        (
+            "+ > 2)\t* ~~~sh\n>   <!-- kept -->\n>   ~~~\n",
+            1,
+            NESTED,
+            (
+                "+ > 2)\t* `sh`\n>   <!-- kept -->\n>   `sh`\n",
+                "+ > 2)\t* `sh`\n>   \n>   `sh`\n",
+            ),
+        ),
     ] {
         assert_eq!(
             without_comments("doc.md", text.to_owned()),
@@ -633,6 +667,20 @@ fn each_refused_form_names_its_line_and_its_words_and_its_control_reads() {
         assert_eq!(
             without_comments("doc.md", fenced.clone()),
             Ok(fenced),
+            "{text:?}"
+        );
+    }
+    for text in [
+        "-```\n",
+        "+~~~\n",
+        "1.```\n",
+        "1234567890. ```\n",
+        "1 ```\n",
+        "- a ```\n",
+    ] {
+        assert_eq!(
+            without_comments("doc.md", text.to_owned()).as_deref(),
+            Ok(text),
             "{text:?}"
         );
     }
@@ -687,6 +735,22 @@ fn a_row_of_a_refused_document_fails_with_the_refusal_and_its_control_is_read() 
             1,
             NESTED,
         ),
+        (
+            "listed.md",
+            "- ```\n  code\n  ```\n\n<!--\nhidden\n-->\nshown\n".to_owned(),
+            "[]",
+            r#", "in": ["hidden"]"#,
+            1,
+            NESTED,
+        ),
+        (
+            "numbered.md",
+            "intro\n1. ~~~\n   code\n   ~~~\n\n<!-- hidden -->\nshown\n".to_owned(),
+            "[]",
+            r#", "in": ["hidden"]"#,
+            2,
+            NESTED,
+        ),
     ] {
         tree.write(name, text.as_bytes());
         failed_on(
@@ -733,4 +797,23 @@ fn a_row_of_a_refused_document_fails_with_the_refusal_and_its_control_is_read() 
         tree.row(&row_on("nested-control.md", "[]", r#", "in": ["hidden"]"#)),
         &[&absent("hidden")],
     );
+    for (name, text) in [
+        (
+            "listed-control.md",
+            "- item\n\n  ```\n  code\n  ```\n\n<!--\nhidden\n-->\nshown\n",
+        ),
+        (
+            "numbered-control.md",
+            "intro\n1. item\n   ~~~\n   code\n   ~~~\n\n<!-- hidden -->\nshown\n",
+        ),
+    ] {
+        tree.write(name, text.as_bytes());
+        let kept = r#", "in": ["code", "shown"]"#;
+        assert_eq!(tree.row(&row_on(name, "[]", kept)), NONE, "{name}");
+        failed_on(
+            name,
+            tree.row(&row_on(name, "[]", r#", "in": ["hidden"]"#)),
+            &[&absent("hidden")],
+        );
+    }
 }

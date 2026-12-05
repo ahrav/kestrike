@@ -755,8 +755,8 @@ span or directly behind a backslash; an opener that no comment on its line close
 that opens behind other text and closes on a later line leaves one; text behind a comment that
 starts its line, on that line or behind the closer of a comment block; a fence run that the line
 shows only once its comment is removed; or a fence run that opens no fence for `blocked`, as one
-behind a block-quote marker or an indentation of four or more spaces. A document that needs the
-literal opener writes it inside a fenced block.
+behind a block-quote marker, a list marker or an indentation of four or more spaces. A document
+that needs the literal opener writes it inside a fenced block.
 
 The cuts, each a JSON object:
 
