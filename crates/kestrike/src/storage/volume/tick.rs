@@ -238,7 +238,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let reports = self.authority_reports();
+        self.relay_loss();
         let metadata = self.metadata_step(self.tick.submit_burst - reports);
+        self.relay_loss();
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))

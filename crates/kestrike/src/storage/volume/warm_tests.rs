@@ -4508,3 +4508,82 @@ fn a_pair_whose_local_deadline_reaches_the_last_second_records_clock() {
         );
     }
 }
+
+#[test]
+#[cfg(not(loom))]
+fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commits_nothing() {
+    use super::super::authority_tests::Clock;
+    use super::super::gate_fixture::{arena as reserving_arena, attach_reserving, ticks};
+    use super::super::metadata::{Assumed, Phase};
+    for latched in [false, true] {
+        let (_, entries, _) = written(3);
+        let storage = narrow();
+        let arena = reserving_arena();
+        let (mut volume, control, registry) = attach_reserving(
+            &storage,
+            &arena,
+            crate::storage::ServingAuthority::fixture(),
+        );
+        let time = Rc::new(std::cell::Cell::new(10));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        let load = decoded(&storage, &entries, volume.authority.session().get(), false);
+        for _ in 0..16 {
+            if !matches!(volume.metadata.phase, Phase::Gate { .. }) {
+                break;
+            }
+            ticks(&mut volume, &control, 1);
+        }
+        assert_eq!(
+            volume.metadata.phase,
+            Phase::ProbeA,
+            "premise: the gate passed"
+        );
+        volume.budget = EngineBudget::unlimited();
+        volume.metadata.assumed = Some(Box::new(Assumed {
+            load,
+            coverage: fenced(&[]),
+        }));
+        let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
+        let mut at_commit = false;
+        for _ in 0..64 {
+            let stage = volume.metadata.warm.as_ref().map(|warm| warm.stage);
+            at_commit = stage == Some(Stage::Commit);
+            if at_commit {
+                break;
+            }
+            ticks(&mut volume, &control, 1);
+        }
+        assert!(
+            at_commit,
+            "premise: the warm bootstrap reaches its commit: {:?} {:?} {:?} {:?}",
+            volume.metadata.phase,
+            volume.metadata_outcome(),
+            volume.readiness(),
+            volume.metadata.warm.as_ref().map(|warm| warm.stage)
+        );
+        assert_eq!(volume.readiness(), State::Loading, "premise");
+        let reports = registry.borrow().log.len();
+        time.set(volume.authority.next_report);
+        if latched {
+            registry.borrow_mut().gone_at_submit = Some(control.clone());
+        }
+        ticks(&mut volume, &control, 1);
+        crate::storage::INLINE_RECOVERY.with(|inline| inline.set(was));
+        assert_eq!(
+            registry.borrow().log.len(),
+            reports + 1,
+            "premise: latched {latched}: the tick submits one Report"
+        );
+        let ended = (
+            volume.readiness(),
+            volume.metadata_outcome(),
+            volume.is_lost(),
+        );
+        let expected = if latched {
+            (State::Withheld, MetadataOutcome::Bootstrapping, true)
+        } else {
+            (State::Loaded, MetadataOutcome::Open, false)
+        };
+        assert_eq!(ended, expected, "latched {latched}");
+    }
+}

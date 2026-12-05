@@ -313,6 +313,8 @@ pub(crate) struct Registry {
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
+    /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
+    pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -368,6 +370,7 @@ impl Default for Registry {
             reach_at_report: None,
             medium: 0,
             report_check: None,
+            gone_at_submit: None,
         }
     }
 }
@@ -627,6 +630,9 @@ unsafe impl Disk for Reserving {
             registry.issuers.push(own);
             self.pending.push_back((token, command, memory));
         });
+        if let Some(control) = registry.gone_at_submit.take() {
+            control.set_gone();
+        }
         Ok(())
     }
 
