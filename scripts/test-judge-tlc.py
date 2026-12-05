@@ -512,7 +512,8 @@ class JudgeTlc(unittest.TestCase):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
-        line, an `Ack` header behind a letter, a CRLF ending on its line alone, and a lasso's `Back to state` line
+        line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, a CRLF
+        ending on its line alone, and a lasso's `Back to state` line
         after it. The trace keeps its
         earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
         name = "exclude-keeps-binding"
@@ -522,6 +523,7 @@ class JudgeTlc(unittest.TestCase):
         for label, planted in (("a header without its location", exclude + "State 4: <Ack(1)>\n"),
                                ("a well-formed step of another action", exclude + ack),
                                ("a header joined to the step's line", exclude[:-1] + ack),
+                               ("a value line with a header behind a CR inside a string", exclude + f'/\\ x = "a\r{ack[:-1]}"\n'),
                                ("a header behind a letter", exclude + "x" + ack),
                                ("a CRLF ending on the last header alone", exclude[:-1] + "\r\n"),
                                ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
@@ -2169,7 +2171,8 @@ class LogReaders(unittest.TestCase):
         its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
         header behind a CR, an FF or U+2028 on the step's line, a header joined to the step's line with no
         separator, a space or a VT, a second header inside a string that opens in the arguments or behind the
-        location, a string left open in the arguments, arguments that close twice, a header behind a letter, a header without the space after `State`, a later
+        location, a string left open in the arguments, arguments that close twice, a header behind a CR or an FF
+        inside a string of the step or of a value line behind it, a header behind a letter, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
         CRLF line endings, and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` is a bare string, holds an empty name or is a list, and a liveness case or a case of a temporal
@@ -2217,6 +2220,12 @@ class LogReaders(unittest.TestCase):
                             initial + f'State 2: <Exclude(1){location}" State 3: <Ack("){location}\n'),
                            ("a string left open in the arguments", initial + f'State 2: <Exclude("x){location}\n'),
                            ("arguments that close twice", initial + f"State 2: <Exclude(1)){location}\n"),
+                           *((f"a header behind a {name} inside a string of the step",
+                              initial + f'State 2: <Exclude("x{char}State 3: <Ack(1)>"){location}\n')
+                             for name, char in (("CR", "\r"), ("FF", "\f"))),
+                           *((f"a value line with a header behind a {name} inside a string",
+                              initial + exclude + f'/\\ x = "a{char}{ack[:-1]}"\n')
+                             for name, char in (("CR", "\r"), ("FF", "\f"))),
                            ("a header behind a letter", initial + exclude + "x" + ack),
                            ("a header without the space after State", initial + exclude + ack.replace("State 3", "State3")),
                            ("a later step of another action", initial + exclude + ack),

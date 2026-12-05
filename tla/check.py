@@ -241,7 +241,8 @@ STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w
 # the `State` suffix belongs to a field or action name, respectively. Callers search the text `masked`
 # returns for a line with `STATE_HEADER`.
 STATE_HEADER = re.compile(r"State(?=\s*(?:[\d:]|$))|Back to state")
-LOG_STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+# Line boundaries keep a quote on one state line from masking a header on the next.
+LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*"')
 
 
 def masked(line):
