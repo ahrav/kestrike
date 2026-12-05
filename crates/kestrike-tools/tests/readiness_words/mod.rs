@@ -11,8 +11,9 @@
 //! For a document whose path ends in `.md`, a comment stands on lines of its own. `document` drops
 //! the lines of HTML comment blocks and each line outside a fenced block that holds comments and
 //! nothing else, and the cuts and the keys evaluate the remaining text. Every other line outside a
-//! fenced block that holds `<!--` refuses the document: `held::document_in` returns an error that
-//! names the line, and `held` reports it for each row of the document.
+//! fenced block that holds `<!--` refuses the document, and so does a line that holds the opening
+//! tag of `<textarea>`, `<xmp>` or `<plaintext>`: `held::document_in` returns an error that names
+//! the line, and `held` reports it for each row of the document.
 //!
 //! `source` preserves Markdown comments. A case that compares its result with a result of the judge
 //! (`stated_effect`, `routed`, `cited_anchors`) passes that function the text from `source`. A case

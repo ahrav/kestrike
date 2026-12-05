@@ -760,12 +760,14 @@ give the same anchors wherever the reader returns a text.
 The reader refuses a Markdown document, and every row of it fails with the line's number and
 what a writer does about it, where a line outside a fenced block holds one of these: `<!--`
 beside other text, behind an indentation of four or more columns or behind a block-quote or list
-marker; text behind the closer of a comment block, or `--!>` inside one; or a fence run that
-opens no fence for `blocked`, as one behind a block-quote marker, a list marker or an
-indentation of four or more spaces. So a comment beside a sentence, inside a code span, behind a backslash or in an indented
-code block refuses its document: the writer moves the comment onto lines of its own, starting
-behind at most three spaces, and a document that needs the literal opener writes it inside a
-fenced block.
+marker; text behind the closer of a comment block, or `--!>` inside one; the opening tag of
+`<textarea>`, `<xmp>` or `<plaintext>`, whose content a page can show as text, comment markers
+included; or a fence run that opens no fence for `blocked`, as one behind a block-quote marker,
+a list marker or an indentation of four or more spaces. So a comment beside a sentence, inside
+a code span, behind a backslash or in an indented code block refuses its document: the writer
+moves the comment onto lines of its own, starting behind at most three spaces, and a document
+that needs the literal opener or one of those tags' characters writes them inside a fenced
+block. The reader follows no HTML element.
 
 The cuts, each a JSON object:
 

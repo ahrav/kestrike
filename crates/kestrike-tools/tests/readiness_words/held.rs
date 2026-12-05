@@ -58,6 +58,7 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
 #[derive(Clone, Copy)]
 enum Refused {
     Nested,
+    Raw,
     Beside,
     Trailing,
 }
@@ -68,6 +69,11 @@ impl Refused {
             Self::Nested => {
                 "starts with a fence run that opens no fence the reader takes; the reader takes a \
                  fence whose run starts its line behind at most three spaces"
+            }
+            Self::Raw => {
+                "holds the tag of an element whose content a page shows as text, comment \
+                 markers included; the reader follows no HTML element, and a document that \
+                 needs the tag's characters writes them inside a fenced block"
             }
             Self::Beside => {
                 "holds a comment's opener beside other text, behind an indentation of four or \
@@ -103,6 +109,23 @@ fn led(line: &str) -> &str {
     }
 }
 
+/// A page shows the content of each of these elements as text, comment markers included.
+const RAW: [&str; 3] = ["<textarea", "<xmp", "<plaintext"];
+
+/// `raw` returns whether `line` holds an opening tag of [`RAW`] in any case: the tag's name with a
+/// space, a tab, a form feed, `/`, `>` or the line's end after it.
+fn raw(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    RAW.iter().any(|tag| {
+        lower.match_indices(tag).any(|(at, _)| {
+            matches!(
+                lower[at + tag.len()..].chars().next(),
+                None | Some(' ' | '\t' | '\x0c' | '/' | '>')
+            )
+        })
+    })
+}
+
 /// An HTML parser closes a comment at each of these, which [`readiness::blocked`] and
 /// [`readiness::uncommented`] read as text of the comment.
 const ABRUPT: [&str; 3] = ["<!-->", "<!--->", "--!>"];
@@ -114,12 +137,15 @@ const ABRUPT: [&str; 3] = ["<!-->", "<!--->", "--!>"];
 /// # Errors
 ///
 /// `kept_line` returns `Nested` where the text that [`led`] returns for the line starts with three
-/// backticks or three tildes, and `Beside` for every other line that holds `<!--` and is no
-/// comment line.
+/// backticks or three tildes, `Raw` where [`raw`] holds for the line, and `Beside` for every other
+/// line that holds `<!--` and is no comment line.
 fn kept_line(line: &str) -> Result<Option<&str>, Refused> {
     let lead = led(line);
     if lead.starts_with("```") || lead.starts_with("~~~") {
         return Err(Refused::Nested);
+    }
+    if raw(line) {
+        return Err(Refused::Raw);
     }
     if !line.contains("<!--") {
         return Ok(Some(line));
@@ -149,9 +175,9 @@ fn kept_line(line: &str) -> Result<Option<&str>, Refused> {
 /// # Errors
 ///
 /// The error names a line by its number in `text`, counted from 1, with the words of its
-/// [`Refused`] form: a form that [`kept_line`] returns for a line outside a block, and `Trailing`
-/// for a line of a comment block that holds `--!>` or more than spaces and tabs after its first
-/// `-->`.
+/// [`Refused`] form: a form that [`kept_line`] returns for a line outside a block, `Raw` for a
+/// line of a comment block that [`raw`] holds for, and `Trailing` for a line of a comment block
+/// that holds `--!>` or more than spaces and tabs after its first `-->`.
 pub(crate) fn without_comments(path: &str, text: String) -> Result<String, String> {
     if !path.ends_with(".md") {
         return Ok(text);
@@ -164,6 +190,9 @@ pub(crate) fn without_comments(path: &str, text: String) -> Result<String, Strin
         match block {
             Some(Block::Fence) => shown.push_str(line),
             Some(Block::Comment) => {
+                if raw(line) {
+                    return Err(refused(Refused::Raw));
+                }
                 let tail = line.split_once("-->").map_or("", |(_, tail)| tail);
                 if line.contains(ABRUPT[2]) || !tail.trim_matches([' ', '\t']).is_empty() {
                     return Err(refused(Refused::Trailing));

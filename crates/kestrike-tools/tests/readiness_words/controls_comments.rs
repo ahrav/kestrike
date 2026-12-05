@@ -501,6 +501,9 @@ const BESIDE: &str = "holds a comment's opener beside other text, behind an inde
 const TRAILING: &str = "holds text after the closer of a comment block, or `--!>`, which closes a \
                         comment on the page; a comment stands on lines of its own and closes with \
                         `-->` at its line's end";
+const RAW: &str = "holds the tag of an element whose content a page shows as text, comment markers \
+                   included; the reader follows no HTML element, and a document that needs the \
+                   tag's characters writes them inside a fenced block";
 const NESTED: &str = "starts with a fence run that opens no fence the reader takes; the reader \
                       takes a fence whose run starts its line behind at most three spaces";
 
@@ -720,6 +723,26 @@ fn each_refused_form_names_its_line_and_its_words_and_its_control_reads() {
             ),
         ),
         (
+            "<textarea>\n<!-- shown -->\n</textarea>\n",
+            1,
+            RAW,
+            ("<pre>\n<!-- hidden -->\n</pre>\n", "<pre>\n</pre>\n"),
+        ),
+        (
+            "a\nb <XMP\tid=x>\n<!-- shown -->\n",
+            2,
+            RAW,
+            same("a\nb <xmpp-server> and <plaintext-password>\n"),
+        ),
+        ("<plaintext/>\n", 1, RAW, same("<plain text>\n")),
+        ("a <TextArea\n", 1, RAW, same("a <text area\n")),
+        (
+            "a\n<!--\n<textarea>\n-->\n",
+            3,
+            RAW,
+            ("a\n<!--\n<pre>\n-->\n", "a\n"),
+        ),
+        (
             "> ```\n> <!-- kept -->\n> ```\n",
             1,
             NESTED,
@@ -859,6 +882,14 @@ fn a_row_of_a_refused_document_fails_with_the_refusal_and_its_control_is_read() 
             BESIDE,
         ),
         (
+            "textarea.md",
+            "<textarea>\n<!-- shown -->\n</textarea>\n".to_owned(),
+            "[]",
+            r#", "out": ["shown"]"#,
+            1,
+            RAW,
+        ),
+        (
             "heading.md",
             "intro\n###<!-- note --> Step 7: Drain\nbody\n".to_owned(),
             r#"[{"step": "7"}]"#,
@@ -945,6 +976,11 @@ fn a_row_of_a_refused_document_fails_with_the_refusal_and_its_control_is_read() 
         (
             "running-control.md",
             "```\nRun `before\nx <!-- shown --> y\nafter` now.\n```\n",
+            "shown",
+        ),
+        (
+            "textarea-control.md",
+            "```\n<textarea>\n<!-- shown -->\n</textarea>\n```\n",
             "shown",
         ),
     ] {
