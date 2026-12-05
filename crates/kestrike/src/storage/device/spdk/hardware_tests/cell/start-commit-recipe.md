@@ -289,6 +289,7 @@ plain "$copy" "$kept" "$pair"
 summed="$(mktemp "$kind/pair.XXXXXX")"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
 chmod 0644 "$summed"
+trap '' HUP INT TERM
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
@@ -457,6 +458,7 @@ plain "$copy" "$kept" "$pair"
 summed="$(mktemp "$kind/pair.XXXXXX")"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
 chmod 0644 "$summed"
+trap '' HUP INT TERM
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
@@ -637,8 +639,9 @@ printf '%s\n' "$sums"
   read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the
-  block keeps it under a fresh name in `$kind` while it renames. Where the block ends between the two
-  renames, by a failed rename or by a signal the shell traps, the `EXIT` trap puts that earlier measure copy
+  block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to its
+  end the block ignores `HUP`, `INT` and `TERM`. Where the block ends between the two
+  renames by a failed rename, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block

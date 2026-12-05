@@ -1169,6 +1169,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"summed="$(mktemp "$kind/pair.XXXXXX")""#,
         r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed""#,
         r#"chmod 0644 "$summed""#,
+        "trap '' HUP INT TERM",
         r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }"#,
         r#"mv -f -T "$staged" "$copy""#,
         r#"mv -f -T "$paired" "$kept""#,
@@ -1340,6 +1341,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (both, "", key),
+        ("trap '' HUP INT TERM\n", "", key),
+        ("trap '' HUP INT TERM\n", "trap '' HUP TERM\n", key),
+        (
+            "trap '' HUP INT TERM\ntest ! -e \"$copy\" ||",
+            "trap '' HUP INT TERM\nsync\ntest ! -e \"$copy\" ||",
+            between,
+        ),
         ("plain \"$copy\" \"$kept\" \"$pair\"\n", "", key),
         (
             "  (cd \"$kind\" && sha256sum -c",
@@ -1958,9 +1966,25 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             5,
         )
     };
-    let stopped = |signal: &str| {
+    let killed = "mv() { case \"$3\" in *bind.*) kill -KILL $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }";
+    let gate = dir.join("gate");
+    std::fs::create_dir_all(gate.join("bin")).unwrap();
+    let waits = concat!(
+        "#!/bin/bash\ncase \"$3\" in *bind.*)\n  : > \"$GATE/waiting\"\n",
+        "  for _ in {1..1000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done ;;\nesac\n",
+        "PATH=\"${PATH#*:}\" exec mv \"$@\"\n",
+    );
+    executable(&gate.join("bin/mv"), waits);
+    let signaled = |signal: &str| {
         format!(
-            "mv() {{ case \"$3\" in *bind.*) kill -{signal} $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }}"
+            concat!(
+                "export GATE=\"{gate}\"\nrm -f \"$GATE/waiting\" \"$GATE/go\"\n",
+                "PATH=\"$GATE/bin:$PATH\"\n",
+                "(for _ in {{1..1000}}; do test ! -e \"$GATE/waiting\" || break; sleep 0.01; done\n",
+                " test -e \"$GATE/waiting\"; kill -{signal} $$; : > \"$GATE/go\") &",
+            ),
+            gate = gate.display(),
+            signal = signal
         )
     };
     let failing = "mv() { case \"$3\" in *bind.*) return 1 ;; *) command mv \"$@\" ;; esac; }";
@@ -1981,19 +2005,21 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let (code, output) = published("third", failing);
     assert_eq!((code, copies(&kind)), (Some(1), pair("second")), "{output}");
     assert!(verifies(&kind));
-    let (code, output) = published("fourth", &stopped("TERM"));
-    assert_eq!((code, copies(&kind)), (None, pair("second")), "{output}");
-    assert!(verifies(&kind));
-    let (code, output) = published("fifth", &stopped("KILL"));
+    for (build, signal) in [("fourth", "HUP"), ("fifth", "TERM")] {
+        let (code, output) = published(build, &signaled(signal));
+        assert_eq!((code, copies(&kind)), (Some(0), pair(build)), "{output}");
+        assert!(verifies(&kind) && gate.join("go").exists(), "{output}");
+    }
+    let (code, output) = published("sixth", killed);
     let halved = (
-        Some("fifth-measure".to_owned()),
-        Some("second-binder".to_owned()),
+        Some("sixth-measure".to_owned()),
+        Some("fifth-binder".to_owned()),
         8,
     );
     assert_eq!((code, copies(&kind)), (None, halved), "{output}");
     assert!(!verifies(&kind));
-    let (code, output) = published("sixth", ":");
-    let replaced = (pair("sixth").0, pair("sixth").1, 8);
+    let (code, output) = published("seventh", ":");
+    let replaced = (pair("seventh").0, pair("seventh").1, 8);
     assert_eq!((code, copies(&kind)), (Some(0), replaced), "{output}");
     assert!(
         verifies(&kind) && output.contains("the earlier pair fails its check"),
