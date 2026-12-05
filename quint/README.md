@@ -8216,13 +8216,15 @@ The model has no clock: order is the interleaving of steps. Five ghost
 sets record the store's commits, the acknowledgments their own sender
 accepted, the mints, the crossings and the slots whose run ended ahead of
 its mint. No guard reads them. The two properties read the first four
-alone. Two further invariants stand beside them in `safety`:
+alone. Three further invariants stand beside them in `safety`:
 `EndedMintsNothing` says that a slot whose run ended ahead of its mint,
 by a stop, an unknown outcome or a refusal, mints nothing, also where a
-reply lands behind the end; `InDomain` holds the version, the binding and
+reply lands behind the end; `CrossBehindMint` says that a slot crosses
+under the session it minted; `InDomain` holds the version, the binding and
 each minted or crossed session to the ranges of the table above. A second
 delivery and a delivery to another slot change nothing by the delivery
-rule itself, and no invariant reads that rule.
+rule itself, and no invariant reads that rule. No invariant reads the
+ready flag either, and the phases alone keep a slot to one mint.
 
 ### The step bound
 
@@ -8250,18 +8252,20 @@ label of the check is "exhaustive within the instance and `BOUND` 22".
 
 ### The cases
 
-[mint_check.py](mint_check.py) declares fifteen cases. `mint-typecheck`
+[mint_check.py](mint_check.py) declares seventeen cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
-  and the two further invariants, from both records under the free
+  and the three further invariants, from both records under the free
   scheduler, and must reach depth 23. Its
   completed search holds 1,409,447 distinct states.
 - `mint-bound` decides the label, as above.
-- Four witnesses are checked as the inverted invariant `not(witness)`:
+- Five witnesses are checked as the inverted invariant `not(witness)`:
   from `E = 0` a fresh crossing under epoch 2 beside a restart's under
   epoch 4 (`witnessFreshThenRestart`), from `E = 1` two restarts'
-  crossings under epochs 4 and 6 (`witnessTwoRestarts`), the losing race,
+  crossings under epochs 4 and 6 (`witnessTwoRestarts`), three crossings,
+  the last under the third session of its record
+  (`witnessThreeCrossings`), the losing race,
   a stale-version bump
   refused with no mint (`witnessStaleRefused`), and a lost bump that
   commits behind a restart's read and mints nothing (`witnessLostCommit`).
@@ -8275,7 +8279,7 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
   `mint-run-three-runs-fresh` and its `-reached` case step the same
   history from `E = 0` in 15 actions: the first two runs are fresh, and
   the third, a restart, crosses under pre-bump 1, epoch 4.
-- Four mutations each change one line of the model's copy.
+- Five mutations each change one line of the model's copy.
   `mint-mutant-mint-from-the-read-phase` admits `mint` from the read
   phase, the model's form of the plant `MintWithoutBump`, and violates
   `MintAfterBump`. `mint-mutant-lost-reply-adopts-the-record` lets a slot
@@ -8288,7 +8292,8 @@ runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
   lets a slot stopped with its outcome unknown accept its reply behind
   the stop, and violates `EndedMintsNothing`.
   `mint-mutant-epoch-off-the-rule` mints under `2n + 3` and violates
-  `InDomain`.
+  `InDomain`. `mint-mutant-crossing-ahead-of-the-mint` admits the
+  crossing from the acknowledged phase and violates `CrossBehindMint`.
 
 ### Trusted base
 

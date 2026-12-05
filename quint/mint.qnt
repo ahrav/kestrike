@@ -136,7 +136,9 @@ module mint {
     st.rec.bind == (if (st.start == 0) NOBODY else EARLIER) or st.commits.exists(c => c._1 == st.rec.bind),
     st.mints.union(st.crossings).forall(m => (if (st.start == 0) Set(2, 4, 6) else Set(4, 6, 8)).contains(m._2))
   }
-  val safety = NoEpochReuse and MintAfterBump and EndedMintsNothing and InDomain
+  /// Each slot crosses the fencing boundary under the session it minted.
+  val CrossBehindMint = st.crossings.forall(c => st.mints.contains(c))
+  val safety = NoEpochReuse and MintAfterBump and EndedMintsNothing and CrossBehindMint and InDomain
   /// The premise that the step bound cuts no history: no state at the last step has a step enabled. A state that
   /// violates it is a history the bound cuts.
   val BoundCutsNoHistory = turn == BOUND implies not(live)
@@ -147,6 +149,8 @@ module mint {
   /// From `E = 1` two restarts crossed, under epochs 4 and 6.
   val witnessTwoRestarts =
     st.start == 1 and st.crossings.exists(a => a._2 == 4) and st.crossings.exists(b => b._2 == 6)
+  /// All three incarnations crossed, the last under the third session of its initial record.
+  val witnessThreeCrossings = st.crossings.size() == 3
   /// The losing race: two incarnations read one version, one committed, and the other's bump was refused and
   /// minted nothing.
   val witnessStaleRefused = SLOTS.exists(a => SLOTS.exists(b => {

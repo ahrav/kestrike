@@ -27,7 +27,7 @@ RUNS = {
 # mints takes 3 steps. Two crossings under one session take 13: seven of the committing slot and six of the adopting
 # one (read, ready, issue, stop, mint, crossing). A restart that reads, becomes ready, issues and stops, whose bump
 # the store then commits and whose delivered reply it mints under, takes 7. A restart's run from its read to its
-# mint takes 6.
+# mint takes 6. A fresh run takes 4 steps from its read through its acknowledgment and crosses on step 5.
 MUTANTS = {
     "mint-mutant-mint-from-the-read-phase": {
         "invariant": "MintAfterBump", "after": 3,
@@ -45,6 +45,10 @@ MUTANTS = {
     "mint-mutant-epoch-off-the-rule": {
         "invariant": "InDomain", "after": 6,
         "mutation": ("pure def epoch(n: int): int = 2 * n + 2", "pure def epoch(n: int): int = 2 * n + 3")},
+    "mint-mutant-crossing-ahead-of-the-mint": {
+        "invariant": "CrossBehindMint", "after": 5,
+        "mutation": ('pure def canCross(i: Inc): bool = i.phase == "minted"',
+                     'pure def canCross(i: Inc): bool = i.phase == "minted" or i.phase == "acknowledged"')},
 }
 
 
