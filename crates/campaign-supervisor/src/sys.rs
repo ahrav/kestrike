@@ -1187,17 +1187,20 @@ mod tests {
         assert_eq!(std::thread::current().name(), Some(ID));
         if child::is_child(ID) {
             child::report(&child::entered(ID));
-            panic!("{}", super::exec_gated(exits_7()));
+            let mut program = Command::new("/bin/sh");
+            program.args(["-c", "echo gate $$; exit 7"]);
+            panic!("{}", super::exec_gated(program));
         }
-        let outcome = ExactChild::spawn(ID, &[])
-            .unwrap()
-            .finish(Instant::now() + CHILD_DEADLINE);
-        let entered = child::entered(ID);
+        let gate = ExactChild::spawn(ID, &[]).unwrap();
+        let (entered, ran) = (child::entered(ID), format!("gate {}", gate.id()));
+        let outcome = gate.finish(Instant::now() + CHILD_DEADLINE);
         assert!(
             matches!(
                 &outcome,
                 Outcome::Failed { status, stdout, .. }
-                    if status.code() == Some(7) && stdout.iter().any(|line| line.contains(&entered))
+                    if status.code() == Some(7)
+                        && stdout.iter().any(|line| line.contains(&entered))
+                        && stdout.contains(&ran)
             ),
             "{outcome:?}"
         );
